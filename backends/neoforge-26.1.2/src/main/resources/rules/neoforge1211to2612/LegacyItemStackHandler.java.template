@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.NonNullList;
+import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.core.component.PatchedDataComponentMap;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.TagValueOutput;
+import net.minecraft.world.level.storage.ValueInput;
+import net.neoforged.neoforge.items.ItemStackHandler;
+import net.neoforged.neoforge.transfer.transaction.SnapshotJournal;
+import net.neoforged.neoforge.transfer.transaction.Transaction;
+
+/** SDK-compatible storage with native nested rollback and commit-time source notifications. */
+@SuppressWarnings({"removal", "deprecation"})
+public class LegacyItemStackHandler extends ItemStackHandler implements LegacyItemHandler {
+    private final List<Integer> notifications = new ArrayList<>();
+    private record StackState(ItemStack identity, int count, DataComponentPatch patch) {}
+    private record State(NonNullList<ItemStack> identity, List<StackState> entries, List<Integer> notifications) {}
+    private final SnapshotJournal<State> journal = new SnapshotJournal<>() {
+        @Override protected State createSnapshot() {
+            List<StackState> entries = new ArrayList<>();
+            for (ItemStack stack : stacks) entries.add(new StackState(stack, stack.getCount(), stack.getComponentsPatch()));
+            return new State(stacks, entries, List.copyOf(notifications));
+        }
+        @Override protected void revertToSnapshot(State state) {
+            stacks = state.identity();
+            for (int slot = 0; slot < state.entries().size(); slot++) {
+                StackState saved = state.entries().get(slot);
+                ItemStack stack = saved.identity();
+                if (stack != ItemStack.EMPTY) {
+                    stack.setCount(saved.count());
+                    if (!stack.isEmpty()) ((PatchedDataComponentMap) stack.getComponents()).restorePatch(saved.patch());
+                }
+                stacks.set(slot, stack);
+            }
+            notifications.clear(); notifications.addAll(state.notifications());
+        }
+        @Override protected void onRootCommit(State original) {
+            List<Integer> pending = List.copyOf(notifications); notifications.clear();
+            for (int slot : pending) onCommittedContentsChanged(slot);
+        }
+    };
+
+    public LegacyItemStackHandler() { super(); }
+    public LegacyItemStackHandler(int size) { super(size); }
+    @Override public int getSlotLimit(int slot) { return 64; }
+
+    private void beforeAccess() {
+        var transaction = Transaction.getCurrentOpenedTransaction();
+        if (transaction != null) journal.updateSnapshots(transaction);
+    }
+
+    @Override public void setSize(int size) { beforeAccess(); super.setSize(size); }
+    @Override public void setStackInSlot(int slot, ItemStack stack) { beforeAccess(); super.setStackInSlot(slot, stack); }
+    @Override public ItemStack getStackInSlot(int slot) { beforeAccess(); return super.getStackInSlot(slot); }
+    @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+        if (!simulate) beforeAccess();
+        return super.insertItem(slot, stack, simulate);
+    }
+    @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+        if (!simulate) beforeAccess();
+        return super.extractItem(slot, amount, simulate);
+    }
+    @Override public void deserialize(ValueInput input) { beforeAccess(); super.deserialize(input); }
+    @Override protected final void onContentsChanged(int slot) {
+        if (Transaction.getCurrentOpenedTransaction() == null) onCommittedContentsChanged(slot);
+        else notifications.add(slot);
+    }
+    protected void onCommittedContentsChanged(int slot) { super.onContentsChanged(slot); }
+
+    private static final ProblemReporter STRICT = new ProblemReporter() {
+        @Override public ProblemReporter forChild(ProblemReporter.PathElement path) { return this; }
+        @Override public void report(ProblemReporter.Problem problem) {
+            throw new IllegalArgumentException("Cannot preserve legacy item storage NBT: " + problem.description());
+        }
+    };
+
+    public static CompoundTag serializeNBT(ItemStackHandler handler, HolderLookup.Provider registries) {
+        var output = TagValueOutput.createWithContext(STRICT, registries);
+        handler.serialize(output);
+        return output.buildResult();
+    }
+    public static void deserializeNBT(ItemStackHandler handler, HolderLookup.Provider registries, CompoundTag tag) {
+        handler.deserialize(TagValueInput.create(STRICT, registries, tag));
+    }
+}

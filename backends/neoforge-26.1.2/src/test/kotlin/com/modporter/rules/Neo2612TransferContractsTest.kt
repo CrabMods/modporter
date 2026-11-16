@@ -69,7 +69,8 @@ class Neo2612TransferContractsTest {
         provider.writeText("package example; class Provider {}")
         val result = run()
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
-        assertTrue(file.readText().contains("LegacyItemHandler handler = com.modporter.generated.example.v2612.transfer.LegacyItemHandler.of(stack())"), file.readText())
+        assertTrue(file.readText().contains("IItemHandler handler = com.modporter.generated.example.v2612.transfer.LegacyItemHandler.of(stack())"), file.readText())
+        assertTrue(file.readText().contains("import net.neoforged.neoforge.items.IItemHandler;"))
         assertFalse(file.readText().contains("Capabilities.ItemHandler.ITEM"))
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/transfer/LegacyItemHandler.java").exists())
     }

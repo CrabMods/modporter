@@ -55,7 +55,8 @@ class Neo2612ApiTypesPass(
     private val datagen: Neo2612Datagen = Neo2612Datagen(),
     private val transfers: Neo2612TransferContracts = Neo2612TransferContracts(),
     private val outlines: Neo2612BlockOutlines = Neo2612BlockOutlines(),
-    private val tags: Neo2612TagProviderContracts = Neo2612TagProviderContracts()
+    private val tags: Neo2612TagProviderContracts = Neo2612TagProviderContracts(),
+    private val storage: Neo2612ItemStorageContracts = Neo2612ItemStorageContracts()
 ) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
@@ -264,6 +265,7 @@ class Neo2612ApiTypesPass(
                     actions += tags.plan(project, unit)
                     actions += nbt.plan(project, unit, types())
                     actions += transfers.plan(project, unit)
+                    actions += storage.plan(project, unit, reprintExpressions)
                     actions += outlines.plan(project, unit)
                     val visualActions = visuals?.plan(project, unit).orEmpty()
                     actions += visualActions
@@ -317,7 +319,7 @@ class Neo2612ApiTypesPass(
                     errors += "Cannot print bound API contracts in ${bound.file}: ${failure.message}"
                 }
         }
-        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + outlines.generated(project)) {
+        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + storage.generated(project) + outlines.generated(project)) {
             require(!file.exists() || file.readText() == content) { "Generated item visual helper conflicts with an input file: $file" }
             require(targetParser.parse(content).isSuccessful)
             if (!file.exists()) {
@@ -370,6 +372,8 @@ class Neo2612ApiTypesPass(
             val delta = loadDelta()
             val names = (delta.types.map { it.from } + delta.methods.map { it.owner } + delta.fields.map { it.owner } +
                 listOf("net.neoforged.neoforge.registries.DeferredRegister", "net.minecraft.client.renderer.item.ItemProperties",
+                    "net.neoforged.neoforge.items.IItemHandler",
+                    "net.neoforged.neoforge.items.ItemStackHandler",
                     "net.neoforged.neoforge.client.event.RenderHighlightEvent",
                     "net.neoforged.api.distmarker.OnlyIn",
                     "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent", "net.minecraft.world.InteractionResultHolder",

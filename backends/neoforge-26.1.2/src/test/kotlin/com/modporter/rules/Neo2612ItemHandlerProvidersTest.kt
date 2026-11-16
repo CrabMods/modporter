@@ -78,12 +78,12 @@ class Neo2612ItemHandlerProvidersTest {
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val sourceType = StaticJavaParser.parse(provider).getClassByName("Selector").orElseThrow()
         val outputType = StaticJavaParser.parse(file.readText()).getClassByName("Selector").orElseThrow()
-        assertEquals("LegacyItemHandler", outputType.implementedTypes.single().nameAsString)
+        assertEquals(setOf("IItemHandler", "LegacyItemHandler"), outputType.implementedTypes.map { it.nameAsString }.toSet())
         for (name in listOf("insertItem", "extractItem")) {
             assertEquals(sourceType.getMethodsByName(name).single().body.orElseThrow(), outputType.getMethodsByName(name).single().body.orElseThrow())
         }
         val helper = projectRoot(file).resolve("src/main/java/com/modporter/generated/example/v2612/transfer/LegacyItemHandler.java").readText()
-        assertTrue(helper.contains("interface LegacyItemHandler extends ResourceHandler<ItemResource>"))
+        assertTrue(helper.contains("interface LegacyItemHandler extends net.neoforged.neoforge.items.IItemHandler, ResourceHandler<ItemResource>"))
     }
 
     @Test fun `mutable state query mutations constructor effects and dynamic constants are refused atomically`() {

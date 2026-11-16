@@ -11,7 +11,8 @@ import net.neoforged.neoforge.transfer.transaction.Transaction;
 import net.neoforged.neoforge.transfer.transaction.TransactionContext;
 
 /** Legacy operations backed by native resources; provider delegates are statically verified by the rule. */
-public interface LegacyItemHandler extends ResourceHandler<ItemResource> {
+@SuppressWarnings("removal")
+public interface LegacyItemHandler extends net.neoforged.neoforge.items.IItemHandler, ResourceHandler<ItemResource> {
     int getSlots();
     ItemStack getStackInSlot(int slot);
     ItemStack insertItem(int slot, ItemStack stack, boolean simulate);
@@ -27,6 +28,20 @@ public interface LegacyItemHandler extends ResourceHandler<ItemResource> {
 
     static LegacyItemHandler wrap(ResourceHandler<ItemResource> resources) {
         return resources == null ? null : resources instanceof LegacyItemHandler legacy ? legacy : new Native(resources);
+    }
+
+    @SuppressWarnings("unchecked")
+    static ResourceHandler<ItemResource> nativeOf(net.neoforged.neoforge.items.IItemHandler handler) {
+        if (handler == null) return null;
+        if (handler instanceof ResourceHandler<?> nativeHandler) {
+            for (int index = 0; index < nativeHandler.size(); index++) {
+                if (!(nativeHandler.getResource(index) instanceof ItemResource)) {
+                    throw new IllegalArgumentException("Legacy item provider exposes another native resource kind");
+                }
+            }
+            return (ResourceHandler<ItemResource>) nativeHandler;
+        }
+        throw new IllegalArgumentException("Legacy item provider has no verified native transaction journal");
     }
 
     @Override default int size() { return getSlots(); }
