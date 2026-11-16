@@ -12,7 +12,8 @@ class Pipeline(
     private val passes: List<Pass>,
     private val minConfidence: Confidence = Confidence.LOW,
     private val dryRun: Boolean = false,
-    private val pipelineName: String = "ModPorter"
+    private val pipelineName: String = "ModPorter",
+    private val migrationContext: com.modporter.routes.MigrationContext? = null
 ) {
     /**
      * Run all applicable passes on the project.
@@ -29,7 +30,8 @@ class Pipeline(
             if (modDir != projectDir) logger.info { "Multi-project build: migrating mod module $modDir" }
             for (pass in sortedPasses) {
                 val passDir = if (pass.migratesBuildRoot) projectDir else modDir
-                if (!pass.isApplicable(passDir)) {
+                val applicable = migrationContext?.let { pass.isApplicable(passDir, it) } ?: pass.isApplicable(passDir)
+                if (!applicable) {
                     logger.info { "Skipping pass '${pass.name}' (not applicable)" }
                     continue
                 }
@@ -71,7 +73,7 @@ class Pipeline(
                 }
             }
 
-            return PipelineResult(results, dryRun, pipelineName)
+            return PipelineResult(results, dryRun, pipelineName, migrationContext)
         } catch (failure: Throwable) {
             pipelineFailure = failure
             throw failure
@@ -103,7 +105,8 @@ class Pipeline(
 data class PipelineResult(
     val passResults: List<PassResult>,
     val dryRun: Boolean,
-    val pipelineName: String = "ModPorter"
+    val pipelineName: String = "ModPorter",
+    val migrationContext: com.modporter.routes.MigrationContext? = null
 ) {
     val totalChanges get() = passResults.sumOf { it.changeCount }
     val totalErrors get() = passResults.sumOf { it.errors.size }

@@ -62,6 +62,9 @@ interface Pass {
      */
     fun isApplicable(projectDir: Path): Boolean = true
 
+    /** Version-aware entry point. Existing implementations remain scoped by their rule pack. */
+    fun isApplicable(projectDir: Path, context: com.modporter.routes.MigrationContext): Boolean = isApplicable(projectDir)
+
     /**
      * Whether the pass migrates the build root (settings, plugin classpath, wrapper) rather than
      * the mod module; the two differ in a multi-project build (see [GradleModLayout]).

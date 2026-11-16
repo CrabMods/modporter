@@ -1,62 +1,27 @@
 package com.modporter.pipelines.forge2neo
 
-import com.modporter.core.transforms.ast.AstTransformPass
-import com.modporter.core.transforms.build.BuildSystemPass
-import com.modporter.core.transforms.structural.LegacyMigrationInventoryPrepass
-import com.modporter.core.transforms.structural.LegacySourceContractsPass
-import com.modporter.core.transforms.structural.StructuralRefactorPass
-import com.modporter.core.transforms.text.TextReplacementPass
+import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineDefinition
-import com.modporter.resources.ResourceMigrationPass
+import com.modporter.routes.MigrationContext
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.RulePacks
 
-/**
- * Forge 1.20.1 → NeoForge 1.21.1 migration pipeline.
- * The original and most complete pipeline.
- */
+/** Compatibility facade. Route metadata and semantic rule assembly live in their own modules. */
 object Forge2NeoPipeline {
+    private val route = requireNotNull(MigrationRoutes.get("forge2neo"))
+    private val pack = RulePacks.descriptor(route.rulePacks.single())
     val definition = PipelineDefinition(
-        id = "forge2neo",
+        id = route.id,
         displayName = "Forge 1.20.1 → NeoForge 1.21.1",
-        sourceFramework = "forge-1.20.1",
-        targetFramework = "neoforge-1.21.1",
-        mappingsPrefix = "/mappings/forge2neo",
-        passFactory = { mappingDb, options ->
-            val buildSystemPass = BuildSystemPass(
-                offlineMode = options.offline || !options.resolveDeps,
-                mappingsPrefix = "/mappings/forge2neo"
-            )
-            listOf(
-                LegacyMigrationInventoryPrepass(buildSystemPass),
-                LegacySourceContractsPass(),
-                TextReplacementPass(mappingDb),
-                AstTransformPass(mappingDb),
-                StructuralRefactorPass(),
-                buildSystemPass,
-                ResourceMigrationPass(
-                    mappingDb,
-                    addToolCredit = options.addToolCredit,
-                    toolCreditName = options.toolCreditName,
-                    toolCreditUrl = options.toolCreditUrl
-                )
-            )
+        sourceFramework = "${route.source.loader}-${route.source.minecraft}",
+        targetFramework = "${route.target.loader}-${route.target.minecraft}",
+        mappingsPrefix = pack.mappingsPrefix,
+        passFactory = { mappings, options ->
+            RulePacks.create(pack.id,
+                MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target)),
+                options, mappings)
         },
-        validationPatterns = listOf(
-            "net.minecraftforge",
-            "MinecraftForge.EVENT_BUS",
-            "ForgeRegistries.",
-            "FMLJavaModLoadingContext",
-            "LazyOptional",
-            "SimpleChannel",
-            "DistExecutor",
-            "ForgeConfigSpec",
-            "ICapabilityProvider",
-            "mods.toml"
-        ),
-        detectionPatterns = listOf(
-            "net.minecraftforge",
-            "ForgeRegistries",
-            "FMLJavaModLoadingContext",
-            "MinecraftForge.EVENT_BUS"
-        )
+        validationPatterns = pack.validationPatterns,
+        detectionPatterns = pack.detectionPatterns
     )
 }

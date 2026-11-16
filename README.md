@@ -21,12 +21,20 @@ generated examples are not separately hand-maintained feature forks.
    rule can be fixed and the project regenerated.
 
 ```sh
-java -jar modporter-0.4.0-all.jar analyze --src /path/to/forge-mod
-java -jar modporter-0.4.0-all.jar port \
-  --src /path/to/forge-mod \
-  --out /path/to/neoforge-candidate \
-  --add-tool-credit
+java -jar build/libs/modporter-0.4.0-all.jar inspect --src /path/to/forge-mod
+java -jar build/libs/modporter-0.4.0-all.jar routes
+java -jar build/libs/modporter-0.4.0-all.jar plan \
+  --src /path/to/forge-mod --from forge@1.20.1 --to neoforge@1.21.1
+java -jar build/libs/modporter-0.4.0-all.jar port \
+  --src /path/to/forge-mod --out /path/to/neoforge-candidate \
+  --from forge@1.20.1 --to neoforge@1.21.1 --add-tool-credit
 ```
+
+These versioned commands describe the current source checkout; build it locally
+before using them. The published v0.4.0 JAR retains its original CLI. In this
+checkout, `--pipeline forge2neo` remains a deprecated alias for the exact
+Forge 1.20.1 -> NeoForge 1.21.1 route. The NeoForge 1.21.1 -> 26.1.2 route is
+listed as **planned** and cannot execute yet.
 
 `--add-tool-credit` adds a concise ModPorter entry to supported mod metadata
 while preserving the original authors and existing credits.
@@ -76,10 +84,17 @@ published candidate JAR is identified and tested as its own artifact. See
 
 ## How the Rules Work
 
-The Forge-to-NeoForge pipeline applies source-contract checks followed by
+Explicit version routes select scoped rule packs and platform profiles; see
+[Architecture](docs/ARCHITECTURE.md). Configuration descriptors, mapping data,
+and Kotlin semantic rules have separate responsibilities. The current
+Forge 1.20.1 -> NeoForge 1.21.1 rule pack applies source-contract checks followed by
 text, AST, structural, build-system, and resource transformations. Rules use
 source structure and API evidence, with regression tests for refusal cases
 and unchanged-input behavior as well as successful migration.
+
+Where an original-author target dependency is unavailable, an explicit
+[generated-port catalog](docs/PORT_CANDIDATES.md) can pin our ModPorter candidates
+by platform, source revision, artifact hash and validation-receipt hash.
 
 New mods can expose additional API families or project structures. A useful
 issue report includes the input revision, ModPorter version, transformation

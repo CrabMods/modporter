@@ -287,10 +287,7 @@ private class ProductionLegacyMigrationInventoryDriver(
             runtimeJarSha256 = runtime.jarSha256
         )
         val planner = BuildSystemLegacyPlantTargetPlanner(
-            buildSystemPass = BuildSystemPass(
-                offlineMode = true,
-                mappingsPrefix = buildSystemPass.mappingsPrefix
-            ),
+            buildSystemPass = buildSystemPass.offlineForDependencyPreparation(),
             runtimeIdentity = runtime,
             adapterRegistrations = emptyList()
         )

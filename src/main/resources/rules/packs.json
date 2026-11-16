@@ -1,0 +1,11 @@
+[
+  {
+    "id": "forge1201-neoforge1211",
+    "revision": 1,
+    "from": "forge@1.20.1",
+    "to": "neoforge@1.21.1",
+    "mappingsPrefix": "/mappings/forge2neo",
+    "validationPatterns": ["net.minecraftforge", "MinecraftForge.EVENT_BUS", "ForgeRegistries.", "FMLJavaModLoadingContext", "LazyOptional", "SimpleChannel", "DistExecutor", "ForgeConfigSpec", "ICapabilityProvider", "mods.toml"],
+    "detectionPatterns": ["net.minecraftforge", "ForgeRegistries", "FMLJavaModLoadingContext", "MinecraftForge.EVENT_BUS"]
+  }
+]

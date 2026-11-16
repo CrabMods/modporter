@@ -147,8 +147,14 @@ class ResourceMigrationPass(
     private val mappingDb: MappingDatabase,
     private val addToolCredit: Boolean = false,
     private val toolCreditName: String = "ModPorter",
-    private val toolCreditUrl: String = "https://github.com/CrabMods/modporter"
+    private val toolCreditUrl: String = "https://github.com/CrabMods/modporter",
+    private val targetProfile: com.modporter.platforms.PlatformProfile = com.modporter.platforms.PlatformProfiles.neo1211
 ) : Pass {
+    init {
+        require(targetProfile.coordinate == com.modporter.platforms.PlatformProfiles.neo1211.coordinate) {
+            "Legacy resource rules only implement neoforge@1.21.1; requested ${targetProfile.platform}"
+        }
+    }
     override val name = "Resource Migration"
     override val order = 5
 
@@ -1546,13 +1552,13 @@ class ResourceMigrationPass(
                     "neoforge" -> {
                         lines[i] = line.replace(
                             Regex("""versionRange\s*=\s*"[^"]*""""),
-                            """versionRange="[21.1,)""""
+                            """versionRange="${targetProfile.loaderRange}""""
                         )
                     }
                     "minecraft" -> {
                         lines[i] = line.replace(
                             Regex("""versionRange\s*=\s*"\[1\.20[^"]*""""),
-                            """versionRange="[1.21.1,1.22)""""
+                            """versionRange="${targetProfile.minecraftRange}""""
                         )
                     }
                     "mysterious_mountain_lib" -> {
@@ -4973,13 +4979,14 @@ class ResourceMigrationPass(
         // Use 48 as primary (higher value) with supported_formats range
         content = content.replace(
             Regex(""""pack_format"\s*:\s*\d+"""),
-            "\"pack_format\": 48"
+            "\"pack_format\": ${targetProfile.dataPackFormat}"
         )
         // Add supported_formats range if not already present
         if (!content.contains("supported_formats")) {
             content = content.replace(
-                "\"pack_format\": 48",
-                "\"pack_format\": 48, \"supported_formats\": {\"min_inclusive\": 34, \"max_inclusive\": 48}"
+                "\"pack_format\": ${targetProfile.dataPackFormat}",
+                "\"pack_format\": ${targetProfile.dataPackFormat}, \"supported_formats\": " +
+                    "{\"min_inclusive\": ${targetProfile.resourcePackFormat}, \"max_inclusive\": ${targetProfile.dataPackFormat}}"
             )
         }
         file.writeText(content)

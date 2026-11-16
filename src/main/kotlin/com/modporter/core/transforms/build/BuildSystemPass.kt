@@ -1,9 +1,13 @@
 package com.modporter.core.transforms.build
 
 import com.modporter.core.pipeline.*
+import com.modporter.dependencies.PortCandidateCatalog
+import com.modporter.platforms.PlatformProfile
+import com.modporter.platforms.PlatformProfiles
 import com.modporter.core.transforms.structural.FinalCapabilityCompatMigration
 import com.modporter.core.transforms.shared.HolderLookupProviderPropagationMigration
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -30,14 +34,29 @@ private val logger = KotlinLogging.logger {}
 class BuildSystemPass(
     val offlineMode: Boolean = true,
     val mappingsPrefix: String = "/mappings/forge2neo",
-    private val dependencyResolverFactory: (offlineMode: Boolean, mappingsPrefix: String) -> DependencyResolver =
-        { offline, prefix -> DependencyResolver(offlineMode = offline, mappingsPrefix = prefix) }
+    private val dependencyResolverFactory: ((offlineMode: Boolean, mappingsPrefix: String) -> DependencyResolver)? = null,
+    private val targetProfile: PlatformProfile = PlatformProfiles.neo1211,
+    private val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY
 ) : PlannedChangesAwarePass {
     override val name = "Build System"
     override val order = 4
     override val migratesBuildRoot = true
 
-    private val targetNeoForgeVersion = "21.1.230"
+    init {
+        require(targetProfile.coordinate == PlatformProfiles.neo1211.coordinate) {
+            "Legacy build rules only implement neoforge@1.21.1; requested ${targetProfile.platform}"
+        }
+    }
+
+    private val targetNeoForgeVersion = requireNotNull(targetProfile.loaderVersion)
+    private fun dependencyResolver(offline: Boolean = offlineMode): DependencyResolver =
+        dependencyResolverFactory?.invoke(offline, mappingsPrefix)
+            ?: DependencyResolver(offlineMode = offline, mappingsPrefix = mappingsPrefix,
+                target = targetProfile.coordinate, portCandidates = portCandidates)
+
+    internal fun offlineForDependencyPreparation() = BuildSystemPass(
+        offlineMode = true, mappingsPrefix = mappingsPrefix,
+        dependencyResolverFactory = dependencyResolverFactory, targetProfile = targetProfile, portCandidates = portCandidates)
     private val reflectionFieldMappings: List<ReflectionFieldMapping> by lazy(::loadReflectionFieldMappings)
     private val accessTransformerMemberMappings: Map<String, AccessTransformerMemberMapping> by lazy(
         ::loadAccessTransformerMemberMappings
@@ -717,14 +736,20 @@ class BuildSystemPass(
         require(entries.map(DependencyCatalogEntry::forgePrefix).distinct().size == entries.size) {
             "Dependency mapping catalog contains duplicate forgePrefix entries"
         }
-        return DependencyCatalogSnapshot(buildReceiptSha256(bytes), entries)
+        val pins = portCandidates.verifyFor(targetProfile.coordinate)
+        if (pins.isEmpty()) return DependencyCatalogSnapshot(buildReceiptSha256(bytes), entries)
+        val candidates = pins.map { DependencyCatalogEntry(it.entry.sourceModule, buildReceiptSha256(Json.encodeToString(it.entry))) }
+        val combined = entries.filter { entry -> candidates.none { it.forgePrefix == entry.forgePrefix } } + candidates
+        // Keep the accepted base-catalog identity; each selected override is bound by its own
+        // decision's catalogEntrySha256, including source, artifact and receipt identities.
+        return DependencyCatalogSnapshot(buildReceiptSha256(bytes), combined)
     }
 
     private fun dependencyDecisions(
         sourceDependencies: List<BuildResolvedSourceDependency>,
         catalog: DependencyCatalogSnapshot
     ): List<BuildDependencyDecisionReceipt> {
-        val resolver = DependencyResolver(offlineMode = true, mappingsPrefix = mappingsPrefix)
+        val resolver = dependencyResolver(offline = true)
         val decisions = sourceDependencies.mapNotNull { source ->
             val known = resolver.knownDependencyFor(source.group, source.artifact)
                 ?: return@mapNotNull null
@@ -761,7 +786,12 @@ class BuildSystemPass(
                 sourceSelector = known.forgePrefix,
                 kind = kind,
                 targetCoordinates = if (kind == BuildDependencyDecisionKind.MAPPED) {
-                    known.neoforgeCoords.map(BuildTargetCoordinate::from)
+                    val pin = portCandidates.find("${source.group}:${source.artifact}", targetProfile.coordinate)
+                    if (pin == null) known.neoforgeCoords.map(BuildTargetCoordinate::from)
+                    else source.configurations.sorted().map { configuration ->
+                        BuildTargetCoordinate.from(NeoForgeCoord(config = configuration,
+                            coord = pin.entry.coordinate, transitive = pin.entry.transitive))
+                    }
                 } else {
                     emptyList()
                 },
@@ -856,9 +886,9 @@ class BuildSystemPass(
             if (needsUpdate) {
                 changes.add(Change(
                     file = wrapperProps, line = 0,
-                    description = "Update Gradle wrapper from $majorVersion.$minorVersion to 8.14.4 (NeoForge ModDev 2.x requires Gradle 8.8+)",
+                    description = "Update Gradle wrapper from $majorVersion.$minorVersion to ${targetProfile.gradleVersion} (NeoForge ModDev 2.x requires Gradle 8.8+)",
                     before = "gradle-${majorVersion}.${minorVersion}.x",
-                    after = "gradle-8.14.4",
+                    after = "gradle-${targetProfile.gradleVersion}",
                     confidence = Confidence.HIGH,
                     ruleId = "build-gradle-wrapper"
                 ))
@@ -866,7 +896,7 @@ class BuildSystemPass(
                     wrapperProps.writeText(
                         wrapperContent.replace(
                             Regex("""gradle-[\d.]+-(?:bin|all)\.zip"""),
-                            "gradle-8.14.4-bin.zip"
+                            "gradle-${targetProfile.gradleVersion}-bin.zip"
                         )
                     )
                 }
@@ -1340,7 +1370,7 @@ class BuildSystemPass(
         }
 
         // 10b. Resolve third-party dependencies: check for NeoForge 1.21.1 versions
-        val resolver = dependencyResolverFactory(offlineMode, mappingsPrefix)
+        val resolver = dependencyResolver()
         val resolvedPrefixes = mutableSetOf<String>()
         val newMavenRepos = mutableSetOf<String>()
         val runtimeArtifactStagings = linkedMapOf<String, RuntimeArtifactStagingPolicy>()
@@ -6815,12 +6845,12 @@ $body
                     file = file, line = content.lineNumberAt(match.range.first),
                     description = "Update Minecraft version to 1.21.1",
                     before = match.value,
-                    after = "minecraft_version=1.21.1",
+                    after = "minecraft_version=${targetProfile.coordinate.minecraft}",
                     confidence = Confidence.HIGH,
                     ruleId = "build-props-mc-version"
                 ))
                 // Normalize the property name to minecraft_version
-                content = content.replace(match.value, "minecraft_version=1.21.1")
+                content = content.replace(match.value, "minecraft_version=${targetProfile.coordinate.minecraft}")
                 foundMcVersion = true
                 break
             }
@@ -6843,12 +6873,12 @@ $body
         }
         // Ensure minecraft_version exists
         if (!foundMcVersion && !Regex("""(?m)^minecraft_version\s*=""").containsMatchIn(content)) {
-            content += "minecraft_version=1.21.1\n"
+            content += "minecraft_version=${targetProfile.coordinate.minecraft}\n"
             changes.add(Change(
                 file = file, line = content.lines().size,
                 description = "Add minecraft_version property",
                 before = "(missing)",
-                after = "minecraft_version=1.21.1",
+                after = "minecraft_version=${targetProfile.coordinate.minecraft}",
                 confidence = Confidence.HIGH,
                 ruleId = "build-props-mc-version-add"
             ))
@@ -6860,10 +6890,7 @@ $body
         )
             .filter { it.exists() }
             .joinToString("\n") { it.readText() }
-        val dependencyVersionProperties = DependencyResolver(
-            offlineMode = true,
-            mappingsPrefix = mappingsPrefix
-        ).targetVersionPropertiesForBuild(projectBuildText)
+        val dependencyVersionProperties = dependencyResolver(offline = true).targetVersionPropertiesForBuild(projectBuildText)
         for (versionProperty in dependencyVersionProperties) {
             val pattern = Regex("""(?m)^${Regex.escape(versionProperty.name)}\s*=\s*.+$""")
             val match = pattern.find(content) ?: continue
@@ -6896,9 +6923,9 @@ $body
 
         // Update version ranges
         val rangeReplacements = listOf(
-            Regex("""minecraft_version_range\s*=\s*.+""") to "minecraft_version_range=[1.21.1,1.22)",
-            Regex("""forge_version_range\s*=\s*.+""") to "neoforge_version_range=[21.1,)",
-            Regex("""neoforge_version_range\s*=\s*\[47[^)\r\n]*\)""") to "neoforge_version_range=[21.1,)",
+            Regex("""minecraft_version_range\s*=\s*.+""") to "minecraft_version_range=${targetProfile.minecraftRange}",
+            Regex("""forge_version_range\s*=\s*.+""") to "neoforge_version_range=${targetProfile.loaderRange}",
+            Regex("""neoforge_version_range\s*=\s*\[47[^)\r\n]*\)""") to "neoforge_version_range=${targetProfile.loaderRange}",
             Regex("""loader_version_range\s*=\s*.+""") to "loader_version_range=[1,)",
         )
         for ((pattern, replacement) in rangeReplacements) {
@@ -7384,7 +7411,7 @@ $body
             GradlePluginRequirement("java-library"),
             GradlePluginRequirement("eclipse"),
             GradlePluginRequirement("maven-publish"),
-            GradlePluginRequirement("net.neoforged.moddev", "2.0.140")
+            GradlePluginRequirement(requireNotNull(targetProfile.buildPlugin), requireNotNull(targetProfile.buildPluginVersion))
         )
 
         if (existingPlugins == null) {
@@ -7394,7 +7421,7 @@ plugins {
 $pluginLines
 }
 
-java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+java.toolchain.languageVersion = JavaLanguageVersion.of(${targetProfile.javaRelease})
 """.trimStart()
             changes.add(Change(
                 file = file, line = 1,

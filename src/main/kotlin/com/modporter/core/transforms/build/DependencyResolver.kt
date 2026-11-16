@@ -1,6 +1,11 @@
 package com.modporter.core.transforms.build
 
 import com.modporter.AppInfo
+import com.modporter.dependencies.PortCandidateCatalog
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.platforms.PlatformProfiles
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
@@ -22,15 +27,36 @@ import java.time.Duration
 class DependencyResolver(
     private val offlineMode: Boolean = false,
     private val mappingsPrefix: String = "/mappings/forge2neo",
-    private val onlineLookup: ((slug: String, configuration: String) -> DepResolution)? = null
+    private val onlineLookup: ((slug: String, configuration: String) -> DepResolution)? = null,
+    private val target: PlatformCoordinate = PlatformProfiles.neo1211.coordinate,
+    private val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     private val json = Json { ignoreUnknownKeys = true }
-    private val knownDeps: List<KnownDep> = loadKnownDeps()
+    private val candidateDeps: List<KnownDep> = portCandidates.verifyFor(target).map { pin ->
+        KnownDep(forgePrefix = pin.entry.sourceModule, packagePrefixes = pin.entry.packagePrefixes,
+            neoforgeCoords = listOf(NeoForgeCoord(coord = pin.entry.coordinate, transitive = pin.entry.transitive)),
+            mavenUrl = pin.repository.toUri().toASCIIString(), status = "available",
+            notes = "ModPorter candidate; source=${pin.entry.sourceRevision}; SHA-256=${pin.entry.sha256}")
+    }
+    private val knownDeps: List<KnownDep> = candidateDeps + loadKnownDeps().filter { known ->
+        candidateDeps.none { it.forgePrefix == known.forgePrefix }
+    }
     private val onlineCache = mutableMapOf<String, DepResolution>()
 
     fun resolve(forgeDep: String): DepResolution {
         val coordinate = extractDependencyCoordinate(forgeDep)
+        if (coordinate != null) {
+            portCandidates.find("${coordinate.group}:${coordinate.artifact}", target)?.let { pin ->
+                return DepResolution.Resolved(
+                    listOf(NeoForgeCoord(config = coordinate.configuration ?: "implementation", coord = pin.entry.coordinate,
+                        transitive = pin.entry.transitive)),
+                    pin.repository.toUri().toASCIIString(),
+                    "ModPorter candidate ${pin.entry.coordinate}; upstream=${pin.entry.upstreamUrl}; " +
+                        "source=${pin.entry.sourceRevision}; license=${pin.entry.license}; sha256=${pin.entry.sha256}"
+                )
+            }
+        }
         val known = if (coordinate != null) {
             knownDeps.find { it.matches(coordinate) }
         } else {
@@ -166,13 +192,12 @@ class DependencyResolver(
 
     private fun queryModrinth(slug: String, configuration: String = "implementation"): DepResolution {
         return try {
-            log.info("Querying Modrinth for NeoForge 1.21.1 version of '$slug'...")
+            log.info("Querying Modrinth for $target version of '$slug'...")
             val client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build()
 
-            val url = "https://api.modrinth.com/v2/project/$slug/version" +
-                    "?loaders=%5B%22neoforge%22%5D&game_versions=%5B%221.21.1%22%5D"
+            val url = modrinthUrl(slug)
 
             val request = HttpRequest.newBuilder()
                 .uri(URI.create(url))
@@ -201,16 +226,17 @@ class DependencyResolver(
     internal fun parseModrinthResponse(slug: String, body: String, configuration: String = "implementation"): DepResolution {
         try {
             val versions = json.decodeFromString<List<ModrinthVersion>>(body)
-            if (versions.isEmpty()) {
-                log.info("Modrinth: no NeoForge 1.21.1 versions for '$slug'")
-                return DepResolution.Unavailable("No NeoForge 1.21.1 version on Modrinth")
+            val compatible = versions.filter { target.loader in it.loaders && target.minecraft in it.game_versions }
+            if (compatible.isEmpty()) {
+                log.info("Modrinth: no $target versions for '$slug'")
+                return DepResolution.Unavailable("No $target version on Modrinth")
             }
 
             // Use the first (latest) version
-            val version = versions.first()
+            val version = compatible.first()
             val versionNumber = version.version_number
 
-            log.info("Modrinth: found NeoForge 1.21.1 version '$versionNumber' for '$slug'")
+            log.info("Modrinth: found $target version '$versionNumber' for '$slug'")
 
             // Construct Modrinth Maven coordinates
             val coord = NeoForgeCoord(
@@ -238,11 +264,20 @@ class DependencyResolver(
                     return emptyList()
                 }
             val db = json.decodeFromString<KnownDepsFile>(text)
+            require(db.targetLoader == target.loader && db.targetGameVersion == target.minecraft) {
+                "Dependency mappings $mappingsPrefix target ${db.targetLoader}@${db.targetGameVersion}, requested $target"
+            }
             db.dependencies
         } catch (e: Exception) {
             log.error("Failed to load neoforge-deps.json: ${e.message}")
-            emptyList()
+            throw IllegalArgumentException("Invalid dependency mappings for $target", e)
         }
+    }
+
+    internal fun modrinthUrl(slug: String): String {
+        fun encode(value: String) = URLEncoder.encode(value, StandardCharsets.UTF_8)
+        return "https://api.modrinth.com/v2/project/${encode(slug)}/version" +
+            "?loaders=${encode("[\"${target.loader}\"]")}&game_versions=${encode("[\"${target.minecraft}\"]")}"
     }
 
     private fun extractDependencyCoordinate(text: String): GradleDependencyCoordinate? {
@@ -365,6 +400,7 @@ class DependencyResolver(
 
     private fun KnownDep.matches(coordinate: GradleDependencyCoordinate): Boolean {
         val prefix = forgePrefix.trim()
+        if (this in candidateDeps) return prefix == "${coordinate.group}:${coordinate.artifact}"
         if (':' in prefix) {
             val group = prefix.substringBefore(':')
             val artifactPrefix = prefix.substringAfter(':')
