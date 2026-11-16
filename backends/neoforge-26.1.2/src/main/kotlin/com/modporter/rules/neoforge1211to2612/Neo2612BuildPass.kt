@@ -42,7 +42,10 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
             }
             modules.forEach { dir ->
                 listOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts").forEach { name ->
-                    edit(dir.resolve(name)) { script -> migrateScript(script, name.endsWith(".kts")) }
+                    edit(dir.resolve(name)) { script ->
+                        val migrated = migrateScript(script, name.endsWith(".kts"))
+                        if (name.startsWith("build.")) Neo2612Packaging.migrate(migrated, name.endsWith(".kts")) else migrated
+                    }
                 }
                 edit(dir.resolve("gradle/modporter-testing.gradle"), Neo2612PublicRuntime::migrate)
                 edit(dir.resolve("gradle.properties")) { properties ->

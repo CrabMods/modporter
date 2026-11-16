@@ -16,7 +16,7 @@ object Neo2612Rules {
         val visuals = Neo2612ItemVisuals()
         return listOf(Neo1211SyntaxGate(), symbols, Neo2612BuildPass(context, options.portCandidates),
             Neo2612ApiTypesPass(context, { symbols.parserConfiguration() }, { requireNotNull(symbols.solver) }, visuals),
-            Neo2612ResourcesPass(context, visuals))
+            Neo2612ResourcesPass(context, visuals), Neo2612ProvenancePass(context))
     }
 }
 

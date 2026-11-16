@@ -1,0 +1,14 @@
+// modporter-neo2612-packaging-v1
+plugins.withId("java") {
+    extensions.getByType(org.gradle.api.tasks.SourceSetContainer::class.java).named("main") {
+        resources.exclude(".cache", ".cache/**")
+    }
+    tasks.withType(org.gradle.api.tasks.bundling.AbstractArchiveTask::class.java).configureEach {
+        isPreserveFileTimestamps = false
+        isReproducibleFileOrder = true
+    }
+    tasks.withType(org.gradle.api.tasks.bundling.Jar::class.java).configureEach {
+        exclude(".cache", ".cache/**")
+        from("MODPORTER-LICENSES") { into("META-INF/modporter") }
+    }
+}

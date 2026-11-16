@@ -134,6 +134,13 @@ stripping shapes are refused. Target dependency data can remove a duplicate
 runtime edge when the owning mod bundles the same dependency, while preserving
 compile-only dependencies and each declaration's configuration.
 
+Archive rules normalize literal root version labels, exclude the datagen cache,
+and package the licenses of generated support sources. A following provenance
+pass retains the previous port record and notice, identifies the current tool
+JAR, and records hashes for this edge's generated support files. The upstream
+license stays unchanged. These records identify production inputs and outputs;
+strict runtime receipts remain separate and bind the exact final JAR.
+
 ## Existing route compatibility
 
 `Forge2NeoPipeline` and `PipelineRegistry` are compatibility facades for current
