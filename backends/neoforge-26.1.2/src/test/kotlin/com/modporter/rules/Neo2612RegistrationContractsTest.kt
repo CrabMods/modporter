@@ -115,4 +115,19 @@ class Neo2612RegistrationContractsTest {
         assertTrue(file.readText().contains(".setId("))
         assertTrue(file.readText().contains("Function<net.minecraft.resources.Identifier, V>"))
     }
+
+    @Test fun `private static factory method references carry the registration identifier`() {
+        val (result, file) = run("""
+            static Item FIRST = register("first", Items::normal);
+            static Item SECOND = register("second", Items::normal);
+            private static <V extends Item> V register(String name, Supplier<V> supplier) {
+                return ITEMS.register(name, supplier);
+            }
+            private static Item normal() { return new Item(new Item.Properties()); }
+        """.trimIndent())
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertFalse(file.readText().contains("Items::normal"))
+        assertTrue(file.readText().contains("Items.normal(modporterRegistrationId"))
+        assertTrue(file.readText().contains(".setId("))
+    }
 }

@@ -8,32 +8,101 @@ import net.neoforged.neoforge.transfer.access.ItemAccess;
 import net.neoforged.neoforge.transfer.item.ItemResource;
 import net.neoforged.neoforge.transfer.item.ItemUtil;
 import net.neoforged.neoforge.transfer.transaction.Transaction;
+import net.neoforged.neoforge.transfer.transaction.TransactionContext;
 
-/** The old consumer contract, backed by the target transfer API and its transaction boundaries. */
-public final class LegacyItemHandler {
-    private final ResourceHandler<ItemResource> resources;
-    private LegacyItemHandler(ResourceHandler<ItemResource> resources) { this.resources = resources; }
-    public static LegacyItemHandler of(ItemStack stack) {
+/** Legacy operations backed by native resources; provider delegates are statically verified by the rule. */
+public interface LegacyItemHandler extends ResourceHandler<ItemResource> {
+    int getSlots();
+    ItemStack getStackInSlot(int slot);
+    ItemStack insertItem(int slot, ItemStack stack, boolean simulate);
+    ItemStack extractItem(int slot, int amount, boolean simulate);
+    int getSlotLimit(int slot);
+    boolean isItemValid(int slot, ItemStack stack);
+
+    static LegacyItemHandler of(ItemStack stack) {
         if (stack.isEmpty()) return null;
         var handler = ItemAccess.forStack(stack).getCapability(Capabilities.Item.ITEM);
-        return handler == null ? null : new LegacyItemHandler(handler);
+        return wrap(handler);
     }
-    public int getSlots() { return resources.size(); }
-    public ItemStack getStackInSlot(int slot) { return ItemUtil.getStack(resources, slot); }
-    public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
-        return ItemUtil.insertItemReturnRemaining(resources, slot, stack, simulate, null);
+
+    static LegacyItemHandler wrap(ResourceHandler<ItemResource> resources) {
+        return resources == null ? null : resources instanceof LegacyItemHandler legacy ? legacy : new Native(resources);
     }
-    public ItemStack extractItem(int slot, int amount, boolean simulate) {
-        if (amount <= 0) return ItemStack.EMPTY;
-        ItemResource resource = resources.getResource(slot);
-        if (resource.isEmpty()) return ItemStack.EMPTY;
-        try (Transaction transaction = Transaction.openRoot()) {
-            int count = resources.extract(slot, resource, Math.min(amount, resource.getMaxStackSize()), transaction);
-            ItemStack result = resource.toStack(count);
-            if (!simulate) transaction.commit();
-            return result;
+
+    @Override default int size() { return getSlots(); }
+    @Override default ItemResource getResource(int index) { return ItemResource.of(getStackInSlot(index)); }
+    @Override default long getAmountAsLong(int index) { return getStackInSlot(index).getCount(); }
+    @Override default long getCapacityAsLong(int index, ItemResource resource) {
+        return resource.isEmpty() ? getSlotLimit(index) : isValid(index, resource) ? Math.min(getSlotLimit(index), resource.getMaxStackSize()) : 0;
+    }
+    @Override default boolean isValid(int index, ItemResource resource) { return isItemValid(index, resource.toStack()); }
+
+    @Override default int insert(int index, ItemResource resource, int amount, TransactionContext transaction) {
+        if (amount < 0) throw new IllegalArgumentException("Negative insert amount");
+        if (amount == 0 || resource.isEmpty()) return 0;
+        try (Transaction nested = openNested(transaction)) {
+            ItemStack remaining = insertItem(index, resource.toStack(amount), false);
+            int count = amount - remaining.getCount();
+            if (count < 0 || count > amount || (!remaining.isEmpty() && !ItemResource.of(remaining).equals(resource))) {
+                throw new IllegalStateException("Legacy insertion returned an invalid remainder");
+            }
+            nested.commit();
+            return count;
         }
     }
-    public int getSlotLimit(int slot) { return resources.getCapacityAsInt(slot, ItemResource.EMPTY); }
-    public boolean isItemValid(int slot, ItemStack stack) { return resources.isValid(slot, ItemResource.of(stack)); }
+
+    @Override default int extract(int index, ItemResource resource, int amount, TransactionContext transaction) {
+        if (amount < 0) throw new IllegalArgumentException("Negative extract amount");
+        if (amount == 0 || resource.isEmpty() || !getResource(index).equals(resource)) return 0;
+        try (Transaction nested = openNested(transaction)) {
+            ItemStack extracted = extractItem(index, amount, false);
+            int count = extracted.getCount();
+            if (count < 0 || count > amount || (!extracted.isEmpty() && !ItemResource.of(extracted).equals(resource))) {
+                throw new IllegalStateException("Legacy extraction returned a different resource or excess amount");
+            }
+            nested.commit();
+            return count;
+        }
+    }
+
+    // The legacy signature has no context parameter. At this compatibility
+    // boundary only, join the SDK's current transaction instead of opening an
+    // unrelated root; a caller's abort must also revert committed nested work.
+    @SuppressWarnings("deprecation")
+    private static TransactionContext currentTransaction() { return Transaction.getCurrentOpenedTransaction(); }
+
+    private static Transaction openNested(TransactionContext parent) {
+        java.util.Objects.requireNonNull(parent);
+        if (currentTransaction() != parent) throw new IllegalStateException("Transfer parent is closed or not current");
+        return Transaction.open(parent);
+    }
+
+    final class Native implements LegacyItemHandler {
+        private final ResourceHandler<ItemResource> resources;
+        private Native(ResourceHandler<ItemResource> resources) { this.resources = resources; }
+        @Override public int getSlots() { return resources.size(); }
+        @Override public ItemStack getStackInSlot(int slot) { return ItemUtil.getStack(resources, slot); }
+        @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            return ItemUtil.insertItemReturnRemaining(resources, slot, stack, simulate, currentTransaction());
+        }
+        @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            if (amount <= 0) return ItemStack.EMPTY;
+            ItemResource resource = resources.getResource(slot);
+            if (resource.isEmpty()) return ItemStack.EMPTY;
+            try (Transaction transaction = Transaction.open(currentTransaction())) {
+                int count = resources.extract(slot, resource, Math.min(amount, resource.getMaxStackSize()), transaction);
+                ItemStack result = resource.toStack(count);
+                if (!simulate) transaction.commit();
+                return result;
+            }
+        }
+        @Override public int getSlotLimit(int slot) { return resources.getCapacityAsInt(slot, ItemResource.EMPTY); }
+        @Override public boolean isItemValid(int slot, ItemStack stack) { return resources.isValid(slot, ItemResource.of(stack)); }
+        @Override public int insert(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.insert(index, resource, amount, transaction);
+        }
+        @Override public int extract(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.extract(index, resource, amount, transaction);
+        }
+    }
 }

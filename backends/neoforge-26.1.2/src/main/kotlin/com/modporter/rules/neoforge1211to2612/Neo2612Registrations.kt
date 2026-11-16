@@ -17,12 +17,14 @@ import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.UnknownType
 import java.util.Collections
 import java.util.IdentityHashMap
+import com.github.javaparser.resolution.TypeSolver
+import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
 
 /** Registration factories receive their real registry identifier before constructing properties. */
 internal object Neo2612Registrations {
-    fun plan(unit: CompilationUnit): List<() -> Unit> = Planner(unit).plan()
+    fun plan(unit: CompilationUnit, constructors: Neo2612ConstructorIdentities, types: TypeSolver): List<() -> Unit> = Planner(unit, constructors, types).plan()
 
-    private class Planner(private val unit: CompilationUnit) {
+    private class Planner(private val unit: CompilationUnit, private val constructors: Neo2612ConstructorIdentities, private val types: TypeSolver) {
         val actions = mutableListOf<() -> Unit>()
         private val usedNames = (unit.findAll(NameExpr::class.java).map { it.nameAsString } +
             unit.findAll(Parameter::class.java).map { it.nameAsString }).toMutableSet()
@@ -30,6 +32,7 @@ internal object Neo2612Registrations {
         private val visitedFactories = IdentityHashMap<Expression, String>()
         private val helpers = linkedMapOf<String, Pair<MethodDeclaration, String>>()
         private val helperCalls = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+        private val helperReferences = Collections.newSetFromMap(IdentityHashMap<MethodReferenceExpr, Boolean>())
         private val wrappers = mutableMapOf<Pair<String, Int>, String>()
         private val helperRegistries = mutableMapOf<String, String>()
 
@@ -45,7 +48,7 @@ internal object Neo2612Registrations {
                 require(callsTo(entry.first).all { it in helperCalls }) {
                     "Registry helper also escapes the registration call graph: $signature"
                 }
-                require(unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == entry.first.nameAsString }) {
+                require(unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == entry.first.nameAsString && it !in helperReferences }) {
                     "Registry helper method reference needs explicit identity capture: $signature"
                 }
             }
@@ -86,6 +89,14 @@ internal object Neo2612Registrations {
                 wrapper(expression, registry)
                 return
             }
+            if (expression is MethodReferenceExpr && expression.identifier == "new") {
+                actions += constructors.reference(expression, registry, freshName())
+                return
+            }
+            if (expression is MethodReferenceExpr) {
+                factoryReference(expression, registry)
+                return
+            }
             require(expression is LambdaExpr && expression.parameters.size <= 1) {
                 "Registry factory needs an explicit constructor/properties contract: $expression"
             }
@@ -110,18 +121,7 @@ internal object Neo2612Registrations {
                     returned(expression.asConditionalExpr().elseExpr, registry, id)
                 }
                 expression is ObjectCreationExpr -> {
-                    val propertiesType = if (registry == "ITEM") "net.minecraft.world.item.Item.Properties"
-                        else "net.minecraft.world.level.block.state.BlockBehaviour.Properties"
-                    val creation = expression
-                    val constructor = creation.resolve()
-                    val index = (0 until constructor.numberOfParams).singleOrNull { constructor.getParam(it).type.describe() == propertiesType }
-                    require(index != null && index < creation.arguments.size) { "Constructor properties are not directly bound: $creation" }
-                    actions += {
-                        val key = "net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.$registry, $id)"
-                        val value = MethodCallExpr(creation.getArgument(index).clone(), "setId")
-                        value.addArgument(StaticJavaParser.parseExpression(key))
-                        creation.setArgument(index, value)
-                    }
+                    actions += constructors.creation(expression, registry, id)
                 }
                 expression is MethodCallExpr -> helper(expression, registry, id)
                 else -> throw IllegalArgumentException("Indirect registry factory needs source identity transport: $expression")
@@ -196,13 +196,45 @@ internal object Neo2612Registrations {
 
         private fun helper(call: MethodCallExpr, registry: String, callerId: String) {
             val method = sourceMethod(call)
+            if (!helperCalls.add(call)) return
+            actions += { call.arguments.add(0, NameExpr(callerId)) }
+            ensureHelper(method, registry)
+        }
+
+        private fun factoryReference(reference: MethodReferenceExpr, registry: String) {
+            require(reference.scope.isTypeExpr) { "Registry factory method reference needs an explicit source type: $reference" }
+            val scope = reference.scope.asTypeExpr().type
+            val text = scope.toString()
+            require(!JavaParserFactory.getContext(reference.scope, types).solveSymbol(text.substringBefore('.')).isSolved) {
+                "Registry factory method reference scope is a value: $reference"
+            }
+            val qualified = scope.resolve().asReferenceType().qualifiedName
+            val owner = unit.findAll(ClassOrInterfaceDeclaration::class.java).singleOrNull { it.fullyQualifiedName.orElse(null) == qualified }
+                ?: throw IllegalArgumentException("Registry factory method reference lacks source ownership in this unit: $reference")
+            val method = owner.methods.singleOrNull { it.nameAsString == reference.identifier && it.parameters.isEmpty() && it.isPrivate && it.isStatic && it.body.isPresent }
+                ?: throw IllegalArgumentException("Registry factory method reference needs a unique private static zero-argument source method: $reference")
+            require(owner.resolve().allAncestors.none { ancestor -> ancestor.typeDeclaration.orElseThrow().declaredMethods.any {
+                it.name == reference.identifier && it.numberOfParams == 0
+            } } && owner.methods.none { it.nameAsString == reference.identifier && it.parameters.size == 1 &&
+                it.getParameter(0).type.resolve().describe() in setOf("net.minecraft.resources.ResourceLocation", "java.lang.Object") }) {
+                "Registry factory method reference has unresolved inherited or functional overloads: $reference"
+            }
+            helperReferences += reference
+            ensureHelper(method, registry)
+            val id = freshName()
+            actions += {
+                val call = MethodCallExpr(StaticJavaParser.parseExpression(text), reference.identifier).addArgument(NameExpr(id))
+                reference.typeArguments.ifPresent { arguments -> call.setTypeArguments(NodeList(arguments.map { it.clone() })) }
+                reference.replace(LambdaExpr(NodeList(Parameter(UnknownType(), id)), call).setEnclosingParameters(false))
+            }
+        }
+
+        private fun ensureHelper(method: MethodDeclaration, registry: String) {
             val signature = method.resolve().qualifiedSignature
             helperRegistries[signature]?.let { require(it == registry) { "Registry helper is shared across different registry kinds: $signature" } }
             helperRegistries[signature] = registry
-            if (!helperCalls.add(call)) return
             val known = helpers[signature]
             val id = known?.second ?: freshName()
-            actions += { call.arguments.add(0, NameExpr(callerId)) }
             if (known != null) return
             helpers[signature] = method to id
             actions += { method.parameters.add(0, Parameter(StaticJavaParser.parseType("net.minecraft.resources.Identifier"), id)) }

@@ -73,7 +73,7 @@
       "from": "net.neoforged.neoforge.items.IItemHandler",
       "to": "com.modporter.generated.@MODID@.v2612.transfer.LegacyItemHandler",
       "targetSource": "/rules/neoforge1211to2612/LegacyItemHandler.java.template",
-      "targetSourceSha256": "e128c13b3dea93a70c183dd9ca459d4093d286417e7cf37d3d5fdd9b0e02f8c7"
+      "targetSourceSha256": "33a8cd6b93f7c4d2e998145f093c01ae6a54d382216f5853d03480978ee1b5e4"
     }
   ],
   "methods": [

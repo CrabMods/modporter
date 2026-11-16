@@ -26,6 +26,17 @@ class Neo2612ClientBoundaryContractsTest {
             "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack {}",
             "net/minecraft/world/item/TooltipFlag.java" to "package net.minecraft.world.item; public interface TooltipFlag {}",
             "net/minecraft/network/chat/Component.java" to "package net.minecraft.network.chat; public class Component {}",
+            "net/minecraft/client/particle/Particle.java" to "package net.minecraft.client.particle; public class Particle {}",
+            "net/minecraft/client/particle/ParticleProvider.java" to "package net.minecraft.client.particle; public interface ParticleProvider<T> {}",
+            "net/minecraft/world/level/Level.java" to "package net.minecraft.world.level; public class Level {}",
+            "net/minecraft/core/BlockPos.java" to "package net.minecraft.core; public class BlockPos {}",
+            "net/minecraft/util/RandomSource.java" to "package net.minecraft.util; public interface RandomSource {}",
+            "net/minecraft/world/level/block/state/BlockState.java" to "package net.minecraft.world.level.block.state; public class BlockState {}",
+            "net/minecraft/world/level/block/Block.java" to """
+                package net.minecraft.world.level.block;
+                public class Block { public void animateTick(net.minecraft.world.level.block.state.BlockState state,
+                    net.minecraft.world.level.Level world, net.minecraft.core.BlockPos pos, net.minecraft.util.RandomSource random) {} }
+            """.trimIndent(),
             "net/minecraft/world/item/Item.java" to """
                 package net.minecraft.world.item;
                 public class Item { public static class TooltipContext {}
@@ -46,6 +57,28 @@ class Neo2612ClientBoundaryContractsTest {
                 static void observe() {}
             }
         """.trimIndent())
+        val particles = put(source, "src/main/java/example/Particles.java", """
+            package example;
+            import net.neoforged.api.distmarker.*;
+            class Particles extends net.minecraft.client.particle.Particle {
+                @OnlyIn(Dist.CLIENT)
+                static class Factory implements net.minecraft.client.particle.ParticleProvider<Object> {
+                    @OnlyIn(Dist.CLIENT) Object model() { return new Object(); }
+                }
+            }
+        """.trimIndent())
+        val leaves = put(source, "src/main/java/example/Leaves.java", """
+            package example;
+            import net.neoforged.api.distmarker.*;
+            class Leaves extends net.minecraft.world.level.block.Block {
+                static int calls;
+                @OnlyIn(Dist.CLIENT) @Override
+                public void animateTick(net.minecraft.world.level.block.state.BlockState state,
+                        net.minecraft.world.level.Level world, net.minecraft.core.BlockPos pos, net.minecraft.util.RandomSource random) {
+                    super.animateTick(state, world, pos, random); calls++;
+                }
+            }
+        """.trimIndent())
         val unsupported = put(source, "src/main/java/example/Unsupported.java", """
             package example;
             import net.neoforged.api.distmarker.*;
@@ -59,6 +92,11 @@ class Neo2612ClientBoundaryContractsTest {
                 @OnlyIn(Dist.CLIENT) int inheritedGetter() { return 2; }
             }
         """.trimIndent())
+        val commonUnsupported = put(source, "src/main/java/example/CommonClient.java", """
+            package example;
+            import net.neoforged.api.distmarker.*;
+            @OnlyIn(Dist.CLIENT) class CommonClient { int value; }
+        """.trimIndent())
         fun run(): com.modporter.core.pipeline.PassResult {
             val solver = CombinedTypeSolver()
             val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
@@ -70,9 +108,11 @@ class Neo2612ClientBoundaryContractsTest {
         val refused = run()
         assertTrue(refused.errors.any { "return values" in it }, refused.errors.joinToString())
         assertTrue(refused.errors.any { "inheritedGetter" in it }, refused.errors.joinToString())
+        assertTrue(refused.errors.any { "member stripping" in it }, refused.errors.joinToString())
         assertEquals(before, file.readText())
         unsupported.writeText("package example; class Unsupported {}")
         inheritedUnsupported.writeText("package example; class Inherited {}")
+        commonUnsupported.writeText("package example; class CommonClient {}")
         val result = run()
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val output = file.readText()
@@ -84,5 +124,13 @@ class Neo2612ClientBoundaryContractsTest {
         assertTrue(output.contains("observe();"), output)
         assertTrue(output.contains("throw new java.lang.NoSuchMethodError(\"Client-only method: example.ClientItem.progression()\")"), output)
         assertTrue(output.contains("return 7;"), output)
+        assertFalse(particles.readText().contains("@OnlyIn"))
+        assertTrue(particles.readText().contains("return new Object();"))
+        val animation = com.github.javaparser.StaticJavaParser.parse(leaves.readText())
+            .getClassByName("Leaves").orElseThrow().getMethodsByName("animateTick").single()
+        val fallback = animation.body.orElseThrow().getStatement(0).asIfStmt().thenStmt.asBlockStmt().statements
+        assertEquals("super.animateTick(state, world, pos, random)", fallback[0].asExpressionStmt().expression.toString())
+        assertTrue(fallback[1].isReturnStmt)
+        assertTrue(leaves.readText().contains("calls++;"))
     }
 }

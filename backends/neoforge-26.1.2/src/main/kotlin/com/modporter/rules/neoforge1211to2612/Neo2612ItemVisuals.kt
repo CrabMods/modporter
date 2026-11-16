@@ -10,9 +10,24 @@ import com.github.javaparser.ast.stmt.ReturnStmt
 import java.nio.file.Path
 import java.util.Properties
 import kotlin.io.path.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+@Serializable private data class VanillaProperty(val id: String, val itemField: String, val evaluation: String)
+@Serializable private data class VanillaProperties(val from: String, val to: String, val sourceOwner: String,
+    val properties: List<VanillaProperty>, val sourceInputs: Map<String, String>)
 
 /** Preserve the registered source callbacks; data definitions select them through target codecs. */
 class Neo2612ItemVisuals {
+    private val vanilla = Json.decodeFromString<VanillaProperties>(requireNotNull(javaClass.getResourceAsStream(
+        "/rules/neoforge1211to2612/vanilla-item-properties.json")).bufferedReader().use { it.readText() }).also { data ->
+        require(data.from == "neoforge@1.21.1" && data.to == "neoforge@26.1.2" && data.sourceOwner == "net.minecraft.client.renderer.item.ItemProperties")
+        require(data.properties.map { it.id }.distinct().size == data.properties.size)
+        require(data.sourceInputs.isNotEmpty() && data.sourceInputs.all { (path, hash) ->
+            path.startsWith("net/minecraft/client/") && hash.matches(Regex("[0-9a-f]{64}")) })
+        require(data.properties.all { it.id.matches(Regex("minecraft:[a-z0-9_/.-]+")) &&
+            it.itemField.matches(Regex("[A-Z_][A-Z0-9_]*")) && it.evaluation in setOf("ACTIVE_USE_SAME_STACK") })
+    }
     val properties = linkedSetOf<String>()
     var hasColors = false
         private set
@@ -21,15 +36,27 @@ class Neo2612ItemVisuals {
     val propertyType get() = "${requireNotNull(modId)}:modporter_legacy_property"
     val tintType get() = "${requireNotNull(modId)}:modporter_legacy_tint"
 
-    fun plan(project: Path, unit: CompilationUnit): List<() -> Unit> {
-        val actions = mutableListOf<() -> Unit>()
-        val imports = unit.imports.map { it.nameAsString }
-        if (imports.none { it.contains("ItemProperties") || it.contains("RegisterColorHandlersEvent") }) return actions
+    private fun owner(project: Path): String {
         val metadata = Properties().apply { project.resolve("gradle.properties").inputStream().use { load(it) } }
         val id = metadata.getProperty("mod_id") ?: metadata.getProperty("modid")
         require(id != null && id.matches(Regex("[a-z][a-z0-9_]{1,63}"))) { "Item visual codecs need a literal owning mod_id" }
         require(modId == null || modId == id)
         modId = id
+        return id
+    }
+
+    fun requireVanillaProperty(project: Path, property: String): Boolean {
+        if (vanilla.properties.none { it.id == property }) return false
+        owner(project)
+        properties += property
+        return true
+    }
+
+    fun plan(project: Path, unit: CompilationUnit): List<() -> Unit> {
+        val actions = mutableListOf<() -> Unit>()
+        val imports = unit.imports.map { it.nameAsString }
+        if (imports.none { it.contains("ItemProperties") || it.contains("RegisterColorHandlersEvent") }) return actions
+        val id = owner(project)
         val calls = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "register" }
         val rewritten = linkedSetOf<MethodCallExpr>()
         for (call in calls) {
@@ -74,6 +101,9 @@ class Neo2612ItemVisuals {
         val pkg = helpers.substringBeforeLast('.')
         val text = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyItemVisuals.java.template"))
             .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg).replace("@MODID@", requireNotNull(modId))
+            .replace("@VANILLA_PROPERTIES@", vanilla.properties.joinToString(",\n        ") {
+                "Map.entry(Identifier.parse(\"${it.id}\"), new VanillaProperty(Items.${it.itemField}, VanillaEvaluation.${it.evaluation}))"
+            })
         return mapOf(project.resolve("src/main/java/${helpers.replace('.', '/')}.java") to text)
     }
 

@@ -1,0 +1,16 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "sourceOwner": "net.minecraft.client.renderer.item.ItemProperties",
+  "properties": [
+    {
+      "id": "minecraft:blocking",
+      "itemField": "SHIELD",
+      "evaluation": "ACTIVE_USE_SAME_STACK"
+    }
+  ],
+  "sourceInputs": {
+    "net/minecraft/client/renderer/item/ItemProperties.java": "793a4b6efeac0eaad18ec6000371b725393212062cec4c09eeec0a545ef2c995",
+    "net/minecraft/client/renderer/block/model/ItemOverrides.java": "3e4e5932019c20cd4f1f9dc55f5b72387abded296be6cd027ef694674d865671"
+  }
+}

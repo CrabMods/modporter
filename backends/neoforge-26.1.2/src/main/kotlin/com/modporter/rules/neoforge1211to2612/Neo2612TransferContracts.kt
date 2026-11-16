@@ -16,10 +16,12 @@ class Neo2612TransferContracts {
         val old = "net.neoforged.neoforge.items.IItemHandler"
         if (unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "IItemHandler" && it.resolve().asReferenceType().qualifiedName == old }) used = true
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
-            if (type.implementedTypes.none { it.nameAsString == "IItemHandler" }) continue
-            require(type.implementedTypes.none { it.resolve().asReferenceType().qualifiedName == old }) {
-                "Item handler provider needs transactional snapshot ownership: ${type.nameAsString}"
+            if (type.resolve().allAncestors.none { it.qualifiedName == old }) continue
+            require(!type.isInterface && type.implementedTypes.any { it.resolve().asReferenceType().qualifiedName == old }) {
+                "Item handler provider needs transactional snapshot ownership: ${type.nameAsString}; custom interface or subclass transport is not yet bound"
             }
+            Neo2612ItemHandlerProviders.verify(type)
+            used = true
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "getCapability" || call.arguments.size != 1) continue

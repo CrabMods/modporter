@@ -15,6 +15,7 @@ import net.minecraft.world.entity.ItemOwner;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -26,6 +27,11 @@ import org.jspecify.annotations.Nullable;
 public final class LegacyItemVisuals {
     private static final Map<Identifier, Map<Item, PropertyFunction>> PROPERTIES = new ConcurrentHashMap<>();
     private static final Map<Item, ColorFunction> COLORS = Collections.synchronizedMap(new IdentityHashMap<>());
+    private enum VanillaEvaluation { ACTIVE_USE_SAME_STACK }
+    private record VanillaProperty(Item item, VanillaEvaluation evaluation) {}
+    private static final Map<Identifier, VanillaProperty> VANILLA_PROPERTIES = Map.ofEntries(
+        @VANILLA_PROPERTIES@
+    );
 
     private LegacyItemVisuals() {}
 
@@ -64,8 +70,12 @@ public final class LegacyItemVisuals {
         public float get(ItemStack stack, @Nullable ClientLevel level, @Nullable ItemOwner owner, int seed) {
             Map<Item, PropertyFunction> values = PROPERTIES.get(id);
             PropertyFunction function = values == null ? null : values.get(stack.getItem());
-            if (function == null) return Float.NEGATIVE_INFINITY;
-            return function.call(stack, level, owner instanceof LivingEntity entity ? entity : null, seed);
+            if (function != null) return function.call(stack, level, owner instanceof LivingEntity entity ? entity : null, seed);
+            VanillaProperty vanilla = VANILLA_PROPERTIES.get(id);
+            if (vanilla == null || stack.getItem() != vanilla.item()) return Float.NEGATIVE_INFINITY;
+            return switch (vanilla.evaluation()) {
+                case ACTIVE_USE_SAME_STACK -> owner instanceof LivingEntity entity && entity.isUsingItem() && entity.getUseItem() == stack ? 1.0F : 0.0F;
+            };
         }
 
         @Override

@@ -38,6 +38,10 @@ private data class ApiTypes(val from: String, val to: String, val targetLoaderVe
     val types: List<TypeDelta>, val methods: List<MethodDelta> = emptyList(), val fields: List<FieldDelta> = emptyList())
 private data class VariableTypeProjection(val variable: VariableDeclarator, val replacement: Type,
     val references: IdentityHashMap<ClassOrInterfaceType, ClassOrInterfaceType>)
+private data class BoundJavaUnit(val file: Path, val before: String,
+    val unit: com.github.javaparser.ast.CompilationUnit, val actions: List<() -> Unit>,
+    val reprints: List<com.github.javaparser.ast.expr.Expression>,
+    val semanticTransport: Boolean, val visualTransport: Boolean)
 
 /** Rewrites resolved type references. A value or inherited field named like a type keeps its identity. */
 class Neo2612ApiTypesPass(
@@ -68,6 +72,8 @@ class Neo2612ApiTypesPass(
         val updates = linkedMapOf<Path, String>()
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
+        val sourceUnits = linkedMapOf<Path, Pair<String, com.github.javaparser.ast.CompilationUnit>>()
+        val boundUnits = mutableListOf<BoundJavaUnit>()
         try { datagen.prepare(project, parser, types()) } catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove datagen lookup transport: ${failure.message}"))
         }
@@ -77,7 +83,17 @@ class Neo2612ApiTypesPass(
                 try {
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Cannot bind source syntax: ${result.problems}" }
-                    val unit = LexicalPreservingPrinter.setup(result.result.orElseThrow())
+                    sourceUnits[file] = before to LexicalPreservingPrinter.setup(result.result.orElseThrow())
+                } catch (failure: Exception) {
+                    errors += "Cannot bind source syntax in $file: ${failure.message}"
+                }
+            }
+        }
+        if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
+        val constructorIds = Neo2612ConstructorIdentities(sourceUnits.values.map { it.second })
+        for ((file, input) in sourceUnits) {
+                val (before, unit) = input
+                try {
                     val actions = mutableListOf<() -> Unit>()
                     val reprintExpressions = mutableListOf<com.github.javaparser.ast.expr.Expression>()
                     val variableTypes = mutableListOf<VariableTypeProjection>()
@@ -208,7 +224,7 @@ class Neo2612ApiTypesPass(
                     }
                     variableTypes.forEach { projection -> actions += { projection.variable.setType(projection.replacement) } }
                     val apiActionCount = actions.size
-                    actions += Neo2612Registrations.plan(unit)
+                    actions += Neo2612Registrations.plan(unit, constructorIds, types())
                     actions += Neo2612ScreenContracts.plan(unit)
                     actions += Neo2612InputContracts.plan(unit)
                     actions += Neo2612PlayerContracts.plan(unit)
@@ -223,12 +239,35 @@ class Neo2612ApiTypesPass(
                     actions += outlines.plan(project, unit)
                     val visualActions = visuals?.plan(project, unit).orEmpty()
                     actions += visualActions
-                    actions += Neo2612ClientBoundaries.plan(unit)
+                    actions += Neo2612ClientBoundaries.plan(unit, delta.types.filter { it.from != it.to }.map { it.from }.toSet())
                     val semanticTransport = actions.size > apiActionCount
-                    actions.forEach { it() }
+                    boundUnits += BoundJavaUnit(file, before, unit, actions, reprintExpressions,
+                        semanticTransport, visualActions.isNotEmpty())
+                } catch (failure: Exception) {
+                    errors += "Cannot prove API type ownership in $file: ${failure.message}"
+                }
+        }
+        try { constructorIds.validate() } catch (failure: Exception) {
+            errors += "Cannot prove registry constructor identities: ${failure.message}"
+        }
+        // Bind the complete project before mutating any unit. Cross-file source
+        // contracts can now refer to the same canonical AST nodes as local ones.
+        if (errors.isEmpty()) for (bound in boundUnits) {
+            try { bound.actions.forEach { it() } } catch (failure: Exception) {
+                errors += "Cannot apply bound API contracts in ${bound.file}: ${failure.message}"
+            }
+        }
+        if (errors.isEmpty()) for (bound in boundUnits) {
+            try { constructorIds.actions(bound.unit).forEach { it() } } catch (failure: Exception) {
+                errors += "Cannot apply source constructor identities in ${bound.file}: ${failure.message}"
+            }
+        }
+        if (errors.isEmpty()) for (bound in boundUnits) {
+            val unit = bound.unit
+            try {
                     // Constructor and method-reference type tokens are not always observed by the lexical printer.
                     // Reattach the complete, now-planned expression after all child rewrites have run.
-                    reprintExpressions.forEach { creation ->
+                    bound.reprints.forEach { creation ->
                         if (creation.findCompilationUnit().orElse(null) !== unit) return@forEach
                         val planned = StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>(creation.toString())
                         val placeholder = com.github.javaparser.ast.expr.NullLiteralExpr()
@@ -236,20 +275,19 @@ class Neo2612ApiTypesPass(
                         check(creation.replace(placeholder))
                         check(placeholder.replace(planned))
                     }
-                    if (actions.isNotEmpty()) {
+                    if (bound.actions.isNotEmpty() || constructorIds.actions(unit).isNotEmpty()) {
                         val printed = LexicalPreservingPrinter.print(unit)
                         Neo2612PrintedSource.verify(unit, printed, targetParser)
-                        if (printed != before) {
-                            updates[file] = printed
-                            changes += Change(file, 1, "Migrate source-resolved Java contracts", before, printed,
-                                if (semanticTransport) Confidence.MEDIUM else Confidence.HIGH,
-                                if (visualActions.isEmpty()) "neo2612-resolved-api-types" else "neo2612-legacy-item-visuals")
+                        if (printed != bound.before) {
+                            updates[bound.file] = printed
+                            changes += Change(bound.file, 1, "Migrate source-resolved Java contracts", bound.before, printed,
+                                if (bound.semanticTransport || constructorIds.actions(unit).isNotEmpty()) Confidence.MEDIUM else Confidence.HIGH,
+                                if (!bound.visualTransport) "neo2612-resolved-api-types" else "neo2612-legacy-item-visuals")
                         }
                     }
                 } catch (failure: Exception) {
-                    errors += "Cannot prove API type ownership in $file: ${failure.message}"
+                    errors += "Cannot print bound API contracts in ${bound.file}: ${failure.message}"
                 }
-            }
         }
         if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + nbt.generated(project) + datagen.generated(project, visuals) + transfers.generated(project) + outlines.generated(project)) {
             require(!file.exists() || file.readText() == content) { "Generated item visual helper conflicts with an input file: $file" }

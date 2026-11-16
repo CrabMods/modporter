@@ -85,7 +85,9 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                                     require(predicates.size == 1) { "Multiple predicates need a source evaluation-order contract: $model" }
                                     val (key, threshold) = predicates.entries.single()
                                     val property = if (':' in key) key else "minecraft:$key"
-                                    require(visuals != null && property in visuals.properties) { "Item predicate overrides require a source-bound callback: $model ($property)" }
+                                    require(visuals != null && (property in visuals.properties || visuals.requireVanillaProperty(project, property))) {
+                                        "Item predicate overrides require a source-bound callback or pinned vanilla contract: $model ($property)"
+                                    }
                                     require(threshold.jsonPrimitive.floatOrNull?.isFinite() == true)
                                     val fallback = selected
                                     selected = buildJsonObject {
@@ -128,6 +130,10 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             } catch (error: IllegalArgumentException) {
                 errors += error.message ?: "Unsupported resource contract in $root"
             }
+        }
+        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty()) {
+            require(!file.exists() || file.readText() == content) { "Generated item visual helper conflicts with an input file: $file" }
+            if (!file.exists()) update(file, content, "neo2612-item-predicate-helper")
         }
         if (write && errors.isEmpty()) updates.forEach { (file, content) -> file.parent.createDirectories(); file.writeText(content) }
         return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors)
