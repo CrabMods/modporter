@@ -94,6 +94,10 @@ class Neo2612ApiTypesPass(
         }
         if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
         val constructorIds = Neo2612ConstructorIdentities(sourceUnits.values.map { it.second })
+        val serializers = try { Neo2612SerializerContracts(project, sourceUnits.values.map { it.second }) }
+        catch (failure: Exception) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot prove custom serializer registration: ${failure.message}"))
+        }
         for ((file, input) in sourceUnits) {
                 val (before, unit) = input
                 try {
@@ -261,6 +265,7 @@ class Neo2612ApiTypesPass(
                     actions += itemActions
                     val recipeActions = recipes.plan(project, unit)
                     actions += recipeActions
+                    actions += serializers.plan(unit)
                     actions += datagen.plan(project, unit)
                     actions += tags.plan(project, unit)
                     actions += nbt.plan(project, unit, types())
@@ -319,7 +324,7 @@ class Neo2612ApiTypesPass(
                     errors += "Cannot print bound API contracts in ${bound.file}: ${failure.message}"
                 }
         }
-        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + storage.generated(project) + outlines.generated(project)) {
+        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + serializers.generated() + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + storage.generated(project) + outlines.generated(project)) {
             require(!file.exists() || file.readText() == content) { "Generated item visual helper conflicts with an input file: $file" }
             require(targetParser.parse(content).isSuccessful)
             if (!file.exists()) {
@@ -378,6 +383,7 @@ class Neo2612ApiTypesPass(
                     "net.neoforged.api.distmarker.OnlyIn",
                     "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent", "net.minecraft.world.InteractionResultHolder",
                     "net.minecraft.world.item.Item", "net.minecraft.world.level.Level", "net.minecraft.world.item.crafting.CustomRecipe",
+                    "net.minecraft.world.item.crafting.RecipeSerializer",
                     "net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer")).distinct()
                 .map { Regex("\\b${Regex.escape(it.substringAfterLast('.'))}\\b") }
             return Files.walk(source).use { files -> files.filter { it.isRegularFile() && it.extension == "java" }

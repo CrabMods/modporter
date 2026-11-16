@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+public final class LegacyRecipeBindings {
+    private LegacyRecipeBindings() {}
+    private static final java.util.Map<net.minecraft.world.item.crafting.RecipeSerializer<?>, Object> SOURCES = new java.util.IdentityHashMap<>();
+    public static synchronized <T extends net.minecraft.world.item.crafting.Recipe<?>> net.minecraft.world.item.crafting.RecipeSerializer<T> bind(
+            net.minecraft.world.item.crafting.RecipeSerializer<T> serializer, Object source) {
+        if (SOURCES.containsKey(serializer)) throw new IllegalStateException("Recipe serializer was already bound");
+        SOURCES.put(serializer, java.util.Objects.requireNonNull(source));
+        return serializer;
+    }
+    @SuppressWarnings("unchecked")
+    public static synchronized <T> T source(net.minecraft.world.item.crafting.RecipeSerializer<?> serializer) {
+        Object source = SOURCES.get(serializer);
+        if (source == null) throw new IllegalStateException("Recipe serializer has no bound source helper");
+        return (T) source;
+    }
+}
