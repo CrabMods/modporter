@@ -3,11 +3,13 @@ package com.modporter.rules.neoforge1211to2612
 import com.modporter.core.pipeline.*
 import com.modporter.platforms.SourceMask
 import com.modporter.routes.MigrationContext
+import com.modporter.dependencies.PortCandidateCatalog
 import java.nio.file.Path
 import kotlin.io.path.*
 
 /** Build changes belong to this exact platform edge, not to the Forge migration implementation. */
-class Neo2612BuildPass(private val context: MigrationContext) : ProjectScopedPass {
+class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY) : ProjectScopedPass {
+    private val dependencies = Neo2612Dependencies(context.target.coordinate, candidates)
     override val name = "NeoForge 26.1.2 build"
     override val order = 0
     override val migratesBuildRoot = true
@@ -128,7 +130,7 @@ class Neo2612BuildPass(private val context: MigrationContext) : ProjectScopedPas
         }.toList().asReversed().forEach {
             result = result.replaceRange(it.range, "clientData()")
         }
-        return result
+        return dependencies.migrate(result, blocks(result, listOf("dependencies")))
     }
 
     private fun blocks(source: String, path: List<String>): List<IntRange> {

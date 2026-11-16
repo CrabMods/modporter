@@ -46,7 +46,10 @@ class Neo2612ApiTypesPass(
     private val types: () -> TypeSolver,
     private val visuals: Neo2612ItemVisuals? = null,
     private val recipes: Neo2612Recipes = Neo2612Recipes(),
-    private val nbt: Neo2612NbtContracts = Neo2612NbtContracts()
+    private val nbt: Neo2612NbtContracts = Neo2612NbtContracts(),
+    private val datagen: Neo2612Datagen = Neo2612Datagen(),
+    private val transfers: Neo2612TransferContracts = Neo2612TransferContracts(),
+    private val outlines: Neo2612BlockOutlines = Neo2612BlockOutlines()
 ) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
@@ -65,6 +68,9 @@ class Neo2612ApiTypesPass(
         val updates = linkedMapOf<Path, String>()
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
+        try { datagen.prepare(project, parser) } catch (failure: Exception) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot prove datagen lookup transport: ${failure.message}"))
+        }
         Files.walk(source).use { files ->
             files.filter { it.isRegularFile() && it.extension == "java" }.sorted().forEach { file ->
                 val before = file.readText()
@@ -73,14 +79,16 @@ class Neo2612ApiTypesPass(
                     require(result.isSuccessful) { "Cannot bind source syntax: ${result.problems}" }
                     val unit = LexicalPreservingPrinter.setup(result.result.orElseThrow())
                     val actions = mutableListOf<() -> Unit>()
+                    val reprintCreations = mutableListOf<com.github.javaparser.ast.expr.ObjectCreationExpr>()
                     val variableTypes = mutableListOf<VariableTypeProjection>()
-                    for (rule in delta.types) {
-                        val simple = rule.from.substringAfterLast('.')
-                        val newSimple = rule.to.substringAfterLast('.')
-                        val relevant = unit.imports.any { it.nameAsString == rule.from || it.nameAsString.startsWith(rule.from + ".") ||
-                            (it.isAsterisk && !it.isStatic && it.nameAsString == rule.from.substringBeforeLast('.')) } ||
-                            SourceMask.mask(before).contains(rule.from)
+                    for (specification in delta.types) {
+                        val simple = specification.from.substringAfterLast('.')
+                        val relevant = unit.imports.any { it.nameAsString == specification.from || it.nameAsString == specification.from.substringBeforeLast('.') || it.nameAsString.startsWith(specification.from + ".") ||
+                            (it.isAsterisk && !it.isStatic && it.nameAsString == specification.from.substringBeforeLast('.')) } ||
+                            SourceMask.mask(before).contains(specification.from)
                         if (!relevant) continue
+                        val rule = if (specification.to.contains("@MODID@")) specification.copy(to = specification.to.replace("@MODID@", datagen.modId(project))) else specification
+                        val newSimple = rule.to.substringAfterLast('.')
                         val unitCollision = unit.imports.any { !it.isStatic && it.nameAsString.substringAfterLast('.') == newSimple && it.nameAsString != rule.to } ||
                             unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == newSimple } ||
                             unit.findAll(TypeParameter::class.java).any { it.nameAsString == newSimple }
@@ -94,7 +102,9 @@ class Neo2612ApiTypesPass(
                         unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == simple }.forEach { node ->
                             val resolved = node.resolve()
                             if (resolved.isReferenceType && resolved.asReferenceType().qualifiedName == rule.from) {
-                                val qualified = node.nameWithScope == rule.from || needsQualification(node)
+                                val qualified = node.scope.isPresent || needsQualification(node)
+                                (node.parentNode.orElse(null) as? com.github.javaparser.ast.expr.ObjectCreationExpr)
+                                    ?.takeIf { it.type === node && node.scope.isPresent }?.let { reprintCreations += it }
                                 val variable = node.findAncestor(VariableDeclarator::class.java).orElse(null)
                                     ?.takeIf { owner -> owner.type.findAll(ClassOrInterfaceType::class.java).any { it === node } }
                                 if (variable != null) {
@@ -111,8 +121,10 @@ class Neo2612ApiTypesPass(
                                     target.setName(newSimple)
                                     if (qualified) target.setScope(StaticJavaParser.parseClassOrInterfaceType(rule.to.substringBeforeLast('.')))
                                 } else actions += {
-                                    node.setName(newSimple)
-                                    if (qualified) node.setScope(StaticJavaParser.parseClassOrInterfaceType(rule.to.substringBeforeLast('.')))
+                                    val replacement = node.clone().setName(newSimple)
+                                    if (qualified) replacement.setScope(StaticJavaParser.parseClassOrInterfaceType(rule.to.substringBeforeLast('.')))
+                                    // Clones retain lexical token data. Reparse the changed type before attaching it.
+                                    node.replace(StaticJavaParser.parseClassOrInterfaceType(replacement.toString()))
                                 }
                             }
                         }
@@ -186,16 +198,33 @@ class Neo2612ApiTypesPass(
                         actions += { field.replace(MethodCallExpr(field.scope.clone(), contract.getter)) }
                     }
                     variableTypes.forEach { projection -> actions += { projection.variable.setType(projection.replacement) } }
+                    val apiActionCount = actions.size
                     actions += Neo2612Registrations.plan(unit)
                     actions += Neo2612ScreenContracts.plan(unit)
+                    actions += Neo2612InputContracts.plan(unit)
+                    actions += Neo2612PlayerContracts.plan(unit)
+                    actions += Neo2612RepairContracts.plan(unit)
                     val itemActions = Neo2612ItemContracts.plan(unit)
                     actions += itemActions
                     val recipeActions = recipes.plan(project, unit)
                     actions += recipeActions
-                    actions += nbt.plan(project, unit)
+                    actions += datagen.plan(project, unit)
+                    actions += nbt.plan(project, unit, types())
+                    actions += transfers.plan(project, unit)
+                    actions += outlines.plan(project, unit)
                     val visualActions = visuals?.plan(project, unit).orEmpty()
                     actions += visualActions
+                    val semanticTransport = actions.size > apiActionCount
                     actions.forEach { it() }
+                    // Nested constructor type tokens are not always observed by the lexical printer.
+                    // Reattach the complete, now-planned expression after all child rewrites have run.
+                    reprintCreations.filter { it.findCompilationUnit().orElse(null) === unit }.forEach { creation ->
+                        val planned = StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>(creation.toString())
+                        val placeholder = com.github.javaparser.ast.expr.NullLiteralExpr()
+                        // An equal-node replacement suppresses the observer event; make the transition explicit.
+                        check(creation.replace(placeholder))
+                        check(placeholder.replace(planned))
+                    }
                     if (actions.isNotEmpty()) {
                         val printed = LexicalPreservingPrinter.print(unit)
                         val reparsed = targetParser.parse(printed)
@@ -213,7 +242,7 @@ class Neo2612ApiTypesPass(
                         if (printed != before) {
                             updates[file] = printed
                             changes += Change(file, 1, "Migrate source-resolved Java contracts", before, printed,
-                                if (visualActions.isEmpty() && itemActions.isEmpty() && recipeActions.isEmpty()) Confidence.HIGH else Confidence.MEDIUM,
+                                if (semanticTransport) Confidence.MEDIUM else Confidence.HIGH,
                                 if (visualActions.isEmpty()) "neo2612-resolved-api-types" else "neo2612-legacy-item-visuals")
                         }
                     }
@@ -222,7 +251,7 @@ class Neo2612ApiTypesPass(
                 }
             }
         }
-        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + nbt.generated(project)) {
+        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + nbt.generated(project) + datagen.generated(project, visuals) + transfers.generated(project) + outlines.generated(project)) {
             require(!file.exists() || file.readText() == content) { "Generated item visual helper conflicts with an input file: $file" }
             require(targetParser.parse(content).isSuccessful)
             if (!file.exists()) {
@@ -246,6 +275,7 @@ class Neo2612ApiTypesPass(
             val delta = loadDelta()
             val names = (delta.types.map { it.from } + delta.methods.map { it.owner } + delta.fields.map { it.owner } +
                 listOf("net.neoforged.neoforge.registries.DeferredRegister", "net.minecraft.client.renderer.item.ItemProperties",
+                    "net.neoforged.neoforge.client.event.RenderHighlightEvent",
                     "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent", "net.minecraft.world.InteractionResultHolder",
                     "net.minecraft.world.item.Item", "net.minecraft.world.level.Level", "net.minecraft.world.item.crafting.CustomRecipe",
                     "net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer")).distinct()

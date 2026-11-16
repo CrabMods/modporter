@@ -109,6 +109,23 @@ source callback bridges for single numeric predicates and item tints. Predicate
 ordering outside that supported shape is refused. Callback/lifecycle rendering
 changes carry MEDIUM confidence and need dedicated native visual evidence.
 
+The backend separates declarative API/dependency pins from semantic transports.
+`api-types.json` contains owner/signature-bound substitutions;
+`dependencies.json` contains exact upstream target coordinates and evidence URLs.
+Explicit local candidates are verified through the host catalog. The build
+transport preserves dependency configurations and non-transitive candidate pins.
+Unknown dependencies remain active and require target closure before acceptance.
+
+Semantic families handle item interactions, append-only tooltip consumers,
+NBT/container serialization, deferred recipe-provider construction, registry
+lookup transport through project helpers, resource-backed model generation,
+material repair components, transactional item-handler consumers, and immutable
+block-outline extraction. These implementations reject unsupported ownership,
+escaping mutable state, and evaluation-order shapes. Generated helper templates
+belong to this exact version edge and compile against its pinned SDK. JVM and
+SDK probes establish those contracts; native strict gates establish runtime
+acceptance separately.
+
 ## Existing route compatibility
 
 `Forge2NeoPipeline` and `PipelineRegistry` are compatibility facades for current
@@ -164,8 +181,8 @@ historical evidence for its exact tool bytes; architecture tests do not refresh 
 The active implementation target is 1.21.1 -> 26.1.2. Java 25 parser and SDK
 bootstrap checks pass, and initial source-bound rules generate the first real
 candidate. The target compiler still reports unsupported API families. Remaining
-work includes interaction/tooltip APIs, data generators, render extraction,
-target dependency closure, and target-specific server/GameTest/client adapters. Use original-author target
+work includes remaining API shapes, actual data-generator execution, native render
+evidence, target dependency closure, and target-specific server/GameTest/client adapters. Use original-author target
 artifacts where available and our pinned generated ports otherwise. Test both
 native and previously generated 1.21.1 inputs. Re-run the old strict11 route and
 validate actual composed outputs before claiming the full old-to-new path.

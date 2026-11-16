@@ -1,0 +1,17 @@
+{
+  "target": "neoforge@26.1.2",
+  "pins": [
+    {
+      "module": "mezz.jei:jei-1.21.1-common-api",
+      "coordinate": "mezz.jei:jei-26.1.2-common-api:29.53.0.115",
+      "repository": "https://maven.blamejared.com",
+      "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-common-api/maven-metadata.xml"
+    },
+    {
+      "module": "mezz.jei:jei-1.21.1-neoforge",
+      "coordinate": "mezz.jei:jei-26.1.2-neoforge:29.53.0.115",
+      "repository": "https://maven.blamejared.com",
+      "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-neoforge/maven-metadata.xml"
+    }
+  ]
+}

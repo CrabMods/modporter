@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.transfer.ResourceHandler;
+import net.neoforged.neoforge.transfer.access.ItemAccess;
+import net.neoforged.neoforge.transfer.item.ItemResource;
+import net.neoforged.neoforge.transfer.item.ItemUtil;
+import net.neoforged.neoforge.transfer.transaction.Transaction;
+
+/** The old consumer contract, backed by the target transfer API and its transaction boundaries. */
+public final class LegacyItemHandler {
+    private final ResourceHandler<ItemResource> resources;
+    private LegacyItemHandler(ResourceHandler<ItemResource> resources) { this.resources = resources; }
+    public static LegacyItemHandler of(ItemStack stack) {
+        if (stack.isEmpty()) return null;
+        var handler = ItemAccess.forStack(stack).getCapability(Capabilities.Item.ITEM);
+        return handler == null ? null : new LegacyItemHandler(handler);
+    }
+    public int getSlots() { return resources.size(); }
+    public ItemStack getStackInSlot(int slot) { return ItemUtil.getStack(resources, slot); }
+    public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+        return ItemUtil.insertItemReturnRemaining(resources, slot, stack, simulate, null);
+    }
+    public ItemStack extractItem(int slot, int amount, boolean simulate) {
+        if (amount <= 0) return ItemStack.EMPTY;
+        ItemResource resource = resources.getResource(slot);
+        if (resource.isEmpty()) return ItemStack.EMPTY;
+        try (Transaction transaction = Transaction.openRoot()) {
+            int count = resources.extract(slot, resource, Math.min(amount, resource.getMaxStackSize()), transaction);
+            ItemStack result = resource.toStack(count);
+            if (!simulate) transaction.commit();
+            return result;
+        }
+    }
+    public int getSlotLimit(int slot) { return resources.getCapacityAsInt(slot, ItemResource.EMPTY); }
+    public boolean isItemValid(int slot, ItemStack stack) { return resources.isValid(slot, ItemResource.of(stack)); }
+}

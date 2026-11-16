@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Optional;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.NonNullList;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.world.item.ItemStack;
+
+public final class LegacyNbt {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(LegacyNbt.class);
+    private LegacyNbt() {}
+
+    public static boolean contains(CompoundTag tag, String key, int requestedType) {
+        Tag value = tag.get(key);
+        int actualType = value == null ? 0 : value.getId();
+        return actualType == requestedType || requestedType == 99 && actualType >= 1 && actualType <= 6;
+    }
+
+    public static ListTag getList(CompoundTag tag, String key, int elementType) {
+        Tag value = tag.get(key);
+        if (value instanceof ListTag list && (list.isEmpty() || list.stream().allMatch(entry -> entry.getId() == elementType))) return list;
+        return new ListTag();
+    }
+
+    public static Optional<ItemStack> parseItem(HolderLookup.Provider registries, Tag input) {
+        return ItemStack.CODEC.parse(registries.createSerializationContext(NbtOps.INSTANCE), input)
+                .resultOrPartial(error -> LOGGER.error("Tried to load invalid item: '{}'", error));
+    }
+
+    public static ItemStack parseOptionalItem(HolderLookup.Provider registries, CompoundTag input) {
+        return input.isEmpty() ? ItemStack.EMPTY : parseItem(registries, input).orElse(ItemStack.EMPTY);
+    }
+
+    public static Tag saveItem(ItemStack stack, HolderLookup.Provider registries, Tag output) {
+        if (stack.isEmpty()) throw new IllegalStateException("Cannot encode empty ItemStack");
+        return ItemStack.CODEC.encode(stack, registries.createSerializationContext(NbtOps.INSTANCE), output).getOrThrow();
+    }
+
+    public static Tag saveItem(ItemStack stack, HolderLookup.Provider registries) {
+        return saveItem(stack, registries, new CompoundTag());
+    }
+
+    public static Tag saveOptionalItem(ItemStack stack, HolderLookup.Provider registries) {
+        return stack.isEmpty() ? new CompoundTag() : saveItem(stack, registries);
+    }
+
+    public static void loadAllItems(CompoundTag tag, NonNullList<ItemStack> items, HolderLookup.Provider registries) {
+        ListTag entries = getList(tag, "Items", 10);
+        for (int i = 0; i < entries.size(); i++) {
+            CompoundTag entry = entries.getCompoundOrEmpty(i);
+            int slot = entry.getByteOr("Slot", (byte) 0) & 255;
+            if (slot < items.size()) items.set(slot, parseItem(registries, entry).orElse(ItemStack.EMPTY));
+        }
+    }
+
+    public static CompoundTag saveAllItems(CompoundTag tag, NonNullList<ItemStack> items, HolderLookup.Provider registries) {
+        return saveAllItems(tag, items, true, registries);
+    }
+
+    public static CompoundTag saveAllItems(CompoundTag tag, NonNullList<ItemStack> items, boolean alwaysPutTag, HolderLookup.Provider registries) {
+        ListTag entries = new ListTag();
+        for (int i = 0; i < items.size(); i++) if (!items.get(i).isEmpty()) {
+            CompoundTag entry = new CompoundTag();
+            entry.putByte("Slot", (byte) i);
+            entries.add(saveItem(items.get(i), registries, entry));
+        }
+        if (!entries.isEmpty() || alwaysPutTag) tag.put("Items", entries);
+        return tag;
+    }
+
+    public static CompoundTag blockEntityTag(ItemStack stack) {
+        var value = stack.get(DataComponents.BLOCK_ENTITY_DATA);
+        if (value == null) return new CompoundTag();
+        CompoundTag tag = value.copyTagWithoutId();
+        tag.putString("id", BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(value.type()).toString());
+        return tag;
+    }
+}

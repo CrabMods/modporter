@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.data.CachedOutput;
+import net.minecraft.data.DataProvider;
+import net.minecraft.data.PackOutput;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
+
+public abstract class LegacyItemModelProvider implements DataProvider {
+    private final PackOutput output;
+    private final String modId;
+    private final ResourceManager resources;
+    private final Map<Identifier, Builder> models = new LinkedHashMap<>();
+    private static final Set<String> SOURCE_PROPERTIES = Set.of(@PROPERTIES@);
+    private static final boolean COLORS = @COLORS@;
+
+    protected LegacyItemModelProvider(PackOutput output, String modId, ResourceManager resources) {
+        this.output = output; this.modId = modId; this.resources = resources;
+    }
+    protected abstract void registerModels();
+    public String getName() { return "Item models"; }
+    public Identifier modLoc(String value) { return Identifier.fromNamespaceAndPath(modId, value); }
+    public Identifier mcLoc(String value) { return Identifier.parse(value); }
+    public Builder getBuilder(String name) {
+        Identifier id = name.contains(":") ? Identifier.parse(name) : modLoc(name);
+        if (!id.getPath().contains("/")) id = id.withPrefix("item/");
+        return models.computeIfAbsent(id, Builder::new);
+    }
+    public ModelFile getExistingFile(Identifier id) { if (!models.containsKey(id)) requireResource(id.withPrefix("models/").withSuffix(".json")); return new ModelFile(id); }
+    public Builder withExistingParent(String name, String parent) { return withExistingParent(name, mcLoc(parent)); }
+    public Builder withExistingParent(String name, Identifier parent) { return getBuilder(name).parent(getExistingFile(parent)); }
+
+    @java.lang.Override public CompletableFuture<?> run(CachedOutput cache) {
+        models.clear(); registerModels();
+        int layers = models.values().stream().flatMap(builder -> builder.textures.keySet().stream())
+                .filter(key -> key.matches("layer[0-9]+"))
+                .mapToInt(key -> Integer.parseInt(key.substring(5)) + 1).max().orElse(1);
+        List<CompletableFuture<?>> tasks = new ArrayList<>();
+        var modelPaths = output.createPathProvider(PackOutput.Target.RESOURCE_PACK, "models");
+        var itemPaths = output.createPathProvider(PackOutput.Target.RESOURCE_PACK, "items");
+        for (Builder builder : models.values()) {
+            if (builder.parent != null && !models.containsKey(builder.parent)) {
+                requireResource(builder.parent.withPrefix("models/").withSuffix(".json"));
+            }
+            for (String texture : builder.textures.values()) if (!texture.startsWith("#")) {
+                requireResource(Identifier.parse(texture).withPrefix("textures/").withSuffix(".png"));
+            }
+            JsonObject geometry = new JsonObject();
+            if (builder.parent != null) geometry.addProperty("parent", builder.parent.toString());
+            JsonObject textures = new JsonObject(); builder.textures.forEach(textures::addProperty);
+            if (!builder.textures.isEmpty()) geometry.add("textures", textures);
+            tasks.add(DataProvider.saveStable(cache, geometry, modelPaths.json(builder.getLocation())));
+            if (builder.getLocation().getPath().startsWith("item/")) {
+                JsonObject selected = model(builder.getLocation(), layers);
+                if (!builder.overrides.isEmpty()) {
+                    if (builder.overrides.size() != 1) throw new IllegalStateException("Item override order needs an explicit source contract: " + builder.getLocation());
+                    ModelOverride override = builder.overrides.getFirst();
+                    if (override.predicates.size() != 1 || override.model == null) throw new IllegalStateException("Unsupported item predicate shape: " + builder.getLocation());
+                    var predicate = override.predicates.entrySet().iterator().next();
+                    if (!SOURCE_PROPERTIES.contains(predicate.getKey().toString())) throw new IllegalStateException("Unbound item predicate: " + predicate.getKey());
+                    JsonObject dispatch = new JsonObject(); dispatch.addProperty("type", "minecraft:range_dispatch");
+                    dispatch.addProperty("property", modId + ":modporter_legacy_property"); dispatch.addProperty("id", predicate.getKey().toString());
+                    dispatch.add("fallback", selected);
+                    JsonObject entry = new JsonObject(); entry.addProperty("threshold", predicate.getValue()); entry.add("model", model(override.model.getLocation(), layers));
+                    JsonArray entries = new JsonArray(); entries.add(entry); dispatch.add("entries", entries); selected = dispatch;
+                }
+                JsonObject item = new JsonObject(); item.add("model", selected);
+                tasks.add(DataProvider.saveStable(cache, item, itemPaths.json(builder.getLocation().withPath(builder.getLocation().getPath().substring(5)))));
+            }
+        }
+        return CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new));
+    }
+    private void requireResource(Identifier path) {
+        if (resources.getResource(path).isEmpty()) throw new IllegalStateException("Missing model dependency: " + path);
+    }
+    private JsonObject model(Identifier id, int layers) {
+        JsonObject value = new JsonObject(); value.addProperty("type", "minecraft:model"); value.addProperty("model", id.toString());
+        if (COLORS) {
+            JsonArray tints = new JsonArray();
+            for (int i = 0; i < layers; i++) { JsonObject tint = new JsonObject(); tint.addProperty("type", modId + ":modporter_legacy_tint"); tint.addProperty("layer", i); tints.add(tint); }
+            value.add("tints", tints);
+        }
+        return value;
+    }
+    public class Builder extends ModelFile {
+        private Identifier parent;
+        private final Map<String,String> textures = new LinkedHashMap<>();
+        private final List<ModelOverride> overrides = new ArrayList<>();
+        private Builder(Identifier id) { super(id); }
+        public Builder parent(ModelFile value) { this.parent = value.getLocation(); return this; }
+        public Builder texture(String key, Identifier texture) { textures.put(key, texture.toString()); return this; }
+        public Builder texture(String key, String texture) {
+            textures.put(key, texture.startsWith("#") ? texture : (texture.contains(":") ? Identifier.parse(texture) : Identifier.fromNamespaceAndPath(getLocation().getNamespace(), texture)).toString());
+            return this;
+        }
+        public ModelOverride override() { ModelOverride value = new ModelOverride(this); overrides.add(value); return value; }
+    }
+    public static class ModelOverride {
+        private final Builder owner;
+        private final Map<Identifier,Float> predicates = new LinkedHashMap<>();
+        private ModelFile model;
+        private ModelOverride(Builder owner) { this.owner = owner; }
+        public ModelOverride predicate(Identifier id, float value) { if (!Float.isFinite(value)) throw new IllegalArgumentException("Non-finite item threshold"); predicates.put(id, value); return this; }
+        public ModelOverride model(ModelFile value) { this.model = value; return this; }
+        public Builder end() { return owner; }
+    }
+}

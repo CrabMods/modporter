@@ -38,6 +38,42 @@
       "to": "net.minecraft.world.item.crafting.RecipeSerializer",
       "targetSource": "net/minecraft/world/item/crafting/RecipeSerializer.java",
       "targetSourceSha256": "76541243e79a94c68c97f76681bdb13b1bc71c07b7cee10b85c4c1b1ffe19464"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.ItemModelProvider",
+      "to": "com.modporter.generated.@MODID@.v2612.datagen.LegacyItemModelProvider",
+      "targetSource": "/rules/neoforge1211to2612/LegacyItemModelProvider.java.template",
+      "targetSourceSha256": "b3194985c543a55791598f298b7ff263824e731af049e8ec81dc40c14c5c4e0b"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.ModelFile",
+      "to": "com.modporter.generated.@MODID@.v2612.datagen.ModelFile",
+      "targetSource": "/rules/neoforge1211to2612/ModelFile.java.template",
+      "targetSourceSha256": "a758b92f57256c0ad1f39e06ce820515a76c2998a543993a951ee56c597c881f"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.ExistingFileHelper",
+      "to": "net.minecraft.server.packs.resources.ResourceManager",
+      "targetSource": "net/minecraft/server/packs/resources/ResourceManager.java",
+      "targetSourceSha256": "c66c39521c22b146ee3fe82146b66f6dd81a01f0cbb232f9800a4c84f0cd69e4"
+    },
+    {
+      "from": "net.neoforged.neoforge.data.event.GatherDataEvent",
+      "to": "net.neoforged.neoforge.data.event.GatherDataEvent.Client",
+      "targetSource": "net/neoforged/neoforge/data/event/GatherDataEvent.java",
+      "targetSourceSha256": "b049a03619b3597abb17b1da82f7b6221a4addda3a67f79ec841764b2c6e4ad2"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.BlockEvent.BreakEvent",
+      "to": "net.neoforged.neoforge.event.level.block.BreakBlockEvent",
+      "targetSource": "net/neoforged/neoforge/event/level/block/BreakBlockEvent.java",
+      "targetSourceSha256": "6b89b34fe4ecd5031e37ba274d64d56f9504e92413b9f07f2bcca8edb4b4b7d0"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.IItemHandler",
+      "to": "com.modporter.generated.@MODID@.v2612.transfer.LegacyItemHandler",
+      "targetSource": "/rules/neoforge1211to2612/LegacyItemHandler.java.template",
+      "targetSourceSha256": "e128c13b3dea93a70c183dd9ca459d4093d286417e7cf37d3d5fdd9b0e02f8c7"
     }
   ],
   "methods": [
@@ -446,6 +482,117 @@
       "targetName": "sendToServer",
       "targetScope": "net.neoforged.neoforge.client.network.ClientPacketDistributor",
       "variadic": true
+    },
+    {
+      "owner": "net.minecraft.nbt.ListTag",
+      "name": "getShort",
+      "parameters": [
+        "int"
+      ],
+      "targetName": "getShortOr",
+      "appendArguments": [
+        "(short) 0"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.ListTag",
+      "name": "getInt",
+      "parameters": [
+        "int"
+      ],
+      "targetName": "getIntOr",
+      "appendArguments": [
+        "0"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.ListTag",
+      "name": "getFloat",
+      "parameters": [
+        "int"
+      ],
+      "targetName": "getFloatOr",
+      "appendArguments": [
+        "0.0F"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.ListTag",
+      "name": "getDouble",
+      "parameters": [
+        "int"
+      ],
+      "targetName": "getDoubleOr",
+      "appendArguments": [
+        "0.0D"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.ListTag",
+      "name": "getString",
+      "parameters": [
+        "int"
+      ],
+      "targetName": "getStringOr",
+      "appendArguments": [
+        "\"\""
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.ListTag",
+      "name": "getCompound",
+      "parameters": [
+        "int"
+      ],
+      "targetName": "getCompoundOrEmpty"
+    },
+    {
+      "owner": "net.minecraft.nbt.ListTag",
+      "name": "getList",
+      "parameters": [
+        "int"
+      ],
+      "targetName": "getListOrEmpty"
+    },
+    {
+      "owner": "net.neoforged.neoforge.data.event.GatherDataEvent",
+      "name": "getExistingFileHelper",
+      "parameters": [],
+      "targetName": "getResourceManager",
+      "appendArguments": [
+        "net.minecraft.server.packs.PackType.CLIENT_RESOURCES"
+      ]
+    },
+    {
+      "owner": "net.minecraft.core.Direction",
+      "name": "getNormal",
+      "parameters": [],
+      "targetName": "getUnitVec3i"
+    },
+    {
+      "owner": "com.mojang.blaze3d.platform.Window",
+      "name": "getWindow",
+      "parameters": [],
+      "targetName": "handle"
+    },
+    {
+      "owner": "com.mojang.blaze3d.platform.InputConstants",
+      "name": "getKey",
+      "parameters": [
+        "int",
+        "int"
+      ],
+      "targetName": "getKey",
+      "bundleType": "net.minecraft.client.input.KeyEvent",
+      "bundleExtraArguments": [
+        "0"
+      ]
+    },
+    {
+      "owner": "net.minecraft.client.Camera",
+      "name": "getEntity",
+      "parameters": [],
+      "targetName": "entity"
     }
   ],
   "fields": [

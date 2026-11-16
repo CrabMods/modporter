@@ -14,7 +14,7 @@ object Neo2612Rules {
     fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         val symbols = NeoForgeSourceClasspath(context.source, options.offline || !options.resolveDeps, Neo2612ApiTypesPass::needsSymbols)
         val visuals = Neo2612ItemVisuals()
-        return listOf(Neo1211SyntaxGate(), symbols, Neo2612BuildPass(context),
+        return listOf(Neo1211SyntaxGate(), symbols, Neo2612BuildPass(context, options.portCandidates),
             Neo2612ApiTypesPass(context, { symbols.parserConfiguration() }, { requireNotNull(symbols.solver) }, visuals),
             Neo2612ResourcesPass(context, visuals))
     }

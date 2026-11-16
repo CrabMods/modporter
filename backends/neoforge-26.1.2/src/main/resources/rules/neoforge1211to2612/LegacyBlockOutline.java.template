@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.ShapeRenderer;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.util.ARGB;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent;
+
+public final class LegacyBlockOutline {
+    private record Line(AABB box, int color) {}
+    private final ExtractBlockOutlineRenderStateEvent event;
+    private final List<Line> lines = new ArrayList<>();
+    private final float width;
+    private boolean submitted;
+    public LegacyBlockOutline(ExtractBlockOutlineRenderStateEvent event) {
+        this.event = event;
+        this.width = Minecraft.getInstance().gameRenderer.getGameRenderState().windowRenderState.appropriateLineWidth;
+    }
+    public void lineBox(AABB box, float red, float green, float blue, float alpha) {
+        if (submitted) throw new IllegalStateException("Outline snapshot is already sealed");
+        lines.add(new Line(box, ARGB.colorFromFloat(alpha, red, green, blue)));
+    }
+    public void submit(boolean suppressVanilla) {
+        if (submitted) throw new IllegalStateException("Outline snapshot is already sealed");
+        submitted = true;
+        List<Line> snapshot = List.copyOf(lines);
+        float lineWidth = width;
+        // The callback captures only immutable geometry/color/width and the cancellation value.
+        event.addCustomRenderer((state, buffer, poses, translucent, level) -> {
+            if (state.isTranslucent() == translucent && !snapshot.isEmpty()) {
+                var vertices = buffer.getBuffer(RenderTypes.lines());
+                for (Line line : snapshot) ShapeRenderer.renderShape(poses, vertices, Shapes.create(line.box()), 0, 0, 0, line.color(), lineWidth);
+                buffer.endLastBatch();
+            }
+            return suppressVanilla;
+        });
+    }
+}
