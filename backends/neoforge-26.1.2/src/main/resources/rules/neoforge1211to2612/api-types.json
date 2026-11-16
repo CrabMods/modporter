@@ -20,6 +20,24 @@
       "to": "net.minecraft.advancements.criterion.ItemPredicate",
       "targetSource": "net/minecraft/advancements/criterion/ItemPredicate.java",
       "targetSourceSha256": "0af8232ed77b3b8cb49fc8c41c43cc72b7bdecd1c63cd957d4525c4b855eee65"
+    },
+    {
+      "from": "net.minecraft.world.item.Tier",
+      "to": "net.minecraft.world.item.ToolMaterial",
+      "targetSource": "net/minecraft/world/item/ToolMaterial.java",
+      "targetSourceSha256": "c095ba187fbebd20b4d0ff7ece3b59422891d33cb6a3fc7afc4e6ad1d9354cda"
+    },
+    {
+      "from": "net.minecraft.client.gui.GuiGraphics",
+      "to": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "from": "net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer",
+      "to": "net.minecraft.world.item.crafting.RecipeSerializer",
+      "targetSource": "net/minecraft/world/item/crafting/RecipeSerializer.java",
+      "targetSourceSha256": "76541243e79a94c68c97f76681bdb13b1bc71c07b7cee10b85c4c1b1ffe19464"
     }
   ],
   "methods": [
@@ -164,6 +182,282 @@
       "parameters": [],
       "targetName": "getDist",
       "targetScope": "net.neoforged.fml.loading.FMLLoader.getCurrent()"
+    },
+    {
+      "owner": "net.minecraft.world.item.Tier",
+      "name": "getUses",
+      "parameters": [],
+      "targetName": "durability"
+    },
+    {
+      "owner": "net.minecraft.client.gui.screens.Screen",
+      "name": "hasShiftDown",
+      "parameters": [],
+      "targetName": "hasShiftDown",
+      "targetScope": "net.minecraft.client.Minecraft.getInstance()"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "drawString",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "java.lang.String",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "text"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "drawString",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "java.lang.String",
+        "int",
+        "int",
+        "int",
+        "boolean"
+      ],
+      "targetName": "text"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "drawString",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "text"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "drawString",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int",
+        "int",
+        "boolean"
+      ],
+      "targetName": "text"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "drawString",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.util.FormattedCharSequence",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "text"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "drawString",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.util.FormattedCharSequence",
+        "int",
+        "int",
+        "int",
+        "boolean"
+      ],
+      "targetName": "text"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "drawCenteredString",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "java.lang.String",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "centeredText"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "drawCenteredString",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "centeredText"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "drawCenteredString",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.util.FormattedCharSequence",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "centeredText"
+    },
+    {
+      "owner": "net.minecraft.client.gui.screens.Screen",
+      "name": "render",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphics",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetName": "extractRenderState"
+    },
+    {
+      "owner": "net.minecraft.client.gui.components.Renderable",
+      "name": "render",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphics",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetName": "extractRenderState"
+    },
+    {
+      "owner": "net.minecraft.client.gui.components.AbstractWidget",
+      "name": "render",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphics",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetName": "extractRenderState"
+    },
+    {
+      "owner": "net.minecraft.client.gui.screens.Screen",
+      "name": "renderBackground",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphics",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetName": "extractBackground"
+    },
+    {
+      "owner": "net.minecraft.client.gui.screens.Screen",
+      "name": "keyPressed",
+      "parameters": [
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "keyPressed",
+      "bundleType": "net.minecraft.client.input.KeyEvent"
+    },
+    {
+      "owner": "net.minecraft.client.gui.components.events.GuiEventListener",
+      "name": "keyPressed",
+      "parameters": [
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "keyPressed",
+      "bundleType": "net.minecraft.client.input.KeyEvent"
+    },
+    {
+      "owner": "net.minecraft.client.gui.components.events.ContainerEventHandler",
+      "name": "keyPressed",
+      "parameters": [
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "keyPressed",
+      "bundleType": "net.minecraft.client.input.KeyEvent"
+    },
+    {
+      "owner": "net.minecraft.client.gui.components.events.AbstractContainerEventHandler",
+      "name": "keyPressed",
+      "parameters": [
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "keyPressed",
+      "bundleType": "net.minecraft.client.input.KeyEvent"
+    },
+    {
+      "owner": "net.minecraft.client.KeyMapping",
+      "name": "matches",
+      "parameters": [
+        "int",
+        "int"
+      ],
+      "targetName": "matches",
+      "bundleType": "net.minecraft.client.input.KeyEvent",
+      "bundleExtraArguments": [
+        "0"
+      ]
+    },
+    {
+      "owner": "net.minecraft.core.Direction",
+      "name": "getNearest",
+      "parameters": [
+        "double",
+        "double",
+        "double"
+      ],
+      "targetName": "getApproximateNearest"
+    },
+    {
+      "owner": "net.minecraft.core.Direction",
+      "name": "getNearest",
+      "parameters": [
+        "float",
+        "float",
+        "float"
+      ],
+      "targetName": "getApproximateNearest"
+    },
+    {
+      "owner": "net.minecraft.core.Direction",
+      "name": "getNearest",
+      "parameters": [
+        "net.minecraft.world.phys.Vec3"
+      ],
+      "targetName": "getApproximateNearest"
+    },
+    {
+      "owner": "net.neoforged.neoforge.network.PacketDistributor",
+      "name": "sendToServer",
+      "parameters": [
+        "net.minecraft.network.protocol.common.custom.CustomPacketPayload",
+        "net.minecraft.network.protocol.common.custom.CustomPacketPayload[]"
+      ],
+      "targetName": "sendToServer",
+      "targetScope": "net.neoforged.neoforge.client.network.ClientPacketDistributor",
+      "variadic": true
+    }
+  ],
+  "fields": [
+    {
+      "owner": "net.minecraft.world.level.Level",
+      "name": "isClientSide",
+      "getter": "isClientSide"
+    },
+    {
+      "owner": "net.minecraft.world.entity.player.Inventory",
+      "name": "items",
+      "getter": "getNonEquipmentItems"
     }
   ]
 }

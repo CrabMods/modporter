@@ -377,4 +377,193 @@ class Neo2612RulePackTest {
         assertEquals("example:state", model.getValue("id").jsonPrimitive.content)
         assertEquals(1.0F, model.getValue("entries").jsonArray.single().jsonObject.getValue("threshold").jsonPrimitive.float)
     }
+
+    @Test fun `item use and append-only tooltips migrate without dropping held stack or tooltip expressions`() {
+        val source = fixture()
+        val api = itemApi()
+        val file = put(source, "src/main/java/example/Wand.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.world.InteractionResultHolder;
+            import net.minecraft.network.chat.Component;
+            import java.util.List;
+            class Wand extends Item {
+                public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                    ItemStack stack = player.getItemInHand(hand);
+                    return level.isClientSide ? InteractionResultHolder.fail(stack) : InteractionResultHolder.success(stack);
+                }
+                public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> lines, TooltipFlag flag) {
+                    lines.add(Component.literal("preserved"));
+                }
+            }
+        """.trimIndent())
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        val result = Neo2612ApiTypesPass(context(), { config }, { solver }).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = file.readText()
+        assertTrue(text.contains("net.minecraft.world.InteractionResult use("), text)
+        assertTrue(text.contains("level.isClientSide()"), text)
+        assertTrue(text.contains("net.minecraft.world.InteractionResult.FAIL"), text)
+        assertTrue(text.contains("net.minecraft.world.InteractionResult.SUCCESS.heldItemTransformedTo(stack)"), text)
+        assertTrue(text.contains("net.minecraft.world.item.component.TooltipDisplay modporterTooltipDisplay"), text)
+        assertTrue(text.contains("java.util.function.Consumer<net.minecraft.network.chat.Component> lines"), text)
+        assertTrue(text.contains("lines.accept(Component.literal(\"preserved\"))"), text)
+        assertFalse(text.contains("import net.minecraft.world.InteractionResultHolder;"))
+    }
+
+    @Test fun `non-success stack evaluation refuses the entire Java pass`() {
+        val source = fixture()
+        val api = itemApi()
+        val file = put(source, "src/main/java/example/Unsafe.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.world.InteractionResultHolder;
+            class Unsafe extends Item {
+                public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                    return InteractionResultHolder.fail(new ItemStack());
+                }
+            }
+        """.trimIndent())
+        val before = file.readText()
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        val result = Neo2612ApiTypesPass(context(), { config }, { solver }).apply(source)
+        assertTrue(result.errors.isNotEmpty())
+        assertEquals(before, file.readText())
+    }
+
+    @Test fun `screen rendering and keyboard handlers preserve key values through target entry points`() {
+        val source = fixture()
+        val api = temp.resolve("screen-api")
+        put(api, "net/minecraft/client/gui/Font.java", "package net.minecraft.client.gui; public class Font {}")
+        put(api, "net/minecraft/client/gui/GuiGraphics.java", """
+            package net.minecraft.client.gui;
+            public class GuiGraphics { public void drawCenteredString(Font font, String text, int x, int y, int color) {} }
+        """.trimIndent())
+        put(api, "net/minecraft/client/KeyMapping.java", "package net.minecraft.client; public class KeyMapping { public boolean matches(int key, int scan) { return false; } }")
+        put(api, "net/minecraft/client/gui/screens/Screen.java", """
+            package net.minecraft.client.gui.screens;
+            public class Screen {
+                protected net.minecraft.client.gui.Font font;
+                public void render(net.minecraft.client.gui.GuiGraphics graphics, int mouseX, int mouseY, float partial) {}
+                public boolean keyPressed(int key, int scan, int modifiers) { return false; }
+            }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/Options.java", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.screens.Screen;
+            import net.minecraft.client.KeyMapping;
+            class Options extends Screen {
+                KeyMapping keys;
+                public void render(GuiGraphics graphics, int x, int y, float partial) {
+                    graphics.drawCenteredString(font, "preserved", x, y, 16777215);
+                    super.render(graphics, x, y, partial);
+                }
+                public boolean keyPressed(int key, int scan, int modifiers) {
+                    return keys.matches(key, scan) || super.keyPressed(key, scan, modifiers);
+                }
+            }
+        """.trimIndent())
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        val result = Neo2612ApiTypesPass(context(), { config }, { solver }).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = file.readText()
+        assertTrue(text.contains("void extractRenderState(GuiGraphicsExtractor graphics"), text)
+        assertTrue(text.contains("graphics.centeredText(font, \"preserved\", x, y, 16777215)"), text)
+        assertTrue(text.contains("super.extractRenderState(graphics, x, y, partial)"), text)
+        assertTrue(text.contains("boolean keyPressed(net.minecraft.client.input.KeyEvent modporterKeyEvent)"), text)
+        assertTrue(text.contains("int key = modporterKeyEvent.key();"), text)
+        assertTrue(text.contains("keys.matches(new net.minecraft.client.input.KeyEvent(key, scan, 0))"), text)
+        assertTrue(text.contains("super.keyPressed(new net.minecraft.client.input.KeyEvent(key, scan, modifiers))"), text)
+    }
+
+    private fun itemApi(): Path = temp.resolve("item-api").also { api ->
+        put(api, "net/minecraft/world/item/ItemStack.java", "package net.minecraft.world.item; public class ItemStack {}")
+        put(api, "net/minecraft/world/InteractionHand.java", "package net.minecraft.world; public enum InteractionHand { MAIN_HAND }")
+        put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public class Level { public final boolean isClientSide = false; }")
+        put(api, "net/minecraft/world/entity/LivingEntity.java", """
+            package net.minecraft.world.entity;
+            public class LivingEntity { public net.minecraft.world.item.ItemStack getItemInHand(net.minecraft.world.InteractionHand hand) { return new net.minecraft.world.item.ItemStack(); } }
+        """.trimIndent())
+        put(api, "net/minecraft/world/entity/player/Player.java", "package net.minecraft.world.entity.player; public class Player extends net.minecraft.world.entity.LivingEntity {}")
+        put(api, "net/minecraft/world/InteractionResultHolder.java", """
+            package net.minecraft.world;
+            public class InteractionResultHolder<T> {
+                public static <T> InteractionResultHolder<T> success(T value) { return new InteractionResultHolder<>(); }
+                public static <T> InteractionResultHolder<T> fail(T value) { return new InteractionResultHolder<>(); }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/item/TooltipFlag.java", "package net.minecraft.world.item; public interface TooltipFlag {}")
+        put(api, "net/minecraft/network/chat/Component.java", "package net.minecraft.network.chat; public class Component { public static Component literal(String value) { return new Component(); } }")
+        put(api, "net/minecraft/world/item/Item.java", """
+            package net.minecraft.world.item;
+            public class Item {
+                public static class TooltipContext {}
+                public net.minecraft.world.InteractionResultHolder<ItemStack> use(net.minecraft.world.level.Level level, net.minecraft.world.entity.player.Player player, net.minecraft.world.InteractionHand hand) { return null; }
+                public void appendHoverText(ItemStack stack, TooltipContext context, java.util.List<net.minecraft.network.chat.Component> lines, TooltipFlag flag) {}
+            }
+        """.trimIndent())
+    }
+
+    @Test fun `typed tag contains evaluates its receiver and key once and preserves numeric sentinel matching`() {
+        val source = fixture()
+        val api = temp.resolve("nbt-api")
+        put(api, "net/minecraft/nbt/CompoundTag.java", """
+            package net.minecraft.nbt;
+            public class CompoundTag { public boolean contains(String name, int type) { return false; } }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/Checks.java", """
+            package example;
+            import net.minecraft.nbt.CompoundTag;
+            class Checks {
+                static CompoundTag tag() { return new CompoundTag(); }
+                static String key() { return "value"; }
+                boolean test() { return tag().contains(key(), 99); }
+            }
+        """.trimIndent())
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        val result = Neo2612ApiTypesPass(context(), { config }, { solver }).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(file.readText().contains("LegacyNbt.contains(tag(), key(), 99)"), file.readText())
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/nbt/LegacyNbt.java").exists())
+    }
+
+    @Test fun `variadic client packet sending moves to the client distributor without changing payload order`() {
+        val source = fixture()
+        val api = temp.resolve("network-api")
+        put(api, "net/minecraft/network/protocol/common/custom/CustomPacketPayload.java", "package net.minecraft.network.protocol.common.custom; public interface CustomPacketPayload {}")
+        put(api, "net/neoforged/neoforge/network/PacketDistributor.java", """
+            package net.neoforged.neoforge.network;
+            public class PacketDistributor {
+                public static void sendToServer(net.minecraft.network.protocol.common.custom.CustomPacketPayload first, net.minecraft.network.protocol.common.custom.CustomPacketPayload... rest) {}
+            }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/Network.java", """
+            package example;
+            import net.neoforged.neoforge.network.PacketDistributor;
+            import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+            class Network {
+                void send(CustomPacketPayload first, CustomPacketPayload second) {
+                    PacketDistributor.sendToServer(first);
+                    PacketDistributor.sendToServer(first, second);
+                }
+            }
+        """.trimIndent())
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        val result = Neo2612ApiTypesPass(context(), { config }, { solver }).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(file.readText().contains("net.neoforged.neoforge.client.network.ClientPacketDistributor.sendToServer(first);"))
+        assertTrue(file.readText().contains("net.neoforged.neoforge.client.network.ClientPacketDistributor.sendToServer(first, second);"))
+    }
 }
