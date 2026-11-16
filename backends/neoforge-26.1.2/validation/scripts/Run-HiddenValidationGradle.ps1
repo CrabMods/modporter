@@ -5,8 +5,8 @@ $Lane = $env:EXACT_JAR_VALIDATION_LANE
 $TargetConfig = $env:EXACT_JAR_VALIDATION_TARGET_CONFIG
 $HarnessReceipt = $env:EXACT_JAR_VALIDATION_HARNESS_RECEIPT
 $BaselineReceipt = $env:EXACT_JAR_VALIDATION_BASELINE_RECEIPT
-if ($Lane -notin @('client', 'server')) {
-    throw 'EXACT_JAR_VALIDATION_LANE must be client or server'
+if ($Lane -notin @('client', 'server', 'gametest')) {
+    throw 'EXACT_JAR_VALIDATION_LANE must be client, server or gametest'
 }
 if ([string]::IsNullOrWhiteSpace($TargetConfig)) {
     throw 'EXACT_JAR_VALIDATION_TARGET_CONFIG is required'
@@ -32,6 +32,8 @@ $runtimeDirectory = Join-Path $projectRoot (
     "build\validation-runtime\$Lane")
 $task = if ($Lane -eq 'client') {
     'runValidationClient'
+} elseif ($Lane -eq 'gametest') {
+    'runValidationGameTest'
 } else {
     'runValidationServer'
 }

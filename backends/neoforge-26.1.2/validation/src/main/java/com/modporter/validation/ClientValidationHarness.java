@@ -22,6 +22,12 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.BackupConfirmScreen;
+import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.HolderLookup;
@@ -39,7 +45,9 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
-import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.input.MouseButtonInfo;
 import net.neoforged.neoforge.client.gui.CreativeTabsScreenPage;
 import net.neoforged.neoforge.common.CreativeModeTabRegistry;
 import net.neoforged.neoforge.event.level.LevelEvent;
@@ -70,9 +78,18 @@ public final class ClientValidationHarness {
     private static int cleanupTicks;
     private static int worldLoadCount;
     private static int renderFrameCount;
+    private static CompletableFuture<NativeImage> pendingFrameCapture;
+    private static int captureRequestedFrame;
+    private static long captureRequestedTick;
+    private static int captureRequestedRow;
+    private static String captureRequestedTab;
+    private static int captureRequestedWidth;
+    private static int captureRequestedHeight;
+    private static Screen handledWorldPrompt;
+    private static String lastWorldScreen;
     private static long firstCreativeRenderTick = -1;
     private static long stopRequestedAtTick = -1;
-    private static boolean stopRequested;
+    private static volatile boolean stopRequested;
     private static boolean overworldSavedAfterStop;
     private static boolean sealed;
     private static boolean screenshotMouseParked;
@@ -190,9 +207,9 @@ public final class ClientValidationHarness {
 
     @SubscribeEvent
     public static synchronized void onScreenRendered(
-            ScreenEvent.Render.Post event) {
+            RenderFrameEvent.Post event) {
         if (!clientLane() || sealed ||
-                !(event.getScreen()
+                !(Minecraft.getInstance().screen
                     instanceof CreativeModeInventoryScreen screen)) {
             return;
         }
@@ -225,7 +242,6 @@ public final class ClientValidationHarness {
                 if (clientTick <= rowScrollSetAtTick) {
                     return;
                 }
-                event.getGuiGraphics().flush();
                 if (!screenshotMouseParked
                         || Math.abs(Minecraft.getInstance().mouseHandler.xpos()) > 0.01
                         || Math.abs(Minecraft.getInstance().mouseHandler.ypos()) > 0.01) {
@@ -259,13 +275,13 @@ public final class ClientValidationHarness {
     }
 
     @SubscribeEvent
-    public static synchronized void onLevelSave(LevelEvent.Save event) {
+    public static void onLevelSave(LevelEvent.Save event) {
         if (!clientLane() || !stopRequested ||
                 !(event.getLevel() instanceof ServerLevel level)) {
             return;
         }
-        if (Level.OVERWORLD.equals(level.dimension())) {
-            overworldSavedAfterStop = true;
+        synchronized (ClientValidationHarness.class) {
+            if (Level.OVERWORLD.equals(level.dimension())) overworldSavedAfterStop = true;
         }
     }
 
@@ -476,10 +492,11 @@ public final class ClientValidationHarness {
     }
 
     private static void waitForWorld(Minecraft minecraft) {
+        advanceOwnedWorldPrompt(minecraft);
         boolean ready = minecraft.level != null &&
             minecraft.player != null &&
             minecraft.gameMode != null &&
-            minecraft.gameMode.hasInfiniteItems() &&
+            minecraft.gameMode.getPlayerMode().isCreative() &&
             minecraft.screen == null;
         if (!ready) {
             readyTicks = 0;
@@ -500,7 +517,7 @@ public final class ClientValidationHarness {
             minecraft.player, registries);
         baselineClientCarried = captureStack(
             minecraft.player.containerMenu.getCarried(), registries);
-        baselineSelectedSlot = minecraft.player.getInventory().selected;
+        baselineSelectedSlot = minecraft.player.getInventory().getSelectedSlot();
         baselineClientMenuClass = minecraft.player.containerMenu
             .getClass().getName();
         if (minecraft.player.containerMenu !=
@@ -512,6 +529,36 @@ public final class ClientValidationHarness {
             minecraft, baselinePlayerInventory, baselineClientCarried);
         requestServerState(minecraft, "baseline");
         phase = Phase.WAIT_FOR_SERVER_BASELINE;
+    }
+
+    static void advanceOwnedWorldPrompt(Minecraft minecraft) {
+        Screen screen = minecraft.screen;
+        if (screen == null) return;
+        String state = screen.getClass().getName() + ": " + screen.getTitle().getString();
+        if (!state.equals(lastWorldScreen)) {
+            lastWorldScreen = state;
+            ExactJarValidationMod.LOGGER.info("[ExactJarValidation] Owned-world load screen: {}", state);
+        }
+        if (screen == handledWorldPrompt) return;
+        String titleKey = screen.getTitle().getContents() instanceof TranslatableContents text ? text.getKey() : "";
+        String buttonText = null;
+        if (screen instanceof BackupConfirmScreen && titleKey.startsWith("selectWorld.backupQuestion.")) {
+            buttonText = BackupConfirmScreen.BACKUP_AND_JOIN.getString();
+        } else if (screen.getClass() == ConfirmScreen.class && titleKey.equals("upgradeWorld.done")) {
+            buttonText = CommonComponents.GUI_YES.getString();
+        }
+        if (buttonText == null) return;
+        final String expected = buttonText;
+        Button button = screen.children().stream().filter(child -> child instanceof Button).map(child -> (Button) child)
+            .filter(child -> child.active && child.getMessage().getString().equals(expected)).findFirst()
+            .orElseThrow(() -> new IllegalStateException("Owned-world upgrade button was not available: " + expected));
+        handledWorldPrompt = screen;
+        MouseButtonEvent click = new MouseButtonEvent(button.getX() + button.getWidth() / 2.0,
+            button.getY() + button.getHeight() / 2.0, new MouseButtonInfo(0, 0));
+        boolean pressed = screen.mouseClicked(click, false);
+        boolean released = screen.mouseReleased(click);
+        if (!pressed) throw new IllegalStateException("Owned-world upgrade input was not accepted");
+        ExactJarValidationMod.LOGGER.info("[ExactJarValidation] Native owned-world upgrade input: {}; release={}", expected, released);
     }
 
     private static void finishServerBaseline(Minecraft minecraft) {
@@ -661,13 +708,14 @@ public final class ClientValidationHarness {
         screen.setCurrentPage(page);
 
         int tabX = tab.isAlignedRight()
-            ? screen.getXSize() - 27 * (7 - page.getColumn(tab)) + 1
+            ? screen.getImageWidth() - 27 * (7 - page.getColumn(tab)) + 1
             : 27 * page.getColumn(tab);
-        int tabY = page.isTop(tab) ? -32 : screen.getYSize();
-        double mouseX = screen.getGuiLeft() + tabX + 13.0D;
-        double mouseY = screen.getGuiTop() + tabY + 16.0D;
-        boolean pressed = screen.mouseClicked(mouseX, mouseY, 0);
-        boolean released = screen.mouseReleased(mouseX, mouseY, 0);
+        int tabY = page.isTop(tab) ? -32 : screen.getImageHeight();
+        double mouseX = screen.getLeftPos() + tabX + 13.0D;
+        double mouseY = screen.getTopPos() + tabY + 16.0D;
+        MouseButtonEvent click = new MouseButtonEvent(mouseX, mouseY, new MouseButtonInfo(0, 0));
+        boolean pressed = screen.mouseClicked(click, false);
+        boolean released = screen.mouseReleased(click);
         if (!pressed || !released) {
             throw new IllegalStateException(
                 "Creative tab screen input path did not handle selection for "
@@ -736,6 +784,9 @@ public final class ClientValidationHarness {
                     + currentRow + "/" + maxRow + " for " + currentTabId);
         }
 
+        ScreenshotCapture screenshot = captureRenderedRowScreenshot(screen);
+        if (screenshot == null) return;
+
         for (ExactStackSnapshot snapshot : actualVisible) {
             if (!snapshot.isEmpty()) {
                 observedStacks.add(snapshot);
@@ -760,8 +811,6 @@ public final class ClientValidationHarness {
             "visibleStacksSha256",
             Hashing.sha256Utf8(String.join("\n", visibleEvidence))
         );
-        ScreenshotCapture screenshot =
-            captureRenderedRowScreenshot(screen);
         row.put("screenshot", screenshot.artifact());
         row.put("occupiedSlotIconEvidence",
             screenshot.occupiedSlotEvidence());
@@ -810,6 +859,7 @@ public final class ClientValidationHarness {
     }
 
     private static void beginCleanup(Minecraft minecraft) {
+        if (pendingFrameCapture != null) throw new IllegalStateException("Readback remained active at cleanup");
         if (minecraft.screen
                 instanceof CreativeModeInventoryScreen screen) {
             resetCreativeScroll(screen);
@@ -860,7 +910,7 @@ public final class ClientValidationHarness {
             throw new IllegalStateException(
                 "Creative browse changed the client menu-class baseline");
         }
-        if (minecraft.player.getInventory().selected !=
+        if (minecraft.player.getInventory().getSelectedSlot() !=
                 baselineSelectedSlot) {
             throw new IllegalStateException(
                 "Creative browse changed the selected hotbar slot");
@@ -1087,6 +1137,32 @@ public final class ClientValidationHarness {
     private static ScreenshotCapture captureRenderedRowScreenshot(
         CreativeModeInventoryScreen screen
     ) throws Exception {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (pendingFrameCapture == null) {
+            captureRequestedFrame = renderFrameCount;
+            captureRequestedTick = clientTick;
+            captureRequestedRow = currentRow;
+            captureRequestedTab = currentTabId;
+            captureRequestedWidth = minecraft.getMainRenderTarget().width;
+            captureRequestedHeight = minecraft.getMainRenderTarget().height;
+            CompletableFuture<NativeImage> capture = new CompletableFuture<>();
+            pendingFrameCapture = capture;
+            try {
+                Screenshot.takeScreenshot(minecraft.getMainRenderTarget(), image -> {
+                    if (!capture.complete(image)) image.close();
+                });
+            } catch (Throwable failure) {
+                capture.completeExceptionally(failure);
+                throw failure;
+            }
+            return null;
+        }
+        if (!pendingFrameCapture.isDone()) return null;
+        if (currentRow != captureRequestedRow || !currentTabId.equals(captureRequestedTab)
+                || minecraft.getMainRenderTarget().width != captureRequestedWidth
+                || minecraft.getMainRenderTarget().height != captureRequestedHeight) {
+            throw new IllegalStateException("Creative row or framebuffer changed during asynchronous readback");
+        }
         boolean first = currentRow == 0;
         boolean last = currentRow == maxRow;
         String role = first && last
@@ -1115,13 +1191,13 @@ public final class ClientValidationHarness {
         Path temporary = destination.resolveSibling(
             destination.getFileName() + "." + UUID.randomUUID()
                 + ".tmp");
-        Minecraft minecraft = Minecraft.getInstance();
         int width;
         int height;
         ScreenshotInspection inspection;
+        CompletableFuture<NativeImage> completed = pendingFrameCapture;
+        pendingFrameCapture = null;
         try {
-            try (NativeImage image = Screenshot.takeScreenshot(
-                    minecraft.getMainRenderTarget())) {
+            try (NativeImage image = completed.join()) {
                 width = image.getWidth();
                 height = image.getHeight();
                 image.writeToFile(temporary);
@@ -1150,7 +1226,11 @@ public final class ClientValidationHarness {
         Map<String, Object> artifact =
             ReceiptSupport.artifact(destination);
         artifact.put("kind", "creative-row-screenshot");
-        artifact.put("guiDrawCommandsFlushed", true);
+        artifact.put("renderFramePostObserved", true);
+        artifact.put("asynchronousReadbackComplete", true);
+        artifact.put("captureRequestedAtFrame", captureRequestedFrame);
+        artifact.put("captureCompletedAtFrame", renderFrameCount);
+        artifact.put("captureRequestedAtTick", captureRequestedTick);
         artifact.put("mouseHoverOutsideGrid", true);
         artifact.put("tabId", currentTabId);
         artifact.put("row", currentRow);
@@ -1187,6 +1267,21 @@ public final class ClientValidationHarness {
         );
     }
 
+    // Preserve the original ABGR pixel-inspection contract through the target public ARGB API.
+    private static int pixelABGR(NativeImage image, int x, int y) {
+        int argb = image.getPixel(x, y);
+        return (argb & 0xFF00FF00) | ((argb >>> 16) & 0xFF) | ((argb & 0xFF) << 16);
+    }
+
+    private static void discardPendingFrameCapture() {
+        CompletableFuture<NativeImage> capture = pendingFrameCapture;
+        pendingFrameCapture = null;
+        if (capture == null) return;
+        if (!capture.cancel(false) && !capture.isCompletedExceptionally() && !capture.isCancelled()) {
+            capture.join().close();
+        }
+    }
+
     private static ScreenshotInspection inspectDecodedPng(
         Path screenshot,
         CreativeModeInventoryScreen screen,
@@ -1221,7 +1316,7 @@ public final class ClientValidationHarness {
             long nonTransparentPixels = 0;
             for (int y = 0; y < height; y++) {
                 for (int x = 0; x < width; x++) {
-                    int rgba = image.getPixelRGBA(x, y);
+                    int rgba = pixelABGR(image, x, y);
                     if ((rgba >>> 24) != 0) {
                         nonTransparentPixels++;
                     }
@@ -1269,28 +1364,28 @@ public final class ClientValidationHarness {
                 var slot = screen.getMenu().getSlot(slotIndex);
                 int left = clamp(
                     (int) Math.floor(
-                        (screen.getGuiLeft() + slot.x)
+                        (screen.getLeftPos() + slot.x)
                             * (double) width / screen.width),
                     0,
                     width
                 );
                 int top = clamp(
                     (int) Math.floor(
-                        (screen.getGuiTop() + slot.y)
+                        (screen.getTopPos() + slot.y)
                             * (double) height / screen.height),
                     0,
                     height
                 );
                 int right = clamp(
                     (int) Math.ceil(
-                        (screen.getGuiLeft() + slot.x + 16)
+                        (screen.getLeftPos() + slot.x + 16)
                             * (double) width / screen.width),
                     0,
                     width
                 );
                 int bottom = clamp(
                     (int) Math.ceil(
-                        (screen.getGuiTop() + slot.y + 16)
+                        (screen.getTopPos() + slot.y + 16)
                             * (double) height / screen.height),
                     0,
                     height
@@ -1401,7 +1496,7 @@ public final class ClientValidationHarness {
         int nonTransparentPixels = 0;
         for (int y = top; y < bottom; y++) {
             for (int x = left; x < right; x++) {
-                int rgba = image.getPixelRGBA(x, y);
+                int rgba = pixelABGR(image, x, y);
                 if ((rgba >>> 24) != 0) {
                     nonTransparentPixels++;
                 }
@@ -1674,7 +1769,7 @@ public final class ClientValidationHarness {
             Hashing.sha256Utf8(String.join("\n", inventoryEvidence)));
         evidence.put("inventorySlotCount", inventory.size());
         evidence.put("selectedSlot",
-            minecraft.player.getInventory().selected);
+            minecraft.player.getInventory().getSelectedSlot());
         evidence.put("carriedStackEvidenceId",
             stackEvidenceId(carried));
         evidence.put("menuClass",
@@ -1711,7 +1806,7 @@ public final class ClientValidationHarness {
             minecraft.player.containerMenu.getCarried(), registries);
         if (!inventory.equals(baselinePlayerInventory)
                 || !carried.equals(baselineClientCarried)
-                || minecraft.player.getInventory().selected
+                || minecraft.player.getInventory().getSelectedSlot()
                     != baselineSelectedSlot
                 || !minecraft.player.containerMenu.getClass().getName()
                     .equals(baselineClientMenuClass)) {
@@ -1838,7 +1933,7 @@ public final class ClientValidationHarness {
             return new ServerPlayerState(
                 player.getUUID(),
                 List.copyOf(inventory),
-                playerInventory.selected,
+                playerInventory.getSelectedSlot(),
                 ExactStackSnapshot.capture(
                     player.containerMenu.getCarried(), registries),
                 player.containerMenu.getClass().getName(),
@@ -1928,6 +2023,7 @@ public final class ClientValidationHarness {
         if (sealed || phase == Phase.FAILED) {
             return;
         }
+        discardPendingFrameCapture();
         Phase failedPhase = phase;
         phase = Phase.FAILED;
         boolean cleanupPassed = true;
@@ -2072,7 +2168,7 @@ public final class ClientValidationHarness {
         if (minecraft.level == null ||
                 minecraft.player == null ||
                 minecraft.gameMode == null ||
-                !minecraft.gameMode.hasInfiniteItems() ||
+                !minecraft.gameMode.getPlayerMode().isCreative() ||
                 !minecraft.hasSingleplayerServer()) {
             throw new IllegalStateException(
                 "Owned creative client world became unhealthy in phase "

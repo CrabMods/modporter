@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('client', 'server')]
+    [ValidateSet('client', 'server', 'gametest')]
     [string]$Lane,
 
     [Parameter(Mandatory = $true)]
@@ -96,7 +96,7 @@ foreach ($condition in $conditions) {
         throw "Incomplete known log condition: '$id'"
     }
     foreach ($conditionLane in @($condition.lanes)) {
-        if ([string]$conditionLane -notin @('client', 'server')) {
+        if ([string]$conditionLane -notin @('client', 'server', 'gametest')) {
             throw "Invalid lane '$conditionLane' in known log condition '$id'"
         }
     }
@@ -157,6 +157,14 @@ $requiredMarkers = if ($Lane -eq 'client') {
         '[ExactJarValidation] PASS mod-creative-tabs-all-rows-rendered'
         '[ExactJarValidation] client receipt sealed'
     )
+} elseif ($Lane -eq 'gametest') {
+    @(
+        '[ExactJarValidation] PASS target-jar-origin'
+        '[ExactJarValidation] PASS native-gametest-smoke'
+        '[ExactJarValidation] gametest receipt sealed'
+        'All 1 required tests passed :)'
+        'Game test server shutting down'
+    )
 } else {
     @(
         '[ExactJarValidation] PASS target-jar-origin'
@@ -203,6 +211,43 @@ if (-not (Test-Path -LiteralPath $HarnessReceiptPath -PathType Leaf)) {
     }
 }
 
+$nativeTestReport = $null
+if ($Lane -eq 'gametest') {
+    $reportPath = Join-Path (Split-Path -Parent $HarnessReceiptPath) 'gametest-results.xml'
+    try {
+        # Native JUnit output is independent of the harness's succeed observation.
+        $xmlSettings = [Xml.XmlReaderSettings]::new()
+        $xmlSettings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+        $xmlSettings.XmlResolver = $null
+        $xmlReader = [Xml.XmlReader]::Create($reportPath, $xmlSettings)
+        try {
+            $document = [Xml.XmlDocument]::new()
+            $document.XmlResolver = $null
+            $document.Load($xmlReader)
+        } finally { $xmlReader.Dispose() }
+        $cases = @($document.SelectNodes('//testcase'))
+        if ($cases.Count -ne 1 -or
+                $cases[0].GetAttribute('name') -cne 'exact_jar_validation:modporter_smoke' -or
+                $cases[0].GetAttribute('classname') -cne 'minecraft:empty' -or
+                $document.SelectNodes('//failure|//error|//skipped').Count -ne 0) {
+            throw 'Expected exactly one successful native smoke test with the pinned ID and structure'
+        }
+        $nativeTestReport = [ordered]@{
+            path = [IO.Path]::GetFullPath($reportPath)
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $reportPath).Hash.ToLowerInvariant()
+            testCount = $cases.Count
+            testId = $cases[0].GetAttribute('name')
+            passed = $true
+        }
+    } catch {
+        $findings.Add([ordered]@{
+            line = 0
+            severity = 'native-gametest-report'
+            text = $_.Exception.Message
+        })
+    }
+}
+
 $audit = [ordered]@{
     schemaVersion = 1
     lane = $Lane
@@ -228,6 +273,7 @@ $audit = [ordered]@{
     allowedConditionCount = $allowed.Count
     findings = @($findings)
     allowedConditions = @($allowed)
+    nativeTestReport = $nativeTestReport
     passed = $findings.Count -eq 0
     auditedAtUtc = [DateTime]::UtcNow.ToString('o')
 }

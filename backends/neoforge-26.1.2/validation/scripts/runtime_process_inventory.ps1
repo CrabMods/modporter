@@ -52,11 +52,11 @@ function Test-ModporterPathMarker {
     if ($markers.Count -eq 0) {
         return $true
     }
-    $normalizedCommand = $CommandLine.Replace('\', '/')
+    $normalizedCommand = [regex]::Replace($CommandLine.Replace('\', '/'), '/{2,}', '/')
     $pathComparison = Get-ModporterPathComparison
     foreach ($marker in $markers) {
-        $normalizedMarker = ([IO.Path]::GetFullPath($marker)).
-            Replace('\', '/').TrimEnd('/')
+        $normalizedMarker = [regex]::Replace(([IO.Path]::GetFullPath($marker)).
+            Replace('\', '/').TrimEnd('/'), '/{2,}', '/')
         if ($normalizedCommand.IndexOf(
                 $normalizedMarker,
                 $pathComparison) -ge 0) {
@@ -129,8 +129,8 @@ function Get-ModporterRuntimeProcesses {
         $pathComparison = Get-ModporterPathComparison
         $matchedPath = @($IncludePathMarkers | Where-Object {
             -not [string]::IsNullOrWhiteSpace($_) -and
-            $inspectionText.Replace('\', '/').IndexOf(
-                ([IO.Path]::GetFullPath($_)).Replace('\', '/').TrimEnd('/'),
+            ([regex]::Replace($inspectionText.Replace('\', '/'), '/{2,}', '/')).IndexOf(
+                ([regex]::Replace(([IO.Path]::GetFullPath($_)).Replace('\', '/').TrimEnd('/'), '/{2,}', '/')),
                 $pathComparison) -ge 0
         } | Select-Object -First 1)
         $runtimeRows.Add([pscustomobject][ordered]@{

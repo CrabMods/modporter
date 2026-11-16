@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('client', 'server')]
+    [ValidateSet('client', 'server', 'gametest')]
     [string]$Lane,
 
     [string]$TargetConfig = 'targets/constructionwand.properties',
@@ -165,6 +165,8 @@ $expectedScenarioIds = if ($Lane -eq 'client') {
         'creative-inventory-rendered',
         'mod-creative-tabs-all-rows-rendered'
     )
+} elseif ($Lane -eq 'gametest') {
+    @('target-jar-origin', 'native-gametest-smoke')
 } else {
     @('target-jar-origin', 'dedicated-server-ready-save-stop')
 }
@@ -194,6 +196,30 @@ foreach ($outputPath in $outputPaths) {
     }
 }
 New-Item -ItemType Directory -Path $evidenceDirectory | Out-Null
+if ($Lane -eq 'gametest') {
+    # This adapter currently implements the same smoke fallback as the old strict
+    # gate. Refuse inputs with upstream tests until their real tests are adapted.
+    $sourceRoot = Join-Path ([IO.Path]::GetFullPath($OriginalSourceRoot)) 'src'
+    if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) {
+        throw "Cannot classify upstream GameTests: source directory missing: $sourceRoot"
+    }
+    $sourceFiles = @(Get-ChildItem -LiteralPath $sourceRoot -Recurse -File |
+        Where-Object { $_.Extension -in @('.java', '.kt', '.groovy', '.json') })
+    if ($sourceFiles.Count -eq 0) { throw 'Cannot classify an empty upstream source tree' }
+    $testMarkers = @($sourceFiles | Select-String -Pattern (
+        '@(?:[\w.]+\.)?GameTest\b|@(?:[\w.]+\.)?GameTestHolder\b|Registries\.TEST_(?:FUNCTION|INSTANCE)|"type"\s*:\s*"(?:minecraft:)?(?:function|block_based)"'))
+    if ($testMarkers.Count -gt 0 -or @($sourceFiles | Where-Object {
+            $_.FullName.Replace('\', '/') -match '/test_instance/' }).Count -gt 0) {
+        throw 'Upstream GameTests detected; the smoke fallback cannot replace them'
+    }
+    Write-JsonImmutable (Join-Path $evidenceDirectory 'gametest-source-classification.json') ([ordered]@{
+        mode = 'smoke-only-when-upstream-has-no-gametests'
+        upstreamSourceRoot = $sourceRoot
+        scannedFileCount = $sourceFiles.Count
+        upstreamGameTestsDetected = $false
+        files = @($sourceFiles | Sort-Object FullName | ForEach-Object { Get-ArtifactOrNull $_.FullName })
+    })
+}
 & (Join-Path $PSScriptRoot 'Test-ExpectedContentBaseline.ps1') -TargetConfig $configPath -OriginalSourceRoot $OriginalSourceRoot -OutputPath $baselineReceipt | Out-Null
 $baselineArtifactBefore = Get-ArtifactOrNull $baselineReceipt
 if ($null -eq $baselineArtifactBefore) {
@@ -224,7 +250,7 @@ try {
         -File $runtimeSessionRunner `
         -ProjectRoot $projectRoot `
         -Executable $hiddenAdapter `
-        -RuntimeKind $Lane `
+        -RuntimeKind $(if ($Lane -eq 'gametest') { 'gametest-server' } else { $Lane }) `
         -RuntimeDirectory $runtimeDirectory `
         -ReceiptPath $sessionReceipt `
         -HarnessReceiptPath $harnessReceipt `
@@ -321,6 +347,12 @@ Write-JsonImmutable $runReceipt ([ordered]@{
         harnessReceipt = Get-ArtifactOrNull $harnessReceipt
         runtimeSessionReceipt = Get-ArtifactOrNull $sessionReceipt
         logAuditReceipt = Get-ArtifactOrNull $logAuditReceipt
+        nativeGameTestReport = if ($Lane -eq 'gametest') {
+            Get-ArtifactOrNull (Join-Path $evidenceDirectory 'gametest-results.xml')
+        } else { $null }
+        gameTestSourceClassification = if ($Lane -eq 'gametest') {
+            Get-ArtifactOrNull (Join-Path $evidenceDirectory 'gametest-source-classification.json')
+        } else { $null }
         pristineWorldPostRunReceipt = if ($Lane -eq 'client') {
             Get-ArtifactOrNull $worldAuditReceipt
         } else {

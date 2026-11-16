@@ -54,6 +54,17 @@ def runtimeDependencies = targetProperties.getProperty("runtimeDependencies", ""
 
 def clientRuntimeDirectory = layout.buildDirectory.dir("validation-runtime/client")
 def serverRuntimeDirectory = layout.buildDirectory.dir("validation-runtime/server")
+def gameTestRuntimeDirectory = layout.buildDirectory.dir("validation-runtime/gametest")
+
+def prepareValidationGameTest = tasks.register("prepareValidationGameTest", Exec) {
+    group = "verification"
+    description = "Stages the exact target JAR for the native GameTest server."
+    commandLine(
+        "pwsh", "-NoProfile", "-File", file("scripts/Prepare-ValidationRuntime.ps1"),
+        "-Lane", "gametest", "-TargetConfig", targetConfigFile.absolutePath,
+        "-HarnessReceipt", harnessReceiptPath, "-BaselineReceipt", baselineReceiptPath
+    )
+}
 
 def prepareValidationClient = tasks.register("prepareValidationClient", Exec) {
     group = "verification"
@@ -85,6 +96,31 @@ neoForge {
     
 
     runs {
+        validationGameTest {
+            type = "gameTestServer"
+            gameDirectory = gameTestRuntimeDirectory
+            taskBefore(prepareValidationGameTest)
+            systemProperty "exactJarValidation.lane", "gametest"
+            systemProperty "exactJarValidation.expectedModId", targetModId
+            systemProperty "exactJarValidation.expectedJarSha256", targetJarSha256
+            systemProperty "exactJarValidation.expectedJarPath",
+                gameTestRuntimeDirectory.map { it.file("mods/target-under-test.jar").asFile.absolutePath }.get()
+            systemProperty "exactJarValidation.expectedContentManifestPath",
+                expectedContentManifestFile.absolutePath
+            systemProperty "exactJarValidation.expectedContentManifestSha256",
+                expectedContentManifestSha256
+            systemProperty "exactJarValidation.runtimeDirectory",
+                gameTestRuntimeDirectory.map { it.asFile.absolutePath }.get()
+            systemProperty "exactJarValidation.receiptPath", harnessReceiptPath
+            programArguments.addAll("--tests", "exact_jar_validation:modporter_smoke",
+                "--universe", gameTestRuntimeDirectory.map { it.dir("test-universe").asFile.absolutePath }.get())
+            if (!harnessReceiptPath.isEmpty()) {
+                programArguments.addAll("--report",
+                    new File(harnessReceiptPath).toPath().resolveSibling("gametest-results.xml").toString())
+            }
+            logLevel = org.slf4j.event.Level.INFO
+        }
+
         validationClient {
             client()
             gameDirectory = clientRuntimeDirectory

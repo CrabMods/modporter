@@ -5,13 +5,18 @@
     "neoForgeVersion": "26.1.2.126",
     "evidenceRun": "59f24eae-72d3-487b-b0ab-0909d90f5080",
     "baselineLogSha256": "eaebb1a73605e5c8a52ce4c713e94a706f501d7d2472b481f43d96740f14cc68",
-    "baselineHarnessSha256": "bc49882eb9c4a783cc150628978c327a85c40162997caa8bf860f6b01c0b86f9"
+    "baselineHarnessSha256": "bc49882eb9c4a783cc150628978c327a85c40162997caa8bf860f6b01c0b86f9",
+    "clientBaselineRun": "b19087bc-ff52-45ed-963b-cd556ddd0ef9",
+    "clientBaselineLogSha256": "002412847e784461267d6bb65c69a1c53f3e1c0756285cfbdd2b36b8575d849a",
+    "clientBaselineHarnessSha256": "1564c7621b2ba151137c0c62030ef2d3e360a982af10db9be5d979a50202a9d5"
   },
   "conditions": [
     {
       "id": "vanilla-2612-command-ambiguity-1",
       "lanes": [
-        "server"
+        "server",
+        "client",
+        "gametest"
       ],
       "matchKind": "suffix",
       "value": "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]",
@@ -21,7 +26,9 @@
     {
       "id": "vanilla-2612-command-ambiguity-2",
       "lanes": [
-        "server"
+        "server",
+        "client",
+        "gametest"
       ],
       "matchKind": "suffix",
       "value": "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, targets] with inputs: [0.1 -0.5 .9, 0 0 0]",
@@ -31,7 +38,9 @@
     {
       "id": "vanilla-2612-command-ambiguity-3",
       "lanes": [
-        "server"
+        "server",
+        "client",
+        "gametest"
       ],
       "matchKind": "suffix",
       "value": "[minecraft/Commands]: Ambiguity between arguments [teleport, destination] and [teleport, targets] with inputs: [Player, 0123, @e, dd12be42-52a9-4a91-a8a1-11c01849e498]",
@@ -41,7 +50,9 @@
     {
       "id": "vanilla-2612-command-ambiguity-4",
       "lanes": [
-        "server"
+        "server",
+        "client",
+        "gametest"
       ],
       "matchKind": "suffix",
       "value": "[minecraft/Commands]: Ambiguity between arguments [teleport, targets] and [teleport, destination] with inputs: [Player, 0123, dd12be42-52a9-4a91-a8a1-11c01849e498]",
@@ -51,7 +62,9 @@
     {
       "id": "vanilla-2612-command-ambiguity-5",
       "lanes": [
-        "server"
+        "server",
+        "client",
+        "gametest"
       ],
       "matchKind": "suffix",
       "value": "[minecraft/Commands]: Ambiguity between arguments [teleport, targets, location] and [teleport, targets, destination] with inputs: [0.1 -0.5 .9, 0 0 0]",
@@ -61,7 +74,9 @@
     {
       "id": "vanilla-2612-command-ambiguity-6",
       "lanes": [
-        "server"
+        "server",
+        "client",
+        "gametest"
       ],
       "matchKind": "suffix",
       "value": "[minecraft/Commands]: Ambiguity between arguments [time, set, time] and [time, set, timemarker] with inputs: [0, 0s, 0d, 0t]",
@@ -71,7 +86,9 @@
     {
       "id": "vanilla-2612-command-ambiguity-7",
       "lanes": [
-        "server"
+        "server",
+        "client",
+        "gametest"
       ],
       "matchKind": "suffix",
       "value": "[minecraft/Commands]: Ambiguity between arguments [time, set, timemarker] and [time, set, time] with inputs: [012]",
@@ -81,7 +98,9 @@
     {
       "id": "vanilla-2612-command-ambiguity-8",
       "lanes": [
-        "server"
+        "server",
+        "client",
+        "gametest"
       ],
       "matchKind": "suffix",
       "value": "[minecraft/Commands]: Ambiguity between arguments [time, of, clock, set, time] and [time, of, clock, set, timemarker] with inputs: [0, 0s, 0d, 0t]",
@@ -91,7 +110,9 @@
     {
       "id": "vanilla-2612-command-ambiguity-9",
       "lanes": [
-        "server"
+        "server",
+        "client",
+        "gametest"
       ],
       "matchKind": "suffix",
       "value": "[minecraft/Commands]: Ambiguity between arguments [time, of, clock, set, timemarker] and [time, of, clock, set, time] with inputs: [012]",
@@ -101,12 +122,44 @@
     {
       "id": "vanilla-2612-command-ambiguity-10",
       "lanes": [
-        "server"
+        "server",
+        "client",
+        "gametest"
       ],
       "matchKind": "suffix",
       "value": "[minecraft/Commands]: Ambiguity between arguments [waypoint, modify, waypoint, color, reset] and [waypoint, modify, waypoint, color, color] with inputs: [reset]",
       "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
       "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-client-diagnostic-11",
+      "lanes": [
+        "client"
+      ],
+      "matchKind": "suffix",
+      "value": "[mojang/GlProgram]: neoforge:pipeline/item_cutout_unlit shader program does not use sampler Sampler2 defined in the pipeline. This might be a bug.",
+      "provenance": "build/vanilla-client-baseline/logs/latest.log; target candidate absent; session b19087bc-ff52-45ed-963b-cd556ddd0ef9",
+      "reason": "Exact target SDK renderer/offline-development diagnostic independently reproduced without the candidate mod."
+    },
+    {
+      "id": "vanilla-2612-client-diagnostic-12",
+      "lanes": [
+        "client"
+      ],
+      "matchKind": "suffix",
+      "value": "[mojang/GlProgram]: neoforge:pipeline/item_translucent_unlit shader program does not use sampler Sampler2 defined in the pipeline. This might be a bug.",
+      "provenance": "build/vanilla-client-baseline/logs/latest.log; target candidate absent; session b19087bc-ff52-45ed-963b-cd556ddd0ef9",
+      "reason": "Exact target SDK renderer/offline-development diagnostic independently reproduced without the candidate mod."
+    },
+    {
+      "id": "vanilla-2612-client-diagnostic-13",
+      "lanes": [
+        "client"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/ClientPacketListener]: Ignoring chat session from Dev due to missing Services public key",
+      "provenance": "build/vanilla-client-baseline/logs/latest.log; target candidate absent; session b19087bc-ff52-45ed-963b-cd556ddd0ef9",
+      "reason": "Exact target SDK renderer/offline-development diagnostic independently reproduced without the candidate mod."
     }
   ]
 }

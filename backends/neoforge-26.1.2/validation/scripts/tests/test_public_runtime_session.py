@@ -111,6 +111,31 @@ if ($milliseconds -gt 0) {
         path.write_text(source.strip() + "\n", encoding="utf-8")
         return path
 
+    def test_fml_entrypoint_in_escaped_java_argument_file_is_scoped(self) -> None:
+        runtime = self.root / "owned-runtime"
+        arguments = self.root / "java-arguments.txt"
+        arguments.write_text(
+            'net.neoforged.fml.startup.Client\n-Dmodporter.runtimeDirectory="'
+            + str(runtime).replace("\\", "\\\\") + '"\n', encoding="utf-8"
+        )
+        script = self._write_script("inspect-escaped-arguments.ps1", r'''
+. $env:PUBLIC_INVENTORY_SCRIPT
+$process = [pscustomobject]@{ProcessId=123456;Name='java.exe';CommandLine=('java @"'+$env:PUBLIC_ARGUMENT_FILE+'"')}
+$rows = @(Get-ModporterRuntimeProcesses -Processes @($process) -IncludePathMarkers @($env:PUBLIC_RUNTIME_DIRECTORY))
+@{count=$rows.Count;path=if($rows.Count){$rows[0].matchedPath}else{''};marker=if($rows.Count){$rows[0].marker}else{''}} | ConvertTo-Json -Compress
+''')
+        environment = self.environment.copy()
+        environment.update(PUBLIC_INVENTORY_SCRIPT=str(REPOSITORY_ROOT / "scripts/runtime_process_inventory.ps1"),
+                           PUBLIC_ARGUMENT_FILE=str(arguments), PUBLIC_RUNTIME_DIRECTORY=str(runtime))
+        result = subprocess.run([PWSH, "-NoProfile", "-File", str(script)], env=environment,
+                                capture_output=True, text=True, encoding="utf-8", timeout=15,
+                                creationflags=CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        observed = json.loads(result.stdout)
+        self.assertEqual(observed["count"], 1)
+        self.assertEqual(observed["marker"], "fml-runtime-entrypoint")
+        self.assertEqual(Path(observed["path"]), runtime)
+
     def _command(
         self,
         *,

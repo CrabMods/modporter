@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('client', 'server')]
+    [ValidateSet('client', 'server', 'gametest')]
     [string]$Lane,
 
     [Parameter(Mandatory = $true)]
@@ -418,12 +418,10 @@ if ($Lane -eq 'client') {
         'earlyWindowProvider = "fmlearlywindow"'
         'earlyWindowWidth = 854'
         'earlyWindowHeight = 480'
-        'earlyWindowFBScale = 1'
         'earlyWindowMaximized = false'
-        'earlyWindowSkipGLVersions = []'
-        'earlyWindowSquir = false'
-        ''
-        '[dependencyOverrides]'
+        'debugOpenGl = false'
+        'earlyLoadingScreenTheme = ""'
+        'dependencyOverrides = {}'
     ) | Set-Content -LiteralPath (
         Join-Path $fmlConfigDirectory 'fml.toml') -Encoding utf8
 
