@@ -4,7 +4,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.PlatformProfile
 import kotlinx.serialization.Serializable
 
-enum class RouteStatus { AVAILABLE, PLANNED }
+enum class RouteStatus { AVAILABLE, EXPERIMENTAL, PLANNED }
 
 @Serializable
 data class MigrationRoute(
@@ -25,7 +25,8 @@ data class MigrationContext(
     val route: MigrationRoute,
     val source: PlatformProfile,
     val target: PlatformProfile,
-    val sourceEvidence: List<String> = emptyList()
+    val sourceEvidence: List<String> = emptyList(),
+    val allowExperimental: Boolean = false
 ) {
     init {
         require(source.coordinate == route.source && target.coordinate == route.target) {
@@ -35,10 +36,10 @@ data class MigrationContext(
 }
 
 data class MigrationPlan(val source: PlatformCoordinate, val target: PlatformCoordinate, val steps: List<MigrationRoute>) {
-    fun requireExecutable() {
+    fun requireExecutable(allowExperimental: Boolean = false) {
         require(steps.isNotEmpty()) { "Source and target are identical: $source" }
-        require(steps.all { it.status == RouteStatus.AVAILABLE }) {
-            "Route is planned, not executable: " + steps.filter { it.status != RouteStatus.AVAILABLE }
+        require(steps.all { it.status == RouteStatus.AVAILABLE || (allowExperimental && it.status == RouteStatus.EXPERIMENTAL) }) {
+            "Route is not enabled for execution (experimental routes require --experimental): " + steps.filter { it.status != RouteStatus.AVAILABLE }
                 .joinToString { "${it.id}: ${it.note}" }
         }
     }

@@ -56,6 +56,7 @@ class PortCommand : CliktCommand(
     private val out by option("--out", help = "Output directory (default: <src>-<loader>-<Minecraft version>)")
         .path()
 
+    private val experimental by option("--experimental", help = "Enable routes whose strict acceptance is still in progress").flag()
     private val from by option("--from", help = "Source loader@Minecraft version, or auto")
     private val to by option("--to", help = "Target loader@Minecraft version")
     private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
@@ -91,7 +92,7 @@ class PortCommand : CliktCommand(
         .flag(default = false)
 
     override fun run() {
-        val request = resolveMigrationRequest(src, from, to, pipelineId)
+        val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
@@ -149,8 +150,7 @@ class PortCommand : CliktCommand(
     }
 
     private fun copyProject(src: Path, dest: Path) {
-        dest.createDirectories()
-        src.toFile().copyRecursively(dest.toFile(), overwrite = true)
+        migrationUsage { com.modporter.core.pipeline.ProjectCopy.copy(src, dest) }
     }
 
     private fun parseConfidence(value: String): Confidence = when (value.lowercase()) {
@@ -169,6 +169,7 @@ class AnalyzeCommand : CliktCommand(
         .path(mustExist = true, canBeFile = false)
         .required()
 
+    private val experimental by option("--experimental", help = "Enable routes whose strict acceptance is still in progress").flag()
     private val from by option("--from", help = "Source loader@Minecraft version, or auto")
     private val to by option("--to", help = "Target loader@Minecraft version")
     private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
@@ -179,7 +180,7 @@ class AnalyzeCommand : CliktCommand(
         .path()
 
     override fun run() {
-        val request = resolveMigrationRequest(src, from, to, pipelineId)
+        val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)

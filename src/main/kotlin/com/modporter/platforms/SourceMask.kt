@@ -1,7 +1,7 @@
 package com.modporter.platforms
 
 /** Lexical masking for static detection; build scripts are never evaluated. */
-internal object SourceMask {
+object SourceMask {
     fun mask(source: String, literals: Boolean = true): String {
         val out = StringBuilder(source.length)
         var i = 0

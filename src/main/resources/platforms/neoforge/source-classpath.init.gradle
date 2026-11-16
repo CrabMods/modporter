@@ -1,0 +1,26 @@
+import groovy.json.JsonOutput
+
+allprojects { sourceProject ->
+    plugins.withId('java') {
+        tasks.register('modporterSourceClasspath') {
+            notCompatibleWithConfigurationCache('Source inventory queries the live project and resolved artifact graph')
+            dependsOn(sourceSets.main.compileClasspath)
+            def destination = providers.systemProperty('modporter.sourceClasspathOutput')
+            outputs.file(destination)
+            doLast {
+                def paths = sourceSets.main.compileClasspath.files.collect { it.absolutePath }
+                def configuredVersion = sourceProject.extensions.getByName('neoForge').version
+                def loaderVersion = configuredVersion instanceof org.gradle.api.provider.Provider
+                        ? configuredVersion.get() : configuredVersion.toString()
+                def output = new File(destination.get())
+                output.parentFile.mkdirs()
+                output.text = JsonOutput.prettyPrint(JsonOutput.toJson([
+                    project: sourceProject.path,
+                    loaderVersion: loaderVersion,
+                    classpath: paths,
+                    sourceRoots: sourceSets.main.java.srcDirs.collect { it.absolutePath }
+                ]))
+            }
+        }
+    }
+}

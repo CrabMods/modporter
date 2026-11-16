@@ -16,7 +16,7 @@ import com.modporter.rules.RulePacks
 /** Preserves the accepted pass ordering and shared prepass/build lifetime of the old route. */
 internal object Forge1201ToNeo1211Rules {
     fun create(database: MappingDatabase, context: MigrationContext, options: PipelineOptions): List<Pass> {
-        val prefix = RulePacks.descriptor("forge1201-neoforge1211").mappingsPrefix
+        val prefix = requireNotNull(RulePacks.descriptor("forge1201-neoforge1211").mappingsPrefix)
         val build = BuildSystemPass(
             offlineMode = options.offline || !options.resolveDeps,
             mappingsPrefix = prefix,

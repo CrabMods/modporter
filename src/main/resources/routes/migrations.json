@@ -3,18 +3,24 @@
     "id": "forge-1.20.1-to-neoforge-1.21.1",
     "from": "forge@1.20.1",
     "to": "neoforge@1.21.1",
-    "rulePacks": ["forge1201-neoforge1211"],
+    "rulePacks": [
+      "forge1201-neoforge1211"
+    ],
     "validationProfile": "neoforge-1.21.1-strict11",
     "status": "AVAILABLE",
-    "aliases": ["forge2neo"]
+    "aliases": [
+      "forge2neo"
+    ]
   },
   {
     "id": "neoforge-1.21.1-to-neoforge-26.1.2",
     "from": "neoforge@1.21.1",
     "to": "neoforge@26.1.2",
-    "rulePacks": [],
+    "rulePacks": [
+      "neoforge1211-neoforge2612"
+    ],
     "validationProfile": "neoforge-26.1.2",
-    "status": "PLANNED",
-    "note": "Java 25 parser, SDK lock, API rules and native validation adapters are not implemented yet."
+    "status": "EXPERIMENTAL",
+    "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
   }
 ]

@@ -1,5 +1,6 @@
 # Build outputs (only at root level, not source packages named 'build')
 /build/
+/backends/*/build/
 /bin/
 .gradle/
 

@@ -1,0 +1,169 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "targetLoaderVersion": "26.1.2.126",
+  "types": [
+    {
+      "from": "net.minecraft.resources.ResourceLocation",
+      "to": "net.minecraft.resources.Identifier",
+      "targetSource": "net/minecraft/resources/Identifier.java",
+      "targetSourceSha256": "798b98b1447398e82ad5f431c01e529628f72054d18d6d0f3322616cf21e9284"
+    },
+    {
+      "from": "net.minecraft.world.item.Tiers",
+      "to": "net.minecraft.world.item.ToolMaterial",
+      "targetSource": "net/minecraft/world/item/ToolMaterial.java",
+      "targetSourceSha256": "c095ba187fbebd20b4d0ff7ece3b59422891d33cb6a3fc7afc4e6ad1d9354cda"
+    },
+    {
+      "from": "net.minecraft.advancements.critereon.ItemPredicate",
+      "to": "net.minecraft.advancements.criterion.ItemPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/ItemPredicate.java",
+      "targetSourceSha256": "0af8232ed77b3b8cb49fc8c41c43cc72b7bdecd1c63cd957d4525c4b855eee65"
+    }
+  ],
+  "methods": [
+    {
+      "owner": "net.minecraft.nbt.CompoundTag",
+      "name": "getByte",
+      "parameters": [
+        "java.lang.String"
+      ],
+      "targetName": "getByteOr",
+      "appendArguments": [
+        "(byte) 0"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.CompoundTag",
+      "name": "getShort",
+      "parameters": [
+        "java.lang.String"
+      ],
+      "targetName": "getShortOr",
+      "appendArguments": [
+        "(short) 0"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.CompoundTag",
+      "name": "getInt",
+      "parameters": [
+        "java.lang.String"
+      ],
+      "targetName": "getIntOr",
+      "appendArguments": [
+        "0"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.CompoundTag",
+      "name": "getLong",
+      "parameters": [
+        "java.lang.String"
+      ],
+      "targetName": "getLongOr",
+      "appendArguments": [
+        "0L"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.CompoundTag",
+      "name": "getFloat",
+      "parameters": [
+        "java.lang.String"
+      ],
+      "targetName": "getFloatOr",
+      "appendArguments": [
+        "0.0F"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.CompoundTag",
+      "name": "getDouble",
+      "parameters": [
+        "java.lang.String"
+      ],
+      "targetName": "getDoubleOr",
+      "appendArguments": [
+        "0.0D"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.CompoundTag",
+      "name": "getBoolean",
+      "parameters": [
+        "java.lang.String"
+      ],
+      "targetName": "getBooleanOr",
+      "appendArguments": [
+        "false"
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.CompoundTag",
+      "name": "getString",
+      "parameters": [
+        "java.lang.String"
+      ],
+      "targetName": "getStringOr",
+      "appendArguments": [
+        "\"\""
+      ]
+    },
+    {
+      "owner": "net.minecraft.nbt.CompoundTag",
+      "name": "getCompound",
+      "parameters": [
+        "java.lang.String"
+      ],
+      "targetName": "getCompoundOrEmpty",
+      "appendArguments": []
+    },
+    {
+      "owner": "net.minecraft.world.item.Tiers",
+      "name": "getUses",
+      "parameters": [],
+      "targetName": "durability"
+    },
+    {
+      "owner": "net.minecraft.core.Registry",
+      "name": "get",
+      "parameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetName": "getValue"
+    },
+    {
+      "owner": "net.minecraft.core.DefaultedRegistry",
+      "name": "get",
+      "parameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetName": "getValue"
+    },
+    {
+      "owner": "net.minecraft.core.MappedRegistry",
+      "name": "get",
+      "parameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetName": "getValue"
+    },
+    {
+      "owner": "net.minecraft.core.DefaultedMappedRegistry",
+      "name": "get",
+      "parameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetName": "getValue"
+    },
+    {
+      "owner": "net.neoforged.fml.loading.FMLLoader",
+      "name": "getDist",
+      "parameters": [],
+      "targetName": "getDist",
+      "targetScope": "net.neoforged.fml.loading.FMLLoader.getCurrent()"
+    }
+  ]
+}

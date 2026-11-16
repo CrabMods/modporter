@@ -2,8 +2,10 @@
 
 Status: architecture foundation implemented on `codex/versioned-migrations`,
 2026-11-16. See [ARCHITECTURE.md](ARCHITECTURE.md) for implemented boundaries.
-The published v0.4.0 remains unchanged. The 26.1.2 route is registered as planned;
-26.x semantic rules, runtime adapters and composition execution are future work.
+The published v0.4.0 remains unchanged. The 26.1.2 route is now experimental on
+`codex/neoforge-26.1.2`: its independent backend contains initial SDK, source-bound
+Java, and resource rules. Target compilation and native strict acceptance remain
+in progress; composition execution is still future work.
 Generated ModPorter ports supply source fixtures and explicit dependency candidates
 when original-author target artifacts are absent; see [PORT_CANDIDATES.md](PORT_CANDIDATES.md).
 

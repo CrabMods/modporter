@@ -5,7 +5,29 @@
     "from": "forge@1.20.1",
     "to": "neoforge@1.21.1",
     "mappingsPrefix": "/mappings/forge2neo",
-    "validationPatterns": ["net.minecraftforge", "MinecraftForge.EVENT_BUS", "ForgeRegistries.", "FMLJavaModLoadingContext", "LazyOptional", "SimpleChannel", "DistExecutor", "ForgeConfigSpec", "ICapabilityProvider", "mods.toml"],
-    "detectionPatterns": ["net.minecraftforge", "ForgeRegistries", "FMLJavaModLoadingContext", "MinecraftForge.EVENT_BUS"]
+    "validationPatterns": [
+      "net.minecraftforge",
+      "MinecraftForge.EVENT_BUS",
+      "ForgeRegistries.",
+      "FMLJavaModLoadingContext",
+      "LazyOptional",
+      "SimpleChannel",
+      "DistExecutor",
+      "ForgeConfigSpec",
+      "ICapabilityProvider",
+      "mods.toml"
+    ],
+    "detectionPatterns": [
+      "net.minecraftforge",
+      "ForgeRegistries",
+      "FMLJavaModLoadingContext",
+      "MinecraftForge.EVENT_BUS"
+    ]
+  },
+  {
+    "id": "neoforge1211-neoforge2612",
+    "revision": 1,
+    "from": "neoforge@1.21.1",
+    "to": "neoforge@26.1.2"
   }
 ]

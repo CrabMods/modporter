@@ -12,6 +12,7 @@ platforms/               exact coordinates, static project facts, profiles
 routes/                  route graph, planning, context, execution
 rules/                   applicability descriptors and Kotlin factory bindings
 rules/legacy/            accepted Forge 1.20.1 -> NeoForge 1.21.1 assembly
+backends/neoforge-26.1.2/ independent Java 25 rule implementation and tests
 core/pipeline/           ordered pass execution, project lifetime, results
 core/transforms/         existing version-scoped semantic implementations
 resources/               existing version-scoped resource implementations
@@ -43,9 +44,10 @@ identifiers, not floating-point numbers or assumed `1.x.y` values. Minecraft and
 loader versions remain separate fields.
 
 `PlatformProfile` owns the target toolchain and resource configuration. A profile
-is not an implementation claim: the 26.1.2 profile records Java 25 and unobfuscated
-names, but intentionally has no guessed SDK/plugin lock. The route remains
-`PLANNED` until its rules and target validation adapter exist.
+is not an acceptance claim: the 26.1.2 profile pins Java 25, unobfuscated names,
+NeoForge 26.1.2.126, ModDevGradle 2.0.148, Gradle 9.2.1 and its distribution
+checksum. Resource/data formats retain both major and minor components. The
+route is `EXPERIMENTAL` while its full native gates are being implemented.
 
 `ProjectInspector` reads static build/property/import evidence without evaluating
 Gradle. Import-only projects need an explicit source version. Explicit `--from`
@@ -62,12 +64,13 @@ The current registered routes are:
 | Source | Target | Status |
 | --- | --- | --- |
 | `forge@1.20.1` | `neoforge@1.21.1` | AVAILABLE |
-| `neoforge@1.21.1` | `neoforge@26.1.2` | PLANNED |
+| `neoforge@1.21.1` | `neoforge@26.1.2` | EXPERIMENTAL |
 
-`plan` can show planned edges, without modifying a project. `port` and `analyze`
-refuse them. Graph search considers registered edges only and prefers executable
+`plan` can show planned or experimental edges, without modifying a project.
+`port` and `analyze` require `--experimental` for experimental routes; planned
+routes never execute. Graph search considers registered edges only and prefers executable
 paths. A path being present does not prove composition: the current executor
-accepts one registered available edge, and refuses multi-edge execution until
+accepts one registered enabled edge, and refuses multi-edge execution until
 an intermediate-artifact executor and separate composition gates are added.
 
 `MigrationContext` binds the route to exact source/target profiles and detection
@@ -76,6 +79,35 @@ pipeline supplies that context to version-aware applicability checks, while
 preserving existing `ProjectScopedPass` and `PlannedChangesAwarePass` contracts.
 Reports record the route, profile, rule-pack revisions, and source evidence.
 A named validation profile describes a separate native gate, not a passing test.
+
+## Frontend isolation and semantic source facts
+
+Version backends implement the host `RulePackProvider` service interface. The
+host contains route descriptors and the accepted legacy implementation. Each
+new backend is compiled independently; the 26.1.2 backend owns JavaParser 3.28.2
+and relocates it, Javassist and its Guava implementation inside its bundled
+artifact. The host keeps the accepted JavaParser 3.26.4. A target frontend
+upgrade therefore does not replace the legacy frontend through dependency
+resolution. The fat JAR merges provider service records.
+
+The NeoForge classpath producer runs before build/source changes. It resolves
+the actual source Gradle classpath, including builtBy producers, with the source
+JDK. Source Java files and every classpath JAR are hash-bound in a current
+inventory. Project-owned SDK outputs are preserved before the target build can
+replace them. JavaParser source type solvers carry the same symbol resolver as
+the direct source parser, including helper methods in other source files.
+
+Java rules resolve owners against that original classpath, plan changes before
+writes, print and reparse with the target frontend, and require structural AST
+equality. Variable type projections notify the owning declaration rather than
+relying on changes to lexical phantom nodes. Unsupported ownership or printing
+contracts fail before any Java file in that pass is written.
+
+Initial 26.1.2 families include SDK/build migration, type and method deltas, NBT
+getter defaults, registry property identifiers, item model definitions, and
+source callback bridges for single numeric predicates and item tints. Predicate
+ordering outside that supported shape is refused. Callback/lifecycle rendering
+changes carry MEDIUM confidence and need dedicated native visual evidence.
 
 ## Existing route compatibility
 
@@ -129,9 +161,11 @@ and candidate integrity/configuration handling. The normal JVM/build/TestKit
 checks remain the canonical build gate. The frozen 0.4.0 strict record remains
 historical evidence for its exact tool bytes; architecture tests do not refresh it.
 
-The next implementation task is the 1.21.1 -> 26.1.2 rule pack: prove Java 25
-parser support, pin the target SDK/toolchain, implement API/resource deltas, and
-add target-specific server/GameTest/client adapters. Use original-author target
+The active implementation target is 1.21.1 -> 26.1.2. Java 25 parser and SDK
+bootstrap checks pass, and initial source-bound rules generate the first real
+candidate. The target compiler still reports unsupported API families. Remaining
+work includes interaction/tooltip APIs, data generators, render extraction,
+target dependency closure, and target-specific server/GameTest/client adapters. Use original-author target
 artifacts where available and our pinned generated ports otherwise. Test both
 native and previously generated 1.21.1 inputs. Re-run the old strict11 route and
 validate actual composed outputs before claiming the full old-to-new path.

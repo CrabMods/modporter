@@ -15,7 +15,7 @@ object Forge2NeoPipeline {
         displayName = "Forge 1.20.1 → NeoForge 1.21.1",
         sourceFramework = "${route.source.loader}-${route.source.minecraft}",
         targetFramework = "${route.target.loader}-${route.target.minecraft}",
-        mappingsPrefix = pack.mappingsPrefix,
+        mappingsPrefix = requireNotNull(pack.mappingsPrefix),
         passFactory = { mappings, options ->
             RulePacks.create(pack.id,
                 MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target)),

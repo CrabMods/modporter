@@ -15,7 +15,10 @@ data class PlatformProfile(
     val minecraftRange: String? = null,
     val loaderRange: String? = null,
     val dataPackFormat: Int? = null,
-    val resourcePackFormat: Int? = null
+    val resourcePackFormat: Int? = null,
+    val resourcePackMinor: Int? = null,
+    val dataPackMinor: Int? = null,
+    val gradleDistributionSha256: String? = null
 ) {
     val coordinate get() = PlatformCoordinate.parse(platform)
 }

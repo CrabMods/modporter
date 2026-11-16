@@ -44,7 +44,20 @@ object ProjectInspector {
             stream.filter { it.isDirectory() && !it.name.startsWith('.') && it.name !in skipped }.toList().sorted()
         }
         val firstLevel = children(project)
-        val directories = listOf(project) + firstLevel + firstLevel.flatMap { children(it) }
+        val discovered = firstLevel + firstLevel.flatMap { children(it) }
+        // A nested standalone validation build is not a second module of the source mod.
+        // When the root already owns mod sources, only explicitly included projects join it.
+        val rootOwnsSources = project.resolve("src/main/java").isDirectory() && inspectModule(project, project).loaders.isNotEmpty()
+        val included = listOf("settings.gradle", "settings.gradle.kts").map { project.resolve(it) }
+            .filter { it.isRegularFile() }.flatMap { settings ->
+                val text = SourceMask.mask(settings.readText(), literals = false)
+                val identifiers = SourceMask.mask(settings.readText())
+                Regex("""\binclude\b\s*(\([^)]*\)|[^;\r\n]+)""").findAll(text)
+                    .filter { identifiers.substring(it.range.first, it.range.first + 7) == "include" }
+                    .flatMap { include -> Regex("""["']([A-Za-z0-9_:-]+)["']""").findAll(include.value) }
+                    .map { project.resolve(it.groupValues[1].trimStart(':').replace(':', '/')).normalize() }.toList()
+            }
+        val directories = listOf(project) + if (rootOwnsSources) included else discovered
         val modules = directories.filter { dir ->
             dir.resolve("src/main").isDirectory() || listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isRegularFile() }
         }.map { inspectModule(project, it) }

@@ -18,14 +18,14 @@ internal fun <T> migrationUsage(block: () -> T): T = try { block() } catch (erro
 
 internal data class MigrationRequest(val context: MigrationContext, val legacy: Boolean)
 
-internal fun resolveMigrationRequest(src: Path, from: String?, to: String?, pipeline: String?): MigrationRequest = migrationUsage {
+internal fun resolveMigrationRequest(src: Path, from: String?, to: String?, pipeline: String?, allowExperimental: Boolean = false): MigrationRequest = migrationUsage {
     val inspection = ProjectInspector.inspect(src)
     if (to != null || from != null) {
         require(pipeline == null) { "Use --from/--to or the deprecated --pipeline option, not both" }
         require(to != null) { "--to is required with --from" }
         val source = inspection.resolve(from?.takeUnless { it == "auto" }?.let(PlatformCoordinate::parse))
         val plan = MigrationRoutes.planner.plan(source, PlatformCoordinate.parse(to))
-        MigrationRequest(MigrationEngine.context(plan, inspection.evidence), false)
+        MigrationRequest(MigrationEngine.context(plan, inspection.evidence, allowExperimental), false)
     } else {
         val definition = if (pipeline == null || pipeline == "auto") {
             PipelineRegistry.detect(src) ?: throw UsageError("No pipeline detected from project contents. Specify --from and --to.")

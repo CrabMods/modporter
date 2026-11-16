@@ -10,20 +10,21 @@ import java.nio.file.Path
 
 /** Executes registered semantic rules; planning alone never changes a project. */
 object MigrationEngine {
-    fun context(plan: MigrationPlan, evidence: List<String> = emptyList()): MigrationContext {
-        plan.requireExecutable()
+    fun context(plan: MigrationPlan, evidence: List<String> = emptyList(), allowExperimental: Boolean = false): MigrationContext {
+        plan.requireExecutable(allowExperimental)
         require(plan.steps.size == 1) {
             "Composed path requires an intermediate-artifact executor and its own validation; run explicit steps for now"
         }
         val route = plan.steps.single()
         require(route.source == plan.source && route.target == plan.target)
         require(MigrationRoutes.get(route.id) == route) { "Only registered route definitions may execute" }
-        return MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target), evidence)
+        return MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target), evidence, allowExperimental)
     }
 
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
             dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
-        require(context.route.status == RouteStatus.AVAILABLE)
+        require(context.route.status == RouteStatus.AVAILABLE ||
+            (context.allowExperimental && context.route.status == RouteStatus.EXPERIMENTAL))
         require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
         options.portCandidates.verifyFor(context.target.coordinate)
         val passes = context.route.rulePacks.flatMap { RulePacks.create(it, context, options) }

@@ -47,7 +47,7 @@ class VersionedMigrationTest {
 
     @Test fun `planned and missing routes never become executable by graph search`() {
         val direct = MigrationRoutes.planner.plan(neo, next)
-        assertEquals(RouteStatus.PLANNED, direct.steps.single().status)
+        assertEquals(RouteStatus.EXPERIMENTAL, direct.steps.single().status)
         assertFailsWith<IllegalArgumentException> { MigrationEngine.context(direct) }
         val chain = MigrationRoutes.planner.plan(forge, next)
         assertEquals(2, chain.steps.size)
