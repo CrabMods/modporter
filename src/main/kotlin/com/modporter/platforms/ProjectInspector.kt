@@ -90,7 +90,11 @@ object ProjectInspector {
             val withoutLegacyPlugin = active.replace("net.neoforged.moddev.legacyforge", "")
             if (Regex("net\\.neoforged\\.(moddev|gradle)|net\\.neoforged:neoforge:").containsMatchIn(withoutLegacyPlugin)) loader("neoforge", file)
             if (active.contains("net.neoforged.moddev.legacyforge")) loader("forge", file)
-            if (Regex("fabric-loom|net\\.fabricmc:fabric-loader:").containsMatchIn(active)) loader("fabric", file)
+            // NeoForge mods can compile optional Fabric compatibility code.
+            // A loader API dependency is fallback evidence; an applied Loom
+            // build still conflicts with a Forge/NeoForge build in this module.
+            if (active.contains("fabric-loom") ||
+                (loaders.isEmpty() && active.contains("net.fabricmc:fabric-loader:"))) loader("fabric", file)
             Regex("""net\.minecraftforge:forge:([0-9.]+)-[0-9]""").findAll(active).forEach { version(it.groupValues[1], file) }
             Regex("""com\.mojang:minecraft:([0-9][A-Za-z0-9.+_-]*)""").findAll(active).forEach { version(it.groupValues[1], file) }
             Regex("""(?:minecraft_version|minecraftVersion|mc_version)\s*=\s*["']([0-9][A-Za-z0-9.+_-]*)["']""")

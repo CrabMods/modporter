@@ -160,7 +160,9 @@ class Neo2612Datagen {
             """.trimIndent())) }
         }
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
-            val declaration = creation.resolve().declaringType()
+            // Establish type ownership without inferring unrelated constructor
+            // arguments (notably nested wildcard lambdas in ordinary item code).
+            val declaration = creation.type.resolve().asReferenceType().typeDeclaration.orElseThrow()
             if (declaration.allAncestors.none { it.qualifiedName == recipeProvider }) continue
             val parent = creation.parentNode.orElse(null) as? MethodCallExpr
             require(parent != null && parent.nameAsString == "addProvider" && parent.resolve().declaringType().qualifiedName == "net.minecraft.data.DataGenerator") {

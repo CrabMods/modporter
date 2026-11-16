@@ -24,17 +24,31 @@ internal object Neo2612ClientBoundaries {
             }
             val method = annotation.parentNode.orElse(null) as? MethodDeclaration
                 ?: throw IllegalArgumentException("OnlyIn member stripping needs a target class/field/constructor transport: $annotation")
-            require(method.type.isVoidType && method.body.isPresent) { "OnlyIn return values need a target side-specific implementation: $method" }
+            // A primitive, zero-argument accessor has no client-only signature
+            // types. Keep its client body and retain failure on a server call,
+            // where the legacy loader would have stripped the method.
+            val primitiveGetter = method.type.isPrimitiveType && method.parameters.isEmpty() &&
+                !method.isAnnotationPresent("Override") &&
+                method.resolve().declaringType().allAncestors.none { ancestor ->
+                    ancestor.typeDeclaration.orElseThrow().declaredMethods.any {
+                        it.name == method.nameAsString && it.numberOfParams == 0
+                    }
+                }
+            require((method.type.isVoidType || primitiveGetter) && method.body.isPresent) {
+                "OnlyIn return values need a target side-specific implementation: $method"
+            }
             val tooltip = !method.isStatic && method.nameAsString == "appendHoverText" && method.parameters.size == 4 &&
                 method.resolve().declaringType().allAncestors.any { it.qualifiedName == "net.minecraft.world.item.Item" } &&
                 method.parameters.map { it.type.resolve().describe() } == listOf("net.minecraft.world.item.ItemStack", "net.minecraft.world.item.Item.TooltipContext",
                     "java.util.List<net.minecraft.network.chat.Component>", "net.minecraft.world.item.TooltipFlag")
-            require(tooltip || method.isStatic) { "OnlyIn instance method needs its inherited server behavior: $method" }
+            require(tooltip || method.isStatic || primitiveGetter) { "OnlyIn instance method needs its inherited server behavior: $method" }
+            val signature = if (primitiveGetter) method.resolve().qualifiedSignature else ""
             actions += {
                 // Tooltip parameters have already been transported into the target consumer signature.
                 val fallback = if (tooltip) "super.appendHoverText(${method.parameters.joinToString(", ") { it.nameAsString }}); " else ""
+                val stop = if (primitiveGetter) "throw new java.lang.NoSuchMethodError(\"Client-only method: $signature\");" else "${fallback}return;"
                 method.body.orElseThrow().statements.addFirst(StaticJavaParser.parseStatement(
-                    "if (net.neoforged.fml.loading.FMLLoader.getCurrent().getDist() != net.neoforged.api.distmarker.Dist.CLIENT) { ${fallback}return; }"))
+                    "if (net.neoforged.fml.loading.FMLLoader.getCurrent().getDist() != net.neoforged.api.distmarker.Dist.CLIENT) { $stop }"))
                 annotation.remove()
             }
         }

@@ -4,6 +4,10 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -11,19 +15,48 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.UnknownType
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /** Registration factories receive their real registry identifier before constructing properties. */
 internal object Neo2612Registrations {
-    fun plan(unit: CompilationUnit): List<() -> Unit> {
+    fun plan(unit: CompilationUnit): List<() -> Unit> = Planner(unit).plan()
+
+    private class Planner(private val unit: CompilationUnit) {
         val actions = mutableListOf<() -> Unit>()
-        val usedNames = unit.findAll(NameExpr::class.java).map { it.nameAsString }.toMutableSet()
-        unit.findAll(Parameter::class.java).forEach { usedNames += it.nameAsString }
-        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "register" && it.arguments.size == 2 && it.scope.isPresent }) {
-            val scope = call.scope.orElseThrow()
-            val reference = runCatching { scope.calculateResolvedType() }.getOrNull() ?: continue
-            if (!reference.isReferenceType) continue
+        private val usedNames = (unit.findAll(NameExpr::class.java).map { it.nameAsString } +
+            unit.findAll(Parameter::class.java).map { it.nameAsString }).toMutableSet()
+        private val allCalls = unit.findAll(MethodCallExpr::class.java)
+        private val visitedFactories = IdentityHashMap<Expression, String>()
+        private val helpers = linkedMapOf<String, Pair<MethodDeclaration, String>>()
+        private val helperCalls = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+        private val wrappers = mutableMapOf<Pair<String, Int>, String>()
+        private val helperRegistries = mutableMapOf<String, String>()
+
+        fun plan(): List<() -> Unit> {
+            for (call in allCalls.filter { it.nameAsString == "register" && it.arguments.size == 2 && it.scope.isPresent }) {
+                val registry = registryKind(call.scope.orElseThrow()) ?: continue
+                require(call.getArgument(0).calculateResolvedType().describe() == "java.lang.String") {
+                    "Registry identity needs a string name: $call"
+                }
+                factory(call.getArgument(1), registry)
+            }
+            for ((signature, entry) in helpers) {
+                require(callsTo(entry.first).all { it in helperCalls }) {
+                    "Registry helper also escapes the registration call graph: $signature"
+                }
+                require(unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == entry.first.nameAsString }) {
+                    "Registry helper method reference needs explicit identity capture: $signature"
+                }
+            }
+            return actions
+        }
+
+        private fun registryKind(scope: Expression): String? {
+            val reference = runCatching { scope.calculateResolvedType() }.getOrNull() ?: return null
+            if (!reference.isReferenceType) return null
             val type = reference.asReferenceType()
-            val registry = when (type.qualifiedName) {
+            return when (type.qualifiedName) {
                 "net.neoforged.neoforge.registries.DeferredRegister.Items" -> "ITEM"
                 "net.neoforged.neoforge.registries.DeferredRegister.Blocks" -> "BLOCK"
                 "net.neoforged.neoforge.registries.DeferredRegister" -> when (type.typeParametersValues().singleOrNull()?.describe()) {
@@ -32,47 +65,154 @@ internal object Neo2612Registrations {
                     else -> null
                 }
                 else -> null
-            } ?: continue
-            val resolved = call.resolve()
-            require(resolved.declaringType().qualifiedName.startsWith("net.neoforged.neoforge.registries.DeferredRegister"))
-            val factory = call.getArgument(1)
-            require(factory is LambdaExpr && factory.parameters.size <= 1) {
-                "Registry factory needs an explicit constructor/properties contract: $call"
-            }
-            val returned = if (factory.body is ExpressionStmt) listOf((factory.body as ExpressionStmt).expression)
-                else factory.body.findAll(ReturnStmt::class.java).map { it.expression.orElseThrow() }
-            require(returned.isNotEmpty() && returned.all { it is ObjectCreationExpr }) {
-                "Indirect registry factories need identifier transport through their source call graph: $call"
-            }
-            val propertiesType = if (registry == "ITEM") "net.minecraft.world.item.Item.Properties"
-                else "net.minecraft.world.level.block.state.BlockBehaviour.Properties"
-            val properties = returned.map { expression ->
-                val creation = expression as ObjectCreationExpr
-                val constructor = creation.resolve()
-                val index = (0 until constructor.numberOfParams).singleOrNull { constructor.getParam(it).type.describe() == propertiesType }
-                require(index != null && index < creation.arguments.size) { "Constructor properties are not directly bound: $creation" }
-                creation to index
-            }
-            var identifier = factory.parameters.firstOrNull()?.nameAsString ?: "modporterRegistrationId"
-            if (factory.parameters.isEmpty()) {
-                var suffix = 0
-                while (identifier in usedNames) identifier = "modporterRegistrationId${++suffix}"
-                usedNames += identifier
-            }
-            val id = identifier
-            actions += {
-                if (factory.parameters.isEmpty()) {
-                    factory.setParameters(NodeList(Parameter(UnknownType(), id)))
-                    factory.setEnclosingParameters(false)
-                }
-                for ((creation, index) in properties) {
-                    val key = "net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.$registry, $id)"
-                    val value = MethodCallExpr(creation.getArgument(index).clone(), "setId")
-                    value.addArgument(StaticJavaParser.parseExpression(key))
-                    creation.setArgument(index, value)
-                }
             }
         }
-        return actions
+
+        private fun freshName(): String {
+            var value = "modporterRegistrationId"
+            var suffix = 0
+            while (value in usedNames) value = "modporterRegistrationId${++suffix}"
+            usedNames += value
+            return value
+        }
+
+        private fun factory(expression: Expression, registry: String) {
+            visitedFactories[expression]?.let {
+                require(it == registry) { "A factory is shared between item and block registries" }
+                return
+            }
+            visitedFactories[expression] = registry
+            if (expression is NameExpr) {
+                wrapper(expression, registry)
+                return
+            }
+            require(expression is LambdaExpr && expression.parameters.size <= 1) {
+                "Registry factory needs an explicit constructor/properties contract: $expression"
+            }
+            val id = expression.parameters.firstOrNull()?.nameAsString ?: freshName()
+            if (expression.parameters.isEmpty()) actions += {
+                expression.setParameters(NodeList(Parameter(UnknownType(), id)))
+                expression.setEnclosingParameters(false)
+            }
+            val returnValues = if (expression.body is ExpressionStmt) listOf((expression.body as ExpressionStmt).expression)
+                else expression.body.findAll(ReturnStmt::class.java).filter {
+                    it.findAncestor(LambdaExpr::class.java).orElse(null) === expression
+                }.map { it.expression.orElseThrow() }
+            require(returnValues.isNotEmpty()) { "Registry factory has no explicit return: $expression" }
+            returnValues.forEach { returned(it, registry, id) }
+        }
+
+        private fun returned(expression: Expression, registry: String, id: String) {
+            when {
+                expression.isEnclosedExpr -> returned(expression.asEnclosedExpr().inner, registry, id)
+                expression.isConditionalExpr -> {
+                    returned(expression.asConditionalExpr().thenExpr, registry, id)
+                    returned(expression.asConditionalExpr().elseExpr, registry, id)
+                }
+                expression is ObjectCreationExpr -> {
+                    val propertiesType = if (registry == "ITEM") "net.minecraft.world.item.Item.Properties"
+                        else "net.minecraft.world.level.block.state.BlockBehaviour.Properties"
+                    val creation = expression
+                    val constructor = creation.resolve()
+                    val index = (0 until constructor.numberOfParams).singleOrNull { constructor.getParam(it).type.describe() == propertiesType }
+                    require(index != null && index < creation.arguments.size) { "Constructor properties are not directly bound: $creation" }
+                    actions += {
+                        val key = "net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.$registry, $id)"
+                        val value = MethodCallExpr(creation.getArgument(index).clone(), "setId")
+                        value.addArgument(StaticJavaParser.parseExpression(key))
+                        creation.setArgument(index, value)
+                    }
+                }
+                expression is MethodCallExpr -> helper(expression, registry, id)
+                else -> throw IllegalArgumentException("Indirect registry factory needs source identity transport: $expression")
+            }
+        }
+
+        private fun sourceMethod(call: MethodCallExpr): MethodDeclaration {
+            return bindMethod(call)
+                ?.takeIf { it.isPrivate && it.isStatic && it.body.isPresent && it.parameters.none { p -> p.isVarArgs } }
+                ?: throw IllegalArgumentException("Registry helper needs a private static source-owned implementation in this unit: $call")
+        }
+
+        private fun bindMethod(call: MethodCallExpr): MethodDeclaration? {
+            // A unique source member with no inherited/imported overload can be
+            // bound before generic lambda arguments are inferred. JavaParser
+            // otherwise erases enum-map lambda arguments to Object.
+            if (call.scope.isEmpty) {
+                val owner = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val candidates = owner?.methods.orEmpty().filter {
+                    it.nameAsString == call.nameAsString && it.parameters.size == call.arguments.size &&
+                        it.parameters.none { parameter -> parameter.isVarArgs }
+                }
+                val imported = unit.imports.any { it.isStatic && (it.isAsterisk || it.name.identifier == call.nameAsString) }
+                if (candidates.size == 1 && !imported && owner!!.resolve().allAncestors.none { ancestor ->
+                        ancestor.typeDeclaration.orElseThrow().declaredMethods.any {
+                            it.name == call.nameAsString && it.numberOfParams == call.arguments.size
+                        }
+                    }) return candidates.single()
+            }
+            val signature = call.resolve().qualifiedSignature
+            return unit.findAll(MethodDeclaration::class.java).singleOrNull { it.resolve().qualifiedSignature == signature }
+        }
+
+        private fun callsTo(method: MethodDeclaration): List<MethodCallExpr> {
+            val signature = method.resolve().qualifiedSignature
+            return allCalls.filter { call ->
+                if (call.nameAsString != method.nameAsString) return@filter false
+                if (call.scope.isPresent && registryKind(call.scope.orElseThrow()) != null) return@filter false
+                bindMethod(call)?.resolve()?.qualifiedSignature == signature
+            }
+        }
+
+        private fun wrapper(expression: NameExpr, registry: String) {
+            val method = expression.findAncestor(MethodDeclaration::class.java).orElseThrow {
+                IllegalArgumentException("Registry supplier is not a source helper parameter: $expression")
+            }
+            require(method.isPrivate && method.isStatic && method.parameters.none { it.isVarArgs }) {
+                "Registry supplier wrapper needs private static source ownership: $method"
+            }
+            val index = method.parameters.indexOfFirst { it.nameAsString == expression.nameAsString }
+            require(index >= 0) { "Registry supplier is not a source helper parameter: $expression" }
+            val parameter = method.getParameter(index)
+            require(parameter.type.resolve().asReferenceType().qualifiedName == "java.util.function.Supplier") {
+                "Registry supplier wrapper has an unsupported functional contract: $parameter"
+            }
+            require(method.body.orElseThrow().findAll(NameExpr::class.java)
+                .filter { it.nameAsString == parameter.nameAsString }.all { use ->
+                    val parent = use.parentNode.orElse(null) as? MethodCallExpr
+                    parent != null && parent.nameAsString == "register" && parent.arguments.size == 2 &&
+                        parent.getArgument(1) === use && parent.scope.isPresent && registryKind(parent.scope.orElseThrow()) == registry
+                }) { "Registry supplier parameter escapes its registration-only contract: $parameter" }
+            val signature = method.resolve().qualifiedSignature
+            val wrapperKey = signature to index
+            wrappers[wrapperKey]?.let { require(it == registry); return }
+            wrappers[wrapperKey] = registry
+            val result = parameter.type.asClassOrInterfaceType().typeArguments.orElseThrow().single()
+            actions += { parameter.setType(StaticJavaParser.parseType("java.util.function.Function<net.minecraft.resources.Identifier, $result>")) }
+            val callers = callsTo(method)
+            require(callers.isNotEmpty()) { "Registry supplier wrapper has no source callers: $signature" }
+            for (caller in callers) factory(caller.getArgument(index), registry)
+        }
+
+        private fun helper(call: MethodCallExpr, registry: String, callerId: String) {
+            val method = sourceMethod(call)
+            val signature = method.resolve().qualifiedSignature
+            helperRegistries[signature]?.let { require(it == registry) { "Registry helper is shared across different registry kinds: $signature" } }
+            helperRegistries[signature] = registry
+            if (!helperCalls.add(call)) return
+            val known = helpers[signature]
+            val id = known?.second ?: freshName()
+            actions += { call.arguments.add(0, NameExpr(callerId)) }
+            if (known != null) return
+            helpers[signature] = method to id
+            actions += { method.parameters.add(0, Parameter(StaticJavaParser.parseType("net.minecraft.resources.Identifier"), id)) }
+            val returns = method.body.orElseThrow().findAll(ReturnStmt::class.java).filter {
+                it.findAncestor(MethodDeclaration::class.java).orElse(null) === method && it.findAncestor(LambdaExpr::class.java).isEmpty
+            }
+            require(returns.isNotEmpty()) { "Registry helper has no explicit return: $method" }
+            for (statement in returns) {
+                returned(statement.expression.orElseThrow(), registry, id)
+            }
+        }
     }
 }

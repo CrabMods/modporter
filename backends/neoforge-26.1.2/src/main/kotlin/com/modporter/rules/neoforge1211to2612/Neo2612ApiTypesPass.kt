@@ -238,18 +238,7 @@ class Neo2612ApiTypesPass(
                     }
                     if (actions.isNotEmpty()) {
                         val printed = LexicalPreservingPrinter.print(unit)
-                        val reparsed = targetParser.parse(printed)
-                        require(reparsed.isSuccessful) { "Printed target does not parse as Java 25" }
-                        // Normalize constructor defaults through the independent pretty printer.
-                        // Empty optional AST containers can differ while representing identical Java.
-                        val planned = targetParser.parse(unit.toString())
-                        require(planned.isSuccessful && planned.result.orElseThrow() == reparsed.result.orElseThrow()) {
-                            val expected = unit.toString().lines()
-                            val actual = reparsed.result.orElseThrow().toString().lines()
-                            val index = (0 until maxOf(expected.size, actual.size)).firstOrNull { expected.getOrNull(it) != actual.getOrNull(it) }
-                            "Printed target differs from the planned AST; source was not changed. " +
-                                "First canonical difference at ${index?.plus(1)}: expected=${index?.let { expected.getOrNull(it) }}; printed=${index?.let { actual.getOrNull(it) }}"
-                        }
+                        Neo2612PrintedSource.verify(unit, printed, targetParser)
                         if (printed != before) {
                             updates[file] = printed
                             changes += Change(file, 1, "Migrate source-resolved Java contracts", before, printed,

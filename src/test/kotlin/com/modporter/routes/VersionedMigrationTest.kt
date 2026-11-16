@@ -117,6 +117,36 @@ class VersionedMigrationTest {
         assertEquals(neo, ProjectInspector.inspect(second).resolve())
     }
 
+    @Test fun `neoforge optional fabric API dependency does not invent a second loader`() {
+        val source = mod("neo-with-fabric-api", "neoforge")
+        source.resolve("build.gradle").writeText("""
+            plugins { id 'net.neoforged.moddev' version '2.0.140' }
+            dependencies { compileOnly "net.fabricmc:fabric-loader:0.16.14" }
+        """.trimIndent())
+        source.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+        assertEquals(neo, ProjectInspector.inspect(source).resolve())
+        assertEquals(neo, ProjectInspector.inspect(source).resolve(neo))
+        assertFailsWith<IllegalArgumentException> {
+            ProjectInspector.inspect(source).resolve(PlatformCoordinate("fabric", "1.21.1"))
+        }
+    }
+
+    @Test fun `applied fabric build still conflicts and standalone fabric dependency is detected`() {
+        val mixed = mod("mixed-build", "neoforge")
+        mixed.resolve("build.gradle").writeText("""
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.140'
+                id 'fabric-loom' version '1.10'
+            }
+        """.trimIndent())
+        mixed.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(mixed).resolve(neo) }
+        val fabric = temp.resolve("fabric-api-only").createDirectories()
+        fabric.resolve("build.gradle.kts").writeText("dependencies { implementation(\"net.fabricmc:fabric-loader:0.16.14\") }")
+        fabric.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+        assertEquals(PlatformCoordinate("fabric", "1.21.1"), ProjectInspector.inspect(fabric).resolve())
+    }
+
     @Test fun `versioned port matches legacy output and reports its exact route`() {
         val source = mod("source")
         val before = snapshot(source)

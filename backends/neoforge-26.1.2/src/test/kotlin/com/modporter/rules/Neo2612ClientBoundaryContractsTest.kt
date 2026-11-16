@@ -42,13 +42,22 @@ class Neo2612ClientBoundaryContractsTest {
                 @OnlyIn(Dist.CLIENT) @Override
                 public void appendHoverText(ItemStack stack, TooltipContext context, java.util.List<Component> lines, TooltipFlag flag) { lines.add(new Component()); }
                 @OnlyIn(Dist.CLIENT) static void setup() { observe(); }
+                @OnlyIn(Dist.CLIENT) public int progression() { return 7; }
                 static void observe() {}
             }
         """.trimIndent())
         val unsupported = put(source, "src/main/java/example/Unsupported.java", """
             package example;
             import net.neoforged.api.distmarker.*;
-            class Unsupported { @OnlyIn(Dist.CLIENT) static int value() { return 1; } }
+            class Unsupported { @OnlyIn(Dist.CLIENT) static Object value() { return new Object(); } }
+        """.trimIndent())
+        val inheritedUnsupported = put(source, "src/main/java/example/Inherited.java", """
+            package example;
+            import net.neoforged.api.distmarker.*;
+            class Parent { int inheritedGetter() { return 1; } }
+            class Inherited extends Parent {
+                @OnlyIn(Dist.CLIENT) int inheritedGetter() { return 2; }
+            }
         """.trimIndent())
         fun run(): com.modporter.core.pipeline.PassResult {
             val solver = CombinedTypeSolver()
@@ -60,8 +69,10 @@ class Neo2612ClientBoundaryContractsTest {
         val before = file.readText()
         val refused = run()
         assertTrue(refused.errors.any { "return values" in it }, refused.errors.joinToString())
+        assertTrue(refused.errors.any { "inheritedGetter" in it }, refused.errors.joinToString())
         assertEquals(before, file.readText())
         unsupported.writeText("package example; class Unsupported {}")
+        inheritedUnsupported.writeText("package example; class Inherited {}")
         val result = run()
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val output = file.readText()
@@ -71,5 +82,7 @@ class Neo2612ClientBoundaryContractsTest {
         assertTrue(output.contains("lines.accept(new Component())"), output)
         assertTrue(output.contains("return;"), output)
         assertTrue(output.contains("observe();"), output)
+        assertTrue(output.contains("throw new java.lang.NoSuchMethodError(\"Client-only method: example.ClientItem.progression()\")"), output)
+        assertTrue(output.contains("return 7;"), output)
     }
 }
