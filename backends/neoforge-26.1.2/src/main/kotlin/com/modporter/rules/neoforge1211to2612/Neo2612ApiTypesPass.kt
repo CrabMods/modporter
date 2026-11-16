@@ -26,7 +26,8 @@ import java.util.IdentityHashMap
 import kotlin.io.path.*
 
 @Serializable
-private data class TypeDelta(val from: String, val to: String, val targetSource: String, val targetSourceSha256: String)
+private data class TypeDelta(val from: String, val to: String, val targetSource: String, val targetSourceSha256: String,
+    val targetTypeArguments: List<String> = emptyList())
 @Serializable
 private data class MethodDelta(val owner: String, val name: String, val parameters: List<String>, val targetName: String,
     val appendArguments: List<String> = emptyList(), val targetScope: String? = null,
@@ -53,7 +54,8 @@ class Neo2612ApiTypesPass(
     private val nbt: Neo2612NbtContracts = Neo2612NbtContracts(),
     private val datagen: Neo2612Datagen = Neo2612Datagen(),
     private val transfers: Neo2612TransferContracts = Neo2612TransferContracts(),
-    private val outlines: Neo2612BlockOutlines = Neo2612BlockOutlines()
+    private val outlines: Neo2612BlockOutlines = Neo2612BlockOutlines(),
+    private val tags: Neo2612TagProviderContracts = Neo2612TagProviderContracts()
 ) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
@@ -101,11 +103,12 @@ class Neo2612ApiTypesPass(
                         val simple = specification.from.substringAfterLast('.')
                         val relevant = unit.imports.any { it.nameAsString == specification.from || it.nameAsString == specification.from.substringBeforeLast('.') || it.nameAsString.startsWith(specification.from + ".") ||
                             (it.isAsterisk && !it.isStatic && it.nameAsString == specification.from.substringBeforeLast('.')) } ||
-                            SourceMask.mask(before).contains(specification.from)
+                            SourceMask.mask(before).contains(specification.from) ||
+                            unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple }
                         if (!relevant) continue
                         val rule = if (specification.to.contains("@MODID@")) specification.copy(to = specification.to.replace("@MODID@", datagen.modId(project))) else specification
                         val newSimple = rule.to.substringAfterLast('.')
-                        val unitCollision = unit.imports.any { !it.isStatic && it.nameAsString.substringAfterLast('.') == newSimple && it.nameAsString != rule.to } ||
+                        val unitCollision = unit.imports.any { !it.isStatic && it.nameAsString.substringAfterLast('.') == newSimple && it.nameAsString !in setOf(rule.to, rule.from) } ||
                             unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == newSimple } ||
                             unit.findAll(TypeParameter::class.java).any { it.nameAsString == newSimple }
                         fun needsQualification(node: Node, expression: Boolean = false): Boolean {
@@ -123,6 +126,27 @@ class Neo2612ApiTypesPass(
                             if (referenceScope != null && node.typeArguments.isEmpty && scope.solveSymbol(node.nameWithScope.substringBefore('.')).isSolved) return@typeLoop
                             val resolved = node.resolve()
                             if (resolved.isReferenceType && resolved.asReferenceType().qualifiedName == rule.from) {
+                                if (rule.targetTypeArguments.isNotEmpty()) {
+                                    val parent = node.parentNode.orElse(null)
+                                    val identityTypes = listOf(
+                                        node.findAncestor(com.github.javaparser.ast.expr.ClassExpr::class.java).orElse(null)?.type,
+                                        node.findAncestor(com.github.javaparser.ast.expr.CastExpr::class.java).orElse(null)?.type,
+                                        node.findAncestor(com.github.javaparser.ast.expr.InstanceOfExpr::class.java).orElse(null)?.type)
+                                    require(parent !is com.github.javaparser.ast.expr.ClassExpr &&
+                                        parent !is com.github.javaparser.ast.expr.CastExpr &&
+                                        parent !is com.github.javaparser.ast.expr.TypePatternExpr &&
+                                        parent !is com.github.javaparser.ast.expr.InstanceOfExpr &&
+                                        parent !is com.github.javaparser.ast.expr.ObjectCreationExpr &&
+                                        !(parent is com.github.javaparser.ast.body.ClassOrInterfaceDeclaration && parent.extendedTypes.any { it === node }) &&
+                                        identityTypes.filterNotNull().none { type -> type.findAll(ClassOrInterfaceType::class.java).any { it === node } }) {
+                                        "Specialized property runtime identity needs a separate target contract: $node"
+                                    }
+                                    require(referenceScope?.identifier !in setOf("new", "create")) {
+                                        "Specialized property factory references need explicit argument transport: $referenceScope"
+                                    }
+                                }
+                                val genericArguments = if (rule.targetTypeArguments.isEmpty()) null else targetArguments(rule,
+                                    node.typeArguments.orElseGet { com.github.javaparser.ast.NodeList() }.map { projectTypeArgument(it, project) })
                                 val qualified = node.scope.isPresent || needsQualification(node, expression = referenceScope != null)
                                 if (referenceScope != null && qualified) require(!scope.solveSymbol(rule.to.substringBefore('.')).isSolved) {
                                     "Method reference target package is shadowed by a value: $referenceScope"
@@ -145,9 +169,11 @@ class Neo2612ApiTypesPass(
                                     val target = requireNotNull(projection.references[node])
                                     target.setName(newSimple)
                                     if (qualified) target.setScope(StaticJavaParser.parseClassOrInterfaceType(rule.to.substringBeforeLast('.')))
+                                    if (genericArguments != null) target.setTypeArguments(genericArguments)
                                 } else actions += {
                                     val replacement = node.clone().setName(newSimple)
                                     if (qualified) replacement.setScope(StaticJavaParser.parseClassOrInterfaceType(rule.to.substringBeforeLast('.')))
+                                    if (genericArguments != null) replacement.setTypeArguments(genericArguments)
                                     // Clones retain lexical token data. Reparse the changed type before attaching it.
                                     node.replace(StaticJavaParser.parseClassOrInterfaceType(replacement.toString()))
                                 }
@@ -224,6 +250,7 @@ class Neo2612ApiTypesPass(
                     }
                     variableTypes.forEach { projection -> actions += { projection.variable.setType(projection.replacement) } }
                     val apiActionCount = actions.size
+                    actions += Neo2612PropertyContracts.plan(unit, types())
                     actions += Neo2612Registrations.plan(unit, constructorIds, types())
                     actions += Neo2612ScreenContracts.plan(unit)
                     actions += Neo2612InputContracts.plan(unit)
@@ -234,6 +261,7 @@ class Neo2612ApiTypesPass(
                     val recipeActions = recipes.plan(project, unit)
                     actions += recipeActions
                     actions += datagen.plan(project, unit)
+                    actions += tags.plan(project, unit)
                     actions += nbt.plan(project, unit, types())
                     actions += transfers.plan(project, unit)
                     actions += outlines.plan(project, unit)
@@ -289,7 +317,7 @@ class Neo2612ApiTypesPass(
                     errors += "Cannot print bound API contracts in ${bound.file}: ${failure.message}"
                 }
         }
-        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + nbt.generated(project) + datagen.generated(project, visuals) + transfers.generated(project) + outlines.generated(project)) {
+        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + outlines.generated(project)) {
             require(!file.exists() || file.readText() == content) { "Generated item visual helper conflicts with an input file: $file" }
             require(targetParser.parse(content).isSuccessful)
             if (!file.exists()) {
@@ -300,6 +328,35 @@ class Neo2612ApiTypesPass(
         }
         if (write && errors.isEmpty()) updates.forEach { (file, after) -> file.parent.createDirectories(); file.writeText(after) }
         return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors)
+    }
+
+    private fun targetArguments(rule: TypeDelta, arguments: List<Type>): com.github.javaparser.ast.NodeList<Type> =
+        com.github.javaparser.ast.NodeList(rule.targetTypeArguments.map { template ->
+            val target = Regex("@(\\d+)@").replace(template) { match ->
+                requireNotNull(arguments.getOrNull(match.groupValues[1].toInt())) {
+                    "Generic target projection needs a source argument: ${rule.from}"
+                }.toString()
+            }
+            StaticJavaParser.parseType(target)
+        })
+
+    /** Project nested source arguments before a specialization creates its new generic containers. */
+    private fun projectTypeArgument(source: Type, project: Path): Type {
+        val copy = source.clone()
+        val pairs = source.findAll(ClassOrInterfaceType::class.java).zip(copy.findAll(ClassOrInterfaceType::class.java))
+        for ((original, target) in pairs.asReversed()) {
+            val candidates = delta.types.filter { it.from.substringAfterLast('.') == original.nameAsString }
+            if (candidates.isEmpty()) continue
+            val resolved = original.resolve()
+            if (!resolved.isReferenceType) continue
+            val raw = candidates.singleOrNull { it.from == resolved.asReferenceType().qualifiedName } ?: continue
+            val rule = if (raw.to.contains("@MODID@")) raw.copy(to = raw.to.replace("@MODID@", datagen.modId(project))) else raw
+            target.setName(rule.to.substringAfterLast('.'))
+            target.setScope(StaticJavaParser.parseClassOrInterfaceType(rule.to.substringBeforeLast('.')))
+            if (rule.targetTypeArguments.isNotEmpty()) target.setTypeArguments(targetArguments(rule,
+                target.typeArguments.orElseGet { com.github.javaparser.ast.NodeList() }.toList()))
+        }
+        return copy
     }
 
     companion object {

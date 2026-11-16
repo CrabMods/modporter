@@ -74,6 +74,59 @@
       "to": "com.modporter.generated.@MODID@.v2612.transfer.LegacyItemHandler",
       "targetSource": "/rules/neoforge1211to2612/LegacyItemHandler.java.template",
       "targetSourceSha256": "33a8cd6b93f7c4d2e998145f093c01ae6a54d382216f5853d03480978ee1b5e4"
+    },
+    {
+      "from": "net.minecraft.world.level.block.state.properties.DirectionProperty",
+      "to": "net.minecraft.world.level.block.state.properties.EnumProperty",
+      "targetSource": "net/minecraft/world/level/block/state/properties/EnumProperty.java",
+      "targetSourceSha256": "40f034dcaaebe79b1e34f13bc5e53f53940861afaf6b74c75f7b8d1176cee1b0",
+      "targetTypeArguments": [
+        "net.minecraft.core.Direction"
+      ]
+    },
+    {
+      "from": "net.minecraft.advancements.critereon.InventoryChangeTrigger",
+      "to": "net.minecraft.advancements.criterion.InventoryChangeTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/InventoryChangeTrigger.java",
+      "targetSourceSha256": "924bc4ac829c3358590e072672fae3d974575dc520459c4c5b59f7eb19cda236"
+    },
+    {
+      "from": "net.minecraft.advancements.critereon.StatePropertiesPredicate",
+      "to": "net.minecraft.advancements.criterion.StatePropertiesPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/StatePropertiesPredicate.java",
+      "targetSourceSha256": "eafb00b5c589b8c0aa8cbd14139ec55ebd143fcfa07c547d2d09ddb22226a26c"
+    },
+    {
+      "from": "net.minecraft.data.tags.TagsProvider.TagAppender",
+      "to": "net.minecraft.data.tags.TagAppender",
+      "targetSource": "net/minecraft/data/tags/TagAppender.java",
+      "targetSourceSha256": "e7133c1812c52328a7b84c03488de324fc9c5fbe3c8184b25ccf97141625df0c",
+      "targetTypeArguments": [
+        "net.minecraft.resources.ResourceKey<@0@>",
+        "@0@"
+      ]
+    },
+    {
+      "from": "net.minecraft.data.tags.IntrinsicHolderTagsProvider.IntrinsicTagAppender",
+      "to": "net.minecraft.data.tags.TagAppender",
+      "targetSource": "net/minecraft/data/tags/TagAppender.java",
+      "targetSourceSha256": "e7133c1812c52328a7b84c03488de324fc9c5fbe3c8184b25ccf97141625df0c",
+      "targetTypeArguments": [
+        "@0@",
+        "@0@"
+      ]
+    },
+    {
+      "from": "net.minecraft.data.tags.ItemTagsProvider",
+      "to": "com.modporter.generated.@MODID@.v2612.datagen.LegacyItemTagsProvider",
+      "targetSource": "/rules/neoforge1211to2612/LegacyItemTagsProvider.java.template",
+      "targetSourceSha256": "ba665229473504731e6dda8377cddfcb58ec03e9997b0a25b6ef2729ef9515d0"
+    },
+    {
+      "from": "net.minecraft.client.renderer.RenderType",
+      "to": "net.minecraft.client.renderer.rendertype.RenderType",
+      "targetSource": "net/minecraft/client/renderer/rendertype/RenderType.java",
+      "targetSourceSha256": "28e414ea6cf0d29aaa71e52610ef3ac30d1ab85f4442e345e4197655123e02c5"
     }
   ],
   "methods": [
@@ -593,6 +646,15 @@
       "name": "getEntity",
       "parameters": [],
       "targetName": "entity"
+    },
+    {
+      "owner": "net.minecraft.client.renderer.RenderType",
+      "name": "entitySolid",
+      "parameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetName": "entitySolid",
+      "targetScope": "net.minecraft.client.renderer.rendertype.RenderTypes"
     }
   ],
   "fields": [
