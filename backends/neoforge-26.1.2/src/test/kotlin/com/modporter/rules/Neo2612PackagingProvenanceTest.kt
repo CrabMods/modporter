@@ -28,6 +28,7 @@ class Neo2612PackagingProvenanceTest {
                     version = "1.21.1-nested"
                 }
             """.trimIndent())
+            if (kotlin) build.appendText("\ntasks.withType<JavaCompile>().configureEach {\n    options.release.set(21)\n}\n")
             val settings = put(root, if (kotlin) "settings.gradle.kts" else "settings.gradle", "rootProject.name = \"example\"\n")
             val pass = Neo2612BuildPass(context())
             val before = build.readText()
@@ -42,6 +43,7 @@ class Neo2612PackagingProvenanceTest {
             assertTrue(output.contains("defDoc = \"version = '1.21.1-example'\""))
             assertTrue(output.contains(".cache/**"))
             assertTrue(output.contains("MODPORTER-LICENSES"))
+            if (kotlin) assertTrue(output.contains("options.release.set(25)"), output)
             assertFalse(settings.readText().contains("modporter-neo2612-packaging"))
             assertEquals(0, pass.apply(root).changeCount)
             build.writeText(output.replace(".cache/**", "altered/**"))

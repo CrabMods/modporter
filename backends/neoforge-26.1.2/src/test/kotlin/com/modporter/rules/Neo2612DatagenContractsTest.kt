@@ -117,8 +117,12 @@ class Neo2612DatagenContractsTest {
             package example;
             import net.minecraft.advancements.critereon.ItemPredicate;
             import net.minecraft.world.level.ItemLike;
+            import java.util.List;
             class Inputs {
-                static ItemPredicate from(ItemLike item) { return ItemPredicate.Builder.item().of(item).build(); }
+                static ItemPredicate from(ItemLike item) {
+                    ItemPredicate.Builder List = ItemPredicate.Builder.item();
+                    return List.of(item).build();
+                }
             }
         """.trimIndent())
         val provider = put(source, "src/main/java/example/Recipes.java", """
@@ -141,12 +145,26 @@ class Neo2612DatagenContractsTest {
                 }
             }
         """.trimIndent())
+        val unrelated = put(source, "src/main/java/example/Unrelated.java", """
+            package example;
+            import java.util.List;
+            import java.util.Map;
+            class Unrelated {
+                static boolean sealed;
+                void record(Object value) {
+                    if (sealed || !(value instanceof String screen)) { return; }
+                    try { List.of(); Map.of("length", screen.length()); } catch (Throwable failure) {}
+                }
+            }
+        """.trimIndent())
+        val unrelatedBefore = unrelated.readText()
         val solver = CombinedTypeSolver()
         val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
         solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
         val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
         val result = Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertEquals(unrelatedBefore, unrelated.readText())
         assertTrue(helper.readText().contains("net.minecraft.core.HolderGetter<net.minecraft.world.item.Item> modporterItems"), helper.readText())
         assertTrue(helper.readText().contains(".of(modporterItems, item)"), helper.readText())
         assertTrue(provider.readText().contains("Inputs.from(this.items, null)"), provider.readText())

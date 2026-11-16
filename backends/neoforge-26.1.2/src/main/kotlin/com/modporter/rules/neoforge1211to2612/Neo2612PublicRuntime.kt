@@ -4,7 +4,8 @@ import com.modporter.platforms.SourceMask
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-@Serializable private data class PublicRuntimeDelta(val from: String, val to: String, val file: String, val oldBlock: String, val newBlock: String)
+@Serializable private data class PublicRuntimeDelta(val from: String, val to: String, val file: String, val oldBlock: String, val newBlock: String,
+    val launcherOldBlock: String = "", val launcherNewBlock: String = "")
 
 /** Move the reviewed public ensure command to Gradle's supported process provider without weakening its gate. */
 internal object Neo2612PublicRuntime {
@@ -23,6 +24,19 @@ internal object Neo2612PublicRuntime {
             code.indexOf("project.exec", index) == index + old.indexOf("project.exec")) {
             "Public runtime ensure has an unsupported process contract; its command was preserved"
         }
+        return source.replaceRange(index until index + old.length, replacement)
+    }
+    fun migrateLauncher(source: String): String {
+        if (delta.launcherOldBlock.isEmpty()) return source
+        val ending = if (source.contains("\r\n")) "\r\n" else "\n"
+        val old = delta.launcherOldBlock.replace("\n", ending)
+        val replacement = delta.launcherNewBlock.replace("\n", ending)
+        val index = source.indexOf(old)
+        if (index < 0) {
+            require(!source.contains("build_file = project_root / \"build.gradle\"")) { "Public launcher has an unsupported Gradle build-file contract" }
+            return source
+        }
+        require(source.indexOf(old, index + 1) == -1)
         return source.replaceRange(index until index + old.length, replacement)
     }
 }

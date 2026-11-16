@@ -68,7 +68,7 @@ class Neo2612ApiTypesPass(
         val updates = linkedMapOf<Path, String>()
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
-        try { datagen.prepare(project, parser) } catch (failure: Exception) {
+        try { datagen.prepare(project, parser, types()) } catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove datagen lookup transport: ${failure.message}"))
         }
         Files.walk(source).use { files ->
@@ -79,7 +79,7 @@ class Neo2612ApiTypesPass(
                     require(result.isSuccessful) { "Cannot bind source syntax: ${result.problems}" }
                     val unit = LexicalPreservingPrinter.setup(result.result.orElseThrow())
                     val actions = mutableListOf<() -> Unit>()
-                    val reprintCreations = mutableListOf<com.github.javaparser.ast.expr.ObjectCreationExpr>()
+                    val reprintExpressions = mutableListOf<com.github.javaparser.ast.expr.Expression>()
                     val variableTypes = mutableListOf<VariableTypeProjection>()
                     for (specification in delta.types) {
                         val simple = specification.from.substringAfterLast('.')
@@ -99,12 +99,21 @@ class Neo2612ApiTypesPass(
                             val existing = scope.solveType(newSimple)
                             return existing.isSolved && existing.correspondingDeclaration.qualifiedName != rule.to
                         }
-                        unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == simple }.forEach { node ->
+                        unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == simple }.forEach typeLoop@{ node ->
+                            val referenceScope = (node.parentNode.orElse(null) as? com.github.javaparser.ast.expr.TypeExpr)?.let { expression ->
+                                (expression.parentNode.orElse(null) as? com.github.javaparser.ast.expr.MethodReferenceExpr)?.takeIf { it.scope === expression }
+                            }
+                            val scope = JavaParserFactory.getContext(node, types())
+                            if (referenceScope != null && node.typeArguments.isEmpty && scope.solveSymbol(node.nameWithScope.substringBefore('.')).isSolved) return@typeLoop
                             val resolved = node.resolve()
                             if (resolved.isReferenceType && resolved.asReferenceType().qualifiedName == rule.from) {
-                                val qualified = node.scope.isPresent || needsQualification(node)
+                                val qualified = node.scope.isPresent || needsQualification(node, expression = referenceScope != null)
+                                if (referenceScope != null && qualified) require(!scope.solveSymbol(rule.to.substringBefore('.')).isSolved) {
+                                    "Method reference target package is shadowed by a value: $referenceScope"
+                                }
                                 (node.parentNode.orElse(null) as? com.github.javaparser.ast.expr.ObjectCreationExpr)
-                                    ?.takeIf { it.type === node && node.scope.isPresent }?.let { reprintCreations += it }
+                                    ?.takeIf { it.type === node && node.scope.isPresent }?.let { reprintExpressions += it }
+                                node.findAncestor(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).ifPresent { reprintExpressions += it }
                                 val variable = node.findAncestor(VariableDeclarator::class.java).orElse(null)
                                     ?.takeIf { owner -> owner.type.findAll(ClassOrInterfaceType::class.java).any { it === node } }
                                 if (variable != null) {
@@ -217,9 +226,10 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612ClientBoundaries.plan(unit)
                     val semanticTransport = actions.size > apiActionCount
                     actions.forEach { it() }
-                    // Nested constructor type tokens are not always observed by the lexical printer.
+                    // Constructor and method-reference type tokens are not always observed by the lexical printer.
                     // Reattach the complete, now-planned expression after all child rewrites have run.
-                    reprintCreations.filter { it.findCompilationUnit().orElse(null) === unit }.forEach { creation ->
+                    reprintExpressions.forEach { creation ->
+                        if (creation.findCompilationUnit().orElse(null) !== unit) return@forEach
                         val planned = StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>(creation.toString())
                         val placeholder = com.github.javaparser.ast.expr.NullLiteralExpr()
                         // An equal-node replacement suppresses the observer event; make the transition explicit.

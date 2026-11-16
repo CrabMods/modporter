@@ -35,6 +35,12 @@ class Neo2612RulePackTest {
                 runs { data { data() } }
             }
             unrelated { parchment { keepMe = true }; data() }
+            tasks.withType(JavaCompile).configureEach {
+                options.release = 21
+            }
+            unrelatedCompiler {
+                options.release = 21
+            }
         """.trimIndent())
         put(root, "gradle.properties", "minecraft_version=1.21.1\nneo_version=21.1.230\norg.gradle.java.home=C:\\old-host\nmod_version=1.21.1-1.0\nmod_id=example\n")
         put(root, "gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.4-bin.zip\n")
@@ -81,6 +87,8 @@ class Neo2612RulePackTest {
         assertTrue(build.contains("documentation = \"JavaLanguageVersion.of(21)\""))
         assertTrue(build.contains("unrelated { parchment { keepMe = true }; data() }"))
         assertFalse(build.contains("mappingsVersion"))
+        assertTrue(build.contains("options.release = 25"), build)
+        assertTrue(build.contains("unrelatedCompiler {\n    options.release = 21\n}"), build)
         assertTrue(build.contains("clientData()"))
         assertTrue(build.contains("base.archivesName"))
         assertTrue(build.contains("\"Specification-Title\": base.archivesName.get()"))
@@ -200,6 +208,9 @@ class Neo2612RulePackTest {
                 java.util.Map<ResourceLocation, ResourceLocation> indexed;
                 ResourceLocation create() { return ResourceLocation.parse("example:id"); }
                 void shadow(Factory ResourceLocation) { ResourceLocation.parse("unchanged"); }
+                java.util.function.Function<ResourceLocation, String> reference() { return ResourceLocation::toString; }
+                java.util.function.Function<ResourceLocation, String> referenceCollision(Factory Identifier) { return ResourceLocation::toString; }
+                void boundReference(Factory ResourceLocation) { java.util.function.Consumer<String> handler = ResourceLocation::parse; }
             }
         """.trimIndent())
         val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
@@ -213,6 +224,9 @@ class Neo2612RulePackTest {
         assertTrue(output.contains("java.util.Map<Identifier, Identifier> indexed;"), output)
         assertTrue(output.contains("void shadow(Factory ResourceLocation) { ResourceLocation.parse(\"unchanged\"); }"))
         assertTrue(output.contains("\"ResourceLocation.parse is documented here\""))
+        assertTrue(output.contains("return Identifier::toString;"), output)
+        assertTrue(output.contains("return net.minecraft.resources.Identifier::toString;"), output)
+        assertTrue(output.contains("handler = ResourceLocation::parse;"), output)
     }
 
     @Test fun `API ownership failure preserves all Java files instead of applying partial aliases`() {

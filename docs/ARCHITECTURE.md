@@ -141,6 +141,14 @@ JAR, and records hashes for this edge's generated support files. The upstream
 license stays unchanged. These records identify production inputs and outputs;
 strict runtime receipts remain separate and bind the exact final JAR.
 
+The standalone `backends/neoforge-26.1.2/validation` project owns this target's
+native adapter. Its server lane loads the candidate only from a staged,
+hash-pinned JAR and checks readiness, save-after-stop and shutdown. Known log
+conditions come from an independently stopped SDK baseline without the target
+mod, with exact messages restricted to the verified lane. Client adaptation and
+the GameTest lane remain separate work; a passing server receipt does not certify
+the complete mod strict profile.
+
 ## Existing route compatibility
 
 `Forge2NeoPipeline` and `PipelineRegistry` are compatibility facades for current

@@ -48,6 +48,7 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
                     }
                 }
                 edit(dir.resolve("gradle/modporter-testing.gradle"), Neo2612PublicRuntime::migrate)
+                edit(dir.resolve("scripts/modporter_build.py"), Neo2612PublicRuntime::migrateLauncher)
                 edit(dir.resolve("gradle.properties")) { properties ->
                     properties.lineSequence().mapNotNull { line ->
                         val match = Regex("""^\s*([A-Za-z0-9_.]+)\s*=\s*(.*?)\s*$""").matchEntire(line) ?: return@mapNotNull line
@@ -121,6 +122,7 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
             "JavaLanguageVersion.of(${context.target.javaRelease})"
         }
         replaceActive(Regex("""\bJavaVersion\.VERSION_(?:17|21)\b""")) { "JavaVersion.VERSION_${context.target.javaRelease}" }
+        result = migrateCompilerRelease(result)
         replaceActive(Regex("""(?m)^(\s*)archivesBaseName(\s*=)""")) { "${it.groupValues[1]}base.archivesName${it.groupValues[2]}" }
         replaceActive(Regex("""\barchivesBaseName\b""")) { "base.archivesName.get()" }
         // Remove only the named configuration block. Strings/comments do not contribute braces.
@@ -135,6 +137,29 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
             result = result.replaceRange(it.range, "clientData()")
         }
         return dependencies.migrate(result, blocks(result, listOf("dependencies")), kotlinDsl)
+    }
+
+    private fun migrateCompilerRelease(source: String): String {
+        val code = SourceMask.mask(source)
+        val type = "(?:org\\.gradle\\.api\\.tasks\\.compile\\.)?JavaCompile"
+        val declaration = Regex("\\btasks\\.withType\\s*(?:\\(\\s*$type(?:\\.class|::class\\.java)?\\s*\\)|<\\s*$type\\s*>\\s*\\(\\s*\\))\\s*(?:\\.(?:configureEach|all)\\s*)?\\{")
+        val scopes = declaration.findAll(code).map { match ->
+            var depth = 1
+            var end = match.range.last + 1
+            while (end < code.length && depth > 0) when (code[end++]) { '{' -> depth++; '}' -> depth-- }
+            require(depth == 0) { "Unclosed JavaCompile configuration block" }
+            require(!Regex("""\b(?:def|val|var)\s+options\b""").containsMatchIn(code.substring(match.range.last + 1, end))) {
+                "JavaCompile options are shadowed by a local value"
+            }
+            match.range.last until end
+        }.toList()
+        var result = source
+        val forms = listOf(Regex("""(?m)^[ \t]*options\.release\s*=\s*(17|21)\b"""), Regex("""(?m)^[ \t]*options\.release\.set\(\s*(17|21)\s*\)"""))
+        for (form in forms) for (match in form.findAll(code).toList().asReversed()) {
+            if (scopes.none { match.range.first in it }) continue
+            result = result.replaceRange(requireNotNull(match.groups[1]).range, context.target.javaRelease.toString())
+        }
+        return result
     }
 
     private fun blocks(source: String, path: List<String>): List<IntRange> {

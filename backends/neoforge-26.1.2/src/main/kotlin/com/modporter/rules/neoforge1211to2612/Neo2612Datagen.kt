@@ -8,6 +8,8 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.resolution.TypeSolver
+import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
@@ -18,6 +20,33 @@ class Neo2612Datagen {
     private val needsLookup = linkedMapOf<String, String>()
     private val recipeProvider = "net.minecraft.data.recipes.RecipeProvider"
     private var itemModels = false
+    private lateinit var sourceTypes: TypeSolver
+    private val lookupOwners = setOf("net.minecraft.advancements.critereon.ItemPredicate.Builder", "net.minecraft.world.item.crafting.Ingredient",
+        "net.minecraft.data.recipes.ShapedRecipeBuilder", "net.minecraft.data.recipes.ShapelessRecipeBuilder", "net.minecraft.data.recipes.SpecialRecipeBuilder")
+
+    /** Bind the receiver before touching arguments: unrelated List.of(patternVariable) is not a datagen call. */
+    private fun mayBelongTo(call: MethodCallExpr, owners: Set<String>): Boolean {
+        val scope = call.scope.orElse(null) ?: return true
+        val declaration = runCatching {
+            val context = JavaParserFactory.getContext(scope, sourceTypes)
+            if (scope.isNameExpr) {
+                val value = context.solveSymbol(scope.asNameExpr().nameAsString)
+                if (value.isSolved) {
+                    val type = value.correspondingDeclaration.type
+                    if (!type.isReferenceType) return false
+                    type.asReferenceType().typeDeclaration.orElse(null)
+                } else {
+                    val type = context.solveType(scope.toString())
+                    if (type.isSolved && type.correspondingDeclaration.isReferenceType) type.correspondingDeclaration.asReferenceType() else null
+                }
+            } else {
+                val type = context.solveType(scope.toString())
+                if (type.isSolved && type.correspondingDeclaration.isReferenceType) type.correspondingDeclaration.asReferenceType()
+                else scope.calculateResolvedType().takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+            }
+        }.getOrNull() ?: return true // Unknown owners retain the normal fail-closed source binding below.
+        return declaration.qualifiedName in owners || runCatching { declaration.allAncestors.any { it.qualifiedName in owners } }.getOrDefault(true)
+    }
 
     fun modId(project: Path): String {
         val properties = Properties().apply { project.resolve("gradle.properties").inputStream().use { load(it) } }
@@ -32,7 +61,8 @@ class Neo2612Datagen {
     private fun lookup(method: MethodDeclaration): String = needsLookup[method.resolve().qualifiedSignature]
         ?: if (provider(method)) "this.items" else throw IllegalArgumentException("Datagen lookup has no source transport: $method")
 
-    fun prepare(project: Path, parser: JavaParser) {
+    fun prepare(project: Path, parser: JavaParser, types: TypeSolver) {
+        sourceTypes = types
         val java = project.resolve("src/main/java")
         if (!java.isDirectory()) return
         val units = Files.walk(java).use { paths -> paths.filter { it.isRegularFile() && it.extension == "java" }.sorted()
@@ -50,6 +80,7 @@ class Neo2612Datagen {
         }
         for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString !in setOf("of", "shaped", "shapeless")) continue
+            if (!mayBelongTo(call, lookupOwners)) continue
             val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
             val owner = call.resolve().declaringType().qualifiedName
             val requires = owner == "net.minecraft.advancements.critereon.ItemPredicate.Builder" && call.nameAsString == "of" ||
@@ -63,7 +94,9 @@ class Neo2612Datagen {
             changed = false
             if (needsLookup.isEmpty()) break
             val names = needsLookup.keys.map { it.substringBefore('(').substringAfterLast('.') }.toSet()
+            val owners = needsLookup.keys.map { it.substringBefore('(').substringBeforeLast('.') }.toSet()
             for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in names }) {
+                if (!mayBelongTo(call, owners)) continue
                 if (call.resolve().qualifiedSignature !in needsLookup) continue
                 val parent = call.findAncestor(MethodDeclaration::class.java).orElseThrow {
                     IllegalArgumentException("Datagen lookup reaches a constructor or field initializer: $call")
@@ -82,6 +115,7 @@ class Neo2612Datagen {
         val actions = mutableListOf<() -> Unit>()
         if (unit.imports.any { it.nameAsString.startsWith("net.neoforged.neoforge.client.model.generators") }) itemModels = true
         val requiredNames = needsLookup.keys.map { it.substringBefore('(').substringAfterLast('.') }.toSet()
+        val owners = lookupOwners + needsLookup.keys.map { it.substringBefore('(').substringBeforeLast('.') }
         for (method in unit.findAll(MethodDeclaration::class.java).filter { it.nameAsString in requiredNames }) {
             needsLookup[method.resolve().qualifiedSignature]?.let { name ->
                 actions += { method.parameters.add(0, Parameter(StaticJavaParser.parseType("net.minecraft.core.HolderGetter<net.minecraft.world.item.Item>"), name)) }
@@ -151,6 +185,7 @@ class Neo2612Datagen {
                 continue
             }
             if (call.nameAsString !in requiredNames && call.nameAsString !in setOf("of", "shaped", "shapeless", "special")) continue
+            if (!mayBelongTo(call, owners)) continue
             val parent = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
             val resolved = call.resolve()
             val owner = resolved.declaringType().qualifiedName
