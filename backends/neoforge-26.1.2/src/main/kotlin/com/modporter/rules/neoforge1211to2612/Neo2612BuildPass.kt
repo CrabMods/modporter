@@ -42,8 +42,9 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
             }
             modules.forEach { dir ->
                 listOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts").forEach { name ->
-                    edit(dir.resolve(name)) { script -> migrateScript(script) }
+                    edit(dir.resolve(name)) { script -> migrateScript(script, name.endsWith(".kts")) }
                 }
+                edit(dir.resolve("gradle/modporter-testing.gradle"), Neo2612PublicRuntime::migrate)
                 edit(dir.resolve("gradle.properties")) { properties ->
                     properties.lineSequence().mapNotNull { line ->
                         val match = Regex("""^\s*([A-Za-z0-9_.]+)\s*=\s*(.*?)\s*$""").matchEntire(line) ?: return@mapNotNull line
@@ -94,7 +95,7 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
         return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors)
     }
 
-    private fun migrateScript(source: String): String {
+    private fun migrateScript(source: String, kotlinDsl: Boolean): String {
         var result = source
         fun replaceActive(pattern: Regex, replacement: (MatchResult) -> String) {
             val active = SourceMask.mask(result)
@@ -130,7 +131,7 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
         }.toList().asReversed().forEach {
             result = result.replaceRange(it.range, "clientData()")
         }
-        return dependencies.migrate(result, blocks(result, listOf("dependencies")))
+        return dependencies.migrate(result, blocks(result, listOf("dependencies")), kotlinDsl)
     }
 
     private fun blocks(source: String, path: List<String>): List<IntRange> {

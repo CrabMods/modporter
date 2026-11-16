@@ -109,4 +109,26 @@ class Neo2612RepairContractsTest {
         assertTrue(build.readText().contains("compileOnly(\"example:port:2\") { setTransitive(false) }"), build.readText())
         assertEquals(0, pass.apply(source).changeCount)
     }
+    @Test fun `bundled config dependency replaces only its duplicate runtime edge in both Gradle DSLs`() {
+        for (kotlin in listOf(false, true)) {
+            val source = temp.resolve(if (kotlin) "kotlin" else "groovy").createDirectories()
+            val compile = if (kotlin) "compileOnly(\"mezz.jei:jei-1.21.1-neoforge:19.21.2.313\")" else "compileOnly \"mezz.jei:jei-1.21.1-neoforge:19.21.2.313\""
+            val runtime = if (kotlin) "runtimeOnly(\"mezz.jei:jei-1.21.1-neoforge:19.21.2.313\")" else "runtimeOnly \"mezz.jei:jei-1.21.1-neoforge:19.21.2.313\""
+            val build = put(source, if (kotlin) "build.gradle.kts" else "build.gradle", """
+                dependencies {
+                    $compile
+                    $runtime
+                }
+            """.trimIndent())
+            val pass = Neo2612BuildPass(context())
+            val result = pass.apply(source)
+            assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+            val output = build.readText()
+            val expected = if (kotlin) "exclude(group = \"net.mezzdev.config\", module = \"mezz_config-26.1.2-neoforge\")"
+                else "exclude(group: \"net.mezzdev.config\", module: \"mezz_config-26.1.2-neoforge\")"
+            assertTrue(output.contains("runtimeOnly(\"mezz.jei:jei-26.1.2-neoforge:29.53.0.115\") { $expected }"), output)
+            assertTrue(output.contains(compile.replace("jei-1.21.1-neoforge:19.21.2.313", "jei-26.1.2-neoforge:29.53.0.115") + "\n"), output)
+            assertEquals(0, pass.apply(source).changeCount)
+        }
+    }
 }

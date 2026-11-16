@@ -1,0 +1,7 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "file": "gradle/modporter-testing.gradle",
+  "oldBlock": "        project.exec {\n            workingDir project.projectDir\n            commandLine pythonCommand,\n                    file('scripts/run_gradle.py').absolutePath,\n                    'ensure'\n        }",
+  "newBlock": "        def modporterEnsure = project.providers.exec {\n            workingDir project.projectDir\n            commandLine pythonCommand,\n                    file('scripts/run_gradle.py').absolutePath,\n                    'ensure'\n            ignoreExitValue = true\n        }\n        def modporterEnsureResult = modporterEnsure.result.get()\n        System.out.print(modporterEnsure.standardOutput.asText.get())\n        System.err.print(modporterEnsure.standardError.asText.get())\n        modporterEnsureResult.assertNormalExitValue()"
+}

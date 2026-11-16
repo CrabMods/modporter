@@ -126,6 +126,14 @@ belong to this exact version edge and compile against its pinned SDK. JVM and
 SDK probes establish those contracts; native strict gates establish runtime
 acceptance separately.
 
+The Gradle 9 edge transports the reviewed public `ensure` command to the
+process-provider API and retains its exit-status check. Supported client-only
+void callbacks use explicit side dispatch; client tooltip overrides delegate
+to their inherited implementation on a dedicated server. Unsupported member
+stripping shapes are refused. Target dependency data can remove a duplicate
+runtime edge when the owning mod bundles the same dependency, while preserving
+compile-only dependencies and each declaration's configuration.
+
 ## Existing route compatibility
 
 `Forge2NeoPipeline` and `PipelineRegistry` are compatibility facades for current
@@ -180,9 +188,10 @@ historical evidence for its exact tool bytes; architecture tests do not refresh 
 
 The active implementation target is 1.21.1 -> 26.1.2. Java 25 parser and SDK
 bootstrap checks pass, and initial source-bound rules generate the first real
-candidate. The target compiler still reports unsupported API families. Remaining
+candidate. ConstructionWand compiles and executes actual datagen; the native
+server, GameTest and client gates remain pending. Remaining
 work includes remaining API shapes, actual data-generator execution, native render
-evidence, target dependency closure, and target-specific server/GameTest/client adapters. Use original-author target
+evidence, archive/provenance normalization, target dependency closure, and target-specific server/GameTest/client adapters. Use original-author target
 artifacts where available and our pinned generated ports otherwise. Test both
 native and previously generated 1.21.1 inputs. Re-run the old strict11 route and
 validate actual composed outputs before claiming the full old-to-new path.

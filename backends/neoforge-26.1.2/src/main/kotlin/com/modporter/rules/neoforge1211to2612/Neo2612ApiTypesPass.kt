@@ -214,6 +214,7 @@ class Neo2612ApiTypesPass(
                     actions += outlines.plan(project, unit)
                     val visualActions = visuals?.plan(project, unit).orEmpty()
                     actions += visualActions
+                    actions += Neo2612ClientBoundaries.plan(unit)
                     val semanticTransport = actions.size > apiActionCount
                     actions.forEach { it() }
                     // Nested constructor type tokens are not always observed by the lexical printer.
@@ -276,6 +277,7 @@ class Neo2612ApiTypesPass(
             val names = (delta.types.map { it.from } + delta.methods.map { it.owner } + delta.fields.map { it.owner } +
                 listOf("net.neoforged.neoforge.registries.DeferredRegister", "net.minecraft.client.renderer.item.ItemProperties",
                     "net.neoforged.neoforge.client.event.RenderHighlightEvent",
+                    "net.neoforged.api.distmarker.OnlyIn",
                     "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent", "net.minecraft.world.InteractionResultHolder",
                     "net.minecraft.world.item.Item", "net.minecraft.world.level.Level", "net.minecraft.world.item.crafting.CustomRecipe",
                     "net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer")).distinct()

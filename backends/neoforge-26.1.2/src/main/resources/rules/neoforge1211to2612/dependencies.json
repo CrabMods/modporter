@@ -11,7 +11,14 @@
       "module": "mezz.jei:jei-1.21.1-neoforge",
       "coordinate": "mezz.jei:jei-26.1.2-neoforge:29.53.0.115",
       "repository": "https://maven.blamejared.com",
-      "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-neoforge/maven-metadata.xml"
+      "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-neoforge/maven-metadata.xml",
+      "runtimeExclusions": [
+        {
+          "group": "net.mezzdev.config",
+          "module": "mezz_config-26.1.2-neoforge",
+          "reason": "JEI 29.53.0.115 embeds the exact same MezzConfig 0.6.10 JAR (SHA-256 d863a39d6f79e53496b75a3b1586f59be0d990e9fb55d925b2966598489d13af). Keep the embedded copy; the additional Maven runtime edge triggers JarSelector duplicate-source warnings."
+        }
+      ]
     }
   ]
 }
