@@ -1,0 +1,189 @@
+package com.modporter.rules
+
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.*
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.routes.MigrationEngine
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import javax.tools.ToolProvider
+import kotlin.io.path.*
+import kotlin.test.*
+
+class Neo2612SpecialRecipeContractsTest {
+    @TempDir lateinit var temp: Path
+    private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent()) }
+    private val base = """
+        package example;
+        import net.minecraft.world.item.ItemStack;
+        import net.minecraft.core.HolderLookup;
+        import net.minecraft.world.item.crafting.Recipe;
+        abstract class BaseRecipe implements Recipe<Input> {
+            int groupReads;
+            @Override public String getGroup() { groupReads++; return "source-group"; }
+            @Override public boolean isSpecial() { return true; }
+            @Override public abstract ItemStack getResultItem(HolderLookup.Provider registries);
+        }
+    """.trimIndent()
+    private val recipe = """
+        package example;
+        import net.minecraft.world.item.ItemStack;
+        import net.minecraft.core.HolderLookup;
+        import net.minecraft.world.item.crafting.RecipeSerializer;
+        import net.minecraft.world.item.crafting.RecipeType;
+        class SampleRecipe extends BaseRecipe {
+            int calls; int ingredientReads;
+            final ItemStack output = new ItemStack(7);
+            @Override public net.minecraft.core.NonNullList<net.minecraft.world.item.crafting.Ingredient> getIngredients() {
+                ingredientReads++;
+                var result = net.minecraft.core.NonNullList.<net.minecraft.world.item.crafting.Ingredient>create();
+                result.add(new net.minecraft.world.item.crafting.Ingredient());
+                return result;
+            }
+            @Override public boolean matches(Input input, net.minecraft.world.level.Level level) { return input.size() == 0; }
+            @Override public ItemStack assemble(Input input, HolderLookup.Provider registries) { calls++; return output.copy(); }
+            @Override public ItemStack getResultItem(HolderLookup.Provider registries) { return output; }
+            @Override public boolean canCraftInDimensions(int width, int height) { return width * height >= 2; }
+            @Override public RecipeSerializer<?> getSerializer() { return Types.SERIALIZER; }
+            @Override public RecipeType<?> getType() { return Types.TYPE; }
+        }
+        class Types {
+            static RecipeSerializer<SampleRecipe> SERIALIZER;
+            static RecipeType<SampleRecipe> TYPE;
+        }
+    """.trimIndent()
+
+    private fun fixture(name: String, baseText: String = base, recipeText: String = recipe): Pair<Path, Path> {
+        val root = temp.resolve(name).createDirectories()
+        val api = temp.resolve("api")
+        put(root, "gradle.properties", "mod_id=example\n")
+        put(root, "src/main/java/example/BaseRecipe.java", baseText)
+        put(root, "src/main/java/example/SampleRecipe.java", recipeText)
+        put(root, "src/main/java/example/Input.java", """
+            package example;
+            public class Input implements net.minecraft.world.item.crafting.RecipeInput {
+                public int sizeReads;
+                public int size() { sizeReads++; return 0; }
+                public net.minecraft.world.item.ItemStack getItem(int slot) { return null; }
+            }
+        """)
+        val stubs = mapOf(
+            "net/minecraft/core/HolderLookup.java" to "package net.minecraft.core; public interface HolderLookup { interface Provider {} }",
+            "net/minecraft/core/NonNullList.java" to """
+                package net.minecraft.core;
+                public class NonNullList<T> extends java.util.ArrayList<T> {
+                    public static <T> NonNullList<T> create() { return new NonNullList<>(); }
+                    public static <T> NonNullList<T> withSize(int size, T value) { var result = new NonNullList<T>(); for(int i=0;i<size;i++) result.add(value); return result; }
+                }
+            """,
+            "net/minecraft/world/item/ItemStack.java" to """
+                package net.minecraft.world.item;
+                public class ItemStack {
+                    public static final ItemStack EMPTY = new ItemStack(0); public final int count;
+                    public ItemStack(int count) { this.count=count; } public ItemStack(Object block) { this(1); }
+                    public ItemStack copy() { return new ItemStack(count); }
+                    public ItemStackTemplate getCraftingRemainder() { return null; }
+                }
+            """,
+            "net/minecraft/world/item/ItemStackTemplate.java" to "package net.minecraft.world.item; public class ItemStackTemplate { public ItemStack create() { return ItemStack.EMPTY; } }",
+            "net/minecraft/world/level/block/Blocks.java" to "package net.minecraft.world.level.block; public class Blocks { public static Object CRAFTING_TABLE = new Object(); }",
+            "net/minecraft/world/level/Level.java" to "package net.minecraft.world.level; public class Level {}",
+            "net/minecraft/world/item/crafting/Ingredient.java" to "package net.minecraft.world.item.crafting; public class Ingredient { public boolean isEmpty() { return false; } }",
+            "net/minecraft/world/item/crafting/RecipeInput.java" to "package net.minecraft.world.item.crafting; public interface RecipeInput { int size(); net.minecraft.world.item.ItemStack getItem(int slot); }",
+            "net/minecraft/world/item/crafting/RecipeSerializer.java" to "package net.minecraft.world.item.crafting; public interface RecipeSerializer<T extends Recipe<?>> {}",
+            "net/minecraft/world/item/crafting/RecipeType.java" to "package net.minecraft.world.item.crafting; public interface RecipeType<T extends Recipe<?>> {}",
+            "net/minecraft/world/item/crafting/RecipeBookCategory.java" to "package net.minecraft.world.item.crafting; public class RecipeBookCategory {}",
+            "net/minecraft/world/item/crafting/RecipeBookCategories.java" to "package net.minecraft.world.item.crafting; public class RecipeBookCategories { public static final RecipeBookCategory CRAFTING_MISC = new RecipeBookCategory(); }",
+            "net/minecraft/world/item/crafting/PlacementInfo.java" to "package net.minecraft.world.item.crafting; public class PlacementInfo { public static final PlacementInfo NOT_PLACEABLE = new PlacementInfo(); }"
+        )
+        stubs.forEach { (path, text) -> put(api, path, text) }
+        put(api, "net/minecraft/world/item/crafting/Recipe.java", """
+            package net.minecraft.world.item.crafting;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.core.HolderLookup;
+            public interface Recipe<I extends RecipeInput> {
+                boolean matches(I input, net.minecraft.world.level.Level level);
+                ItemStack assemble(I input, HolderLookup.Provider registries);
+                ItemStack getResultItem(HolderLookup.Provider registries);
+                boolean canCraftInDimensions(int width, int height);
+                default boolean isSpecial() { return false; }
+                default String getGroup() { return ""; }
+                default boolean showNotification() { return true; }
+                default net.minecraft.core.NonNullList<Ingredient> getIngredients() { return net.minecraft.core.NonNullList.create(); }
+                RecipeSerializer<?> getSerializer(); RecipeType<?> getType();
+            }
+        """)
+        return root to api
+    }
+
+    private fun run(root: Path, api: Path): com.modporter.core.pipeline.PassResult {
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(root.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        return Neo2612ApiTypesPass(context, { config }, { solver }).apply(root)
+    }
+    private fun snapshot(root: Path) = Files.walk(root).use { it.filter { p -> p.isRegularFile() }.toList().associate { p -> root.relativize(p).toString() to p.readText() } }
+
+    @Test fun `emitted special recipes retain SDK ABI old helpers group dispatch and both assembly entry points`() {
+        val (root, api) = fixture("accepted")
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/BaseRecipe.java").readText()
+        assertTrue(output.contains("implements Recipe<Input>, com.modporter.generated.example.v2612.recipes.LegacySpecialRecipe<Input>"), output)
+        put(api, "net/minecraft/world/item/crafting/Recipe.java", """
+            package net.minecraft.world.item.crafting;
+            public interface Recipe<I extends RecipeInput> {
+                boolean matches(I input, net.minecraft.world.level.Level level);
+                net.minecraft.world.item.ItemStack assemble(I input);
+                default boolean isSpecial() { return false; }
+                String group(); boolean showNotification(); PlacementInfo placementInfo(); RecipeBookCategory recipeBookCategory();
+                RecipeSerializer<? extends Recipe<I>> getSerializer(); RecipeType<? extends Recipe<I>> getType();
+            }
+        """)
+        put(root, "src/main/java/example/Probe.java", """
+            package example;
+            public class Probe {
+                public static void verify() {
+                    SampleRecipe source = new SampleRecipe(); Input input = new Input();
+                    net.minecraft.world.item.crafting.Recipe<Input> sdk = source;
+                    if (!sdk.isSpecial() || !sdk.showNotification()) throw new AssertionError("legacy special/notification defaults changed");
+                    if (!"source-group".equals(sdk.group()) || !"source-group".equals(source.getGroup()) || source.groupReads != 2) throw new AssertionError("group dispatch lost");
+                    if (sdk.assemble(input).count != 7 || source.assemble(input,null).count != 7 || source.calls != 2) throw new AssertionError("assembly body changed");
+                    if (source.getResultItem(null) != source.output || source.canCraftInDimensions(1,1) || !source.canCraftInDimensions(2,2)) throw new AssertionError("legacy helpers lost");
+                    int reads = source.ingredientReads;
+                    if (source.isIncomplete() || source.ingredientReads != reads + 2) throw new AssertionError("ingredient getter evaluation count changed");
+                    int sizeReads = input.sizeReads;
+                    if (source.getRemainingItems(input).size()!=0 || input.sizeReads != sizeReads + 1) throw new AssertionError("input size evaluation count changed");
+                    if (sdk.placementInfo() != net.minecraft.world.item.crafting.PlacementInfo.NOT_PLACEABLE) throw new AssertionError("hidden recipe placement changed");
+                }
+            }
+        """)
+        val compiler = assertNotNull(ToolProvider.getSystemJavaCompiler())
+        val classes = temp.resolve("classes").createDirectories()
+        val files = listOf(root.resolve("src/main/java"), api).flatMap { dir -> Files.walk(dir).use { stream -> stream.filter { it.extension == "java" }.toList() } }
+        val errors = java.io.ByteArrayOutputStream()
+        assertEquals(0, compiler.run(null, errors, errors, *(listOf("-encoding", "UTF-8", "-d", classes.toString()) + files.map { it.toString() }).toTypedArray()), errors.toString("UTF-8"))
+        java.net.URLClassLoader(arrayOf(classes.toUri().toURL()), javaClass.classLoader).use { it.loadClass("example.Probe").getMethod("verify").invoke(null) }
+    }
+
+    @Test fun `registry consumption visibility overrides and target metadata collisions refuse all Java writes`() {
+        val variants = listOf(
+            recipe.replace("calls++;", "registries.toString(); calls++;"),
+            recipe.replace("int calls;", "int calls; @Override public boolean isSpecial() { return false; }"),
+            recipe.replace("int calls;", "int calls; public String group() { return \"other\"; }"),
+            recipe.replace("int calls;", "int calls; public ItemStack assemble(Input input) { return output; }"))
+        for ((index, text) in variants.withIndex()) {
+            val (root, api) = fixture("refused-$index", recipeText=text)
+            val before = snapshot(root)
+            val result = run(root, api)
+            assertTrue(result.errors.isNotEmpty(), "unsupported recipe accepted")
+            assertEquals(before, snapshot(root))
+        }
+    }
+}

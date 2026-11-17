@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.NonNullList;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.PlacementInfo;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeBookCategories;
+import net.minecraft.world.item.crafting.RecipeBookCategory;
+import net.minecraft.world.item.crafting.RecipeInput;
+import net.minecraft.world.level.block.Blocks;
+
+/** Source-visible legacy helpers for recipes proven special by the migration rule. */
+public interface LegacySpecialRecipe<I extends RecipeInput> extends Recipe<I> {
+    ItemStack assemble(I input, HolderLookup.Provider registries);
+    ItemStack getResultItem(HolderLookup.Provider registries);
+    boolean canCraftInDimensions(int width, int height);
+
+    default String getGroup() { return ""; }
+    @Override default String group() { return getGroup(); }
+    @Override default boolean showNotification() { return true; }
+    @Override default PlacementInfo placementInfo() { return PlacementInfo.NOT_PLACEABLE; }
+    @Override default RecipeBookCategory recipeBookCategory() { return RecipeBookCategories.CRAFTING_MISC; }
+
+    default NonNullList<Ingredient> getIngredients() { return NonNullList.create(); }
+    default NonNullList<ItemStack> getRemainingItems(I input) {
+        NonNullList<ItemStack> result = NonNullList.withSize(input.size(), ItemStack.EMPTY);
+        for (int slot = 0; slot < result.size(); slot++) {
+            ItemStackTemplate remainder = input.getItem(slot).getCraftingRemainder();
+            result.set(slot, remainder == null ? ItemStack.EMPTY : remainder.create());
+        }
+        return result;
+    }
+    default ItemStack getToastSymbol() { return new ItemStack(Blocks.CRAFTING_TABLE); }
+    default boolean isIncomplete() {
+        return getIngredients().isEmpty() || getIngredients().stream().anyMatch(Ingredient::isEmpty);
+    }
+}

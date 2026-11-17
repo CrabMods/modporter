@@ -98,6 +98,10 @@ class Neo2612ApiTypesPass(
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove custom serializer registration: ${failure.message}"))
         }
+        val specialRecipes = try { Neo2612SpecialRecipeContracts(project, sourceUnits.values.map { it.second }) }
+        catch (failure: Exception) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot prove special recipe contracts: ${failure.message}"))
+        }
         for ((file, input) in sourceUnits) {
                 val (before, unit) = input
                 try {
@@ -266,6 +270,7 @@ class Neo2612ApiTypesPass(
                     val recipeActions = recipes.plan(project, unit)
                     actions += recipeActions
                     actions += serializers.plan(unit)
+                    actions += specialRecipes.plan(unit)
                     actions += datagen.plan(project, unit)
                     actions += tags.plan(project, unit)
                     actions += nbt.plan(project, unit, types())
@@ -324,7 +329,7 @@ class Neo2612ApiTypesPass(
                     errors += "Cannot print bound API contracts in ${bound.file}: ${failure.message}"
                 }
         }
-        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + serializers.generated() + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + storage.generated(project) + outlines.generated(project)) {
+        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + storage.generated(project) + outlines.generated(project)) {
             require(!file.exists() || file.readText() == content) { "Generated item visual helper conflicts with an input file: $file" }
             require(targetParser.parse(content).isSuccessful)
             if (!file.exists()) {
