@@ -28,11 +28,11 @@ import net.neoforged.neoforge.model.data.ModelData;
  * pipeline state when legacy code buffers them directly. Tripwire has no 26.1.2 pipeline counterpart.
  */
 public final class LegacyRenderTypes {
-    public static final RenderType SOLID = RenderType.create("modporter_legacy_solid", setup(RenderPipelines.SOLID_BLOCK, false));
-    public static final RenderType CUTOUT_MIPPED = RenderType.create("modporter_legacy_cutout_mipped", setup(RenderPipelines.CUTOUT_BLOCK, false));
-    public static final RenderType CUTOUT = RenderType.create("modporter_legacy_cutout", setup(RenderPipelines.CUTOUT_BLOCK, false));
-    public static final RenderType TRANSLUCENT = RenderType.create("modporter_legacy_translucent", setup(RenderPipelines.TRANSLUCENT_BLOCK, true));
-    public static final RenderType TRIPWIRE = RenderType.create("modporter_legacy_tripwire", setup(RenderPipelines.TRANSLUCENT_BLOCK, true));
+    public static final RenderType SOLID = RenderType.create("modporter_legacy_solid", setup(RenderPipelines.SOLID_BLOCK, false, true));
+    public static final RenderType CUTOUT_MIPPED = RenderType.create("modporter_legacy_cutout_mipped", setup(RenderPipelines.CUTOUT_BLOCK, false, true));
+    public static final RenderType CUTOUT = RenderType.create("modporter_legacy_cutout", setup(RenderPipelines.CUTOUT_BLOCK, false, false));
+    public static final RenderType TRANSLUCENT = RenderType.create("modporter_legacy_translucent", setup(RenderPipelines.TRANSLUCENT_BLOCK, true, true));
+    public static final RenderType TRIPWIRE = RenderType.create("modporter_legacy_tripwire", setup(RenderPipelines.TRANSLUCENT_BLOCK, true, true));
     static final List<RenderType> CHUNK = List.of(SOLID, CUTOUT_MIPPED, CUTOUT, TRANSLUCENT, TRIPWIRE);
     /**
      * 1.21.1 Sheets.translucentCullBlockSheet(), RenderType.entityTranslucentCull(blocks atlas) (RenderType :113-124): the
@@ -152,12 +152,13 @@ public final class LegacyRenderTypes {
         return cull || !net.minecraft.client.Minecraft.useShaderTransparency() ? TRANSLUCENT_CULL_BLOCK_SHEET : Sheets.translucentBlockSheet();
     }
 
-    /** 26.1.2 RenderTypes.createMovingBlockSetup with the given pipeline. */
-    private static RenderSetup setup(RenderPipeline pipeline, boolean translucent) {
+    /** 26.1.2 moving block setup with the original chunk layer's atlas mipmapping. */
+    private static RenderSetup setup(RenderPipeline pipeline, boolean translucent, boolean mipmapped) {
         RenderSetup.RenderSetupBuilder setup = RenderSetup.builder(pipeline)
             .useLightmap()
             .withTexture("Sampler0", TextureAtlas.LOCATION_BLOCKS,
-                () -> RenderSystem.getSamplerCache().getSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.LINEAR, FilterMode.NEAREST, true))
+                () -> RenderSystem.getSamplerCache().getSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE,
+                    mipmapped ? FilterMode.LINEAR : FilterMode.NEAREST, FilterMode.NEAREST, mipmapped))
             .affectsCrumbling()
             .setOutline(RenderSetup.OutlineProperty.AFFECTS_OUTLINE);
         if (translucent) {

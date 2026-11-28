@@ -206,10 +206,14 @@ class Neo2612ApiTypesPass(
     }
 
     private fun createPlatformAliases(base: ApiTypes): ApiTypes = base.copy(
-        types = base.types + TypeDelta(
-            Neo2612CreateMinecartFactories.SOURCE_TYPE, Neo2612CreateMinecartFactories.TARGET_TYPE,
-            "/rules/neoforge1211to2612/LegacyCreateMinecartFactories.java.template",
-            "15d02cfe3c793c4a8505bdd23031d6d95f01d0af594407d63ecc328cef07a558"
+        types = base.types + listOf(
+            TypeDelta(Neo2612CreateMinecartFactories.SOURCE_TYPE, Neo2612CreateMinecartFactories.TARGET_TYPE,
+                "/rules/neoforge1211to2612/LegacyCreateMinecartFactories.java.template",
+                "15d02cfe3c793c4a8505bdd23031d6d95f01d0af594407d63ecc328cef07a558"),
+            // The target PoseStack reuses pushed poses and copies both matrices from the previous entry.
+            TypeDelta("dev.engine_room.flywheel.lib.util.RecyclingPoseStack", "com.mojang.blaze3d.vertex.PoseStack",
+                "com/mojang/blaze3d/vertex/PoseStack.java",
+                "671901688a1871af51561fa908ac40e68f02d60b3b2dc086a30c991195a31c9f")
         ),
         methods = base.methods + listOf(
             MethodDelta("net.minecraft.world.entity.Entity", "getCommandSenderWorld", emptyList(), "level",
@@ -908,7 +912,9 @@ class Neo2612ApiTypesPass(
                             .forEach { imported ->
                                 val replacement = rule.to + imported.nameAsString.removePrefix(rule.from)
                                 actions += {
-                                    if (unitCollision && !imported.isStatic) imported.remove()
+                                    val alreadyImported = unit.imports.any { it !== imported && it.nameAsString == replacement &&
+                                        it.isStatic == imported.isStatic && it.isAsterisk == imported.isAsterisk }
+                                    if ((unitCollision && !imported.isStatic) || alreadyImported) imported.remove()
                                     else imported.setName(replacement)
                                 }
                             }

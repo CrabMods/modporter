@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
@@ -355,7 +356,11 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
                 "renderBreakingTexture", "BLOCK_ATLAS", "identity", "renderQuadList", "translucentCullBlockSheet", "RegisterAdditional", "getParticleIcon", "getBlockRenderer",
                 "getItemRenderer", "renderModelLists", "getTransform", "enableCaching", "clearCache", "getModelRenderer", "solidBlockSheet")
         val createBufferDraw = "getBuffer" in masked && "RenderType" in masked && createSnapshot.matches(project)
-        if (!createBufferDraw && names.none { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(masked) }) return
+        val createChunkLayers = "chunkBufferLayers" in masked && createSnapshot.matches(project)
+        val createChainRenderer = unit.packageDeclaration.map { it.nameAsString }.orElse("") ==
+            "com.simibubi.create.content.kinetics.chainConveyor" &&
+            unit.types.any { it.nameAsString == "ChainConveyorRenderer" } && createSnapshot.matches(project)
+        if (!createBufferDraw && !createChunkLayers && !createChainRenderer && names.none { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(masked) }) return
         val unitActions = actions.getOrPut(unit) { mutableListOf() }
         val partialItemQuads = bindPartialItemTarget(unit, unitActions)
         val simpleModelType = bindCreateSimpleModel(unit, unitActions)
@@ -582,16 +587,29 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
                         call.arguments.addFirst(event)
                     }
                 }
+                "chunkBufferLayers" -> if ((modelUnit || createChunkLayers) && call.arguments.isEmpty() && declaringType(call) == LEGACY_RENDER_TYPE) {
+                    used = true
+                    unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyRenderTypes.chunkBufferLayers()")) }
+                }
                 // Model bridges keep legacy layer identities. Create also draws into these layers through vertex buffers.
                 "solid", "cutoutMipped", "cutout", "translucent", "tripwire" -> {
                     val bufferCall = call.parentNode.orElse(null) as? MethodCallExpr
                     if (call.arguments.isNotEmpty() || bufferCall?.nameAsString == "setRenderLayer") continue
-                    val directDraw = !modelUnit && call.nameAsString in setOf("solid", "cutoutMipped", "translucent") &&
+                    val directDraw = !modelUnit && call.nameAsString in setOf("solid", "cutoutMipped", "cutout", "translucent") &&
                         bufferCall != null && bufferCall.nameAsString == "getBuffer" && bufferCall.arguments.singleOrNull() === call &&
                         createBufferDraw && declaringType(bufferCall) in setOf(
                             "net.minecraft.client.renderer.MultiBufferSource", "net.minecraft.client.renderer.MultiBufferSource.BufferSource"
                         )
-                    if ((modelUnit || directDraw) && declaringType(call) == LEGACY_RENDER_TYPE) {
+                    val chainLayer = createChainRenderer && call.nameAsString == "cutoutMipped" &&
+                        (call.parentNode.orElse(null) as? ReturnStmt)?.findAncestor(MethodDeclaration::class.java)
+                            ?.orElse(null)?.let { method ->
+                                method.nameAsString == "getRenderType" && runCatching {
+                                    method.resolve().qualifiedSignature ==
+                                        "com.simibubi.create.content.kinetics.chainConveyor.ChainConveyorRenderer.getRenderType(" +
+                                        "com.simibubi.create.content.kinetics.chainConveyor.ChainConveyorBlockEntity, net.minecraft.world.level.block.state.BlockState)"
+                                }.getOrDefault(false)
+                            } == true
+                    if ((modelUnit || directDraw || chainLayer) && declaringType(call) == LEGACY_RENDER_TYPE) {
                         used = true
                         unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyRenderTypes.${call.nameAsString}()")) }
                     }
