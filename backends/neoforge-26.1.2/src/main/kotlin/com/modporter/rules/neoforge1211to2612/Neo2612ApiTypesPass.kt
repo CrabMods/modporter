@@ -257,7 +257,9 @@ class Neo2612ApiTypesPass(
         val pinnedCreate = Neo2612CreateSourceSnapshot().matches(project)
         val baseDelta = if (pinnedCreate) createPlatformAliases(this.delta) else this.delta
         val delta = if (pinnedCreate && targetPonderPinned) try {
-            baseDelta.copy(types = baseDelta.types + createLibraryTypeMoves())
+            baseDelta.copy(types = baseDelta.types + createLibraryTypeMoves() + TypeDelta(
+                "net.createmod.catnip.data.TriState", "net.minecraft.util.TriState",
+                "net/minecraft/util/TriState.java", "d1b20f261ebdda3d2be317cb5f59211639a23beaa000056736858e968ab250f2"))
         } catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot bind Create's client-library type moves: ${failure.message}"))
         } else baseDelta
@@ -1208,6 +1210,7 @@ class Neo2612ApiTypesPass(
                     val itemActions = Neo2612ItemContracts.plan(unit, types(), interactions.itemUse(project, unit, types()),
                         itemProducers, retainedItemProducers, useExits, itemRecipes.itemUseResults, tooltipAppenders)
                     actions += itemActions
+                    actions += Neo2612ItemContracts.createFuelHolder(unit, types(), pinnedCreate, itemRecipes.itemUseResults)
                     val recipeActions = recipes.plan(project, unit)
                     actions += recipeActions
                     actions += serializers.plan(unit)

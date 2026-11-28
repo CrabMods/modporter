@@ -17,6 +17,8 @@ internal object Neo2612ItemContracts {
     private const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
     private const val HOLDER = "net.minecraft.world.InteractionResultHolder"
     private const val HOLDER_STACK = "net.minecraft.world.InteractionResultHolder<net.minecraft.world.item.ItemStack>"
+    private const val BLAZE_BURNER = "com.simibubi.create.content.processing.burner.BlazeBurnerBlock"
+    private const val ARM_POINTS = "com.simibubi.create.content.kinetics.mechanicalArm.AllArmInteractionPointTypes"
     private val INTERACTION = listOf("net.minecraft.world.level.Level", "net.minecraft.world.entity.player.Player", "net.minecraft.world.InteractionHand")
     val EQUIPMENT_SWAP_ARGUMENTS = listOf(ITEM) + INTERACTION
 
@@ -40,6 +42,44 @@ internal object Neo2612ItemContracts {
             require(declaration.returnType.describe() == HOLDER_STACK) { "Retained interaction holder changed: ${declaration.qualifiedSignature}" }
             declaration.qualifiedSignature
         }.toSet()
+    }
+
+    /** The burner returns the exact fuel remainder and a SUCCESS/FAIL marker to its block and mechanical-arm callers. */
+    fun createFuelHolder(unit: CompilationUnit, types: TypeSolver, pinnedCreate: Boolean,
+                         results: Neo2612ItemUseResults): List<() -> Unit> {
+        if (!pinnedCreate) return emptyList()
+        val owner = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
+        if (owner != BLAZE_BURNER && owner != ARM_POINTS) return emptyList()
+        val imported = unit.imports.single { !it.isStatic && !it.isAsterisk && it.nameAsString == HOLDER }
+        val local = unit.findAll(VariableDeclarator::class.java).single { variable ->
+            val call = variable.initializer.orElse(null) as? MethodCallExpr
+            call?.nameAsString == "tryInsert" && call.arguments.size == 7 &&
+                Neo2612Resolution.method(call, types).declaringType().qualifiedName == BLAZE_BURNER &&
+                variable.type.resolve().describe() == HOLDER_STACK
+        }
+        val holder = results.retainHolder()
+        val actions = mutableListOf<() -> Unit>({ local.setType(holder); imported.remove() })
+        if (owner == BLAZE_BURNER) {
+            val method = unit.primaryType.orElseThrow().getMethodsByName("tryInsert").single()
+            require(method.isStatic && method.type.resolve().describe() == HOLDER_STACK)
+            val returns = method.findAll(ReturnStmt::class.java).map { it.expression.orElseThrow().asMethodCallExpr() }
+            require(returns.size == 6)
+            for (call in returns) {
+                val result = when (call.nameAsString) {
+                    "success" -> "SUCCESS"
+                    "fail" -> "FAIL"
+                    else -> error("Unexpected Create fuel result: $call")
+                }
+                require(call.arguments.size == 1 && Neo2612Resolution.method(call, types).declaringType().qualifiedName == HOLDER)
+                actions += {
+                    val replacement = ObjectCreationExpr().setType(holder)
+                        .addArgument("net.minecraft.world.InteractionResult.$result").addArgument(call.getArgument(0).clone())
+                    check(call.replace(replacement)) { "Create fuel result was detached: $call" }
+                }
+            }
+            actions += { method.setType(holder) }
+        }
+        return actions
     }
 
     /**

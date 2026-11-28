@@ -1397,6 +1397,14 @@
   ],
   "methods": [
     {
+      "owner": "net.minecraft.world.level.block.state.properties.RailShape",
+      "name": "isAscending",
+      "parameters": [],
+      "targetName": "isSlope",
+      "targetSource": "net/minecraft/world/level/block/state/properties/RailShape.java",
+      "targetSourceSha256": "1f80d76f2e0719aad052037749ef30dc7d5296c8540689e3b59552af7168fd91"
+    },
+    {
       "owner": "net.minecraft.nbt.CompoundTag",
       "name": "getByte",
       "parameters": [

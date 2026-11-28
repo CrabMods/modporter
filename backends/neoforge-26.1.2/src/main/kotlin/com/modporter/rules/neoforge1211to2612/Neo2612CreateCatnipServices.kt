@@ -7,12 +7,21 @@ import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.stmt.IfStmt
 
 /** Use the pinned Catnip replacements for platform queries and the NeoForge fluid renderer. */
 internal class Neo2612CreateCatnipServices(private val enabled: Boolean) {
     fun plan(unit: CompilationUnit, guiOwnsFluidBox: (MethodCallExpr) -> Boolean): List<() -> Unit> {
         if (!enabled) return emptyList()
         val actions = mutableListOf<() -> Unit>()
+        if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) ==
+            "com.simibubi.create.foundation.mixin.CustomItemUseEffectsMixin") {
+            val guarded = unit.findAll(IfStmt::class.java).single { it.condition.toString() == "result != TriState.DEFAULT" }
+            val read = guarded.thenStmt.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getValue" &&
+                it.arguments.isEmpty() && it.scope.orElse(null)?.toString() == "result" }
+            // Catnip getValue() throws for DEFAULT. This branch only reads TRUE or FALSE.
+            actions += { read.setName("isTrue") }
+        }
         val textures = unit.primaryType.orElse(null) as? EnumDeclaration
         val textureOwner = textures?.fullyQualifiedName?.orElse(null)
         if (textures != null && textureOwner in TEXTURE_ENUMS) {
