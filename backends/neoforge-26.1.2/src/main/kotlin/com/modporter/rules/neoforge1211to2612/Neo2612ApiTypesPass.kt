@@ -615,6 +615,7 @@ class Neo2612ApiTypesPass(
         val createGoggleText = Neo2612CreateGoggleText(project, pinnedCreate && targetPonderPinned)
         val createPlacementHelpers = Neo2612CreatePlacementHelpers(project, pinnedCreate && targetPonderPinned)
         val createCatnipServices = Neo2612CreateCatnipServices(pinnedCreate && targetPonderPinned)
+        val createWorldHooks = Neo2612CreateWorldHooks(pinnedCreate)
         val createRecipeIdentity = Neo2612CreateRecipeIdentity(pinnedCreate)
         val createMinecartFactories = Neo2612CreateMinecartFactories(pinnedCreate)
         val createRenderTypes = Neo2612CreateRenderTypes(project, pinnedCreate)
@@ -1258,6 +1259,7 @@ class Neo2612ApiTypesPass(
                     actions += createRecipeIdentity.plan(unit)
                     actions += createMinecartFactories.plan(unit)
                     actions += createSimpleActions.plan(unit)
+                    actions += createWorldHooks.plan(unit, types())
                     actions += Neo2612CreateBlueprintDirection.plan(unit, pinnedCreate)
                     val semanticTransport = earlyRenderActions.isNotEmpty() || actions.size > apiActionCount
                     boundUnits += BoundJavaUnit(file, before, unit, actions, reprintExpressions,

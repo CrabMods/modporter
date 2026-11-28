@@ -1,0 +1,130 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.resolution.TypeSolver
+
+/** World-bound hooks of the exact Create input that moved to native 26.1.2 signatures. */
+internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
+    fun plan(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
+        if (!enabled) return emptyList()
+        val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
+        val actions = mutableListOf<() -> Unit>()
+        val calls = unit.findAll(MethodCallExpr::class.java)
+        val debugImport = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == DEBUG }
+        if (debugImport != null) {
+            val statements = calls.filter {
+                it.scope.orElse(null)?.toString() == "DebugPackets" && it.nameAsString in EMPTY_DEBUG_CALLS
+            }.map { call ->
+                val method = Neo2612Resolution.method(call, types)
+                val statement = call.parentNode.orElse(null) as? ExpressionStmt
+                require(method.declaringType().qualifiedName == DEBUG && method.isStatic && call.arguments.size == 2 &&
+                    call.arguments.all(::localRead) && statement?.parentNode?.orElse(null) is BlockStmt) {
+                    "Create debug notification has an unproven evaluation: $call"
+                }
+                requireNotNull(statement)
+            }
+            if (statements.isNotEmpty()) actions += {
+                statements.forEach { check(it.remove()) }
+                if (unit.findAll(NameExpr::class.java).none { it.nameAsString == "DebugPackets" }) debugImport.remove()
+            }
+        }
+        when (owner.nameAsString) {
+            "BlueprintEntity", "PackageEntity" -> {
+                val method = owner.getMethodsByName("getPickedResult").single()
+                val ignored = method.parameters.single()
+                require(ignored.typeAsString == "HitResult" && !reads(method, ignored.nameAsString) &&
+                    owner.getMethodsByName("getPickResult").isEmpty())
+                actions += { method.setName("getPickResult").parameters.clear() }
+            }
+            "ToolboxHandlerClient" -> {
+                val call = calls.single { it.nameAsString == "getPickedResult" }
+                require(Neo2612Resolution.method(call, types).declaringType().qualifiedName ==
+                    "net.neoforged.neoforge.common.extensions.IEntityExtension" && localRead(call.arguments.single()))
+                actions += { call.setName("getPickResult").arguments.clear() }
+            }
+            "PotatoCannonItem", "ZapperItem" -> {
+                val method = owner.getMethodsByName("onEntitySwing").single()
+                require(method.parameters.map { it.typeAsString } == listOf("ItemStack", "LivingEntity") &&
+                    method.body.orElseThrow().statements.single().toString() == "return true;")
+                actions += { method.addParameter("net.minecraft.world.InteractionHand", "modporterHand") }
+            }
+            "FluidPipeBlock", "TableClothBlock", "MetalLadderBlock" -> {
+                val method = owner.getMethodsByName("getOcclusionShape").single()
+                require(method.parameters.map { it.typeAsString } == listOf("BlockState", "BlockGetter", "BlockPos") &&
+                    method.parameters.drop(1).none { reads(method, it.nameAsString) } &&
+                    method.findAll(MethodCallExpr::class.java).none { it.nameAsString == "getOcclusionShape" })
+                actions += {
+                    method.parameters.removeLast()
+                    method.parameters.removeLast()
+                }
+            }
+            "TableClothBlockEntity" -> {
+                val call = calls.single { it.nameAsString == "getOcclusionShape" }
+                require(call.arguments.map { it.toString() } == listOf("level", "relativePos.below()") &&
+                    call.scope.orElseThrow().toString() == "level.getBlockState(relativePos.below())")
+                // The adjacent state's native occlusion is now precomputed; its position still selects the same state.
+                actions += { call.arguments.clear() }
+            }
+            "BlazeBurnerBlockEntity" -> {
+                val fuel = calls.single { it.nameAsString == "getBurnTime" }
+                require(fuel.scope.orElseThrow().toString() == "itemStack" && fuel.arguments.single().isNullLiteralExpr)
+                actions += { fuel.addArgument(StaticJavaParser.parseExpression("level.fuelValues()")) }
+            }
+            "Train" -> {
+                val method = owner.getMethodsByName("burnFuel").single()
+                val fuel = method.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getBurnTime" }
+                require(method.parameters.isEmpty() && fuel.scope.orElseThrow().toString() == "stack" &&
+                    fuel.arguments.single().isNullLiteralExpr)
+                actions += {
+                    method.addParameter("net.minecraft.world.level.block.entity.FuelValues", "modporterFuelValues")
+                    fuel.addArgument(NameExpr("modporterFuelValues"))
+                }
+            }
+            "Navigation", "CarriageContraptionEntity" -> {
+                val call = calls.single { it.nameAsString == "burnFuel" }
+                val method = call.findAncestor(MethodDeclaration::class.java).orElseThrow()
+                val world = if (owner.nameAsString == "Navigation") "level" else "level()"
+                require(call.arguments.isEmpty() && if (world == "level") {
+                    method.nameAsString == "tick" && method.parameters.single().typeAsString == "Level"
+                } else {
+                    method.nameAsString == "control" && call.scope.orElseThrow().toString() == "carriage.train"
+                })
+                actions += { call.addArgument(StaticJavaParser.parseExpression("$world.fuelValues()")) }
+            }
+            "AddedByAttribute" -> {
+                val creators = calls.filter { it.nameAsString == "getCreatorModId" }
+                require(creators.size == 2)
+                for (creator in creators) {
+                    val method = creator.findAncestor(MethodDeclaration::class.java).orElseThrow()
+                    val world = method.parameters.single { it.typeAsString == "Level" }.nameAsString
+                    require(creator.arguments.single().toString() == "stack")
+                    actions += { creator.arguments.addFirst(StaticJavaParser.parseExpression("$world.registryAccess()")) }
+                }
+            }
+        }
+        return actions
+    }
+
+    private fun reads(method: MethodDeclaration, name: String): Boolean =
+        method.findAll(NameExpr::class.java).any { it.nameAsString == name }
+
+    private fun localRead(expression: com.github.javaparser.ast.expr.Expression): Boolean {
+        val name = expression as? NameExpr ?: return false
+        val declaration = runCatching { name.resolve() }.getOrNull() ?: return false
+        return declaration.isParameter || declaration.isVariable
+    }
+
+    private companion object {
+        const val DEBUG = "net.minecraft.network.protocol.game.DebugPackets"
+        // NeoForge 21.1.230 DebugPackets.java (8bb9cbdfe85a42db5d9cee5d6aae84280c6ca81b930c482beae73e1617f54708).
+        // sendNeighborsUpdatePacket is empty; sendPoiAddedPacket delegates to the empty sendVillageSectionsPacket.
+        val EMPTY_DEBUG_CALLS = setOf("sendNeighborsUpdatePacket", "sendPoiAddedPacket")
+    }
+}

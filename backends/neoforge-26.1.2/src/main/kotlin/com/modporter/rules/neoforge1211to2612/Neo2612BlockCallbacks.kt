@@ -29,6 +29,7 @@ internal class Neo2612BlockCallbacks(
     private var exploded = false
     private var inside = false
     private var updated = false
+    private var falls = false
 
     init {
         val projectBlockUpdated = units.flatMap { it.findAll(MethodDeclaration::class.java) }.filter { method ->
@@ -40,6 +41,27 @@ internal class Neo2612BlockCallbacks(
             for (method in unit.findAll(MethodDeclaration::class.java)) {
                 val owner = methodOwner(method) ?: continue
                 when {
+                    method.nameAsString == "fallOn" &&
+                        parameterTypes(method) == listOf(LEVEL, BLOCK_STATE, BLOCK_POS, ENTITY, "float") &&
+                        method.type is VoidType && isA(owner, BLOCK) && hasOverride(method) -> {
+                        val declaration = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
+                        require(declaration.methods.none { it.nameAsString == "fallOn" &&
+                            parameterTypes(it) == listOf(LEVEL, BLOCK_STATE, BLOCK_POS, ENTITY, "double") }) {
+                            "Legacy fallOn collides with a target overload: ${method.declarationAsString}"
+                        }
+                        val names = freshNames(declaration, listOf("level", "state", "pos", "entity", "distance"))
+                        falls = true
+                        add(unit) {
+                            removeOverride(method)
+                            declaration.addMember(StaticJavaParser.parseBodyDeclaration("""
+                                @Override
+                                public void fallOn($LEVEL ${names[0]}, $BLOCK_STATE ${names[1]}, $BLOCK_POS ${names[2]},
+                                        $ENTITY ${names[3]}, double ${names[4]}) {
+                                    this.fallOn(${names[0]}, ${names[1]}, ${names[2]}, ${names[3]}, (float) ${names[4]});
+                                }
+                            """.trimIndent()))
+                        }
+                    }
                     method.nameAsString == "neighborChanged" && method.parameters.size == 6 &&
                         parameterTypes(method) == listOf(BLOCK_STATE, LEVEL, BLOCK_POS, BLOCK, BLOCK_POS, "boolean") &&
                         method.type is VoidType && isA(owner, BLOCK_BEHAVIOUR) && hasOverride(method) -> {
@@ -184,6 +206,7 @@ internal class Neo2612BlockCallbacks(
         if (exploded) add(ReportNote("Legacy TNT explosion", "The Level overload and its source body remain callable; the 26.1.2 ServerLevel override delegates to it and does not import the target TNT_EXPLODES default."))
         if (inside) add(ReportNote("Legacy entityInside", "The four-argument source method and body remain callable; the target effect-collector hook invokes it synchronously at the native entityInside dispatch point."))
         if (updated) add(ReportNote("Legacy LevelAccessor blockUpdated", "Removed LevelAccessor.blockUpdated calls retain the 1.21.1 default: ServerLevel updates neighbours unless debug, while other LevelAccessor implementations do nothing."))
+        if (falls) add(ReportNote("Legacy fallOn", "The target double-distance override invokes the original float-distance callback, preserving its arithmetic and virtual dispatch."))
     }
 
     private fun parameterTypes(method: MethodDeclaration): List<String> = method.parameters.map { parameter ->
