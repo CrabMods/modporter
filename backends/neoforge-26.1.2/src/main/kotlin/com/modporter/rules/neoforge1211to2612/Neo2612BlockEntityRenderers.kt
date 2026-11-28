@@ -3,6 +3,7 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
@@ -34,6 +35,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
     private var items = false
     private var itemModels = false
     private val dispatch = linkedSetOf<String>()
+    private val blockExtensionDispatch = sortedSetOf<String>()
     /** Set when legacy item renderers are bound to a generated target item model type. */
     val legacyItemModelType: String? get() = if (itemModels) "${Neo2612Datagen().modId(project)}:modporter_legacy_item_renderer" else null
     /** Set when LegacyBlockEntityRenderer (and its submission Buffers) is generated. */
@@ -56,14 +58,26 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
         const val ITEM_STACK_RENDERER = "net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer"
         const val CLIENT_ITEM_EXTENSIONS = "net.neoforged.neoforge.client.extensions.common.IClientItemExtensions"
         const val ITEM = "net.minecraft.world.item.Item"
+        const val BLOCK = "net.minecraft.world.level.block.Block"
+        const val CLIENT_BLOCK_EXTENSIONS = "java.util.function.Consumer<net.neoforged.neoforge.client.extensions.common.IClientBlockExtensions>"
         const val DISPATCHER = "net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher"
         const val CREATE_SMART_RENDERER = "com.simibubi.create.foundation.blockEntity.renderer.SmartBlockEntityRenderer"
+        const val CREATE_SAFE_RENDERER = "com.simibubi.create.foundation.blockEntity.renderer.SafeBlockEntityRenderer"
         const val CREATE_CUSTOM_ITEM_RENDERER = "com.simibubi.create.foundation.item.render.CustomRenderedItemModelRenderer"
         const val CREATE_SANDPAPER = "com.simibubi.create.content.equipment.sandPaper.SandPaperItemRenderer"
         val ITEM_RENDERER_OWNERS = setOf("net.minecraft.client.Minecraft", "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider.Context")
         val RENDER = listOf("float", "com.mojang.blaze3d.vertex.PoseStack", BUFFERS, "int", "int")
         val RENDER_STATIC = listOf("net.minecraft.world.item.ItemStack", "net.minecraft.world.item.ItemDisplayContext", "int", "int",
             "com.mojang.blaze3d.vertex.PoseStack", BUFFERS, "net.minecraft.world.level.Level", "int")
+        val RENDER_STATIC_HELD = listOf("net.minecraft.world.entity.LivingEntity", "net.minecraft.world.item.ItemStack",
+            "net.minecraft.world.item.ItemDisplayContext", "boolean", "com.mojang.blaze3d.vertex.PoseStack", BUFFERS,
+            "net.minecraft.world.level.Level", "int", "int", "int")
+        val CREATE_SAFE_ITEM_RENDERERS = listOf(
+            "content.kinetics.crafter.MechanicalCrafterRenderer", "content.processing.basin.BasinRenderer",
+            "content.logistics.packager.PackagerRenderer", "content.logistics.depot.EjectorRenderer",
+            "content.logistics.chute.ChuteRenderer", "content.logistics.chute.SmartChuteRenderer",
+            "content.schematics.cannon.SchematicannonRenderer"
+        ).map { "com.simibubi.create.$it" }.toSet()
         val GET_MODEL = listOf("net.minecraft.world.item.ItemStack", "net.minecraft.world.level.Level", "net.minecraft.world.entity.LivingEntity", "int")
     }
 
@@ -187,18 +201,24 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 unitActions += { type.implementedTypes[index] = StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyClientItemExtensions") }
             }
         }
+        val calls = units.flatMap { unit -> unit.findAll(MethodCallExpr::class.java) }
+        val pinnedCreate = Neo2612CreateSourceSnapshot().matches(project)
+        val createBuffers = if (pinnedCreate) bindCreateSafeBuffers(units, calls, legacyTypes) else emptySet()
+        if (pinnedCreate) bindCreateBlockExtensions(units)
+        val createMethods = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
+        createBuffers.mapTo(createMethods) { it.parentNode.orElseThrow() }
         fun inLegacy(node: Node): Boolean {
             var current: Node? = node.parentNode.orElse(null)
             while (current != null) {
-                if (current in legacyTypes || current in itemBodies) return true
+                if (current in legacyTypes || current in itemBodies || current in createMethods) return true
                 current = current.parentNode.orElse(null)
             }
             return false
         }
-        val calls = units.flatMap { unit -> unit.findAll(MethodCallExpr::class.java) }
         // Submission buffers: the migrated render parameters, and the parameters of static or
         // private helpers of a migrated renderer that every project call fills with such buffers.
         val proven = Collections.newSetFromMap(IdentityHashMap<Parameter, Boolean>())
+        proven.addAll(createBuffers)
         val helpers = (legacyTypes + itemBodies.filterIsInstance<ClassOrInterfaceDeclaration>()).flatMap { type ->
             type.methods.filter { method -> !isLegacyRender(method) && !renderByItem(method) && (method.isStatic || method.isPrivate) } }
         legacyTypes.flatMap { it.methods.filter(::isLegacyRender) }.forEach { method -> if (!reassigned(method, method.getParameter(3))) proven += method.getParameter(3) }
@@ -244,8 +264,17 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                         if (!inLegacy(call)) continue
                         val resolved = call.resolve()
                         if (resolved.declaringType().qualifiedName != ITEM_RENDERER) continue
-                        // Other overloads have no LegacyItemRenderer counterpart and cannot link on 26.1.2.
-                        if ((0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() } != RENDER_STATIC) continue
+                        val signature = (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() }
+                        val plainHeldCall = signature == RENDER_STATIC_HELD && parameterOf(call.getArgument(5)) in createBuffers
+                        // The pinned PackagerRenderer passes no holder and uses the ordinary right-handed model.
+                        if (plainHeldCall) {
+                            require(call.getArgument(0).isNullLiteralExpr && call.getArgument(3).isBooleanLiteralExpr &&
+                                !call.getArgument(3).asBooleanLiteralExpr().value &&
+                                (7..8).all { parameterOf(call.getArgument(it)) != null }) {
+                                "Create held item call depends on a holder, handed model or evaluation order: $call"
+                            }
+                            unitActions += { call.setArguments(NodeList(listOf(1, 2, 7, 8, 4, 5, 6, 9).map { call.getArgument(it) })) }
+                        } else if (signature != RENDER_STATIC) continue
                         require(parameterOf(call.getArgument(5)) in proven) {
                             "Legacy item rendering needs the migrated block entity submission buffers: $call"
                         }
@@ -307,6 +336,71 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
             if (rewrittenItemRenderer && !retainedItemRenderer) unit.imports.filter { it.nameAsString == ITEM_RENDERER }.forEach { imported -> unitActions += { imported.remove() } }
         }
         bindCreateSandpaperSubmission(units)
+    }
+
+    /** Prove the submission buffer flows from Create's final render entry through its virtual renderSafe hooks. */
+    private fun bindCreateSafeBuffers(units: List<CompilationUnit>, calls: List<MethodCallExpr>,
+                                      legacyTypes: Set<ClassOrInterfaceDeclaration>): Set<Parameter> {
+        val base = legacyTypes.singleOrNull { it.fullyQualifiedName.orElse(null) == CREATE_SAFE_RENDERER } ?: return emptySet()
+        val entry = base.getMethodsByName("render").single(::isLegacyRender)
+        val hook = base.getMethodsByName("renderSafe").single()
+        val dispatch = entry.findAll(MethodCallExpr::class.java).single { it.nameAsString == hook.nameAsString }
+        require(entry.isFinal && hook.isAbstract && dispatch.resolve().qualifiedSignature == hook.resolve().qualifiedSignature &&
+            dispatch.arguments.size == entry.parameters.size && dispatch.arguments.withIndex().all { (i, argument) ->
+                parameterOf(argument) === entry.getParameter(i)
+            } && !reassigned(entry, entry.getParameter(3))) { "Create's safe renderer does not forward its original native submission" }
+
+        val types = units.flatMap { it.types.filterIsInstance<ClassOrInterfaceDeclaration>() }
+            .filter { it.fullyQualifiedName.orElse(null) in CREATE_SAFE_ITEM_RENDERERS }
+            .associateBy { it.nameAsString }
+        require(types.size == CREATE_SAFE_ITEM_RENDERERS.size) { "Create's item renderer family is incomplete" }
+        val proven = Collections.newSetFromMap(IdentityHashMap<Parameter, Boolean>())
+        for (type in types.values) {
+            val renderer = type.resolve().allAncestors.single { it.qualifiedName == CREATE_SAFE_RENDERER }
+            val method = type.getMethodsByName("renderSafe").single()
+            require(!method.isStatic && method.isProtected &&
+                method.getParameter(0).type.resolve().describe() == renderer.typeParametersValues().single().describe() &&
+                method.parameters.drop(1).map { it.type.resolve().describe() } == RENDER &&
+                !reassigned(method, method.getParameter(3))) { "Create's safe render hook changed: ${method.declarationAsString}" }
+            proven += method.getParameter(3)
+        }
+        val helpers = listOf(
+            Triple("MechanicalCrafterRenderer", "renderItems", 1), Triple("ChuteRenderer", "renderItem", 2),
+            Triple("BasinRenderer", "renderItem", 2), Triple("SchematicannonRenderer", "renderLaunchedBlocks", 1)
+        )
+        for ((owner, name, expectedCalls) in helpers) {
+            val type = types.getValue(owner)
+            val method = type.getMethodsByName(name).single()
+            val buffer = method.parameters.single { it.type.resolve().describe() == BUFFERS }
+            val index = method.parameters.indexOf(buffer)
+            val signature = method.resolve().qualifiedSignature
+            val sites = calls.filter { call -> call.nameAsString == name && call.arguments.size == method.parameters.size &&
+                runCatching { call.resolve().qualifiedSignature }.getOrNull() == signature }
+            require(sites.size == expectedCalls && sites.all { parameterOf(it.getArgument(index)) in proven } &&
+                !reassigned(method, buffer)) { "Create item render helper does not receive just the native submission buffer: $signature" }
+            proven += buffer
+        }
+        return proven
+    }
+
+    /** NeoForge 21.1's early client initialization called each registered block's virtual hook. */
+    private fun bindCreateBlockExtensions(units: List<CompilationUnit>) {
+        val types = units.flatMap { it.types.filterIsInstance<ClassOrInterfaceDeclaration>() }
+        val hooks = types.flatMap { type -> type.getMethodsByName("initializeClient").filter { method ->
+            method.parameters.size == 1 && method.getParameter(0).type.resolve().describe() == CLIENT_BLOCK_EXTENSIONS
+        }.map { type to it } }
+        val names = hooks.map { (type, _) -> type.resolve().qualifiedName }.toSet()
+        require(hooks.size == 5 && names.size == hooks.size) { "Create's source block extension family is incomplete" }
+        for ((owner, hook) in hooks) {
+            val supers = owner.resolve().allAncestors.map { it.qualifiedName }.toSet()
+            require(owner.isPublic && BLOCK in supers && supers.none { it in names }) {
+                "Create's block extension hook is unreachable or shadows a second registered hook: ${owner.nameAsString}"
+            }
+            require(hook.isPublic && !hook.isStatic && hook.type.isVoidType && hook.body.isPresent) {
+                "Create's block extension hook is not a public callback: ${hook.declarationAsString}"
+            }
+        }
+        blockExtensionDispatch.addAll(names)
     }
 
     /**
@@ -506,18 +600,24 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
         val names = (if (renderers || items || itemModels) listOf("LegacyBlockEntityRenderer") else emptyList()) +
             (if (virtualBlockEntities) listOf("LegacyVirtualBlockEntities") else emptyList()) +
             (if (items) listOf("LegacyItemRenderer") else emptyList()) +
-            if (itemModels) listOf("LegacyItemStackRenderer", "LegacyClientItemExtensions", "LegacyItemRendererModel") else emptyList()
+            (if (itemModels) listOf("LegacyItemStackRenderer", "LegacyClientItemExtensions", "LegacyItemRendererModel") else emptyList()) +
+            if (blockExtensionDispatch.isNotEmpty()) listOf("LegacyBlockClientExtensions") else emptyList()
         val calls = dispatch.joinToString("\n") { owner ->
             "            if (item instanceof $owner source) {\n" +
                 "                source.initializeClient(extensions -> event.registerItem(extensions, item));\n" +
                 "                continue;\n" +
                 "            }"
         }
+        val blockCalls = blockExtensionDispatch.joinToString("\n") { owner ->
+            "            if (block instanceof $owner source) {\n" +
+                "                source.initializeClient(extensions -> event.registerBlock(extensions, block));\n" +
+                "            }"
+        }
         return names.associate { name ->
             val text = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
                 .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
                 .replace("@ENTITY_PACKAGE@", "${pkg.substringBeforeLast('.')}.entity")
-                .replace("@MODID@", Neo2612Datagen().modId(project)).replace("@DISPATCH@", calls)
+                .replace("@MODID@", Neo2612Datagen().modId(project)).replace("@DISPATCH@", calls).replace("@BLOCK_DISPATCH@", blockCalls)
             project.resolve("src/main/java/${pkg.replace('.', '/')}/$name.java") to text
         }
     }

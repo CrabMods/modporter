@@ -425,11 +425,15 @@ internal object Neo2612ClientBoundaries {
                 require(found.toAst().isPresent || UNSTRIPPED.any(type.qualifiedName::startsWith)) {
                     "OnlyIn method ${resolved.qualifiedSignature} inherits ${found.qualifiedSignature}, whose 1.21.1 dist annotations are not in source"
                 }
-                val emptyItemHook = type.qualifiedName == "net.minecraft.world.item.Item" &&
-                    found.name == "initializeClient" && found.numberOfParams == 1 &&
+                val legacyExtension = when (type.qualifiedName) {
+                    "net.minecraft.world.item.Item" -> "IClientItemExtensions"
+                    "net.minecraft.world.level.block.Block" -> "IClientBlockExtensions"
+                    else -> null
+                }
+                val emptyClientHook = legacyExtension != null && found.name == "initializeClient" && found.numberOfParams == 1 &&
                     found.getParam(0).type.describe() ==
-                    "java.util.function.Consumer<net.neoforged.neoforge.client.extensions.common.IClientItemExtensions>"
-                return Inherited(found.qualifiedSignature, emptyItemHook ||
+                    "java.util.function.Consumer<net.neoforged.neoforge.client.extensions.common.$legacyExtension>"
+                return Inherited(found.qualifiedSignature, emptyClientHook ||
                     Neo2612BlockTooltips.emptyLegacyTarget(type.qualifiedName, found.name, found.numberOfParams))
             }
             owner = superclass(type)
