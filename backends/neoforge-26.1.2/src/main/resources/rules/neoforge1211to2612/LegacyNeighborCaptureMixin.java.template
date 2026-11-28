@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @HELPER@;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.redstone.CollectingNeighborUpdater;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Coerce;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(CollectingNeighborUpdater.class)
+abstract class LegacyNeighborCaptureMixin {
+    @Shadow @Final private Level level;
+
+    @Inject(method = "addAndRun(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/redstone/CollectingNeighborUpdater$NeighborUpdates;)V",
+            at = @At("HEAD"), require = 1)
+    private void modporter$capture(BlockPos target, @Coerce Object update, CallbackInfo callback) {
+        if (update instanceof LegacyNeighborOrigins.QueuedNotice notice) notice.modporter$captureOrigin(this.level, target);
+    }
+}

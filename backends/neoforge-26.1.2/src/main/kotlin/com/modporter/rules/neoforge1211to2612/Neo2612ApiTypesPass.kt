@@ -629,6 +629,7 @@ class Neo2612ApiTypesPass(
         val createCatnipServices = Neo2612CreateCatnipServices(pinnedCreate && targetPonderPinned, sourceModules)
         val createComputerDetails = Neo2612CreateComputerDetails(pinnedCreate && targetComputerDetailsPinned, sourceModules)
         val createWorldHooks = Neo2612CreateWorldHooks(pinnedCreate)
+        val createNeighborOrigins = Neo2612CreateNeighborOrigins(project, pinnedCreate, mixins)
         val createJeiCallbacks = Neo2612CreateJeiCallbacks(pinnedCreate)
         val createScreenInput = Neo2612CreateScreenInput(pinnedCreate && targetPonderPinned)
         val createRecipeIdentity = Neo2612CreateRecipeIdentity(pinnedCreate)
@@ -1236,7 +1237,9 @@ class Neo2612ApiTypesPass(
                     actions += actualHurt.plan(unit)
                     actions += bookEnchanting.plan(unit)
                     actions += serverInternals.plan(unit, types())
-                    actions += serverCommands.plan(project, unit, types())
+                    val claimedNeighbor = createNeighborOrigins.sender(unit, types())
+                    actions += createNeighborOrigins.plan(unit, claimedNeighbor)
+                    actions += serverCommands.plan(project, unit, types(), claimedNeighbor)
                     actions += repairs.plan(unit)
                     val itemActions = Neo2612ItemContracts.plan(unit, types(), interactions.itemUse(project, unit, types()),
                         itemProducers, retainedItemProducers, useExits, itemRecipes.itemUseResults, tooltipAppenders)
@@ -1523,7 +1526,8 @@ class Neo2612ApiTypesPass(
         }
         val serverCommandFiles = if (errors.isEmpty()) (serverCommands.generated(project) + mixins.javaSources(project)).keys else emptySet()
         val villagerTradeFiles = if (errors.isEmpty()) villagerTrades.generated() else emptyMap()
-        if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
+        if (errors.isEmpty()) for ((file, content) in createNeighborOrigins.generated() +
+                visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
                 createMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls) + general.generated(project) +
                 serverInternals.generated() + serverCommands.generated(project) + entityDrops.generated() + lootTables.generated() + effectCallbacks.generated() + villagerTradeFiles + tagStrings.generated() + itemCooldowns.generated() + attributeComputations.generated() + bookEnchanting.generated() + actualHurt.generated() + clientDamageAmount.generated() + itemHitTransport.generated() + mixins.javaSources(project) + library.generated(project) + armour.generated() + spawnEggs.generated(project) +

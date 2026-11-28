@@ -85,11 +85,11 @@ internal class Neo2612ServerCommandContracts(
 
     private val used = mutableMapOf<Path, MutableSet<Support>>()
 
-    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, claimedNeighbor: MethodCallExpr? = null): List<() -> Unit> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val name = call.nameAsString
-            if (name !in NAMES) continue
+            if (name !in NAMES || call === claimedNeighbor) continue
             val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             val owner = resolved.declaringType()
             when (name) {

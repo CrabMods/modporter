@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @HELPER@;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.redstone.Orientation;
+import org.jspecify.annotations.Nullable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+
+@Mixin(targets = "@TARGET@")
+abstract class @NAME@@IMPLEMENTS@ {
+@STORAGE@
+
+    @WrapOperation(method = "runNext(Lnet/minecraft/world/level/Level;)Z",
+            at = @At(value = "INVOKE", target = "@EXECUTE@"), require = 1)
+    private void modporter$dispatch(Level level, BlockState state, BlockPos target, Block block,
+                                    @Nullable Orientation orientation, boolean movedByPiston, Operation<Void> original) {
+        LegacyNeighborOrigins.dispatch(level, target, block, @ORIGIN@,
+                () -> original.call(level, state, target, block, orientation, movedByPiston));
+    }
+}
