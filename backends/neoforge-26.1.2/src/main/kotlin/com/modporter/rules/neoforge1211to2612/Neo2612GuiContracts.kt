@@ -1,6 +1,7 @@
 package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.resolution.TypeSolver
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.platforms.neoforge.ResolvedSourceModule
@@ -42,6 +43,8 @@ class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612Gener
         require(failures.isEmpty()) { "GUI contracts: ${failures.joinToString("; ")}" }
         return actions
     }
+
+    internal fun ownsFluidBox(call: MethodCallExpr): Boolean = blockAnimations.ownsFluidBox(call)
 
     fun generated(): Map<Path, String> = screens.generated() + blockAnimations.generated() + simi.generated() +
         tooltips.generated() + trainMap.generated() + wrenchMenu.generated()

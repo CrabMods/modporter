@@ -1254,7 +1254,7 @@ class Neo2612ApiTypesPass(
                     actions += createConfigSpec.plan(unit)
                     actions += createGoggleText.plan(unit, types())
                     actions += createPlacementHelpers.plan(unit)
-                    actions += createCatnipServices.plan(unit)
+                    actions += createCatnipServices.plan(unit, gui::ownsFluidBox)
                     actions += createRecipeIdentity.plan(unit)
                     actions += createMinecartFactories.plan(unit)
                     actions += createSimpleActions.plan(unit)

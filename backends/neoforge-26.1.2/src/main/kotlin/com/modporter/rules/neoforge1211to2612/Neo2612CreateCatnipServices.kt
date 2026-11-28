@@ -10,7 +10,7 @@ import com.github.javaparser.ast.expr.NameExpr
 
 /** Use the pinned Catnip replacements for platform queries and the NeoForge fluid renderer. */
 internal class Neo2612CreateCatnipServices(private val enabled: Boolean) {
-    fun plan(unit: CompilationUnit): List<() -> Unit> {
+    fun plan(unit: CompilationUnit, guiOwnsFluidBox: (MethodCallExpr) -> Boolean): List<() -> Unit> {
         if (!enabled) return emptyList()
         val actions = mutableListOf<() -> Unit>()
         val textures = unit.primaryType.orElse(null) as? EnumDeclaration
@@ -42,18 +42,26 @@ internal class Neo2612CreateCatnipServices(private val enabled: Boolean) {
             val entries = unit.findAll(FieldAccessExpr::class.java).filter {
                 it.scope.toString() == simple && it.nameAsString == SERVICES.getValue(owner)
             }
-            if (entries.isEmpty()) continue
-            actions += {
-                for (entry in entries) {
-                    if (owner == LEGACY_PLATFORM) {
+            val replacements = mutableListOf<() -> Unit>()
+            for (entry in entries) {
+                if (owner == LEGACY_PLATFORM) {
+                    replacements += {
                         check(entry.replace(StaticJavaParser.parseExpression("net.createmod.catnip.api.platform.services.PlatformHelper.INSTANCE")))
-                    } else {
-                        val call = entry.parentNode.orElseThrow() as? MethodCallExpr
-                        require(call != null && call.scope.orElse(null) === entry && call.nameAsString == "renderFluidBox" &&
-                            call.arguments.size == 12) { "Create's Catnip fluid renderer call changed: $entry" }
+                    }
+                    continue
+                }
+                val call = entry.parentNode.orElse(null) as? MethodCallExpr
+                require(call != null && call.scope.orElse(null) === entry && call.nameAsString == "renderFluidBox" &&
+                    call.arguments.size == 12) { "Create's Catnip fluid renderer call changed: $entry" }
+                if (!guiOwnsFluidBox(call)) {
+                    replacements += {
                         call.setScope(StaticJavaParser.parseExpression("net.createmod.catnip.api.client.render.FluidRenderHelper"))
                     }
                 }
+            }
+            if (replacements.isEmpty()) continue
+            actions += replacements
+            actions += {
                 if (unit.findAll(NameExpr::class.java).none { it.nameAsString == simple }) imported.remove()
             }
         }

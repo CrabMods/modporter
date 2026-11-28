@@ -22,9 +22,12 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
     private val helper by lazy { "$pkg.LegacyGuiBlockBatch" }
     private val createWindows = Neo2612CreateGuiWindows(project) { helper }
     private val slotHighlight by lazy { "$pkg.LegacyGuiSlotHighlight" }
+    private val claimedFluidBoxes = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
     val notes = mutableListOf<ReportNote>()
     private var used = false
     private var toolboxUsed = false
+
+    fun ownsFluidBox(call: MethodCallExpr): Boolean = call in claimedFluidBoxes
 
     fun plan(unit: CompilationUnit): List<() -> Unit>? {
         createWindows.plan(unit)?.let { return it }
@@ -287,6 +290,7 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
         val flips = calls.filter { it.nameAsString == "flipForGuiRender" }
         require(flips.isNotEmpty() && flips.all { it.scope.orElseThrow().toString() == "UIRenderHelper" && it.arguments.single().toString() == pose })
         val oldLighting = calls.filter { it.nameAsString in setOf("applyLighting", "setupFor3DItems") }
+        claimedFluidBoxes.addAll(fluidBoxes)
         return listOf({
             check(buffer.parentNode.orElseThrow().parentNode.orElseThrow().remove())
             for (box in fluidBoxes) {
