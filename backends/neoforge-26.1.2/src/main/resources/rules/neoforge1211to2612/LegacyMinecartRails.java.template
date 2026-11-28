@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
+import net.minecraft.world.entity.vehicle.minecart.OldMinecartBehavior;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
+
+/** The source rail geometry is now exposed by the target's old minecart behavior. */
+public final class LegacyMinecartRails {
+    private LegacyMinecartRails() {}
+
+    private static OldMinecartBehavior projection(AbstractMinecart cart) {
+        // On experimental carts use the old geometry for these reads, without replacing their running behavior.
+        return cart.getBehavior() instanceof OldMinecartBehavior old ? old : new OldMinecartBehavior(cart);
+    }
+
+    public static @Nullable Vec3 getPos(AbstractMinecart cart, double x, double y, double z) {
+        return projection(cart).getPos(x, y, z);
+    }
+
+    public static @Nullable Vec3 getPosOffs(AbstractMinecart cart, double x, double y, double z, double offset) {
+        return projection(cart).getPosOffs(x, y, z, offset);
+    }
+
+    /** The 1.21.1 NeoForge default that the target's OldMinecartBehavior uses directly. */
+    public static double getSlopeAdjustment(AbstractMinecart cart) {
+        Objects.requireNonNull(cart);
+        return 0.0078125;
+    }
+}

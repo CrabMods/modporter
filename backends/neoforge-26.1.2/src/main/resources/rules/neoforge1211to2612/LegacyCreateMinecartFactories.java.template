@@ -34,6 +34,19 @@ public final class LegacyMinecartFactories {
         return cart;
     }
 
+    /** Ponder's four-argument cart constructor, without item or player spawn configuration. */
+    public static AbstractMinecart rideable(Level level, double x, double y, double z) {
+        return create(level, x, y, z, Type.RIDEABLE);
+    }
+
+    public static AbstractMinecart chest(Level level, double x, double y, double z) {
+        return create(level, x, y, z, Type.CHEST);
+    }
+
+    public static AbstractMinecart furnace(Level level, double x, double y, double z) {
+        return create(level, x, y, z, Type.FURNACE);
+    }
+
     /** Vanilla subclasses inherited their kind from the corresponding 1.21.1 minecart class. */
     public static @Nullable Type typeOf(AbstractMinecart cart) {
         return switch (cart) {

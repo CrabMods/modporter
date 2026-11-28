@@ -209,7 +209,7 @@ class Neo2612ApiTypesPass(
         types = base.types + TypeDelta(
             Neo2612CreateMinecartFactories.SOURCE_TYPE, Neo2612CreateMinecartFactories.TARGET_TYPE,
             "/rules/neoforge1211to2612/LegacyCreateMinecartFactories.java.template",
-            "502c9f740e20e8deaf71a63118c53c897fbe11cbbfe90da7729ec320a64fb304"
+            "15d02cfe3c793c4a8505bdd23031d6d95f01d0af594407d63ecc328cef07a558"
         ),
         methods = base.methods + listOf(
             MethodDelta("net.minecraft.world.entity.Entity", "getCommandSenderWorld", emptyList(), "level",
@@ -622,6 +622,7 @@ class Neo2612ApiTypesPass(
         val createScreenInput = Neo2612CreateScreenInput(pinnedCreate && targetPonderPinned)
         val createRecipeIdentity = Neo2612CreateRecipeIdentity(pinnedCreate)
         val createMinecartFactories = Neo2612CreateMinecartFactories(pinnedCreate)
+        val createMinecartRails = Neo2612CreateMinecartRails(project, pinnedCreate)
         val createRenderTypes = Neo2612CreateRenderTypes(project, pinnedCreate)
         val createSimpleActions = Neo2612CreateSimpleActions(project, pinnedCreate && targetPonderPinned)
         val lightCoords = Neo2612LightCoords(project, types())
@@ -1268,6 +1269,7 @@ class Neo2612ApiTypesPass(
                     actions += createCatnipServices.plan(unit, gui::ownsFluidBox)
                     actions += createRecipeIdentity.plan(unit)
                     actions += createMinecartFactories.plan(unit)
+                    actions += createMinecartRails.plan(unit)
                     actions += createSimpleActions.plan(unit)
                     actions += createWorldHooks.plan(unit, types())
                     actions += Neo2612CreateBlueprintDirection.plan(unit, pinnedCreate)
@@ -1486,7 +1488,7 @@ class Neo2612ApiTypesPass(
         val villagerTradeFiles = if (errors.isEmpty()) villagerTrades.generated() else emptyMap()
         if (errors.isEmpty()) for ((file, content) in visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
-                screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls) + general.generated(project) +
+                createMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls) + general.generated(project) +
                 serverInternals.generated() + serverCommands.generated(project) + entityDrops.generated() + lootTables.generated() + effectCallbacks.generated() + villagerTradeFiles + tagStrings.generated() + itemCooldowns.generated() + attributeComputations.generated() + bookEnchanting.generated() + actualHurt.generated() + clientDamageAmount.generated() + itemHitTransport.generated() + mixins.javaSources(project) + library.generated(project) + armour.generated() + spawnEggs.generated(project) +
                 clientFluids.generated(project) + viewportEvents.generated(project) + dimensionEffects.generated(project) + replicas.generated() + gui.generated() + createTrainMapRenderer.generated() + createAddresses.generated() + createMenuSupport.generated() + createCachedBuffers.generated() + createAnimationClock.generated() + createBufferTransforms.generated() + createConfigSpec.generated() + createGoggleText.generated() + unitCodecs.generated() +
                 createPlacementHelpers.generated() + createSimpleActions.generated() + lightCoords.generated() + createTagAppenders.generated() + containerOpeners.generated() + blockCallbacks.generated() + blockClones.generated() + ownership.generated() + renderContracts.generated() + projectileConstructors.generated() + itemInterfaces.generated() + entityQueries.generated() + entityLootQueries.generated() + toolDropQueries.generated() + brushableBlocks.generated() + entityTypeTags.generated() + entityReferences.generated() + notifySounds.generated() + entityAi.generated() + fuseBlockRenderers.generated() + soundConstants.generated() + modFilePacks.generated() + itemBaseDescriptions.generated() + weatherData.generated()) {
