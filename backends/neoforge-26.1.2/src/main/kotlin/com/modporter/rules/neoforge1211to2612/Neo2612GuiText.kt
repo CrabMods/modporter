@@ -2,9 +2,11 @@ package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.resolution.TypeSolver
 import java.nio.file.Path
 
@@ -16,6 +18,7 @@ import java.nio.file.Path
  */
 class Neo2612GuiText {
     private var used = false
+    private var fractionalUsed = false
 
     private companion object {
         const val OWNER = "net.minecraft.client.gui.GuiGraphics"
@@ -82,6 +85,22 @@ class Neo2612GuiText {
             }
             val resolved = Neo2612Resolution.method(call, types)
             if (resolved.declaringType().qualifiedName != OWNER || resolved.getParam(colorIndex).type.describe() != "int") continue
+            if (call.nameAsString == "drawString" && call.arguments.size == 6 &&
+                (2..3).all { resolved.getParam(it).type.describe() == "float" }) {
+                require(call.parentNode.orElse(null) is ExpressionStmt && call.scope.isPresent && call.scope.get() !is SuperExpr &&
+                    resolved.getParam(1).type.describe() in setOf("java.lang.String", "net.minecraft.util.FormattedCharSequence")) {
+                    "Fractional GUI text needs a direct draw with an unused source result: $call"
+                }
+                used = true
+                fractionalUsed = true
+                val helper = "${namespace(project)}.LegacyFractionalGuiText"
+                actions += {
+                    val replacement = MethodCallExpr(StaticJavaParser.parseExpression(helper), "text")
+                    replacement.setArguments(NodeList(listOf(call.scope.orElseThrow().clone()) + call.arguments.map { it.clone() }))
+                    check(call.replace(replacement)) { "Fractional text draw was detached: $call" }
+                }
+                continue
+            }
             val color = call.getArgument(colorIndex)
             val value = constant(color)
             if (value != null) {
@@ -89,7 +108,7 @@ class Neo2612GuiText {
                 if (adjusted != value) actions += { color.replace(IntegerLiteralExpr("0x%08X".format(adjusted))) }
             } else {
                 used = true
-                val helper = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.client.gui.LegacyGuiText"
+                val helper = "${namespace(project)}.LegacyGuiText"
                 actions += {
                     val wrapper = MethodCallExpr(StaticJavaParser.parseExpression(helper), "textColor")
                     color.replace(wrapper)
@@ -100,11 +119,16 @@ class Neo2612GuiText {
         return actions
     }
 
+    private fun namespace(project: Path) = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.client.gui"
+
     fun generated(project: Path): Map<Path, String> {
         if (!used) return emptyMap()
-        val pkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.client.gui"
-        val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyGuiText.java.template"))
-            .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
-        return mapOf(project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyGuiText.java") to template)
+        val pkg = namespace(project)
+        val names = if (fractionalUsed) listOf("LegacyGuiText", "LegacyFractionalGuiText") else listOf("LegacyGuiText")
+        return names.associate { name ->
+            val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
+                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
+            project.resolve("src/main/java/${pkg.replace('.', '/')}/$name.java") to template
+        }
     }
 }

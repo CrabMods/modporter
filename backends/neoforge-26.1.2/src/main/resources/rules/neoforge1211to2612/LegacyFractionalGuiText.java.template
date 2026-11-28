@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.locale.Language;
+import net.minecraft.network.chat.FormattedText;
+import net.minecraft.util.FormattedCharSequence;
+import org.joml.Matrix3x2fStack;
+import org.jspecify.annotations.Nullable;
+
+/** The extractor takes integer text coordinates. Carry the fraction in its captured pose. */
+public final class LegacyFractionalGuiText {
+    private LegacyFractionalGuiText() {}
+
+    public static void text(GuiGraphicsExtractor graphics, Font font, @Nullable String text,
+                            float x, float y, int color, boolean shadow) {
+        Objects.requireNonNull(graphics);
+        if (text != null) text(graphics, font, Language.getInstance().getVisualOrder(FormattedText.of(text)), x, y, color, shadow);
+    }
+
+    public static void text(GuiGraphicsExtractor graphics, Font font, FormattedCharSequence text,
+                            float x, float y, int color, boolean shadow) {
+        int ix = (int) x;
+        int iy = (int) y;
+        Matrix3x2fStack pose = graphics.pose();
+        pose.pushMatrix();
+        try {
+            pose.translate(x - ix, y - iy);
+            graphics.text(font, text, ix, iy, LegacyGuiText.textColor(color), shadow);
+        } finally {
+            pose.popMatrix();
+        }
+    }
+}

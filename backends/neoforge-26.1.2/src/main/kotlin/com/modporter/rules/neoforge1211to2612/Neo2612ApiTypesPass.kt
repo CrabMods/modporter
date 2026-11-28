@@ -623,6 +623,7 @@ class Neo2612ApiTypesPass(
         val createRecipeIdentity = Neo2612CreateRecipeIdentity(pinnedCreate)
         val createMinecartFactories = Neo2612CreateMinecartFactories(pinnedCreate)
         val createMinecartRails = Neo2612CreateMinecartRails(project, pinnedCreate, mixins)
+        val createNoShadowFont = Neo2612CreateNoShadowFont(project, pinnedCreate, mixins)
         val createRenderTypes = Neo2612CreateRenderTypes(project, pinnedCreate)
         val createSimpleActions = Neo2612CreateSimpleActions(project, pinnedCreate && targetPonderPinned)
         val lightCoords = Neo2612LightCoords(project, types())
@@ -648,6 +649,12 @@ class Neo2612ApiTypesPass(
                         retirements.add(file)
                         changes += Change(file, 1, "Retire the replaced 1.21.1 armour trim model accessor", before, "",
                             Confidence.MEDIUM, Neo2612CreateTrimModels.REGISTRY_RULE)
+                        continue
+                    }
+                    if (createNoShadowFont.retires(unit)) {
+                        retirements.add(file)
+                        changes += Change(file, 1, "Use the target Font provider directly", before, "",
+                            Confidence.MEDIUM, "neo2612-create-no-shadow-font")
                         continue
                     }
                     val gameTestReplacement = gameTests.replacement(unit)
@@ -1270,6 +1277,7 @@ class Neo2612ApiTypesPass(
                     actions += createRecipeIdentity.plan(unit)
                     actions += createMinecartFactories.plan(unit)
                     actions += createMinecartRails.plan(unit)
+                    actions += createNoShadowFont.plan(unit)
                     actions += createSimpleActions.plan(unit)
                     actions += createWorldHooks.plan(unit, types())
                     actions += Neo2612CreateBlueprintDirection.plan(unit, pinnedCreate)
