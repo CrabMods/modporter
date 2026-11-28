@@ -112,6 +112,20 @@ public final class LegacyEntityNbt {
         return saved[0];
     }
 
+    /** The source IEntityExtension added the type id and invoked the unconditional saveWithoutId path. */
+    public static CompoundTag serializeEntity(Entity entity, HolderLookup.Provider ignored) {
+        CompoundTag tag = new CompoundTag();
+        String id = entity.getEncodeId();
+        if (id != null) tag.putString("id", entity.getEncodeId());
+        save(tag, entity, entity::saveWithoutId);
+        return tag;
+    }
+
+    /** The source IEntityExtension took this parameter but loaded with the entity's own registries. */
+    public static void deserializeEntity(Entity entity, HolderLookup.Provider ignored, CompoundTag tag) {
+        loadEntity(entity, tag);
+    }
+
     /** 1.21.1 Entity#load(CompoundTag) (Entity.java:1748): 26.1.2 Entity#load(ValueInput) (Entity.java:2048) over the compound. */
     public static void loadEntity(Entity entity, CompoundTag tag) {
         load(tag, entity, entity::load);

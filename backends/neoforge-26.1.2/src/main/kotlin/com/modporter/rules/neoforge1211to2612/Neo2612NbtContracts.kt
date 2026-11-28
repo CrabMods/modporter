@@ -22,6 +22,7 @@ class Neo2612NbtContracts {
     private var helper: String? = null
     private var fluidHelper: String? = null
     private var catnipIdentifiers: String? = null
+    private var catnipItemListsUsed = false
     private val createSnapshot = Neo2612CreateSourceSnapshot()
     /** Per-site item data provenance of the reads (lead decision: unmarked = 1.21.1 only where proven). */
     private var provenance: Neo2612ItemProvenance? = null
@@ -48,6 +49,30 @@ class Neo2612NbtContracts {
             }
         }
         val shulker = Neo2612CreateShulkerFilter.reader(unit)?.takeIf { createSnapshot.matches(project) }
+        // These Create lists pair with the same mod-owned save or packet key, never with a vanilla inventory writer.
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in CATNIP_ITEM_LISTS && it.arguments.size == 2 }) {
+            if (!createSnapshot.matches(project)) continue
+            val resolved = Neo2612Resolution.method(call, types)
+            if (!resolved.isStatic || resolved.declaringType().qualifiedName != CATNIP_NBT) continue
+            val qualifier = call.scope.orElseThrow()
+            require(qualifier.toString() in setOf("NBTHelper", CATNIP_NBT) &&
+                !JavaParserFactory.getContext(qualifier, types).solveSymbol(qualifier.toString().substringBefore('.')).isSolved) {
+                "Catnip item list uses an evaluated helper receiver: $call"
+            }
+            if (call.nameAsString == "readItemList") {
+                val key = CREATE_CATNIP_LIST_KEYS[unit.primaryType.orElseThrow().nameAsString]
+                val list = call.getArgument(0) as? MethodCallExpr
+                require(key != null && list?.nameAsString == "getList" && list.arguments.size == 2 &&
+                    list.getArgument(0).toString() == "\"$key\"") {
+                    "Catnip item list is outside a proven Create save key: $call"
+                }
+            }
+            val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project))
+            val target = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"
+            helper = target
+            catnipItemListsUsed = true
+            actions += call to { call.setScope(StaticJavaParser.parseExpression(target)) }
+        }
         for (call in unit.findAll(MethodCallExpr::class.java).filter { CATNIP_ID_ARITIES[it.nameAsString] == it.arguments.size }) {
             val resolved = try {
                 Neo2612Resolution.method(call, types)
@@ -297,14 +322,29 @@ class Neo2612NbtContracts {
     private companion object {
         const val SERIALIZERS = "net.minecraft.network.syncher.EntityDataSerializers"
         const val CATNIP_NBT = "net.createmod.catnip.nbt.NBTHelper"
+        val CATNIP_ITEM_LISTS = setOf("readItemList", "writeItemList")
+        val CREATE_CATNIP_LIST_KEYS = mapOf(
+            "Contraption" to "DisabledActors",
+            "DeployerBlockEntity" to "Overflow",
+            "ToolboxInventory" to "Compartments",
+            "BasinBlockEntity" to "Overflow",
+            "FactoryPanelBehaviour" to "Craft",
+            "TableClothBlockEntity" to "Items",
+            "StockTickerBlockEntity" to "Categories"
+        )
         val CATNIP_ID_ARITIES = mapOf("readResourceLocation" to 2, "writeResourceLocation" to 3)
     }
     fun generated(project: Path): Map<Path, String> = listOfNotNull(helper?.let { it to "LegacyNbt" }, fluidHelper?.let { it to "LegacyFluidNbt" },
         serializerHelper?.let { it to "LegacyEntityDataSerializers" }, catnipIdentifiers?.let { it to "LegacyCatnipIdentifiers" })
         .associate { (qualified, template) ->
+            val itemLists = if (template == "LegacyNbt" && catnipItemListsUsed) {
+                requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyCatnipItemListMethods.java.template"))
+                    .bufferedReader().use { it.readText() }.trimEnd() + "\n\n"
+            } else ""
             val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$template.java.template"))
                 .bufferedReader().use { it.readText() }.replace("@PACKAGE@", qualified.substringBeforeLast('.'))
                 .replace("@MODID@", qualified.split('.')[3])
+                .replace("@CATNIP_ITEM_LIST_METHODS@", itemLists)
             project.resolve("src/main/java/${qualified.replace('.', '/')}.java") to source
         }
 }

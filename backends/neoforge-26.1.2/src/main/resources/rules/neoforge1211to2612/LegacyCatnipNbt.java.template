@@ -43,4 +43,4 @@ public final class LegacyCatnipNbt {
     public static <T extends Enum<?>> void writeEnum(CompoundTag tag, String key, T value) {
         tag.putString(key, value.name());
     }
-}
+@LERPED_FLOAT_METHODS@}

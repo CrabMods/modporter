@@ -108,6 +108,10 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
                 name in DATA_METHODS && params == listOf(COMPOUND) && isA(owner, ENTITY) -> dataCall(call, helper, actions)
                 name in setOf("save", "load") && params == listOf(COMPOUND) && owner.qualifiedName == ENTITY ->
                     instance(call, ENTITY, if (name == "save") "saveEntity" else "loadEntity", helper, types, actions)
+                name == "serializeNBT" && params == listOf(PROVIDER) && owner.qualifiedName == ENTITY_EXTENSION ->
+                    instance(call, ENTITY, "serializeEntity", helper, types, actions)
+                name == "deserializeNBT" && params == listOf(PROVIDER, COMPOUND) && owner.qualifiedName == ENTITY_EXTENSION ->
+                    instance(call, ENTITY, "deserializeEntity", helper, types, actions)
                 name == "create" && params == listOf(LEVEL) && owner.qualifiedName == ENTITY_TYPE -> actions += call to {
                     call.addArgument(StaticJavaParser.parseExpression("net.minecraft.world.entity.EntitySpawnReason.LOAD"))
                 }
@@ -154,6 +158,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             val owner = resolved.declaringType().qualifiedName
             require(owner !in setOf(ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, ENTITY_TYPE_BUILDER) &&
                 !(owner == ENTITY && reference.identifier in setOf("save", "load") + DATA_METHODS) &&
+                !(owner == ENTITY_EXTENSION && reference.identifier in setOf("serializeNBT", "deserializeNBT")) &&
                 !(owner == BLOCK_ENTITY && reference.identifier == "loadWithComponents")) {
                 "A method reference to the 1.21.1 compound form of $owner#${reference.identifier} needs explicit transport: $reference"
             }
@@ -384,6 +389,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
 
     companion object {
         private const val ENTITY = "net.minecraft.world.entity.Entity"
+        private const val ENTITY_EXTENSION = "net.neoforged.neoforge.common.extensions.IEntityExtension"
         private const val ENTITY_TYPE = "net.minecraft.world.entity.EntityType"
         private const val ENTITY_TYPE_BUILDER = "net.minecraft.world.entity.EntityType.Builder"
         private const val INVENTORY = "net.minecraft.world.entity.player.Inventory"
@@ -402,7 +408,8 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         /** minecraft-patched-26.1.2.126-sources.jar net/minecraft/world/food/FoodData.java */
         private const val FOOD_DATA_SHA256 = "52250faaab1c36779b0db329394f38320c798c98540b98a1b888770537aea96f"
         private val DATA_METHODS = setOf("readAdditionalSaveData", "addAdditionalSaveData")
-        private val CALL_NAMES = DATA_METHODS + setOf("save", "load", "create", "createTag", "fromTag", "loadWithComponents", "getExhaustionLevel", "setExhaustion", "build")
+        private val CALL_NAMES = DATA_METHODS + setOf("save", "load", "serializeNBT", "deserializeNBT", "create", "createTag", "fromTag",
+            "loadWithComponents", "getExhaustionLevel", "setExhaustion", "build")
 
         /** Source APIs this family migrates, for the per-file symbol gate. */
         val names = listOf(ENTITY, ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, BLOCK_ENTITY)

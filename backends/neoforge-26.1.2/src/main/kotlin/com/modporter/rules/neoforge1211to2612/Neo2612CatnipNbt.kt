@@ -13,6 +13,8 @@ import java.nio.file.Path
 /** Catnip removed these methods in 1.0.52+mc26.1.2. Their 1.21.1 data keys remain part of existing saves. */
 internal class Neo2612CatnipNbt {
     private var used = false
+    private var lerpedFloatUsed = false
+    private val createSnapshot = Neo2612CreateSourceSnapshot()
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
@@ -21,6 +23,10 @@ internal class Neo2612CatnipNbt {
             // None of these old methods has a target overload on the moved class. Target javac catches unbound calls.
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             if (!legacy(method)) continue
+            if (method.name in lerpedFloatMethods) {
+                if (!createSnapshot.matches(project)) continue
+                lerpedFloatUsed = true
+            }
             val receiver = call.scope.orElse(null)
             if (method.isStatic && receiver != null) {
                 require(isTypeQualifier(receiver, types)) { "Catnip NBT static qualifier evaluates a source value: $call" }
@@ -41,6 +47,10 @@ internal class Neo2612CatnipNbt {
             if (reference.identifier !in arity) continue
             val method = runCatching { reference.resolve() }.getOrNull() ?: continue
             if (!legacy(method)) continue
+            if (method.name in lerpedFloatMethods) {
+                if (!createSnapshot.matches(project)) continue
+                lerpedFloatUsed = true
+            }
             require(isTypeQualifier(reference.scope, types)) {
                 "A bound Catnip NBT reference requires preserving eager receiver evaluation: $reference"
             }
@@ -60,9 +70,13 @@ internal class Neo2612CatnipNbt {
     }
 
     private fun legacy(method: ResolvedMethodDeclaration): Boolean {
-        val owner = if (method.name in enumMethods) NBT_HELPER else BLOCK_FACE
+        val owner = when (method.name) {
+            in enumMethods -> NBT_HELPER
+            in lerpedFloatMethods -> LERPED_FLOAT
+            else -> BLOCK_FACE
+        }
         if (method.declaringType().qualifiedName != owner || method.numberOfParams != arity[method.name] ||
-            method.isStatic != (method.name != "serializeNBT")) return false
+            method.isStatic != (method.name !in lerpedFloatMethods && method.name != "serializeNBT")) return false
         val parameters = (0 until method.numberOfParams).map {
             val type = method.getParam(it).type.erasure()
             if (type.isReferenceType) type.asReferenceType().qualifiedName else type.describe()
@@ -71,6 +85,7 @@ internal class Neo2612CatnipNbt {
             "readEnum" -> listOf(COMPOUND, "java.lang.String", "java.lang.Class")
             "writeEnum" -> listOf(COMPOUND, "java.lang.String", "java.lang.Enum")
             "fromNBT" -> listOf(COMPOUND)
+            "readNBT" -> listOf(COMPOUND, "boolean")
             else -> emptyList()
         }
     }
@@ -96,18 +111,25 @@ internal class Neo2612CatnipNbt {
     fun generated(project: Path): Map<Path, String> {
         if (!used) return emptyMap()
         val qualified = helper(project)
+        val floatMethods = if (lerpedFloatUsed) {
+            requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyCatnipLerpedFloatMethods.java.template"))
+                .bufferedReader().use { it.readText() }.trimEnd() + "\n"
+        } else ""
         val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyCatnipNbt.java.template"))
             .bufferedReader().use { it.readText() }.replace("@PACKAGE@", qualified.substringBeforeLast('.'))
+            .replace("@LERPED_FLOAT_METHODS@", floatMethods)
         return mapOf(project.resolve("src/main/java/${qualified.replace('.', '/')}.java") to source)
     }
 
     companion object {
         private const val BLOCK_FACE = "net.createmod.catnip.math.BlockFace"
+        private const val LERPED_FLOAT = "net.createmod.catnip.animation.LerpedFloat"
         private const val NBT_HELPER = "net.createmod.catnip.nbt.NBTHelper"
         private const val COMPOUND = "net.minecraft.nbt.CompoundTag"
         private val enumMethods = setOf("readEnum", "writeEnum")
-        private val arity = mapOf("serializeNBT" to 0, "fromNBT" to 1, "readEnum" to 3, "writeEnum" to 3)
+        private val lerpedFloatMethods = setOf("readNBT", "writeNBT")
+        private val arity = mapOf("serializeNBT" to 0, "fromNBT" to 1, "readEnum" to 3, "writeEnum" to 3, "readNBT" to 2, "writeNBT" to 0)
         private val staticImports = enumMethods.map { "$NBT_HELPER.$it" }.toSet() + "$BLOCK_FACE.fromNBT"
-        val names = listOf(BLOCK_FACE, NBT_HELPER) + arity.keys
+        val names = listOf(BLOCK_FACE, NBT_HELPER, LERPED_FLOAT) + arity.keys
     }
 }

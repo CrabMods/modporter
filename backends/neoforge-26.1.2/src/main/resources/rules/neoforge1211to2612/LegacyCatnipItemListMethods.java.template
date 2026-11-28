@@ -1,0 +1,15 @@
+    /** Catnip 1.21.1 lists keep one compound per slot, including empty stacks. */
+    public static ListTag writeItemList(Iterable<ItemStack> items, HolderLookup.Provider registries) {
+        ListTag result = new ListTag();
+        for (ItemStack stack : items) result.add(saveOptionalItem(stack, registries));
+        return result;
+    }
+
+    /** The caller proves that an unmarked stack came from the corresponding 1.21.1 mod-owned list. */
+    public static java.util.List<ItemStack> readItemList(ListTag items, HolderLookup.Provider registries) {
+        var result = new java.util.ArrayList<ItemStack>();
+        for (int i = 0; i < items.size(); i++) {
+            result.add(parseOptionalItem(registries, items.getCompoundOrEmpty(i)));
+        }
+        return result;
+    }

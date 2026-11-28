@@ -137,7 +137,7 @@ public final class LegacyNbt {
         return stack.isEmpty() ? new CompoundTag() : saveItem(stack, registries);
     }
 
-    public static void loadAllItems(CompoundTag tag, NonNullList<ItemStack> items, HolderLookup.Provider registries) {
+@CATNIP_ITEM_LIST_METHODS@    public static void loadAllItems(CompoundTag tag, NonNullList<ItemStack> items, HolderLookup.Provider registries) {
         loadAllItems(tag, items, registries, LEGACY_DATA_VERSION);
     }
 

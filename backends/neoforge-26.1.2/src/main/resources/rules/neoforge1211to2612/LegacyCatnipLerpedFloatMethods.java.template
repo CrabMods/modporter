@@ -1,0 +1,17 @@
+
+    public static CompoundTag writeNBT(net.createmod.catnip.api.animation.LerpedFloat value) {
+        var output = net.minecraft.world.level.storage.TagValueOutput.createWithoutContext(net.minecraft.util.ProblemReporter.DISCARDING);
+        value.write(output);
+        return output.buildResult();
+    }
+
+    public static void readNBT(net.createmod.catnip.api.animation.LerpedFloat value, CompoundTag source, boolean clientPacket) {
+        // The old reader tested the presence of Force and read zero for missing numeric fields.
+        CompoundTag normalized = new CompoundTag();
+        normalized.putFloat("Speed", source.getFloatOr("Speed", 0));
+        normalized.putFloat("Target", source.getFloatOr("Target", 0));
+        normalized.putFloat("Value", source.getFloatOr("Value", 0));
+        if (source.contains("Force")) normalized.putBoolean("Force", true);
+        var registries = net.minecraft.core.HolderLookup.Provider.create(java.util.stream.Stream.empty());
+        value.read(net.minecraft.world.level.storage.TagValueInput.create(net.minecraft.util.ProblemReporter.DISCARDING, registries, normalized), clientPacket);
+    }
