@@ -10,7 +10,7 @@ import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import java.nio.file.Path
 
-/** Carry the schematic tray's per-draw texture modulation into the target GUI extractor. */
+/** Carry the schematic tray and value settings cursor texture modulation into the target GUI extractor. */
 internal class Neo2612CreateToolSelection(private val project: Path, private val targetPonderPinned: Boolean) {
     private val snapshot = Neo2612CreateSourceSnapshot()
 
@@ -22,6 +22,31 @@ internal class Neo2612CreateToolSelection(private val project: Path, private val
     }
 
     private fun statement(call: MethodCallExpr) = call.parentNode.orElseThrow() as ExpressionStmt
+
+    fun planValueSettings(unit: CompilationUnit): List<() -> Unit> {
+        val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
+        if (owner.fullyQualifiedName.orElse(null) != VALUE_SETTINGS || !targetPonderPinned || !snapshot.matches(project)) return emptyList()
+        val calls = owner.getMethodsByName("renderWindow").single().findAll(MethodCallExpr::class.java)
+        val draw = calls.single { it.nameAsString == "render" && it.scope.orElse(null)?.toString() == "cursorIcon" }
+        val drawStatement = statement(draw)
+        val block = drawStatement.parentNode.orElseThrow() as BlockStmt
+        val index = block.statements.indexOf(drawStatement)
+        val tint = block.statements[index - 1]
+        val reset = block.statements[index + 1]
+        require(tint.toString() == "RenderSystem.setShaderColor(0.265625f, 0.125f, 0, 1);" &&
+            reset.toString() == "RenderSystem.setShaderColor(1, 1, 1, 1);" &&
+            draw.arguments.map(Any::toString) == listOf("graphics", "cursorX + 1", "cursorY - 1"))
+        return listOf({
+            drawStatement.setExpression(StaticJavaParser.parseExpression("""
+                modporter${'$'}renderTintedIcon(cursorIcon, graphics, cursorX + 1, cursorY - 1,
+                    net.minecraft.util.ARGB.colorFromFloat(1, 0.265625f, 0.125f, 0))
+            """.trimIndent()))
+            check(tint.remove())
+            reset.remove() // The shared GUI text rule can already remove this opaque-white reset.
+            unit.imports.removeIf { it.nameAsString == "com.mojang.blaze3d.systems.RenderSystem" }
+            addTintedIcon(owner)
+        })
+    }
 
     private fun tray(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): () -> Unit {
         val method = owner.getMethodsByName("draw").single()
@@ -78,17 +103,21 @@ internal class Neo2612CreateToolSelection(private val project: Path, private val
             }
             // GuiText handles some opaque-white resets independently. Those statements may already be detached.
             gl.forEach { it.remove() }
-            owner.addMember(StaticJavaParser.parseBodyDeclaration("""
-                private static void modporter${'$'}renderTintedIcon(com.simibubi.create.foundation.gui.AllIcons icon,
-                        net.minecraft.client.gui.GuiGraphicsExtractor graphics, int x, int y, int tint) {
-                    graphics.blit($PIPELINE, com.simibubi.create.foundation.gui.AllIcons.ICON_ATLAS, x, y,
-                        icon.modporter${'$'}atlasX(), icon.modporter${'$'}atlasY(), 16, 16,
-                        com.simibubi.create.foundation.gui.AllIcons.ICON_ATLAS_SIZE,
-                        com.simibubi.create.foundation.gui.AllIcons.ICON_ATLAS_SIZE, tint);
-                }
-            """.trimIndent()))
+            addTintedIcon(owner)
             unit.imports.removeIf { it.nameAsString in UNUSED_TRAY_IMPORTS }
         }
+    }
+
+    private fun addTintedIcon(owner: ClassOrInterfaceDeclaration) {
+        owner.addMember(StaticJavaParser.parseBodyDeclaration("""
+            private static void modporter${'$'}renderTintedIcon(com.simibubi.create.foundation.gui.AllIcons icon,
+                    net.minecraft.client.gui.GuiGraphicsExtractor graphics, int x, int y, int tint) {
+                graphics.blit($PIPELINE, com.simibubi.create.foundation.gui.AllIcons.ICON_ATLAS, x, y,
+                    icon.modporter${'$'}atlasX(), icon.modporter${'$'}atlasY(), 16, 16,
+                    com.simibubi.create.foundation.gui.AllIcons.ICON_ATLAS_SIZE,
+                    com.simibubi.create.foundation.gui.AllIcons.ICON_ATLAS_SIZE, tint);
+            }
+        """.trimIndent()))
     }
 
     private fun icons(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): () -> Unit {
@@ -109,6 +138,7 @@ internal class Neo2612CreateToolSelection(private val project: Path, private val
     private companion object {
         const val TRAY = "com.simibubi.create.content.schematics.client.ToolSelectionScreen"
         const val ICONS = "com.simibubi.create.foundation.gui.AllIcons"
+        const val VALUE_SETTINGS = "com.simibubi.create.foundation.blockEntity.behaviour.ValueSettingsScreen"
         const val PIPELINE = "net.minecraft.client.renderer.RenderPipelines.GUI_TEXTURED"
         val UNUSED_TRAY_IMPORTS = setOf("com.mojang.blaze3d.vertex.PoseStack", "com.mojang.blaze3d.systems.RenderSystem",
             "net.minecraft.client.Minecraft")

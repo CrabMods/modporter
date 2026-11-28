@@ -37,7 +37,7 @@ class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612Gener
                 ?: tooltips.plan(candidate) ?: blockAnimations.plan(candidate) ?: cannonDecorator.plan(candidate)
                 ?: wrenchMenu.plan(candidate) ?: schedule.plan(candidate, pose::plan)
         }
-        for (family in listOf<(CompilationUnit) -> List<() -> Unit>>(layers::plan, guiPose, screens::plan, simi::plan)) {
+        for (family in listOf<(CompilationUnit) -> List<() -> Unit>>(layers::plan, guiPose, toolSelection::planValueSettings, screens::plan, simi::plan)) {
             try { actions += family(unit) } catch (failure: IllegalArgumentException) { failures += failure.message.orEmpty() }
         }
         require(failures.isEmpty()) { "GUI contracts: ${failures.joinToString("; ")}" }

@@ -1666,6 +1666,31 @@
     },
     {
       "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "drawWordWrap",
+      "parameters": ["net.minecraft.client.gui.Font", "net.minecraft.network.chat.FormattedText", "int", "int", "int", "int"],
+      "targetName": "textWithWordWrap",
+      "appendArguments": ["false"],
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "renderItemDecorations",
+      "parameters": ["net.minecraft.client.gui.Font", "net.minecraft.world.item.ItemStack", "int", "int"],
+      "targetName": "itemDecorations",
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "renderItemDecorations",
+      "parameters": ["net.minecraft.client.gui.Font", "net.minecraft.world.item.ItemStack", "int", "int", "java.lang.String"],
+      "targetName": "itemDecorations",
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
       "name": "drawString",
       "parameters": [
         "net.minecraft.client.gui.Font",

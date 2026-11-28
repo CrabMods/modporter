@@ -75,10 +75,14 @@ class Neo2612GuiText {
             actions += { statement.remove() }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString !in TEXT || call.arguments.size !in 5..6) continue
+            val colorIndex = when {
+                call.nameAsString == "drawWordWrap" && call.arguments.size == 6 -> 5
+                call.nameAsString in TEXT && call.arguments.size in 5..6 -> 4
+                else -> continue
+            }
             val resolved = Neo2612Resolution.method(call, types)
-            if (resolved.declaringType().qualifiedName != OWNER || resolved.getParam(4).type.describe() != "int") continue
-            val color = call.getArgument(4)
+            if (resolved.declaringType().qualifiedName != OWNER || resolved.getParam(colorIndex).type.describe() != "int") continue
+            val color = call.getArgument(colorIndex)
             val value = constant(color)
             if (value != null) {
                 val adjusted = if (value and 0xFC000000.toInt() == 0) value or 0xFF000000.toInt() else value

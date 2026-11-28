@@ -3,6 +3,8 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.EnumDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -14,8 +16,8 @@ internal class Neo2612CreateCatnipServices(private val enabled: Boolean) {
     fun plan(unit: CompilationUnit, guiOwnsFluidBox: (MethodCallExpr) -> Boolean): List<() -> Unit> {
         if (!enabled) return emptyList()
         val actions = mutableListOf<() -> Unit>()
-        if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) ==
-            "com.simibubi.create.foundation.mixin.CustomItemUseEffectsMixin") {
+        val ownerName = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
+        if (ownerName == "com.simibubi.create.foundation.mixin.CustomItemUseEffectsMixin") {
             val guarded = unit.findAll(IfStmt::class.java).single { it.condition.toString() == "result != TriState.DEFAULT" }
             val read = guarded.thenStmt.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getValue" &&
                 it.arguments.isEmpty() && it.scope.orElse(null)?.toString() == "result" }
@@ -39,9 +41,17 @@ internal class Neo2612CreateCatnipServices(private val enabled: Boolean) {
         if (unit.imports.any { it.nameAsString == "net.createmod.catnip.gui.UIRenderHelper" }) {
             for (call in unit.findAll(MethodCallExpr::class.java).filter {
                 it.nameAsString in setOf("drawStretched", "drawCropped") && it.arguments.size == 7 &&
-                    it.scope.orElse(null)?.toString() == "UIRenderHelper" &&
-                    (it.getArgument(5) as? IntegerLiteralExpr)?.value == "0"
+                    it.scope.orElse(null)?.toString() == "UIRenderHelper"
             }) {
+                if ((call.getArgument(5) as? IntegerLiteralExpr)?.value != "0") {
+                    if (ownerName != VALUE_SETTINGS) continue
+                    val enclosing = call.findAncestor(MethodDeclaration::class.java).orElseThrow()
+                    val depth = enclosing.findAll(VariableDeclarator::class.java).single { it.nameAsString == "zLevel" }
+                    require(depth.typeAsString == "int" && depth.initializer.orElseThrow().toString() == "0")
+                    // The pinned source's bottom edge passes zLevel in the width slot. It is still zero-width on target.
+                    require(call.getArgument(5).toString() == "zLevel" || call.nameAsString == "drawStretched" &&
+                        call.getArgument(3).toString() == "zLevel" && call.getArgument(5).toString() == "1")
+                }
                 actions += { call.arguments.removeAt(5) }
             }
         }
@@ -78,6 +88,7 @@ internal class Neo2612CreateCatnipServices(private val enabled: Boolean) {
     }
 
     private companion object {
+        const val VALUE_SETTINGS = "com.simibubi.create.foundation.blockEntity.behaviour.ValueSettingsScreen"
         const val LEGACY_PLATFORM = "net.createmod.catnip.platform.CatnipServices"
         const val LEGACY_NEOFORGE = "net.createmod.catnip.platform.NeoForgeCatnipServices"
         val SERVICES = mapOf(LEGACY_PLATFORM to "PLATFORM", LEGACY_NEOFORGE to "FLUID_RENDERER")
