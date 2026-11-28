@@ -310,12 +310,23 @@ class Neo2612GeneralContractsTest {
 
     @Test fun `compound arrays keep their empty default and UUID accessors keep the 1_21_1 encoding`() {
         val (source, api) = fixture()
+        put(api, "net/minecraft/nbt/IntArrayTag.java", "package net.minecraft.nbt; public class IntArrayTag implements Tag {}")
+        put(api, "net/minecraft/nbt/NbtUtils.java", """
+            package net.minecraft.nbt;
+            public class NbtUtils {
+                public static IntArrayTag createUUID(java.util.UUID value) { return null; }
+                public static java.util.UUID loadUUID(Tag value) { return null; }
+            }
+        """.trimIndent())
         val file = put(source, "src/main/java/example/Values.java", """
             package example;
             import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.nbt.NbtUtils;
+            import static net.minecraft.nbt.NbtUtils.loadUUID;
             class Values {
                 CompoundTag tag() { return new CompoundTag(); }
                 int run(CompoundTag tag, java.util.UUID id) {
+                    if (!id.equals(loadUUID(NbtUtils.createUUID(id)))) return -1;
                     tag().putUUID("Owner", id);
                     if (tag.hasUUID("Owner") && tag.getUUID("Owner").equals(id)) return tag.getByteArray("Blocks").length;
                     return tag().getIntArray("Ids").length;
@@ -326,11 +337,15 @@ class Neo2612GeneralContractsTest {
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val output = file.readText()
         val helper = "com.modporter.generated.example.v2612.nbt.LegacyNbtUuids"
+        assertTrue(output.contains("if (!id.equals($helper.loadUUID($helper.createUUID(id)))) return -1;"), output)
+        assertFalse(output.contains("import static net.minecraft.nbt.NbtUtils.loadUUID;"), output)
         assertTrue(output.contains("$helper.putUUID(tag(), \"Owner\", id);"), output)
         assertTrue(output.contains("if ($helper.hasUUID(tag, \"Owner\") && $helper.getUUID(tag, \"Owner\").equals(id)) return tag.getByteArray(\"Blocks\").orElseGet(() -> new byte[0]).length;"), output)
         assertTrue(output.contains("return tag().getIntArray(\"Ids\").orElseGet(() -> new int[0]).length;"), output)
         val generated = source.resolve("src/main/java/${helper.replace('.', '/')}.java").readText()
-        assertTrue(generated.contains("tag.put(key, new IntArrayTag(UUIDUtil.uuidToIntArray(value)));"), generated)
+        assertTrue(generated.contains("tag.put(key, createUUID(value));"), generated)
+        assertTrue(generated.contains("return loadUUID(tag.get(key));"), generated)
+        assertTrue(generated.contains("return new IntArrayTag(UUIDUtil.uuidToIntArray(value));"), generated)
     }
 
     @Test fun `server level weather and spawn reads keep the 1_21_1 owners`() {
