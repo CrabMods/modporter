@@ -49,7 +49,9 @@ object Neo2612Rules {
                     dependencyEvidence.selectsUpstream(Neo2612CreateTrainMapOverlay.FTB_LIBRARY, Neo2612CreateTrainMapOverlay.TARGET_LIBRARY),
                 targetComputerDetailsPinned = dependencyEvidence.selectsUpstream(Neo2612CreateComputerDetails.SOURCE_API,
                     Neo2612CreateComputerDetails.TARGET_API),
-                targetXaeroWorldMapPinned = dependencyEvidence.selectsUpstream(Neo2612XaeroWorldMap.MODULE, Neo2612XaeroWorldMap.TARGET)),
+                targetXaeroWorldMapPinned = dependencyEvidence.selectsUpstream(Neo2612XaeroWorldMap.MODULE, Neo2612XaeroWorldMap.TARGET),
+                targetFlywheelModelsPinned = dependencyEvidence.selectsUpstream(Neo2612CreateFlywheelModels.SOURCE_API,
+                    Neo2612CreateFlywheelModels.TARGET_API)),
             // Same order as the API pass and after it: annotation uses of removed 1.21.1 annotation types.
             Neo2612RemovedAnnotationsPass(),
             Neo2612AccessTransformerPass(sourceArtifacts = { symbols.artifacts }, widenings = widenings),

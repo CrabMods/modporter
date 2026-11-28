@@ -6,6 +6,8 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
+import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.resolution.TypeSolver
@@ -45,6 +47,39 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                 }
                 // A zero-step 1.21.1 LivingEntity lerp left the entity in place and cleared the pending movement.
                 actions += { check(reset.replace(StaticJavaParser.parseExpression("living.getInterpolation().cancel()"))) }
+            }
+            "CartAssemblerBlock" -> {
+                val method = owner.getMethodsByName("neighborChanged").single()
+                val oldOrigin = method.getParameter(4)
+                val inherited = method.findAll(MethodCallExpr::class.java).single { it.nameAsString == "neighborChanged" }
+                require(inherited.scope.orElse(null) is SuperExpr && inherited.getArgument(4).toString() == oldOrigin.nameAsString &&
+                    method.findAll(NameExpr::class.java).count { it.nameAsString == oldOrigin.nameAsString } == 1 &&
+                    Neo2612Resolution.method(inherited, types).declaringType().qualifiedName == "net.minecraft.world.level.block.BaseRailBlock") {
+                    "Create's cart rail now consumes the source neighbor position"
+                }
+                // Both BaseRailBlock callbacks ignore this contextual parameter during support and power checks.
+                actions += {
+                    oldOrigin.annotations.removeIf { it.nameAsString == "Nonnull" }
+                    oldOrigin.setType("net.minecraft.world.level.redstone.@org.jspecify.annotations.Nullable Orientation").setName("orientation")
+                    inherited.setArgument(4, NameExpr("orientation"))
+                }
+            }
+            "SlidingDoorBlockEntity" -> {
+                val notice = calls.single { it.nameAsString == "handleNeighborChanged" }
+                require(notice.scope.orElseThrow().toString() == "blockState" &&
+                    notice.arguments.map { it.toString() } == listOf("level", "worldPosition", "Blocks.AIR", "worldPosition", "false")) {
+                    "Create's direct sliding-door update changed"
+                }
+                // The five registered sliding door blocks all use the same origin-independent callback.
+                actions += { notice.setArgument(3, NullLiteralExpr()) }
+            }
+            "GantryShaftBlock" -> {
+                val notice = calls.single { it.nameAsString == "neighborChanged" }
+                val method = owner.getMethodsByName("neighborChanged").single()
+                require(notice.scope.isEmpty && notice.arguments.map { it.toString() } ==
+                    listOf("world.getBlockState(pos)", "world", "pos", "state.getBlock()", "pos", "false") &&
+                    !reads(method, method.getParameter(4).nameAsString)) { "Create's gantry self update depends on the old origin" }
+                actions += { notice.setArgument(4, NullLiteralExpr()) }
             }
             "BlueprintEntity", "PackageEntity" -> {
                 val method = owner.getMethodsByName("getPickedResult").single()

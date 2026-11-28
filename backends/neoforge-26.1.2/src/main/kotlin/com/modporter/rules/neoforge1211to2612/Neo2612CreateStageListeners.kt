@@ -3,6 +3,8 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 
@@ -15,6 +17,7 @@ internal class Neo2612CreateStageListeners(private val enabled: Boolean) {
             "com.simibubi.create.foundation.events.ClientEvents",
             "com.simibubi.create.content.equipment.symmetryWand.SymmetryHandler" -> planStage(unit)
             "com.simibubi.create.CreateClient" -> planWarning(unit)
+            "com.simibubi.create.infrastructure.debugInfo.DebugInformation" -> planGraphicsReport(unit)
             else -> emptyList()
         }
     }
@@ -49,6 +52,28 @@ internal class Neo2612CreateStageListeners(private val enabled: Boolean) {
         return listOf({
             guard.setCondition(StaticJavaParser.parseExpression("!mc.options.improvedTransparency().get()"))
             graphics.remove()
+        })
+    }
+
+    private fun planGraphicsReport(unit: CompilationUnit): List<() -> Unit> {
+        val fields = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "put" && it.arguments.size == 2 }
+        fun read(label: String, body: String): MethodCallExpr = fields.single { field ->
+            field.getArgument(0).let { it is StringLiteralExpr && it.asString() == label } && field.getArgument(1).toString() == body
+        }
+        val renderer = read("OpenGL Renderer", "GlUtil::getRenderer")
+        val version = read("OpenGL Version", "GlUtil::getOpenGLVersion")
+        val settings = read("Graphics Mode", "() -> Minecraft.getInstance().options.graphicsMode().get().name().toLowerCase(Locale.ROOT)")
+        return listOf({
+            renderer.setArgument(0, StringLiteralExpr("Graphics Renderer"))
+                .setArgument(1, StaticJavaParser.parseExpression("() -> com.mojang.blaze3d.systems.RenderSystem.getDevice().getRenderer()"))
+            version.setArgument(0, StringLiteralExpr("Graphics Version"))
+                .setArgument(1, StaticJavaParser.parseExpression("() -> com.mojang.blaze3d.systems.RenderSystem.getDevice().getVersion()"))
+            settings.setArgument(0, StringLiteralExpr("Graphics Settings"))
+                .setArgument(1, StaticJavaParser.parseExpression("""
+                    () -> "shader transparency=" + Minecraft.getInstance().options.improvedTransparency().get()
+                        + ", cutout leaves=" + Minecraft.getInstance().options.cutoutLeaves().get()
+                """.trimIndent()))
+            unit.imports.removeIf { it.nameAsString in setOf("com.mojang.blaze3d.platform.GlUtil", "java.util.Locale") }
         })
     }
 

@@ -106,7 +106,11 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
                     call.scope.orElseThrow { IllegalArgumentException("Legacy ingredient metadata query needs an explicit source receiver: $call") }
                     val method = call.nameAsString
                     actions.getOrPut(unit) { mutableListOf() } += call to {
-                        call.replace(MethodCallExpr(StaticJavaParser.parseExpression(target), method).addArgument(call.scope.orElseThrow().clone()))
+                        val receiver = call.scope.orElseThrow()
+                        val replacement = MethodCallExpr(StaticJavaParser.parseExpression(target), method)
+                        check(call.replace(replacement)) { "Bound ingredient metadata query was detached: $call" }
+                        // A later recipe rule can still own an ingredient-list read inside this receiver.
+                        replacement.addArgument(receiver)
                     }
                 }
                 for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier in setOf("isEmpty", "isCustom", "getCustomIngredient") }) {

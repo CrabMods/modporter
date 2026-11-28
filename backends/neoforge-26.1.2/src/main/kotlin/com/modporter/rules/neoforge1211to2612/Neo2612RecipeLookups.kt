@@ -10,12 +10,14 @@ import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.resolution.TypeSolver
 import com.modporter.core.pipeline.ReportNote
@@ -647,7 +649,8 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
                 val resolved = types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve()
                 resolved.declaringType().qualifiedName
             }.getOrNull()
-            if (owner !in Neo2612RecipeResults.LEGACY_INGREDIENT_OWNERS) continue
+            if (owner !in Neo2612RecipeResults.LEGACY_INGREDIENT_OWNERS &&
+                (owner != null || !pinnedIngredientIteration(unit, method, call))) continue
             if (call.scope.orElse(null) is SuperExpr) continue
             results.requireCreateIngredientLists()
             actions += {
@@ -656,6 +659,37 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
                     .addArgument(receiver)
                 check(call.replace(replacement)) { "Ingredient-list read left its recipe receiver: $call" }
             }
+        }
+    }
+
+    /** Source-bound recipes where JavaParser cannot infer the stream parameter or the nested type variable. */
+    private fun pinnedIngredientIteration(unit: CompilationUnit, method: MethodDeclaration?, call: MethodCallExpr): Boolean {
+        val loop = call.parentNode.orElse(null) as? ForEachStmt ?: return false
+        if (loop.iterable !== call || loop.variable.variables.singleOrNull()?.typeAsString != "Ingredient") return false
+        val receiver = call.scope.orElse(null) as? NameExpr ?: return false
+        return when (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)) {
+            "com.simibubi.create.content.logistics.factoryBoard.FactoryPanelScreen" -> {
+                if (method?.nameAsString != "searchForCraftingRecipe") return false
+                val lambda = call.findAncestor(LambdaExpr::class.java).orElse(null) ?: return false
+                val filter = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                if (lambda.parameters.singleOrNull()?.nameAsString != receiver.nameAsString ||
+                    filter.nameAsString != "filter" || filter.arguments.singleOrNull() !== lambda) return false
+                val collection = generateSequence(filter as MethodCallExpr?) { it.scope.orElse(null) as? MethodCallExpr }
+                    .firstOrNull { it.nameAsString == "getAllRecipesFor" } ?: return false
+                collection.arguments.singleOrNull()?.toString() == "RecipeType.CRAFTING" &&
+                    collection.scope.orElse(null)?.toString() == "level.getRecipeManager()"
+            }
+            "com.simibubi.create.foundation.recipe.trie.RecipeTrie" -> {
+                val param = method?.parameters?.singleOrNull() ?: return false
+                val builder = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+                val local = method.typeParameters.singleOrNull() ?: return false
+                val type = builder.typeParameters.singleOrNull() ?: return false
+                method.nameAsString == "createRecipe" && builder.nameAsString == "Builder" &&
+                    param.nameAsString == receiver.nameAsString && param.typeAsString == local.nameAsString &&
+                    local.typeBound.singleOrNull()?.nameAsString == type.nameAsString &&
+                    type.typeBound.singleOrNull()?.resolve()?.asReferenceType()?.qualifiedName == RECIPE
+            }
+            else -> false
         }
     }
 

@@ -132,10 +132,19 @@ class Neo2612NbtContracts {
             // codec gets CUSTOM_DATA in a generic getter, and CustomData.copyTag remains available.
             val blockEntityLookup = if (call.nameAsString == "copyTag") {
                 val component = call.scope.orElse(null) as? MethodCallExpr ?: continue
-                if (call.arguments.isNotEmpty() || component.nameAsString != "getOrDefault" ||
-                    component.arguments.size != 2 || component.scope.isEmpty ||
-                    !field(component.getArgument(0), "net.minecraft.core.component.DataComponents", "BLOCK_ENTITY_DATA") ||
-                    !field(component.getArgument(1), "net.minecraft.world.item.component.CustomData", "EMPTY")) continue
+                if (call.arguments.isNotEmpty() || component.scope.isEmpty ||
+                    component.arguments.isEmpty() ||
+                    !field(component.getArgument(0), "net.minecraft.core.component.DataComponents", "BLOCK_ENTITY_DATA")) continue
+                val defaulted = component.nameAsString == "getOrDefault" && component.arguments.size == 2 &&
+                    field(component.getArgument(1), "net.minecraft.world.item.component.CustomData", "EMPTY")
+                val conditional = call.parentNode.orElse(null) as? ConditionalExpr
+                val check = conditional?.condition as? MethodCallExpr
+                val receiver = component.scope.orElseThrow()
+                val guarded = component.nameAsString == "get" && component.arguments.size == 1 &&
+                    conditional != null && conditional.thenExpr === call && conditional.elseExpr.isNullLiteralExpr &&
+                    receiver is NameExpr && check?.nameAsString == "has" && check.scope.orElse(null) == receiver &&
+                    check.arguments.singleOrNull()?.let { field(it, "net.minecraft.core.component.DataComponents", "BLOCK_ENTITY_DATA") } == true
+                if (!defaulted && !guarded) continue
                 component
             } else null
             val resolution = runCatching { Neo2612Resolution.method(call, types) }

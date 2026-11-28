@@ -2,6 +2,8 @@ package com.modporter.rules
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
@@ -20,7 +22,7 @@ import kotlin.test.*
 class Neo2612EmptyIngredientsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, path: String, code: String) = root.resolve(path).also { it.parent.createDirectories(); it.writeText(code.trimIndent()) }
-    private fun run(text: String, other: String = ""): Pair<String, Map<Path, String>> {
+    private fun run(text: String, other: String = "", planLater: (CompilationUnit) -> (() -> Unit) = { {} }): Pair<String, Map<Path, String>> {
         val project = temp.resolve("project").createDirectories()
         put(project, "gradle.properties", "mod_id=example\n")
         val api = temp.resolve("api")
@@ -43,13 +45,33 @@ class Neo2612EmptyIngredientsTest {
         solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(project.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
         val units = listOfNotNull(text, other.takeIf { it.isNotEmpty() }).map { LexicalPreservingPrinter.setup(JavaParser(config).parse(it).result.orElseThrow()) }
         val rule = Neo2612EmptyIngredients(project, units, solver)
-        units.forEach { unit -> rule.plan(unit).forEach { it() } }
+        units.forEach { unit ->
+            val later = planLater(unit)
+            rule.plan(unit).forEach { it() }
+            later()
+        }
         val output = units.joinToString("\n") { unit ->
             val printed = LexicalPreservingPrinter.print(unit)
             assertEquals(JavaParser().parse(unit.toString()).result.orElseThrow(), JavaParser().parse(printed).result.orElseThrow(), printed)
             printed
         }
         return output to rule.generated()
+    }
+
+    @Test fun `an ingredient metadata rewrite keeps the receiver for later input edits`() {
+        val (source, _) = run("""
+            package example;
+            import net.minecraft.world.item.crafting.Ingredient;
+            class Use {
+                Ingredient read() { return Ingredient.EMPTY; }
+                boolean test() { return read().isEmpty(); }
+            }
+        """.trimIndent()) { unit ->
+            val original = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "read" }
+            val rewrite: () -> Unit = { original.setName("adaptedRead") }
+            rewrite
+        }
+        assertContains(source, "LegacyEmptyIngredient.isEmpty(adaptedRead())")
     }
 
     @Test fun `reflection stream factories remain outside ingredient migration`() {
