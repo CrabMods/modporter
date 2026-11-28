@@ -24,18 +24,32 @@ internal class Neo2612NbtValues {
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
+        val staticUuidImports = mutableSetOf<String>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val array = ARRAYS[call.nameAsString]
             val uuid = call.nameAsString in UUIDS
-            if (array == null && !uuid) continue
+            val standalone = UUID_UTILITY_PARAMETERS[call.nameAsString]
+            if (array == null && !uuid && standalone == null) continue
             if (call.arguments.size != (if (call.nameAsString == "putUUID") 2 else 1)) continue
+            val sourceOwner = if (standalone == null) COMPOUND else NBT_UTILS
             val resolved = try { Neo2612Resolution.method(call, types) } catch (failure: RuntimeException) {
-                if (Neo2612Resolution.cannotBeOwnedBy(call, setOf(COMPOUND), types)) continue
+                if (Neo2612Resolution.cannotBeOwnedBy(call, setOf(sourceOwner), types)) continue
                 // The UUID accessors have no 26.1.2 name, so the target compiler rejects them unbound.
-                if (uuid) continue
+                if (uuid || standalone != null) continue
                 throw IllegalArgumentException("Cannot bind $call, whose 26.1.2 name returns an Optional: ${failure.message}")
             }
-            if (resolved.declaringType().qualifiedName != COMPOUND) continue
+            if (resolved.declaringType().qualifiedName != sourceOwner) continue
+            if (standalone != null) {
+                if (!resolved.isStatic || resolved.getParam(0).type.describe() != standalone) continue
+                require(call.scope.map { it.toString() in setOf("NbtUtils", NBT_UTILS) }.orElse(true)) {
+                    "Standalone UUID adapter cannot discard an evaluated receiver: $call"
+                }
+                users.add(project)
+                val helper = helper(project)
+                if (call.scope.isEmpty) staticUuidImports += "$NBT_UTILS.${call.nameAsString}"
+                actions += call to { call.setScope(StaticJavaParser.parseExpression(helper)) }
+                continue
+            }
             if (resolved.getParam(0).type.describe() != "java.lang.String") continue
             val receiver = call.scope.orElse(null) ?: continue
             if (array != null) {
@@ -55,6 +69,9 @@ internal class Neo2612NbtValues {
                     call.setArguments(arguments)
                 }
             }
+        }
+        for (imported in unit.imports.filter { it.isStatic && !it.isAsterisk && it.nameAsString in staticUuidImports }) {
+            actions += imported to { imported.remove() }
         }
         return actions
     }
@@ -84,11 +101,18 @@ internal class Neo2612NbtValues {
             |    }
             |
             |    public static void putUUID(CompoundTag tag, String key, UUID value) {
-            |        tag.put(key, new IntArrayTag(UUIDUtil.uuidToIntArray(value)));
+            |        tag.put(key, createUUID(value));
             |    }
             |
             |    public static UUID getUUID(CompoundTag tag, String key) {
-            |        Tag value = tag.get(key);
+            |        return loadUUID(tag.get(key));
+            |    }
+            |
+            |    public static IntArrayTag createUUID(UUID value) {
+            |        return new IntArrayTag(UUIDUtil.uuidToIntArray(value));
+            |    }
+            |
+            |    public static UUID loadUUID(Tag value) {
             |        if (value.getType() != IntArrayTag.TYPE) {
             |            throw new IllegalArgumentException(
             |                "Expected UUID-Tag to be of type " + IntArrayTag.TYPE.getName() + ", but found " + value.getType().getName() + "."
@@ -112,8 +136,10 @@ internal class Neo2612NbtValues {
 
     companion object {
         private const val COMPOUND = "net.minecraft.nbt.CompoundTag"
+        private const val NBT_UTILS = "net.minecraft.nbt.NbtUtils"
         private val ARRAYS = mapOf("getByteArray" to "byte", "getIntArray" to "int", "getLongArray" to "long")
         private val UUIDS = setOf("putUUID", "getUUID", "hasUUID")
-        val names = listOf(COMPOUND)
+        private val UUID_UTILITY_PARAMETERS = mapOf("createUUID" to "java.util.UUID", "loadUUID" to "net.minecraft.nbt.Tag")
+        val names = listOf(COMPOUND, NBT_UTILS)
     }
 }

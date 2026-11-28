@@ -5,6 +5,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -248,12 +249,26 @@ class Neo2612NbtContracts {
         }) {
             removed += imported to { imported.remove() }
         }
-        for (access in unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).filter { it.nameAsString == "COMPOUND_TAG" }) {
+        val createUuid = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) in CREATE_UUID_ENTITIES && createSnapshot.matches(project)
+        for (access in unit.findAll(FieldAccessExpr::class.java).filter {
+            it.nameAsString == "COMPOUND_TAG" || createUuid && it.nameAsString == "OPTIONAL_UUID"
+        }) {
             if (!serializerField(access)) continue
-            require(access.scope.toString() in setOf(SERIALIZERS, SERIALIZERS.substringAfterLast('.'))) { "EntityDataSerializers.COMPOUND_TAG has a receiver expression with evaluation effects: $access" }
+            require(access.scope.toString() in setOf(SERIALIZERS, SERIALIZERS.substringAfterLast('.'))) {
+                "Entity data serializer has a receiver expression with evaluation effects: $access"
+            }
             val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "Entity data serializer adapter needs a literal owning mod_id or rootProject.name" }
-            val serializers = "com.modporter.generated.$mod.v2612.nbt.LegacyEntityDataSerializers"
-            serializerHelper = serializers
+            val pkg = "com.modporter.generated.$mod.v2612.nbt"
+            val serializers = if (access.nameAsString == "OPTIONAL_UUID") {
+                val definition = access.parentNode.orElseThrow() as MethodCallExpr
+                val variable = definition.parentNode.orElseThrow() as VariableDeclarator
+                require(definition.nameAsString == "defineId" && definition.arguments.size == 2 && definition.getArgument(1) === access &&
+                    Neo2612Resolution.method(definition, types).declaringType().qualifiedName == "net.minecraft.network.syncher.SynchedEntityData" &&
+                    variable.type.resolve().describe() == "net.minecraft.network.syncher.EntityDataAccessor<java.util.Optional<java.util.UUID>>") {
+                    "Create's UUID serializer no longer defines an optional UUID entity slot: $access"
+                }
+                "$pkg.LegacyOptionalUuidSerializer".also { uuidSerializerHelper = it }
+            } else "$pkg.LegacyEntityDataSerializers".also { serializerHelper = it }
             removed += access to { access.setScope(StaticJavaParser.parseExpression(serializers)) }
         }
         unit.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).firstOrNull { it.nameAsString == "COMPOUND_TAG" && serializerField(it) }?.let {
@@ -282,6 +297,7 @@ class Neo2612NbtContracts {
         return cast.parentNode.orElseThrow() as ExpressionStmt
     }
     private var serializerHelper: String? = null
+    private var uuidSerializerHelper: String? = null
 
     /**
      * The project class an unscoped [call] binds to when its argument types do not resolve (HotBath's `parse(file.getValue())`
@@ -329,6 +345,9 @@ class Neo2612NbtContracts {
     private companion object {
         const val SERIALIZERS = "net.minecraft.network.syncher.EntityDataSerializers"
         const val CATNIP_NBT = "net.createmod.catnip.nbt.NBTHelper"
+        val CREATE_UUID_ENTITIES = setOf("com.simibubi.create.content.contraptions.AbstractContraptionEntity",
+            "com.simibubi.create.content.contraptions.OrientedContraptionEntity",
+            "com.simibubi.create.content.trains.entity.CarriageContraptionEntity")
         val CATNIP_ITEM_LISTS = setOf("readItemList", "writeItemList")
         val CREATE_CATNIP_LIST_KEYS = mapOf(
             "Contraption" to "DisabledActors",
@@ -342,7 +361,8 @@ class Neo2612NbtContracts {
         val CATNIP_ID_ARITIES = mapOf("readResourceLocation" to 2, "writeResourceLocation" to 3)
     }
     fun generated(project: Path): Map<Path, String> = listOfNotNull(helper?.let { it to "LegacyNbt" }, fluidHelper?.let { it to "LegacyFluidNbt" },
-        serializerHelper?.let { it to "LegacyEntityDataSerializers" }, catnipIdentifiers?.let { it to "LegacyCatnipIdentifiers" })
+        serializerHelper?.let { it to "LegacyEntityDataSerializers" }, uuidSerializerHelper?.let { it to "LegacyOptionalUuidSerializer" },
+        catnipIdentifiers?.let { it to "LegacyCatnipIdentifiers" })
         .associate { (qualified, template) ->
             val itemLists = if (template == "LegacyNbt" && catnipItemListsUsed) {
                 requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyCatnipItemListMethods.java.template"))
