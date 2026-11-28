@@ -49,6 +49,8 @@ import java.nio.file.Path
 internal class Neo2612SavedData(private val mixins: Neo2612GeneratedMixins, private val units: List<CompilationUnit>) {
     private val users = mutableSetOf<Path>()
     private val mapUsers = mutableSetOf<Path>()
+    private val backupUsers = mutableSetOf<Path>()
+    private val createSnapshot = Neo2612CreateSourceSnapshot()
     private val notes = mutableMapOf<Path, MutableSet<ReportNote>>()
     private val projectTypes by lazy {
         units.flatMap { unit -> unit.findAll(ClassOrInterfaceDeclaration::class.java) }
@@ -69,6 +71,7 @@ internal class Neo2612SavedData(private val mixins: Neo2612GeneratedMixins, priv
                 if (parent.qualifiedName == SAVED_DATA) {
                     use(project)
                     actions += extended to { extended.replace(StaticJavaParser.parseClassOrInterfaceType(base.value)) }
+                    planCreateBackup(project, declaration, types, actions)
                 } else if (parent.qualifiedName == MAP_DATA) {
                     require(declaration.methods.any { it.nameAsString == "save" && it.parameters.size == 2 && !it.isStatic &&
                         runCatching { it.getParameter(0).type.resolve().describe() }.getOrNull() == COMPOUND }) {
@@ -222,6 +225,31 @@ internal class Neo2612SavedData(private val mixins: Neo2612GeneratedMixins, priv
         "Missing saved data template $name"
     }.bufferedReader().use { it.readText() }
 
+    private fun planCreateBackup(project: Path, declaration: ClassOrInterfaceDeclaration, types: TypeSolver,
+                                 actions: MutableList<Pair<Node, () -> Unit>>) {
+        val expectedName = CREATE_BACKUPS[declaration.fullyQualifiedName.orElse(null)] ?: return
+        if (!createSnapshot.matches(project)) return
+        val method = declaration.getMethodsByName("save").single { candidate ->
+            candidate.parameters.map { it.type.resolve().describe() } == listOf("java.io.File", PROVIDER)
+        }
+        val callback = method.body.orElseThrow().statements.single().asExpressionStmt().expression.asMethodCallExpr()
+        require(callback.nameAsString == "saveWithDatOld" && callback.arguments.size == 3 &&
+            callback.getArgument(0).isThisExpr && callback.getArgument(1).toString() == method.getParameter(0).nameAsString &&
+            callback.getArgument(2).toString() == method.getParameter(1).nameAsString &&
+            Neo2612Resolution.method(callback, types).declaringType().qualifiedName == "com.simibubi.create.foundation.utility.SavedDataUtil" &&
+            declaration.getMethodsByName("load").flatMap { it.findAll(MethodCallExpr::class.java) }.any { call ->
+                call.nameAsString == "computeIfAbsent" && call.arguments.size == 2 &&
+                    call.getArgument(1).let { it.isStringLiteralExpr && it.asStringLiteralExpr().asString() == expectedName }
+            }) { "Create's legacy saved-data backup contract changed for $expectedName" }
+        if (backupUsers.add(key(project))) {
+            val source = template("LegacyCreateSavedDataBackupMixin").replace("@HELPER@", "${packageName(project)}.LegacySavedDataStorage")
+            mixins.register(project, Neo2612GeneratedMixins.Mixin("LegacyCreateSavedDataBackupMixin", source,
+                "net.minecraft.world.level.storage.SavedDataStorage", "net/minecraft/world/level/storage/SavedDataStorage.java",
+                STORAGE_SHA256, family = "Create saved-data backups"))
+        }
+        actions += method to { method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") } }
+    }
+
     /** The first use in [project] registers the generated file mixin. */
     private fun use(project: Path) {
         if (!users.add(key(project))) return
@@ -285,6 +313,10 @@ internal class Neo2612SavedData(private val mixins: Neo2612GeneratedMixins, priv
         private const val DATA_FIX_TYPES = "net.minecraft.util.datafix.DataFixTypes"
         private const val SECTION = "1.21.1 saved data files"
         /** minecraft-patched-26.1.2.126-sources.jar net/minecraft/world/level/storage/SavedDataStorage.java */
+        private val CREATE_BACKUPS = mapOf(
+            "com.simibubi.create.content.trains.RailwaySavedData" to "create_tracks",
+            "com.simibubi.create.content.logistics.packagerLink.LogisticsNetworkSavedData" to "create_logistics"
+        )
         private const val STORAGE_SHA256 = "9c954a5ba6f4cfa06ced123f96b77e8d91cecd223139001479c30165714c6de1"
         private const val CHANGED = "1.21.1 SavedData.Factory and DimensionDataStorage (SavedData.java:54, DimensionDataStorage.java:43-82) became 26.1.2 " +
             "SavedDataType values (SavedDataType.java:10-13) of SavedDataStorage (SavedDataStorage.java:74-116)"

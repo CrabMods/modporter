@@ -30,7 +30,7 @@ internal class Neo2612CreateCatnipServices(private val enabled: Boolean, sourceM
                 val signature = runCatching { Neo2612Resolution.method(draw, types).qualifiedSignature }.getOrNull()
                 if (signature == RENDER_ELEMENT + ".render(net.minecraft.client.gui.GuiGraphics)" ||
                     signature == null && ownerName == FILTER_SCREEN && draw.toString() == FILTER_PREVIEW) {
-                    actions += { draw.setName("submit") }
+                    actions += { submitLegacyElement(draw) }
                 }
             }
         }
@@ -104,21 +104,26 @@ internal class Neo2612CreateCatnipServices(private val enabled: Boolean, sourceM
         return actions
     }
 
-    private companion object {
-        const val RENDER_ELEMENT = "net.createmod.catnip.gui.element.RenderElement"
-        const val FILTER_SCREEN = "com.simibubi.create.content.logistics.filter.AbstractFilterScreen"
+    companion object {
+        /** The GUI batch rule may already have consumed the original graphics argument. */
+        internal fun submitLegacyElement(draw: MethodCallExpr) {
+            if (draw.nameAsString == "render" && draw.arguments.size == 1) draw.setName("submit")
+        }
+
+        private const val RENDER_ELEMENT = "net.createmod.catnip.gui.element.RenderElement"
+        private const val FILTER_SCREEN = "com.simibubi.create.content.logistics.filter.AbstractFilterScreen"
         // The pinned screen's menu type parameter extends AbstractFilterMenu, which inherits the ItemStack
         // content holder through HeldItemGhostItemMenu. The solver cannot follow that inherited generic field.
-        const val FILTER_PREVIEW = "GuiGameElement.of(menu.contentHolder).<GuiGameElement.GuiRenderBuilder>" +
+        private const val FILTER_PREVIEW = "GuiGameElement.of(menu.contentHolder).<GuiGameElement.GuiRenderBuilder>" +
             "at(x + background.getWidth() + 8, y + background.getHeight() - 52, -200).scale(4).render(graphics)"
-        val GUI_SUBMISSIONS = setOf("AnimatedMillstone", "PolishingCategory", "ElevatorContactScreen", "GoggleConfigScreen",
+        private val GUI_SUBMISSIONS = setOf("AnimatedMillstone", "PolishingCategory", "ElevatorContactScreen", "GoggleConfigScreen",
             "SymmetryWandScreen", "ZapperScreen", "SequencedGearshiftScreen", "AbstractFilterScreen", "PackagePortScreen",
             "StockKeeperCategoryScreen", "LinkedControllerScreen", "ThresholdSwitchScreen", "SchematicannonScreen",
             "SchematicEditScreen", "SchematicPromptScreen", "SchematicTableScreen")
-        const val VALUE_SETTINGS = "com.simibubi.create.foundation.blockEntity.behaviour.ValueSettingsScreen"
-        const val LEGACY_PLATFORM = "net.createmod.catnip.platform.CatnipServices"
-        const val LEGACY_NEOFORGE = "net.createmod.catnip.platform.NeoForgeCatnipServices"
-        val SERVICES = mapOf(LEGACY_PLATFORM to "PLATFORM", LEGACY_NEOFORGE to "FLUID_RENDERER")
-        val TEXTURE_ENUMS = setOf("com.simibubi.create.AllSpecialTextures", "com.simibubi.create.foundation.gui.AllGuiTextures")
+        private const val VALUE_SETTINGS = "com.simibubi.create.foundation.blockEntity.behaviour.ValueSettingsScreen"
+        private const val LEGACY_PLATFORM = "net.createmod.catnip.platform.CatnipServices"
+        private const val LEGACY_NEOFORGE = "net.createmod.catnip.platform.NeoForgeCatnipServices"
+        private val SERVICES = mapOf(LEGACY_PLATFORM to "PLATFORM", LEGACY_NEOFORGE to "FLUID_RENDERER")
+        private val TEXTURE_ENUMS = setOf("com.simibubi.create.AllSpecialTextures", "com.simibubi.create.foundation.gui.AllGuiTextures")
     }
 }

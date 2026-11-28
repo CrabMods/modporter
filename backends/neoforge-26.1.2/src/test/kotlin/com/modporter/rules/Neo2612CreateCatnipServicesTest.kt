@@ -12,6 +12,20 @@ import kotlin.test.assertFalse
 
 class Neo2612CreateCatnipServicesTest {
     @Test
+    fun `a GUI batch that already owns the draw keeps its no argument draw method`() {
+        val direct = StaticJavaParser.parseExpression<MethodCallExpr>("element.render(graphics)")
+        val batch = direct.clone()
+        batch.setScope(NameExpr("preview")).setName("draw")
+        batch.arguments.clear()
+
+        Neo2612CreateCatnipServices.submitLegacyElement(direct)
+        Neo2612CreateCatnipServices.submitLegacyElement(batch)
+
+        assertEquals("element.submit(graphics)", direct.toString())
+        assertEquals("preview.draw()", batch.toString())
+    }
+
+    @Test
     fun `fluid render fallback leaves a GUI batch call owned by the GUI rule`() {
         val unit = StaticJavaParser.parse("""
             import net.createmod.catnip.platform.NeoForgeCatnipServices;
