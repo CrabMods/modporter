@@ -22,6 +22,20 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
 
     init {
         if (preserveStacks) for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString == "of" && call.arguments.size == 1 &&
+                call.scope.map { it.toString() == "Ingredient" || it.toString() == owner }.orElse(false) &&
+                typeScope(call.scope.orElseThrow())) {
+                val factory = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
+                if (factory?.declaringType()?.qualifiedName == owner && factory.numberOfParams == 1 &&
+                    factory.getParam(0).type.describe() == "net.minecraft.world.item.ItemStack[]" &&
+                    Neo2612Resolution.type(call.getArgument(0), types).describe() == "net.minecraft.world.item.ItemStack") {
+                    stacksUsed = true
+                    used = true
+                    actions.getOrPut(unit) { mutableListOf() } += call to {
+                        call.setScope(StaticJavaParser.parseExpression(stackAdapter))
+                    }
+                }
+            }
             if (call.nameAsString != "getItems" || call.arguments.isNotEmpty() || call.scope.isEmpty) continue
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             if (method.declaringType().qualifiedName != owner) continue

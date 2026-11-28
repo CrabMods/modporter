@@ -206,7 +206,9 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
         }
         body.append("        Class<?> type = recipe.getClass();\n")
         for (entry in entries.filterIsInstance<Inherited>()) {
-            body.append("        if (type == ${entry.type}.class) {\n            return ${value(entry.vanilla)};\n        }\n")
+            // The migrated JEI grouping retains its original empty single result even though its native template is absent.
+            val result = if (createIngredientLists && entry.type == CREATE_CONDENSED_CUTTING) "ItemStack.EMPTY" else value(entry.vanilla)
+            body.append("        if (type == ${entry.type}.class) {\n            return $result;\n        }\n")
         }
         for (vanilla in VANILLA_CLASSES + COOKING_CLASSES.filter { it !in COOKING_OWNERS } + listOf(DYE, IMBUE)) {
             body.append("        if (type == $vanilla.class) {\n            return ${value(vanilla)};\n        }\n")
@@ -354,6 +356,7 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
         private const val RECIPE = "net.minecraft.world.item.crafting.Recipe"
         const val HOLDER_LOOKUP_PROVIDER = "net.minecraft.core.HolderLookup.Provider"
         private const val SHAPED = "net.minecraft.world.item.crafting.ShapedRecipe"
+        private const val CREATE_CONDENSED_CUTTING = "com.simibubi.create.compat.jei.category.BlockCuttingCategory.CondensedBlockCuttingRecipe"
         private const val SHAPELESS = "net.minecraft.world.item.crafting.ShapelessRecipe"
         private const val CUSTOM = "net.minecraft.world.item.crafting.CustomRecipe"
         private const val MAP_EXTENDING = "net.minecraft.world.item.crafting.MapExtendingRecipe"

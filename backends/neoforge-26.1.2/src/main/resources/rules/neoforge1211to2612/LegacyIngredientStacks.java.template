@@ -11,8 +11,11 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemStackLinkedSet;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.display.SlotDisplay;
 import net.neoforged.neoforge.common.crafting.CompoundIngredient;
+import net.neoforged.neoforge.common.crafting.CustomDisplayIngredient;
 import net.neoforged.neoforge.common.crafting.DataComponentIngredient;
 import net.neoforged.neoforge.common.crafting.DifferenceIngredient;
 import net.neoforged.neoforge.common.crafting.IntersectionIngredient;
@@ -20,6 +23,12 @@ import net.neoforged.neoforge.common.crafting.IntersectionIngredient;
 /** Preserve components, tag placeholders, and first-seen ordering of the 1.21.1 ingredient stack query. */
 public final class LegacyIngredientStacks {
     private LegacyIngredientStacks() {}
+
+    public static Ingredient of(ItemStack stack) {
+        if (stack.isEmpty()) return LegacyEmptyIngredient.EMPTY;
+        Ingredient item = Ingredient.of(stack.getItem());
+        return CustomDisplayIngredient.of(item, new SlotDisplay.ItemStackSlotDisplay(ItemStackTemplate.fromNonEmptyStack(stack)));
+    }
 
     public static ItemStack[] getItems(Ingredient ingredient) {
         return stacks(ingredient).collect(Collectors.toCollection(ItemStackLinkedSet::createTypeAndComponentsSet))
@@ -30,6 +39,8 @@ public final class LegacyIngredientStacks {
         if (LegacyEmptyIngredient.isEmpty(ingredient)) {
             return Stream.empty();
         }
+        var stack = LegacyEmptyIngredient.stackValue(ingredient);
+        if (stack != null) return Stream.of(stack.create());
         var custom = ingredient.getCustomIngredient();
         if (custom == null) {
             HolderSet<Item> values = ingredient.getValues();

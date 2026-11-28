@@ -18,12 +18,15 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.display.SlotDisplay;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.common.crafting.ICustomIngredient;
 import net.neoforged.neoforge.common.crafting.IngredientType;
 import net.neoforged.neoforge.common.crafting.CompoundIngredient;
+import net.neoforged.neoforge.common.crafting.CustomDisplayIngredient;
 import net.neoforged.neoforge.registries.NeoForgeRegistries;
 import net.neoforged.neoforge.registries.RegisterEvent;
 
@@ -70,11 +73,25 @@ public final class LegacyEmptyIngredient {
         return Stream.of(value);
     }
 
+    /** A 1.21.1 ItemValue matches by item and keeps a representative stack for display. */
+    static ItemStackTemplate stackValue(Ingredient value) {
+        if (value.getCustomIngredient() instanceof CustomDisplayIngredient display
+                && display.display() instanceof SlotDisplay.ItemStackSlotDisplay stack
+                && !display.base().isCustom()) {
+            HolderSet<Item> items = display.base().getValues();
+            if (items.unwrapKey().isEmpty() && items.size() == 1 && items.contains(stack.stack().item())) {
+                return stack.stack();
+            }
+        }
+        return null;
+    }
+
     /** Original vanilla values, with each tag kept as one group regardless of its present members. */
     public static List<HolderSet<Item>> vanillaValueGroups(Ingredient ingredient) {
         if (isCustom(ingredient)) return List.of();
         return vanillaValues(ingredient).flatMap(value -> {
-            HolderSet<Item> values = value.getValues();
+            ItemStackTemplate stack = stackValue(value);
+            HolderSet<Item> values = stack == null ? value.getValues() : HolderSet.direct(stack.item());
             if (values.unwrapKey().isPresent()) return Stream.of(values);
             return values.stream().<HolderSet<Item>>map(HolderSet::direct);
         }).toList();
@@ -91,8 +108,8 @@ public final class LegacyEmptyIngredient {
 
     // Source observations still see the 1.21.1 non-custom empty ingredient. SDK internals see its registered native type.
     public static boolean isEmpty(Ingredient value) { return legacy(value); }
-    public static boolean isCustom(Ingredient value) { return !legacy(value) && !vanillaUnion(value) && value.isCustom(); }
-    public static ICustomIngredient getCustomIngredient(Ingredient value) { return legacy(value) || vanillaUnion(value) ? null : value.getCustomIngredient(); }
+    public static boolean isCustom(Ingredient value) { return value.isCustom() && !legacy(value) && !vanillaUnion(value) && stackValue(value) == null; }
+    public static ICustomIngredient getCustomIngredient(Ingredient value) { return isCustom(value) ? value.getCustomIngredient() : null; }
     public static final class Bound {
         private final Ingredient value;
         public Bound(Ingredient value) { this.value = java.util.Objects.requireNonNull(value); }
@@ -130,10 +147,11 @@ public final class LegacyEmptyIngredient {
         @Override public <T> DataResult<T> encode(Ingredient value, DynamicOps<T> ops, T prefix) {
             if (legacy(value)) return ops.mergeToList(prefix, List.of());
             if (value.getCustomIngredient() instanceof CompoundIngredient compound) return CODEC_NONEMPTY.listOf().encode(compound.children(), ops, prefix);
-            if (!value.isCustom()) {
+            ItemStackTemplate stack = stackValue(value);
+            if (stack != null || !value.isCustom()) {
                 // 1.21.1 Value.MAP_CODEC writes item/tag objects. Reading a tag's identity must not
                 // enumerate its members: data-run named sets are deliberately still unbound here.
-                var values = value.getValues();
+                var values = stack == null ? value.getValues() : HolderSet.direct(stack.item());
                 var tag = values.unwrapKey();
                 if (tag.isPresent()) return ops.mapBuilder().add("tag", ops.createString(tag.get().location().toString())).build(prefix);
                 List<T> items = values.stream().map(holder -> ops.createMap(Stream.of(Pair.of(ops.createString("item"),
