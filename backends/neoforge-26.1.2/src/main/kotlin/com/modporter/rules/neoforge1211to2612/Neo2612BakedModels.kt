@@ -341,8 +341,13 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
     }
 
     private fun bind(unit: CompilationUnit) {
-        val viewActions = createBlockConsumers.planView(unit, pkg)
+        val viewActions = createBlockConsumers.planView(unit, pkg) + createBlockConsumers.planLighting(unit, types, pkg)
         if (viewActions.isNotEmpty()) actions.getOrPut(unit) { mutableListOf() }.addAll(viewActions)
+        val partialActions = createBlockConsumers.planPartials(unit, types, pkg)
+        if (partialActions.isNotEmpty()) {
+            used = true
+            actions.getOrPut(unit) { mutableListOf() }.addAll(partialActions)
+        }
         val masked = com.modporter.platforms.SourceMask.mask(unit.toString())
         val names = (MODEL_TYPES + PENDING_TYPES.keys + BAKER_TYPES.keys + GEOMETRY_TYPES + QUAD_TYPES +
                 listOf(MODIFY, DISPATCHER, SHAPER, GEOMETRY_EVENT, ITEM_TRANSFORM, ITEM_TRANSFORMS)).map { it.substringAfterLast('.') } +

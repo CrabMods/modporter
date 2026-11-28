@@ -3,8 +3,16 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.ConditionalExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.resolution.TypeSolver
 import com.modporter.platforms.neoforge.ResolvedSourceModule
 import java.nio.file.Path
 
@@ -18,6 +26,9 @@ internal class Neo2612CreateBlockConsumers(
     private var flatViewUsed = false
     private val sourcePonderProven by lazy {
         Neo2612CreateSourceSnapshot.matchesSourcePonderClass(sourceModules(), BUILDER, SOURCE_BUILDER_HASH)
+    }
+    private val sourceLightingProven by lazy {
+        Neo2612CreateSourceSnapshot.matchesSourcePonderClass(sourceModules(), BUFFER, SOURCE_BUFFER_HASH)
     }
 
     fun plan(unit: CompilationUnit, call: MethodCallExpr, overrides: List<String>, pkg: String): List<() -> Unit>? {
@@ -75,6 +86,70 @@ internal class Neo2612CreateBlockConsumers(
         return actions
     }
 
+    fun planLighting(unit: CompilationUnit, types: TypeSolver, pkg: String): List<() -> Unit> {
+        if (!targetPonderPinned) return emptyList()
+        val actions = mutableListOf<() -> Unit>()
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "useLevelLight" || call.arguments.size != 2) continue
+            val world = call.getArgument(0) as? FieldAccessExpr ?: continue
+            if (world.nameAsString != "world" || !snapshot.matches(project) || !sourceLightingProven) continue
+            val field = runCatching { Neo2612Resolution.field(world, types) }.getOrNull() ?: continue
+            if (!field.isField || field.asField().declaringType().qualifiedName != MOVEMENT_CONTEXT ||
+                field.type.describe() != "net.minecraft.world.level.Level") continue
+            val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (method.declaringType().qualifiedName != BUFFER || method.isStatic) continue
+            flatViewUsed = true
+            // Target Catnip's shaded buffer still samples world light at the transformed position.
+            // Its light sampler uses block states and brightness from the same Level via BlockAndLightGetter.
+            actions += {
+                val view = MethodCallExpr(StaticJavaParser.parseExpression("$pkg.LegacyFlatBlockView"), "lighting")
+                    .addArgument(call.getArgument(0).clone())
+                call.setArgument(0, view)
+            }
+        }
+        return actions
+    }
+
+    fun planPartials(unit: CompilationUnit, types: TypeSolver, pkg: String): List<() -> Unit> {
+        val owner = unit.primaryType.orElse(null) ?: return emptyList()
+        if (owner.nameAsString !in PARTIAL_OWNERS || !snapshot.matches(project)) return emptyList()
+        val actions = mutableListOf<() -> Unit>()
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "get" || call.arguments.isNotEmpty() || call.scope.isEmpty ||
+                !usesLegacyModel(call, types)) continue
+            val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (method.declaringType().qualifiedName != PARTIAL_MODEL || method.returnType.describe() != BAKED_MODEL) continue
+            actions += {
+                val wrapped = MethodCallExpr(StaticJavaParser.parseExpression("$pkg.LegacyBakedModels"), "partial")
+                    .addArgument(call.clone())
+                check(call.replace(wrapped)) { "Bound Flywheel partial was detached: $call" }
+            }
+        }
+        return actions
+    }
+
+    private fun usesLegacyModel(call: MethodCallExpr, types: TypeSolver): Boolean {
+        var value: Expression = call
+        while (true) {
+            val parent = value.parentNode.orElse(null)
+            when (parent) {
+                is EnclosedExpr -> value = parent
+                is ConditionalExpr -> {
+                    if (parent.condition === value) return false
+                    value = parent
+                }
+                is VariableDeclarator -> return parent.initializer.orElse(null) === value &&
+                    runCatching { parent.type.resolve().describe() }.getOrNull() == BAKED_MODEL
+                is ReturnStmt -> return runCatching {
+                    parent.findAncestor(MethodDeclaration::class.java).orElseThrow().type.resolve().describe()
+                }.getOrNull() == BAKED_MODEL
+                is MethodCallExpr -> return parent.arguments.firstOrNull() === value && parent.nameAsString in PARTIAL_DRAWS &&
+                    runCatching { Neo2612Resolution.method(parent, types).declaringType().qualifiedName }.getOrNull() == PARTIAL_ITEM_RENDERER
+                else -> return false
+            }
+        }
+    }
+
     fun planView(unit: CompilationUnit, pkg: String): List<() -> Unit> {
         val type = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
         val owner = type.fullyQualifiedName.orElse(null)
@@ -109,6 +184,16 @@ internal class Neo2612CreateBlockConsumers(
     companion object {
         private const val BUILDER = "net.createmod.catnip.render.ShadedBlockSbbBuilder"
         private const val SOURCE_BUILDER_HASH = "8bd45f30c55f599baca8e352f0382aa9e73cfae6d28e3b2c2ff17a293cabdea0"
+        private const val BUFFER = "net.createmod.catnip.render.SuperByteBuffer"
+        private const val SOURCE_BUFFER_HASH = "08f2aa52a7fa434cafcd253a0878ad7153aed6e35a7192646e1752a89a1e541b"
+        private const val MOVEMENT_CONTEXT = "com.simibubi.create.content.contraptions.behaviour.MovementContext"
+        private const val PARTIAL_MODEL = "dev.engine_room.flywheel.lib.model.baked.PartialModel"
+        private const val BAKED_MODEL = "net.minecraft.client.resources.model.BakedModel"
+        private const val PARTIAL_ITEM_RENDERER = "com.simibubi.create.foundation.item.render.PartialItemModelRenderer"
+        private val PARTIAL_DRAWS = setOf("render", "renderSolid", "renderGlowing", "renderSolidGlowing")
+        private val PARTIAL_OWNERS = setOf("BeltModel", "WaterWheelRenderer", "SymmetryHandler", "SymmetryWandItemRenderer",
+            "ExtendoGripItemRenderer", "PotatoCannonItemRenderer", "CardboardSwordItemRenderer", "WrenchItemRenderer",
+            "WorldshaperItemRenderer", "LinkedControllerItemRenderer")
         private const val NEOFORGE_VERTEX = "net.neoforged.neoforge.client.extensions.IVertexConsumerExtension"
         private const val CONTRAPTION = "com.simibubi.create.content.contraptions.render.ContraptionEntityRenderer"
         private const val SYMMETRY_WAND = "com.simibubi.create.content.equipment.symmetryWand.SymmetryHandler"

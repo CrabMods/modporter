@@ -8,6 +8,7 @@ import java.io.UncheckedIOException;
 import java.util.AbstractMap;
 import java.util.AbstractSet;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -85,6 +86,7 @@ public final class LegacyBakedModels {
     );
     private static final Map<Identifier, StandaloneModelKey<JsonModel>> ITEM_KEYS = new HashMap<>();
     private static final Map<BlockState, LegacyBakedModel> BLOCK_VIEWS = new ConcurrentHashMap<>();
+    private static final Map<BlockStateModel, LegacyBakedModel> PARTIAL_VIEWS = Collections.synchronizedMap(new IdentityHashMap<>());
     /** The 1.21.1 standalone models this mod registered (RegisterAdditional), by their model resource location. */
     private static final Map<LegacyModelResourceLocation, StandaloneModelKey<LegacyBakedModel>> STANDALONE = new ConcurrentHashMap<>();
     /** 1.21.1 ModelManager#getMissingModel: the baked missing model. */
@@ -231,6 +233,7 @@ public final class LegacyBakedModels {
     @SubscribeEvent
     static void bakingCompleted(ModelEvent.BakingCompleted event) {
         BLOCK_VIEWS.clear();
+        PARTIAL_VIEWS.clear();
         ITEM_VIEWS.clear();
     }
 
@@ -437,6 +440,12 @@ public final class LegacyBakedModels {
         return BLOCK_VIEWS.computeIfAbsent(state, ignored -> new BlockView(model, state));
     }
 
+    /** Flywheel's partial-model loader bakes a SingleVariant independent of world state. */
+    public static @Nullable LegacyBakedModel partial(@Nullable BlockStateModel model) {
+        if (model == null) return null;
+        return PARTIAL_VIEWS.computeIfAbsent(model, key -> new BlockView(key, null));
+    }
+
     /** 1.21.1 BlockModelShaper#getParticleIcon(state). */
     public static TextureAtlasSprite particleIcon(BlockState state) {
         return block(state).getParticleIcon(ModelData.EMPTY);
@@ -445,17 +454,18 @@ public final class LegacyBakedModels {
     /** The 1.21.1 view of a 26.1.2 block state model. */
     static final class BlockView implements LegacyBakedModel {
         private final BlockStateModel model;
-        private final BlockState state;
+        private final @Nullable BlockState state;
         private final Map<BakedQuad, LegacyBakedQuad> views = new ConcurrentHashMap<>();
 
-        BlockView(BlockStateModel model, BlockState state) {
+        BlockView(BlockStateModel model, @Nullable BlockState state) {
             this.model = model;
             this.state = state;
         }
 
         private List<BlockStateModelPart> parts(RandomSource random) {
             List<BlockStateModelPart> parts = new ArrayList<>();
-            this.model.collectParts(BlockAndTintGetter.EMPTY, BlockPos.ZERO, this.state, random, parts);
+            if (this.state == null) this.model.collectParts(random, parts);
+            else this.model.collectParts(BlockAndTintGetter.EMPTY, BlockPos.ZERO, this.state, random, parts);
             return parts;
         }
 
@@ -471,7 +481,7 @@ public final class LegacyBakedModels {
         /** 1.21.1 MultiPartBakedModel served a render type only to the parts rendering it (:76); single models ignored it. */
         @Override
         public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random, ModelData data, @Nullable RenderType renderType) {
-            if (renderType != null && LegacyBlockModelBridge.unwrap(this.model) instanceof MultiPartModel && !getRenderTypes(this.state, random, data).contains(renderType)) return List.of();
+            if (this.state != null && renderType != null && LegacyBlockModelBridge.unwrap(this.model) instanceof MultiPartModel && !getRenderTypes(this.state, random, data).contains(renderType)) return List.of();
             return getQuads(state, side, random);
         }
 

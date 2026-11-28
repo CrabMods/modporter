@@ -24,6 +24,12 @@ public record LegacyFlatBlockView(Level level) implements BlockAndTintGetter {
         return new LegacyFlatBlockView(level);
     }
 
+    /** Preserve the native view when the supplied world already exposes one. */
+    public static @Nullable BlockAndTintGetter lighting(@Nullable Level level) {
+        if (level == null) return null;
+        return level instanceof BlockAndTintGetter view ? view : of(level);
+    }
+
     @Override public CardinalLighting cardinalLighting() { return FLAT; }
     @Override public int getHeight() { return level.getHeight(); }
     @Override public int getMinY() { return level.getMinY(); }
