@@ -40,7 +40,7 @@ class Neo2612SoundConstantsTest {
     )
 
     private data class Reads(val qualified: Array<Any>, val imported: Any, val wildcard: Array<Any>) {
-        fun legacyValues(): List<Any> = listOf(qualified[0], wildcard[0], qualified[2], qualified[3], qualified[4], qualified[5])
+        fun legacyValues(): List<Any> = listOf(qualified[0], wildcard[0], qualified[2], qualified[3], qualified[4], qualified[5], qualified[6])
     }
 
     private fun put(root: Path, name: String, source: String): Path = root.resolve(name).also {
@@ -82,6 +82,7 @@ class Neo2612SoundConstantsTest {
                 public static final SoundEvent CHICKEN_HURT = new SoundEvent("minecraft:entity.chicken.hurt");
                 public static final SoundEvent CHICKEN_DEATH = new SoundEvent("minecraft:entity.chicken.death");
                 $genericEat
+                public static final SoundEvent ITEM_BREAK = new SoundEvent("minecraft:entity.item.break");
             }
         """)
     }
@@ -240,6 +241,7 @@ class Neo2612SoundConstantsTest {
                 public static final Map<WolfSoundVariants.SoundSet, WolfSoundVariant> WOLF_SOUNDS = new HashMap<>();
                 public static final Map<ChickenSoundVariants.SoundSet, ChickenSoundVariant> CHICKEN_SOUNDS = new HashMap<>();
                 public static final Holder.Reference<SoundEvent> GENERIC_EAT = ref("minecraft:entity.generic.eat");
+                public static final Holder.Reference<SoundEvent> ITEM_BREAK = ref("minecraft:entity.item.break");
                 static {
                     CAT_SOUNDS.put(CatSoundVariants.SoundSet.CLASSIC, catRegistered("minecraft:entity.cat.ambient", "minecraft:entity.baby_cat.ambient"));
                     WOLF_SOUNDS.put(WolfSoundVariants.SoundSet.CLASSIC, wolfRegistered("minecraft:entity.wolf.ambient", "minecraft:entity.baby_wolf.ambient"));
@@ -280,7 +282,8 @@ class Neo2612SoundConstantsTest {
                         CHICKEN_SOUNDS.get(ChickenSoundVariants.SoundSet.CLASSIC).adultSounds().ambientSound().value(),
                         CHICKEN_SOUNDS.get(ChickenSoundVariants.SoundSet.CLASSIC).adultSounds().hurtSound().value(),
                         CHICKEN_SOUNDS.get(ChickenSoundVariants.SoundSet.CLASSIC).adultSounds().deathSound().value(),
-                        GENERIC_EAT.value()
+                        GENERIC_EAT.value(),
+                        ITEM_BREAK.value()
                     };
                 }
                 public static int registrySize() { return Registry.sizeForTest(BuiltInRegistries.SOUND_EVENT); }
@@ -324,6 +327,7 @@ class Neo2612SoundConstantsTest {
                             SoundEvents.CHICKEN_HURT,
                             SoundEvents.CHICKEN_DEATH,
                             accept(/* qualified-eat */ SoundEvents.GENERIC_EAT),
+                            accept(SoundEvents.ITEM_BREAK),
                             OtherSoundEvents.CAT_AMBIENT,
                             CAT_AMBIENT(),
                             new WOLF_AMBIENT()
@@ -438,7 +442,8 @@ class Neo2612SoundConstantsTest {
             "minecraft:entity.chicken.ambient",
             "minecraft:entity.chicken.hurt",
             "minecraft:entity.chicken.death",
-            "minecraft:entity.generic.eat"
+            "minecraft:entity.generic.eat",
+            "minecraft:entity.item.break"
         )
         compile(project, api, "before").use { loader ->
             val before = reads(loader)
@@ -456,7 +461,8 @@ class Neo2612SoundConstantsTest {
                 "net.minecraft.sounds.SoundEvents.CHICKEN_AMBIENT",
                 "net.minecraft.sounds.SoundEvents.CHICKEN_HURT",
                 "net.minecraft.sounds.SoundEvents.CHICKEN_DEATH",
-                "net.minecraft.sounds.SoundEvents.GENERIC_EAT"
+                "net.minecraft.sounds.SoundEvents.GENERIC_EAT",
+                "net.minecraft.sounds.SoundEvents.ITEM_BREAK"
             ),
             Neo2612SoundConstants.names
         )
@@ -466,6 +472,7 @@ class Neo2612SoundConstantsTest {
         assertTrue(sounds.contains("LegacySoundEvents.CAT_AMBIENT"), sounds)
         assertEquals(1, Regex("qualified-cat").findAll(sounds).count(), sounds)
         assertTrue(sounds.contains("SoundEvents.GENERIC_EAT.value()"), sounds)
+        assertTrue(sounds.contains("accept(SoundEvents.ITEM_BREAK.value())"), sounds)
         assertTrue(sounds.contains("OtherSoundEvents.CAT_AMBIENT"), sounds)
         assertTrue(sounds.contains("CAT_AMBIENT()"), sounds)
         assertTrue(sounds.contains("new WOLF_AMBIENT()"), sounds)
@@ -494,7 +501,7 @@ class Neo2612SoundConstantsTest {
         assertFalse(helper.contains("canonical.equals"), helper)
         assertFalse(helper.contains("babySounds()"), helper)
         val notes = migration.notes()
-        assertEquals(9, notes.count { it.section == "Sound constants" }, notes.toString())
+        assertEquals(10, notes.count { it.section == "Sound constants" }, notes.toString())
         assertEquals(1, notes.count { it.section == "Classic sound identity" }, notes.toString())
 
         targetApi(api)

@@ -19,8 +19,8 @@ import java.util.IdentityHashMap
  * registry id, then caches the object once. Missing or registry-disagreed pre-initialization entries fail closed; after successful
  * initialization the cached final fields remain stable even if a map is later changed.
  *
- * GENERIC_EAT kept its registry id and field name, but its target field is Holder.Reference<SoundEvent>; only a source
- * SoundEvent field declaration is unwrapped with value(). Source fields already declared as Holder are left alone.
+ * GENERIC_EAT and ITEM_BREAK keep their registry ids and field names as Holder.Reference<SoundEvent> in the target.
+ * Unwrap only reads of source fields declared as SoundEvent.
  */
 internal class Neo2612SoundConstants(private val project: Path, units: List<CompilationUnit>, private val types: TypeSolver) {
     companion object {
@@ -56,7 +56,10 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
                 "minecraft:entity.chicken.death"
             )
         )
-        private val holders = mapOf("GENERIC_EAT" to "minecraft:entity.generic.eat")
+        private val holders = mapOf(
+            "GENERIC_EAT" to "minecraft:entity.generic.eat",
+            "ITEM_BREAK" to "minecraft:entity.item.break"
+        )
 
         /** Exact source field names used by the pass's textual prefilter. */
         val names: List<String> = (variants.keys + holders.keys).map { "$SOUND_EVENTS.$it" }
