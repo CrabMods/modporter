@@ -30,7 +30,7 @@ import net.neoforged.neoforge.model.data.ModelData;
 public final class LegacyRenderTypes {
     public static final RenderType SOLID = RenderType.create("modporter_legacy_solid", setup(RenderPipelines.SOLID_BLOCK, false, true));
     public static final RenderType CUTOUT_MIPPED = RenderType.create("modporter_legacy_cutout_mipped", setup(RenderPipelines.CUTOUT_BLOCK, false, true));
-    public static final RenderType CUTOUT = RenderType.create("modporter_legacy_cutout", setup(RenderPipelines.CUTOUT_BLOCK, false, false));
+    public static final RenderType CUTOUT = RenderType.create("modporter_legacy_cutout", setup(@CUTOUT_PIPELINE@, false, false));
     public static final RenderType TRANSLUCENT = RenderType.create("modporter_legacy_translucent", setup(RenderPipelines.TRANSLUCENT_BLOCK, true, true));
     public static final RenderType TRIPWIRE = RenderType.create("modporter_legacy_tripwire", setup(RenderPipelines.TRANSLUCENT_BLOCK, true, true));
     static final List<RenderType> CHUNK = List.of(SOLID, CUTOUT_MIPPED, CUTOUT, TRANSLUCENT, TRIPWIRE);

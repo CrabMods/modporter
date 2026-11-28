@@ -145,7 +145,9 @@ internal class Neo2612CreateBlockConsumers(
                 }.getOrNull() == BAKED_MODEL
                 is MethodCallExpr -> {
                     val expectedOwner = when {
-                        parent.scope.orElse(null) === value && parent.nameAsString == "getQuads" && parent.arguments.size == 5 ->
+                        parent.scope.orElse(null) === value &&
+                            (parent.nameAsString == "getQuads" && parent.arguments.size == 5 ||
+                                parent.nameAsString == "getRenderTypes" && parent.arguments.size == 3) ->
                             "net.neoforged.neoforge.client.extensions.IBakedModelExtension"
                         parent.arguments.firstOrNull() === value && parent.nameAsString in PARTIAL_DRAWS -> PARTIAL_ITEM_RENDERER
                         else -> return false

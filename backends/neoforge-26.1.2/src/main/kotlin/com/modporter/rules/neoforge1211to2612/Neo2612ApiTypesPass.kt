@@ -216,6 +216,9 @@ class Neo2612ApiTypesPass(
                 "671901688a1871af51561fa908ac40e68f02d60b3b2dc086a30c991195a31c9f")
         ),
         methods = base.methods + listOf(
+            MethodDelta("net.minecraft.util.RandomSource", "createNewThreadLocalInstance", emptyList(), "createThreadLocalInstance",
+                targetSource = "net/minecraft/util/RandomSource.java",
+                targetSourceSha256 = "c877282d472960362698997d1bb8a7c6891b1a7bd629aeac18e9affd0060fb0e"),
             MethodDelta("net.minecraft.world.entity.Entity", "getCommandSenderWorld", emptyList(), "level",
                 targetSource = "net/minecraft/world/entity/Entity.java",
                 targetSourceSha256 = "f03d8ba41fc253b97855aea7f39e058e003c76eabd22df41229d95f0c3b7e1cd"),

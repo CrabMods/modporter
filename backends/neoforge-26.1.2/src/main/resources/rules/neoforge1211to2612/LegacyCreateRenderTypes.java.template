@@ -28,6 +28,11 @@ public final class RenderTypes {
         .withCull(false)
         .withColorTargetState(new ColorTargetState(BlendFunction.ADDITIVE))
         .build();
+    // 1.21.1 ordinary cutout accepted alpha >= 0.1, including in direct vertex buffers.
+    public static final RenderPipeline LEGACY_CUTOUT_BLOCK = RenderPipeline.builder(RenderPipelines.BLOCK_SNIPPET)
+        .withLocation(Create.asResource("pipeline/legacy_cutout_block"))
+        .withShaderDefine("ALPHA_CUTOUT", 0.1F)
+        .build();
     private static final RenderPipeline GLOWING_SOLID = glowing("item_glowing_solid", ColorTargetState.DEFAULT);
     private static final RenderPipeline GLOWING_TRANSLUCENT = glowing("item_glowing_translucent",
         new ColorTargetState(BlendFunction.TRANSLUCENT));
@@ -60,6 +65,7 @@ public final class RenderTypes {
     @SubscribeEvent
     public static void registerPipelines(RegisterRenderPipelinesEvent event) {
         event.registerPipeline(ADDITIVE_PIPELINE);
+        event.registerPipeline(LEGACY_CUTOUT_BLOCK);
         event.registerPipeline(GLOWING_SOLID);
         event.registerPipeline(GLOWING_TRANSLUCENT);
         event.registerPipeline(TRAIN_MAP_PIPELINE);

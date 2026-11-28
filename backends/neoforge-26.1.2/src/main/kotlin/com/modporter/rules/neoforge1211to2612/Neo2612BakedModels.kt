@@ -1430,6 +1430,8 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             var text = template(name).replace("@PACKAGE@", pkg).replace("@RENDER_PACKAGE@", render).replace("@MODID@", mod ?: owner)
                 .replace("@LEGACY_COPIES@", (used && registry).toString())
                 .replace("@VANILLA_LAYERS@", vanillaLayers).replace("@OWN_LAYERS@", own)
+            if (name == "LegacyRenderTypes") text = text.replace("@CUTOUT_PIPELINE@", if (createSnapshot.matches(project))
+                "com.simibubi.create.foundation.render.RenderTypes.LEGACY_CUTOUT_BLOCK" else "RenderPipelines.CUTOUT_BLOCK")
             if (name == "LegacyBakedModels") text = text.replace("@ITEM_MODELS@", itemModels().entries.joinToString(",\n        ") { (id, hint) -> "\"$id\", \"$hint\"" })
             if (name == "LegacyGeometries") text = text.replace("@GEOMETRY_HINTS@", hints.entries.joinToString(",\n        ") { (id, hint) -> "\"$id\", \"$hint\"" })
                 .replace("@GEOMETRY_DEPENDENCIES@", geometryDependencies.entries.joinToString(",\n        ") { (type, ids) -> "\"$type\", \"${ids.joinToString(" ")}\"" })
