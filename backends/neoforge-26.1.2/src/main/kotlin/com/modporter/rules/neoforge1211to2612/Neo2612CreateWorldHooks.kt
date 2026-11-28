@@ -16,6 +16,7 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
         if (!enabled) return emptyList()
         val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
         val actions = mutableListOf<() -> Unit>()
+        actions += Neo2612CreateVirtualWorlds.plan(unit, owner)
         val calls = unit.findAll(MethodCallExpr::class.java)
         val debugImport = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == DEBUG }
         if (debugImport != null) {
