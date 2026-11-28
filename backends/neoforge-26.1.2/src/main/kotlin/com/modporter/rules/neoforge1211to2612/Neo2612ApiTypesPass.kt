@@ -616,6 +616,7 @@ class Neo2612ApiTypesPass(
         val createPlacementHelpers = Neo2612CreatePlacementHelpers(project, pinnedCreate && targetPonderPinned)
         val createCatnipServices = Neo2612CreateCatnipServices(pinnedCreate && targetPonderPinned)
         val createWorldHooks = Neo2612CreateWorldHooks(pinnedCreate)
+        val createScreenInput = Neo2612CreateScreenInput(pinnedCreate && targetPonderPinned)
         val createRecipeIdentity = Neo2612CreateRecipeIdentity(pinnedCreate)
         val createMinecartFactories = Neo2612CreateMinecartFactories(pinnedCreate)
         val createRenderTypes = Neo2612CreateRenderTypes(project, pinnedCreate)
@@ -933,8 +934,10 @@ class Neo2612ApiTypesPass(
                     actions.addAll(typeLoopStart, renamedReferences)
                     val scopedHelmet = helmetOverlay.plan(unit)
                     scopedHelmet?.let { actions += it.apply }
+                    val inputPlan = createScreenInput.plan(unit, types())
                     for (call in unit.findAll(MethodCallExpr::class.java)) {
                         if (scopedHelmet?.consumed?.any { it === call } == true) continue
+                        if (call in inputPlan.calls) continue
                         val possible = delta.methods.filter { !it.overrides && it.name == call.nameAsString &&
                             if (it.variadic) call.arguments.size >= it.parameters.size - 1 else it.parameters.size == call.arguments.size }
                         if (possible.isEmpty()) continue
@@ -1135,7 +1138,8 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612Registrations.plan(unit, constructorIds, types(), projectUnits)
                     actions += Neo2612LibraryFactoryIdentities.plan(unit)
                     actions += Neo2612LibraryLifecycleStacks.plan(project, unit)
-                    actions += Neo2612ScreenContracts.plan(unit)
+                    actions += Neo2612ScreenContracts.plan(unit, inputPlan.handlers)
+                    actions += inputPlan.actions
                     actions += screens.plan(project, unit)
                     actions += guiText.plan(project, unit, types())
                     actions += renderState.plan(project, unit, projectUnits)

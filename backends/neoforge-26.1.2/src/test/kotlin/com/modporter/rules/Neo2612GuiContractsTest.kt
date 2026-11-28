@@ -1,12 +1,16 @@
 package com.modporter.rules
 
+import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612CreateScreenInput
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -113,6 +117,62 @@ class Neo2612GuiContractsTest {
     private fun project(name: String, files: Map<String, String>): Path = temp.resolve(name).createDirectories().also { root ->
         put(root, "gradle.properties", "mod_id=example\n")
         files.forEach { (file, code) -> put(root, "src/main/java/example/$file", code) }
+    }
+
+    @Test fun `Create input forwarding retains physical events and keeps a synthetic click neutral`() {
+        val source = project("input", mapOf("TestScreen.java" to """
+            package example;
+            import net.minecraft.client.gui.components.events.GuiEventListener;
+            class BaseScreen implements GuiEventListener {}
+            public class TestScreen extends BaseScreen {
+                GuiEventListener widget;
+                String text;
+                @Override public boolean mouseClicked(double x, double y, int button) {
+                    widget.mouseClicked(0, 0, 0);
+                    return super.mouseClicked(x, y, button);
+                }
+                @Override public boolean charTyped(char value, int modifiers) {
+                    if (super.charTyped(value, modifiers)) return true;
+                    text = Character.toString(value);
+                    return true;
+                }
+            }
+        """))
+        val stubs = temp.resolve("input-api")
+        put(stubs, "net/minecraft/client/gui/components/events/GuiEventListener.java", """
+            package net.minecraft.client.gui.components.events;
+            public interface GuiEventListener {
+                default boolean mouseClicked(double x, double y, int button) { return false; }
+                default boolean charTyped(char value, int modifiers) { return false; }
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(stubs, config))
+        solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config))
+        solver.add(ReflectionTypeSolver())
+        val parser = JavaParser(config)
+        val unit = parser.parse(source.resolve("src/main/java/example/TestScreen.java")).result.orElseThrow()
+        LexicalPreservingPrinter.setup(unit)
+        val plan = Neo2612CreateScreenInput(true).plan(unit, solver)
+        assertEquals(2, plan.handlers.size)
+        assertEquals(3, plan.calls.size)
+        plan.actions.forEach { it() }
+        val output = parser.parse(LexicalPreservingPrinter.print(unit)).result.orElseThrow()
+        val screen = output.getClassByName("TestScreen").orElseThrow()
+        val clicks = screen.getMethodsByName("mouseClicked").single().findAll(MethodCallExpr::class.java)
+            .filter { it.nameAsString == "mouseClicked" }
+        assertEquals(listOf("modporterInput", "modporterDoubleClick"),
+            clicks.single { it.scope.orElseThrow().isSuperExpr }.arguments.map { it.toString() })
+        val synthetic = clicks.single { it.scope.orElseThrow().toString() == "widget" }
+        val button = synthetic.getArgument(0).asObjectCreationExpr().getArgument(2).asObjectCreationExpr()
+        assertEquals(listOf("0", "0"), button.arguments.map { it.toString() })
+        assertEquals("false", synthetic.getArgument(1).toString())
+        val character = screen.getMethodsByName("charTyped").single()
+        assertEquals("int value = modporterInput.codepoint();", character.body.orElseThrow().getStatement(0).toString())
+        assertTrue(character.body.orElseThrow().toString().contains("super.charTyped(modporterInput)"))
+        assertTrue(character.body.orElseThrow().toString().contains("Character.toString(value)"))
     }
 
     private val overlay = """

@@ -24,10 +24,11 @@ internal object Neo2612ScreenContracts {
         return null
     }
 
-    fun plan(unit: CompilationUnit): List<() -> Unit> {
+    fun plan(unit: CompilationUnit, inputHandlers: Set<MethodDeclaration> = emptySet()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.nameAsString !in setOf("render", "renderBackground", "keyPressed")) continue
+            if (method in inputHandlers) continue
             val resolved = method.resolve()
             val ancestors = resolved.declaringType().allAncestors.map { it.qualifiedName }
             val isScreen = "net.minecraft.client.gui.screens.Screen" in ancestors
