@@ -16,6 +16,17 @@ public final class LegacyNbt {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(LegacyNbt.class);
     private LegacyNbt() {}
 
+    /** NeoForge 1.21.1 converted the list by index and encoded each null element as zero. */
+    public static void putIntArray(CompoundTag tag, String key, java.util.List<Integer> values) {
+        java.util.Objects.requireNonNull(tag);
+        int[] copy = new int[values.size()];
+        for (int index = 0; index < values.size(); ++index) {
+            Integer value = values.get(index);
+            copy[index] = value == null ? 0 : value;
+        }
+        tag.putIntArray(key, copy);
+    }
+
     /**
      * Item stack payloads of 1.21.1 mod data on 26.1.2 (lead decision 3). 26.1.2 changed the item stack format (data fixes
      * 4054-4773 of DataFixers.java, for example text components as NBT and the tooltip display component); vanilla fixes its

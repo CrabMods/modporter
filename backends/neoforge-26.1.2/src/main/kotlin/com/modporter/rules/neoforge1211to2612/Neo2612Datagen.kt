@@ -1551,8 +1551,45 @@ class Neo2612Datagen {
         return methods.any { usage -> runCatching { usage.declaration.qualifiedSignature }.getOrNull().let { it == null || it in needsLookup } }
     }
 
+    /** The 21.1 ModelProvider's compile-time folder constants keep their literal resource path components. */
+    private fun planModelFolders(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val modelProvider = "$generators.ModelProvider"
+        if (unit.imports.none { it.nameAsString.startsWith(modelProvider) } && !unit.toString().contains(modelProvider)) return
+        val folders = mapOf("BLOCK_FOLDER" to "block", "ITEM_FOLDER" to "item")
+        val staticImports = unit.imports.filter { it.isStatic && !it.isAsterisk &&
+            it.nameAsString.substringBeforeLast('.') == modelProvider && it.nameAsString.substringAfterLast('.') in folders }
+        val reads = mutableListOf<Pair<Expression, String>>()
+        for (access in unit.findAll(FieldAccessExpr::class.java)) {
+            val folder = folders[access.nameAsString] ?: continue
+            if (access.scope.toString() !in setOf("ModelProvider", modelProvider)) continue
+            val field = access.resolve()
+            if (!field.isField || field.asField().declaringType().qualifiedName != modelProvider) continue
+            require(!JavaParserFactory.getContext(access.scope, sourceTypes).solveSymbol(access.scope.toString().substringBefore('.')).isSolved) {
+                "Model folder constant is read through an evaluated receiver: $access"
+            }
+            reads += access to folder
+        }
+        if (staticImports.isNotEmpty() || unit.imports.any { it.isStatic && it.isAsterisk && it.nameAsString == modelProvider }) {
+            for (name in unit.findAll(NameExpr::class.java)) {
+                val folder = folders[name.nameAsString] ?: continue
+                val field = name.resolve()
+                if (field.isField && field.asField().declaringType().qualifiedName == modelProvider) reads += name to folder
+            }
+        }
+        reads.forEach { (access, folder) -> actions += { check(access.replace(StringLiteralExpr(folder))) } }
+        staticImports.forEach { imported -> actions += { imported.remove() } }
+        val classImport = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == modelProvider }
+        if (classImport != null && reads.isNotEmpty()) actions += {
+            if (unit.findAll(NameExpr::class.java).none { it.nameAsString == "ModelProvider" } &&
+                unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).none { it.nameAsString == "ModelProvider" }) {
+                classImport.remove()
+            }
+        }
+    }
+
     fun plan(project: Path, unit: CompilationUnit, reprints: MutableList<Expression> = mutableListOf()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
+        planModelFolders(unit, actions)
         // A unit inheriting a linked library's model-generator replicas names that library's (Neo2612LinkedDatagenTypes).
         val generatorImports = unit.imports.filter { it.nameAsString.startsWith(generators) }.takeUnless { linkedGenerators(unit) }.orEmpty()
         if (generatorImports.isNotEmpty()) itemModels = true

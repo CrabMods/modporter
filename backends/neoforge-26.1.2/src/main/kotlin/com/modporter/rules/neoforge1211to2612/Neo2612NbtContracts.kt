@@ -49,6 +49,20 @@ class Neo2612NbtContracts {
                 actions += call to { check(call.replace(receiver.clone())) }
             }
         }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "putIntArray" || call.arguments.size != 2) continue
+            val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (method.declaringType().qualifiedName != "net.minecraft.nbt.CompoundTag" ||
+                method.getParam(1).type.describe() != "java.util.List<java.lang.Integer>") continue
+            val receiver = call.scope.orElseThrow { IllegalArgumentException("Implicit receiver for the old NBT list overload: $call") }
+            val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
+            val nbt = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"
+            helper = nbt
+            actions += call to {
+                call.setScope(StaticJavaParser.parseExpression(nbt))
+                call.arguments.addFirst(receiver)
+            }
+        }
         val shulker = Neo2612CreateShulkerFilter.reader(unit)?.takeIf { createSnapshot.matches(project) }
         // These Create lists pair with the same mod-owned save or packet key, never with a vanilla inventory writer.
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in CATNIP_ITEM_LISTS && it.arguments.size == 2 }) {

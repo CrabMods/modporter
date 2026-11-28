@@ -634,6 +634,7 @@ class Neo2612ApiTypesPass(
         val createMinecartRails = Neo2612CreateMinecartRails(project, pinnedCreate, mixins)
         val createNoShadowFont = Neo2612CreateNoShadowFont(project, pinnedCreate, mixins)
         val createClipboard = Neo2612CreateClipboard(pinnedCreate)
+        val createChatEvents = Neo2612CreateChatEvents(pinnedCreate)
         val createPotionProjectiles = Neo2612CreatePotionProjectiles(pinnedCreate)
         val createFluidEnvironment = Neo2612CreateFluidEnvironment(pinnedCreate)
         val createRenderTypes = Neo2612CreateRenderTypes(project, pinnedCreate)
@@ -1294,6 +1295,7 @@ class Neo2612ApiTypesPass(
                     actions += createMinecartRails.plan(unit)
                     actions += createNoShadowFont.plan(unit)
                     actions += createClipboard.plan(unit)
+                    actions += createChatEvents.plan(unit)
                     actions += createPotionProjectiles.plan(unit)
                     actions += createFluidEnvironment.plan(unit)
                     actions += createSimpleActions.plan(unit)
@@ -1778,7 +1780,7 @@ class Neo2612ApiTypesPass(
                     "net.minecraft.world.InteractionResult", "net.minecraft.world.level.block.entity.BlockEntity",
                     "net.minecraft.world.level.block.entity.BlockEntityType", "net.minecraft.world.level.LevelAccessor",
                     // Neo2612LootTables: inherited calls may name only a dependency's superclass and the compound method.
-                    "net.minecraft.world.RandomizableContainer", "tryLoadLootTable", "trySaveLootTable",
+                    "net.minecraft.world.RandomizableContainer", "tryLoadLootTable", "trySaveLootTable", "ContextNbtProvider",
                     // Split entity damage and mob callbacks can occur through inferred event receiver types.
                     "hurt", "doHurtTarget", "actuallyHurt",
                     "updateInWaterStateAndDoFluidPushing", "getBaseExperienceReward", "canBeCollidedWith",
