@@ -622,7 +622,7 @@ class Neo2612ApiTypesPass(
         val createScreenInput = Neo2612CreateScreenInput(pinnedCreate && targetPonderPinned)
         val createRecipeIdentity = Neo2612CreateRecipeIdentity(pinnedCreate)
         val createMinecartFactories = Neo2612CreateMinecartFactories(pinnedCreate)
-        val createMinecartRails = Neo2612CreateMinecartRails(project, pinnedCreate)
+        val createMinecartRails = Neo2612CreateMinecartRails(project, pinnedCreate, mixins)
         val createRenderTypes = Neo2612CreateRenderTypes(project, pinnedCreate)
         val createSimpleActions = Neo2612CreateSimpleActions(project, pinnedCreate && targetPonderPinned)
         val lightCoords = Neo2612LightCoords(project, types())

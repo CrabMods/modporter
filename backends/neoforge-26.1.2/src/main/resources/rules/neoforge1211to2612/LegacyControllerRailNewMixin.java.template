@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
+import net.minecraft.world.entity.vehicle.minecart.NewMinecartBehavior;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.RailShape;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/** Preserve the controller callback after each native rail step when experimental movement is enabled. */
+@Mixin(NewMinecartBehavior.class)
+abstract class LegacyControllerRailNewMixin {
+    @WrapOperation(method = "moveAlongTrack(Lnet/minecraft/server/level/ServerLevel;)V",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/vehicle/minecart/AbstractMinecart;makeStepAlongTrack(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/properties/RailShape;D)D"), require = 1)
+    private double modporter$controllerRail(AbstractMinecart cart, BlockPos pos, RailShape shape, double remaining,
+                                            Operation<Double> step, @Local(argsOnly = true) ServerLevel level,
+                                            @Local(ordinal = 0) BlockState state) {
+        double left = step.call(cart, pos, shape, remaining);
+        @RAILS@.onPass(cart, level, pos, state);
+        return left;
+    }
+}

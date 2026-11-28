@@ -6,26 +6,27 @@ import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import java.nio.file.Path
 
-/** Keep Create's old rail projections and horizontal furnace-cart thrust on the target minecart types. */
-internal class Neo2612CreateMinecartRails(private val project: Path, private val enabled: Boolean) {
+/** Keep Create's rail projections, coupling movement and controller callbacks on the target minecart APIs. */
+internal class Neo2612CreateMinecartRails(private val project: Path, private val enabled: Boolean,
+                                         private val mixins: Neo2612GeneratedMixins) {
     private val helper by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.entity.LegacyMinecartRails" }
     private var used = false
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         if (!enabled) return emptyList()
         val owner = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
-        if (owner == CONTROLLER) return planFurnaceWrites(unit)
-        if (owner !in SAMPLERS) return emptyList()
+        if (owner !in RAIL_USERS) return emptyList()
         val actions = mutableListOf<() -> Unit>()
-        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in SAMPLING_METHODS && it.scope.isPresent }) {
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in METHODS && it.scope.isPresent }) {
             val name = call.nameAsString
-            if (call.arguments.size != SAMPLING_METHODS.getValue(name)) continue
+            val (arity, expected) = METHODS.getValue(name)
+            if (call.arguments.size != arity) continue
             val declaration = call.resolve()
-            val expected = if (name == "getSlopeAdjustment") EXTENSION else MINECART
             if (declaration.declaringType().qualifiedName != expected) continue
             used = true
             actions += {
@@ -33,6 +34,14 @@ internal class Neo2612CreateMinecartRails(private val project: Path, private val
                 replacement.setArguments(NodeList(listOf(call.scope.orElseThrow().clone()) + call.arguments.map { it.clone() }))
                 check(call.replace(replacement)) { "Create rail sampling call was detached: $call" }
             }
+        }
+        if (owner == COUPLING) {
+            val caps = unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == "getMaxCartSpeedOnRail" }
+            require(caps.size == 2 && caps.all { it.scope.asTypeExpr().type.resolve().describe() == MINECART })
+            used = true
+            caps.forEach { reference -> actions += {
+                check(reference.replace(StaticJavaParser.parseExpression("$helper::getMaxCartSpeedOnRail")))
+            } }
         }
         if (owner == SIMULATION) {
             val reads = unit.findAll(FieldAccessExpr::class.java).filter(::furnaceAxis)
@@ -42,7 +51,36 @@ internal class Neo2612CreateMinecartRails(private val project: Path, private val
                 actions += { check(read.replace(StaticJavaParser.parseExpression("${read.scope}.push.$axis"))) }
             }
         }
+        if (owner == CONTROLLER) {
+            actions += planFurnaceWrites(unit)
+            actions += planControllerCallback(unit)
+        }
         return actions
+    }
+
+    private fun planControllerCallback(unit: CompilationUnit): () -> Unit {
+        val block = unit.primaryType.orElseThrow().asClassOrInterfaceDeclaration()
+        val hook = block.getMethodsByName("onMinecartPass").single()
+        require(block.extendedTypes.single().resolve().describe() == BASE_RAIL && hook.isPublic &&
+            hook.parameters.map { it.type.resolve().describe() } == listOf("net.minecraft.world.level.block.state.BlockState",
+                "net.minecraft.world.level.Level", "net.minecraft.core.BlockPos", MINECART)) {
+            "Create's controller rail no longer declares the source minecart callback"
+        }
+        val annotation = hook.annotations.single { it.nameAsString == "Override" }
+        used = true
+        registerControllerMixin("LegacyControllerRailOldMixin", "OldMinecartBehavior",
+            "349b09471828e4c80e410caf2f016ad42ff7dbf542074a1deab4324c99cdbcf7")
+        registerControllerMixin("LegacyControllerRailNewMixin", "NewMinecartBehavior",
+            "84000ec92bee92dbc521051af647042f4030fad48c06ac6b20c46710b3d79beb")
+        return { check(annotation.remove()) }
+    }
+
+    private fun registerControllerMixin(name: String, behavior: String, sha256: String) {
+        val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
+            .bufferedReader().use { it.readText() }.replace("@RAILS@", helper)
+        val target = "net.minecraft.world.entity.vehicle.minecart.$behavior"
+        mixins.register(project, Neo2612GeneratedMixins.Mixin(name, template, target,
+            target.replace('.', '/') + ".java", sha256, family = "Create controller rail callback"))
     }
 
     private fun furnaceAxis(field: FieldAccessExpr): Boolean = field.nameAsString in setOf("xPush", "zPush") &&
@@ -82,10 +120,18 @@ internal class Neo2612CreateMinecartRails(private val project: Path, private val
         const val MINECART = "net.minecraft.world.entity.vehicle.AbstractMinecart"
         const val FURNACE = "net.minecraft.world.entity.vehicle.MinecartFurnace"
         const val EXTENSION = "net.neoforged.neoforge.common.extensions.IAbstractMinecartExtension"
+        const val RAIL_EXTENSION = "net.neoforged.neoforge.common.extensions.IBaseRailBlockExtension"
+        const val BASE_RAIL = "net.minecraft.world.level.block.BaseRailBlock"
         const val SIMULATION = "com.simibubi.create.content.contraptions.minecart.MinecartSim2020"
+        const val COUPLING = "com.simibubi.create.content.contraptions.minecart.CouplingPhysics"
         const val CONTROLLER = "com.simibubi.create.content.redstone.rail.ControllerRailBlock"
-        val SAMPLERS = setOf(SIMULATION, "com.simibubi.create.content.contraptions.OrientedContraptionEntity",
-            "com.simibubi.create.content.contraptions.minecart.CouplingRenderer")
-        val SAMPLING_METHODS = mapOf("getPos" to 3, "getPosOffs" to 4, "getSlopeAdjustment" to 0)
+        val RAIL_USERS = setOf(SIMULATION, COUPLING, CONTROLLER, "com.simibubi.create.content.contraptions.OrientedContraptionEntity",
+            "com.simibubi.create.content.contraptions.minecart.CouplingRenderer",
+            "com.simibubi.create.content.contraptions.minecart.capability.MinecartController",
+            "com.simibubi.create.content.contraptions.mounted.CartAssemblerBlockEntity")
+        val METHODS = mapOf("getPos" to (3 to MINECART), "getPosOffs" to (4 to MINECART),
+            "getSlopeAdjustment" to (0 to EXTENSION), "getCurrentRailPosition" to (0 to EXTENSION),
+            "canUseRail" to (0 to MINECART), "getMaxSpeedWithRail" to (0 to MINECART),
+            "getRailMaxSpeed" to (4 to RAIL_EXTENSION), "moveMinecartOnRail" to (1 to MINECART))
     }
 }
