@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+
+/**
+ * The 1.21.1 AbstractContainerScreen contract on the 26.1.2 extraction screen. The source
+ * background is drawn after the transparent screen background, labels keep their legacy
+ * override name, and slot tooltips appear only when the source screen asks for them.
+ */
+public abstract class LegacyContainerScreen<T extends AbstractContainerMenu> extends AbstractContainerScreen<T> {
+    protected LegacyContainerScreen(T menu, Inventory inventory, Component title) {
+        super(menu, inventory, title);
+    }
+
+    /** 1.21.1 derived the inventory label row from the default image height before a subclass resized it. */
+    protected LegacyContainerScreen(T menu, Inventory inventory, Component title, int imageWidth, int imageHeight) {
+        super(menu, inventory, title, imageWidth, imageHeight);
+        this.inventoryLabelY = 166 - 94;
+    }
+
+    /** 1.21.1 AbstractContainerScreen.renderBackground: transparent background, then renderBg. */
+    @Override
+    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        super.extractBackground(graphics, mouseX, mouseY, partialTick);
+        this.renderBg(graphics, partialTick, mouseX, mouseY);
+    }
+
+    protected abstract void renderBg(GuiGraphicsExtractor graphics, float partialTick, int mouseX, int mouseY);
+
+    @Override
+    protected final void extractLabels(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+        this.renderLabels(graphics, mouseX, mouseY);
+    }
+
+    protected void renderLabels(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+        super.extractLabels(graphics, mouseX, mouseY);
+    }
+
+    /** 1.21.1 AbstractContainerScreen.render drew no slot tooltip of its own. */
+    @Override
+    protected final void extractTooltip(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+    }
+
+    protected void renderTooltip(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+        if (this.menu.getCarried().isEmpty()) {
+            super.extractTooltip(graphics, mouseX, mouseY);
+        }
+    }
+@MUTABLE_IMAGE_SIZE@
+}

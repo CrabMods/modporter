@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.NonNullList;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.food.FoodData;
+import net.minecraft.world.inventory.PlayerEnderChestContainer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.TagValueOutput;
+import net.minecraft.world.level.storage.ValueInput;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 compound forms of entity, inventory, effect and block entity data on their 26.1.2 value input/output forms.
+ * Compounds keep the 1.21.1 keys and slot numbering; vanilla values inside them (item stacks, effects) are encoded with
+ * the 26.1.2 codecs, as the 26.1.2 game encodes them.
+ */
+public final class LegacyEntityNbt {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(LegacyEntityNbt.class);
+    /** 1.21.1 Inventory armor slots 0..3 (FEET, LEGS, CHEST, HEAD) are 26.1.2 inventory slots 36..39 (Inventory.java:36-50). */
+    private static final int ARMOR_SLOT = 36;
+    private static final int ARMOR_SIZE = 4;
+    /** Inventory.SLOT_OFFHAND, 40 in both versions. */
+    private static final int OFFHAND_SLOT = 40;
+
+    private LegacyEntityNbt() {}
+
+    /**
+     * Item stack payloads of 1.21.1 mod data on 26.1.2 (lead decision 3). 26.1.2 changed the item stack format (data fixes
+     * 4054-4773 of DataFixers.java, for example text components as NBT and the tooltip display component); vanilla fixes its
+     * own stored stacks, but nothing fixes a stack inside mod data. The port writes {@value #DATA_VERSION} with the current
+     * data version into every non-empty stack compound it saves; a stack compound without it was written by the 1.21.1 mod
+     * (1.21.1 SharedConstants.WORLD_VERSION 3955) and goes through the vanilla ITEM_STACK fixer from 3955, as vanilla's own
+     * stacks do, before the 26.1.2 codec reads it. The key cannot be read as item data: ItemStack.CODEC is a record codec that
+     * reads only id, count and components; neither version writes a namespaced key into a stack compound, and the port
+     * rejects a project source naming it.
+     */
+    private static final String DATA_VERSION = "modporter:data_version";
+    private static final int LEGACY_DATA_VERSION = 3955;
+
+    private static int currentDataVersion() {
+        return net.minecraft.SharedConstants.getCurrentVersion().dataVersion().version();
+    }
+
+    /** A saved non-empty stack compound with the version it was written in. */
+    private static Tag markItem(Tag tag) {
+        if (tag instanceof CompoundTag compound && !compound.isEmpty()) {
+            compound.putInt(DATA_VERSION, currentDataVersion());
+        }
+        return tag;
+    }
+
+    /** A stack compound in the current format: unmarked (1.21.1) and older payloads are fixed from their version. */
+    private static Tag upgradeItem(Tag tag, boolean legacy) {
+        if (!(tag instanceof CompoundTag compound)) {
+            return tag;
+        }
+        // An unmarked compound is 1.21.1 data where the port proved it (legacy), else data 26.1.2 code just wrote.
+        int version = compound.getIntOr(DATA_VERSION, legacy ? LEGACY_DATA_VERSION : currentDataVersion());
+        CompoundTag copy = compound.copy();
+        copy.remove(DATA_VERSION);
+        int current = currentDataVersion();
+        if (version >= current) {
+            return copy;
+        }
+        return net.minecraft.util.datafix.DataFixers.getDataFixer().update(net.minecraft.util.datafix.fixes.References.ITEM_STACK,
+            new com.mojang.serialization.Dynamic<>(NbtOps.INSTANCE, (Tag) copy), version, current).getValue();
+    }
+
+    /** The complete compound a 1.21.1 entity data reader received (Entity#load passes the entity compound). */
+    public static CompoundTag tag(ValueInput input) {
+        CompoundTag tag = new CompoundTag();
+        for (String key : input.keySet()) {
+            input.read(key, net.minecraft.util.ExtraCodecs.NBT).ifPresent(value -> tag.put(key, value));
+        }
+        return tag;
+    }
+
+    /** A 1.21.1 compound writer run against a 26.1.2 entity data writer: its keys are stored into the output. */
+    public static void save(CompoundTag tag, Entity entity, java.util.function.Consumer<net.minecraft.world.level.storage.ValueOutput> writer) {
+        try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(entity.problemPath(), LOGGER)) {
+            TagValueOutput output = TagValueOutput.createWithContext(reporter, entity.registryAccess());
+            writer.accept(output);
+            CompoundTag written = output.buildResult();
+            for (String key : written.keySet()) {
+                tag.put(key, written.get(key));
+            }
+        }
+    }
+
+    /** A 1.21.1 compound reader run against a 26.1.2 entity data reader over that compound. */
+    public static void load(CompoundTag tag, Entity entity, java.util.function.Consumer<ValueInput> reader) {
+        try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(entity.problemPath(), LOGGER)) {
+            reader.accept(TagValueInput.create(reporter, entity.registryAccess(), tag));
+        }
+    }
+
+    /** 1.21.1 Entity#save(CompoundTag) (Entity.java:1657): 26.1.2 Entity#save(ValueOutput) (Entity.java:1965), keys put into the compound. */
+    public static boolean saveEntity(Entity entity, CompoundTag tag) {
+        boolean[] saved = new boolean[1];
+        save(tag, entity, output -> saved[0] = entity.save(output));
+        return saved[0];
+    }
+
+    /** 1.21.1 Entity#load(CompoundTag) (Entity.java:1748): 26.1.2 Entity#load(ValueInput) (Entity.java:2048) over the compound. */
+    public static void loadEntity(Entity entity, CompoundTag tag) {
+        load(tag, entity, entity::load);
+    }
+
+    /**
+     * 1.21.1 Inventory#save(ListTag) (Inventory.java:379-404): non-empty main items at their slot, armor at 100 + index,
+     * the offhand at 150, each written by ItemStack#save into a compound holding its "Slot" byte.
+     */
+    public static ListTag saveInventory(Inventory inventory, ListTag list) {
+        HolderLookup.Provider registries = inventory.player.registryAccess();
+        NonNullList<ItemStack> items = inventory.getNonEquipmentItems();
+        for (int i = 0; i < items.size(); i++) {
+            addSlot(list, items.get(i), i, registries);
+        }
+        for (int j = 0; j < ARMOR_SIZE; j++) {
+            addSlot(list, inventory.getItem(ARMOR_SLOT + j), j + 100, registries);
+        }
+        addSlot(list, inventory.getItem(OFFHAND_SLOT), 150, registries);
+        return list;
+    }
+
+    /**
+     * 1.21.1 Inventory#load(ListTag) (Inventory.java:407-425): main items, armor and offhand are cleared, then each
+     * entry is parsed into the slot its "Slot" byte names (0..35 main, 100..103 armor, 150 offhand).
+     */
+    public static void loadInventory(Inventory inventory, ListTag list) {
+        loadInventory(inventory, list, true);
+    }
+
+    /** {@link #loadInventory} of a list 26.1.2 code just wrote: an unmarked entry is current. */
+    public static void loadCurrentInventory(Inventory inventory, ListTag list) {
+        loadInventory(inventory, list, false);
+    }
+
+    private static void loadInventory(Inventory inventory, ListTag list, boolean legacy) {
+        NonNullList<ItemStack> items = inventory.getNonEquipmentItems();
+        items.clear();
+        for (int j = 0; j < ARMOR_SIZE; j++) {
+            inventory.setItem(ARMOR_SLOT + j, ItemStack.EMPTY);
+        }
+        inventory.setItem(OFFHAND_SLOT, ItemStack.EMPTY);
+        HolderLookup.Provider registries = inventory.player.registryAccess();
+        for (int i = 0; i < list.size(); i++) {
+            CompoundTag entry = list.getCompoundOrEmpty(i);
+            int slot = entry.getByteOr("Slot", (byte) 0) & 255;
+            ItemStack stack = parseItem(registries, entry, legacy);
+            if (slot < items.size()) {
+                items.set(slot, stack);
+            } else if (slot >= 100 && slot < ARMOR_SIZE + 100) {
+                inventory.setItem(ARMOR_SLOT + slot - 100, stack);
+            } else if (slot == 150) {
+                inventory.setItem(OFFHAND_SLOT, stack);
+            }
+        }
+    }
+
+    /** 1.21.1 PlayerEnderChestContainer#createTag (PlayerEnderChestContainer.java:43-57). */
+    public static ListTag createTag(PlayerEnderChestContainer container, HolderLookup.Provider registries) {
+        ListTag list = new ListTag();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            addSlot(list, container.getItem(i), i, registries);
+        }
+        return list;
+    }
+
+    /** 1.21.1 PlayerEnderChestContainer#fromTag (PlayerEnderChestContainer.java:29-41). */
+    public static void fromTag(PlayerEnderChestContainer container, ListTag list, HolderLookup.Provider registries) {
+        fromTag(container, list, registries, true);
+    }
+
+    /** {@link #fromTag} of a list 26.1.2 code just wrote: an unmarked entry is current. */
+    public static void fromCurrentTag(PlayerEnderChestContainer container, ListTag list, HolderLookup.Provider registries) {
+        fromTag(container, list, registries, false);
+    }
+
+    private static void fromTag(PlayerEnderChestContainer container, ListTag list, HolderLookup.Provider registries, boolean legacy) {
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            container.setItem(i, ItemStack.EMPTY);
+        }
+        for (int k = 0; k < list.size(); k++) {
+            CompoundTag entry = list.getCompoundOrEmpty(k);
+            int slot = entry.getByteOr("Slot", (byte) 0) & 255;
+            if (slot < container.getContainerSize()) {
+                container.setItem(slot, parseItem(registries, entry, legacy));
+            }
+        }
+    }
+
+    /**
+     * 1.21.1 MobEffectInstance#save (MobEffectInstance.java:317-319): the effect codec over plain NBT. The 1.21.1 and 26.1.2
+     * effect codecs read and write the same keys (id, amplifier, duration, ambient, show_particles, show_icon, hidden_effect;
+     * 1.21.1 MobEffectInstance.java:414-427, 26.1.2 :409-421) and no vanilla fix after 3955 touches an effect, so effect
+     * payloads need no version; only NeoForge's {@code neoforge:cures}, whose EffectCure API 26.1.2 NeoForge removed, is not read.
+     */
+    public static Tag saveEffect(MobEffectInstance effect) {
+        return MobEffectInstance.CODEC.encodeStart(NbtOps.INSTANCE, effect).getOrThrow();
+    }
+
+    /** 1.21.1 MobEffectInstance#load (MobEffectInstance.java:321-324): the effect codec over plain NBT, errors logged. */
+    public static @Nullable MobEffectInstance loadEffect(CompoundTag tag) {
+        return MobEffectInstance.CODEC.parse(NbtOps.INSTANCE, tag).resultOrPartial(LOGGER::error).orElse(null);
+    }
+
+    /** 1.21.1 BlockEntity#loadWithComponents(CompoundTag, Provider) (BlockEntity.java:81-87): 26.1.2 BlockEntity#loadWithComponents(ValueInput) over the compound. */
+    public static void loadWithComponents(BlockEntity blockEntity, CompoundTag tag, HolderLookup.Provider registries) {
+        try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(blockEntity.problemPath(), LOGGER)) {
+            blockEntity.loadWithComponents(TagValueInput.create(reporter, registries, tag));
+        }
+    }
+
+    /** 1.21.1 FoodData#getExhaustionLevel (FoodData.java:107-109). */
+    public static float getExhaustionLevel(FoodData food) {
+        return ((@ACCESSOR@) (Object) food).modporter$exhaustionLevel();
+    }
+
+    /** 1.21.1 FoodData#setExhaustion (FoodData.java:123-125). */
+    public static void setExhaustion(FoodData food, float exhaustion) {
+        ((@ACCESSOR@) (Object) food).modporter$setExhaustionLevel(exhaustion);
+    }
+
+    private static void addSlot(ListTag list, ItemStack stack, int slot, HolderLookup.Provider registries) {
+        if (!stack.isEmpty()) {
+            CompoundTag entry = new CompoundTag();
+            entry.putByte("Slot", (byte) slot);
+            list.add(markItem(ItemStack.CODEC.encode(stack, registries.createSerializationContext(NbtOps.INSTANCE), entry).getOrThrow()));
+        }
+    }
+
+    /** 1.21.1 ItemStack#parse(Provider, Tag).orElse(EMPTY): invalid items are logged and empty. */
+    private static ItemStack parseItem(HolderLookup.Provider registries, Tag tag, boolean legacy) {
+        return ItemStack.CODEC.parse(registries.createSerializationContext(NbtOps.INSTANCE), upgradeItem(tag, legacy))
+            .resultOrPartial(error -> LOGGER.error("Tried to load invalid item: '{}'", error))
+            .orElse(ItemStack.EMPTY);
+    }
+}

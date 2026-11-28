@@ -85,4 +85,30 @@ class Neo2612PackagingProvenanceTest {
         assertTrue(pass.apply(root).errors.any { "no longer matches" in it })
         assertEquals(sealed, meta.readText())
     }
+
+    @Test fun `an input without a ModPorter record gets a new record in its mod project naming the producer and generated files`() {
+        // A multi-project build whose mod is the worldedit-forge-shaped subproject.
+        val root = temp.resolve("multi").createDirectories()
+        put(root, "settings.gradle.kts", "rootProject.name = \"example\"\ninclude(\"example-neoforge\")\n")
+        put(root, "build.gradle.kts", "println(\"root\")\n")
+        val module = root.resolve("example-neoforge")
+        put(module, "build.gradle.kts", "plugins { id(\"net.neoforged.moddev\") }\nversion = \"7.3.0\"\n")
+        put(module, "src/main/resources/META-INF/neoforge.mods.toml", "modLoader=\"javafml\"\n[[mods]]\nmodId=\"example\"\n")
+        put(module, "src/main/java/example/Mod.java", "package example; class Mod {}\n")
+        put(module, "src/main/java/com/modporter/generated/example/v2612/Support.java", "// SPDX-License-Identifier: Apache-2.0\nclass Support {}\n")
+        val pass = Neo2612ProvenancePass(context())
+        val result = pass.apply(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertFalse(root.resolve("MODPORTER-PROVENANCE.json").exists())
+        val document = Json.parseToJsonElement(module.resolve("MODPORTER-PROVENANCE.json").readText()).jsonObject
+        assertEquals(2, document.getValue("schemaVersion").jsonPrimitive.int)
+        assertEquals("example", document.getValue("candidate").jsonObject.getValue("modId").jsonPrimitive.content)
+        assertEquals(JsonNull, document.getValue("inputPort"))
+        assertEquals("neoforge@26.1.2", document.getValue("migration").jsonObject.getValue("to").jsonPrimitive.content)
+        assertTrue(document.getValue("generator").jsonObject.containsKey("distribution"))
+        val sources = document.getValue("generatedSupportSources").jsonArray
+        assertEquals("src/main/java/com/modporter/generated/example/v2612/Support.java", sources.single().jsonObject.getValue("path").jsonPrimitive.content)
+        // A second run over its own output finds the record current.
+        assertEquals(0, pass.apply(root).changeCount)
+    }
 }

@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.simibubi.create.foundation.render;
+
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import com.mojang.blaze3d.pipeline.BlendFunction;
+import com.mojang.blaze3d.pipeline.ColorTargetState;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.AddressMode;
+import com.mojang.blaze3d.textures.FilterMode;
+import com.simibubi.create.Create;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.rendertype.RenderSetup;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Util;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
+
+@EventBusSubscriber(modid = Create.ID, value = Dist.CLIENT)
+public final class RenderTypes {
+    private static final Identifier BLOCKS_ATLAS = Identifier.withDefaultNamespace("textures/atlas/blocks.png");
+    private static final RenderPipeline ADDITIVE_PIPELINE = RenderPipeline.builder(RenderPipelines.BLOCK_SNIPPET)
+        .withLocation(Create.asResource("pipeline/additive"))
+        .withCull(false)
+        .withColorTargetState(new ColorTargetState(BlendFunction.ADDITIVE))
+        .build();
+    private static final RenderPipeline GLOWING_SOLID = glowing("item_glowing_solid", ColorTargetState.DEFAULT);
+    private static final RenderPipeline GLOWING_TRANSLUCENT = glowing("item_glowing_translucent",
+        new ColorTargetState(BlendFunction.TRANSLUCENT));
+    private static final RenderPipeline TRAIN_MAP_PIPELINE = RenderPipeline.builder(RenderPipelines.TEXT_SNIPPET, RenderPipelines.FOG_SNIPPET)
+        .withLocation(Create.asResource("pipeline/train_map"))
+        .withVertexShader("core/rendertype_text")
+        .withFragmentShader("core/rendertype_text")
+        .withSampler("Sampler0")
+        .withSampler("Sampler2")
+        .withColorTargetState(ColorTargetState.DEFAULT)
+        .build();
+
+    private static final RenderType ENTITY_SOLID_BLOCK_MIPPED = entity("entity_solid_block_mipped",
+        RenderPipelines.ENTITY_SOLID, true, true, false);
+    private static final RenderType ENTITY_CUTOUT_BLOCK_MIPPED = entity("entity_cutout_block_mipped",
+        RenderPipelines.ENTITY_CUTOUT_CULL, true, true, false);
+    private static final RenderType ENTITY_TRANSLUCENT_BLOCK_MIPPED = entity("entity_translucent_block_mipped",
+        RenderPipelines.ENTITY_TRANSLUCENT_CULL, true, true, true);
+    private static final RenderType ADDITIVE = layer("additive", texture(ADDITIVE_PIPELINE, BLOCKS_ATLAS, false, false)
+        .affectsCrumbling().sortOnUpload().setOutline(RenderSetup.OutlineProperty.AFFECTS_OUTLINE));
+    private static final RenderType ITEM_GLOWING_SOLID = entity("item_glowing_solid", GLOWING_SOLID, false, false, false);
+    private static final RenderType ITEM_GLOWING_TRANSLUCENT = entity("item_glowing_translucent", GLOWING_TRANSLUCENT, false, false, true);
+    private static final Function<Identifier, RenderType> CHAIN = Util.memoize(location ->
+        layer("chain_conveyor_chain", texture(RenderPipelines.CUTOUT_BLOCK, location, false, true).sortOnUpload()));
+    public static BiFunction<Identifier, Boolean, RenderType> TRAIN_MAP = Util.memoize((location, linear) ->
+        layer("train_map", texture(TRAIN_MAP_PIPELINE, location, linear, false).sortOnUpload()));
+
+    private RenderTypes() {}
+
+    @SubscribeEvent
+    public static void registerPipelines(RegisterRenderPipelinesEvent event) {
+        event.registerPipeline(ADDITIVE_PIPELINE);
+        event.registerPipeline(GLOWING_SOLID);
+        event.registerPipeline(GLOWING_TRANSLUCENT);
+        event.registerPipeline(TRAIN_MAP_PIPELINE);
+    }
+
+    private static RenderPipeline glowing(String name, ColorTargetState colors) {
+        // The old shader multiplied vertex, texture, modulator and lightmap colors without directional light or overlay.
+        return RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET)
+            .withLocation(Create.asResource("pipeline/" + name))
+            .withShaderDefine("NO_CARDINAL_LIGHTING")
+            .withShaderDefine("NO_OVERLAY")
+            .withColorTargetState(colors)
+            .build();
+    }
+
+    private static RenderSetup.RenderSetupBuilder texture(RenderPipeline pipeline, Identifier id, boolean linear, boolean mipmapped) {
+        FilterMode filter = linear ? FilterMode.LINEAR : FilterMode.NEAREST;
+        return RenderSetup.builder(pipeline)
+            .withTexture("Sampler0", id, () -> RenderSystem.getSamplerCache()
+                .getSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, filter, filter, mipmapped))
+            .useLightmap();
+    }
+
+    private static RenderType entity(String name, RenderPipeline pipeline, boolean mipmapped, boolean overlay, boolean sorted) {
+        var setup = texture(pipeline, BLOCKS_ATLAS, false, mipmapped)
+            .affectsCrumbling().setOutline(RenderSetup.OutlineProperty.AFFECTS_OUTLINE);
+        if (overlay) setup.useOverlay();
+        if (sorted) setup.sortOnUpload();
+        return layer(name, setup);
+    }
+
+    private static RenderType layer(String name, RenderSetup.RenderSetupBuilder setup) {
+        return RenderType.create(Create.ID + ":" + name, setup.createRenderSetup());
+    }
+
+    public static RenderType entitySolidBlockMipped() { return ENTITY_SOLID_BLOCK_MIPPED; }
+    public static RenderType entityCutoutBlockMipped() { return ENTITY_CUTOUT_BLOCK_MIPPED; }
+    public static RenderType entityTranslucentBlockMipped() { return ENTITY_TRANSLUCENT_BLOCK_MIPPED; }
+    public static RenderType additive() { return ADDITIVE; }
+    public static RenderType itemGlowingSolid() { return ITEM_GLOWING_SOLID; }
+    public static RenderType itemGlowingTranslucent() { return ITEM_GLOWING_TRANSLUCENT; }
+    public static RenderType chain(Identifier location) { return CHAIN.apply(location); }
+}

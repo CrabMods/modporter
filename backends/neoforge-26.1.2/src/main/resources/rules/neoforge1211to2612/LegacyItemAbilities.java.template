@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+import net.minecraft.world.item.AxeItem;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.common.ItemAbilities;
+import net.neoforged.neoforge.common.ItemAbility;
+
+/** The five 1.21.1 digging abilities and the exact identity sets that contained them. */
+public final class LegacyItemAbilities {
+    public static final ItemAbility AXE_DIG = ItemAbility.get("axe_dig");
+    public static final ItemAbility HOE_DIG = ItemAbility.get("hoe_dig");
+    public static final ItemAbility SHOVEL_DIG = ItemAbility.get("shovel_dig");
+    public static final ItemAbility PICKAXE_DIG = ItemAbility.get("pickaxe_dig");
+    public static final ItemAbility SWORD_DIG = ItemAbility.get("sword_dig");
+
+    public static final Set<ItemAbility> DEFAULT_AXE_ACTIONS = identitySet(
+        AXE_DIG, ItemAbilities.AXE_STRIP, ItemAbilities.AXE_SCRAPE, ItemAbilities.AXE_WAX_OFF
+    );
+    public static final Set<ItemAbility> DEFAULT_HOE_ACTIONS = identitySet(HOE_DIG, ItemAbilities.HOE_TILL);
+    public static final Set<ItemAbility> DEFAULT_SHOVEL_ACTIONS = identitySet(
+        SHOVEL_DIG, ItemAbilities.SHOVEL_FLATTEN, ItemAbilities.SHOVEL_DOUSE
+    );
+    public static final Set<ItemAbility> DEFAULT_PICKAXE_ACTIONS = identitySet(PICKAXE_DIG);
+    public static final Set<ItemAbility> DEFAULT_SWORD_ACTIONS = identitySet(SWORD_DIG, ItemAbilities.SWORD_SWEEP);
+
+    private LegacyItemAbilities() {}
+
+    private static Set<ItemAbility> identitySet(ItemAbility... actions) {
+        Set<ItemAbility> result = Collections.newSetFromMap(new IdentityHashMap<>());
+        Collections.addAll(result, actions);
+        return result;
+    }
+
+    /** 1.21.1 AxeItem answered true for AXE_DIG before dispatching a source override on other item classes. */
+    public static boolean axeDig(ItemStack stack) {
+        return stack.getItem() instanceof AxeItem || stack.canPerformAction(AXE_DIG);
+    }
+}

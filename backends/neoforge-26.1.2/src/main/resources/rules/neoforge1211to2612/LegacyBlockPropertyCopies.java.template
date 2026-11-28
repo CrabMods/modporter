@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.level.block.state.BlockBehaviour;
+
+/** Source-version defaults of copied vanilla properties; explicit setters after the copy still take precedence. */
+public final class LegacyBlockPropertyCopies {
+    private LegacyBlockPropertyCopies() {}
+    private static BlockBehaviour.Properties sourceDefaults(BlockBehaviour.Properties properties,BlockBehaviour block) {
+        @DEFAULTS@
+        return properties;
+    }
+    public static BlockBehaviour.Properties ofFullCopy(BlockBehaviour block) {
+        return sourceDefaults(BlockBehaviour.Properties.ofFullCopy(block),block);
+    }
+    public static BlockBehaviour.Properties ofLegacyCopy(BlockBehaviour block) {
+        return sourceDefaults(BlockBehaviour.Properties.ofLegacyCopy(block),block);
+    }
+    public static BlockBehaviour.Properties ofFullCopy(Object evaluatedQualifier,BlockBehaviour block) { return ofFullCopy(block); }
+    public static BlockBehaviour.Properties ofLegacyCopy(Object evaluatedQualifier,BlockBehaviour block) { return ofLegacyCopy(block); }
+}

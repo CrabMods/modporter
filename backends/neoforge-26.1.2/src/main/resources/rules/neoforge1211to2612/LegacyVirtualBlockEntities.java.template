@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import @ENTITY_PACKAGE@.LegacySubmissions;
+import java.util.LinkedHashMap;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.SubmitNodeStorage;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
+import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import org.jspecify.annotations.Nullable;
+
+/** Extract and submit virtual block entities into the caller's per-layer buffers, within each source error boundary. */
+public final class LegacyVirtualBlockEntities implements AutoCloseable {
+    private final MultiBufferSource target;
+    private final SubmitNodeStorage nodes = new SubmitNodeStorage();
+    private @Nullable ByteBufferBuilder unusedBuffer;
+    private @Nullable FeatureRenderDispatcher features;
+
+    private LegacyVirtualBlockEntities(MultiBufferSource target) {
+        this.target = target;
+    }
+
+    public static LegacyVirtualBlockEntities open(MultiBufferSource target) {
+        return new LegacyVirtualBlockEntities(target);
+    }
+
+    public <T extends BlockEntity, S extends BlockEntityRenderState> void render(
+            BlockEntityRenderer<T, S> renderer, T blockEntity, float partialTick, PoseStack pose, int light) {
+        Minecraft minecraft = Minecraft.getInstance();
+        CameraRenderState camera = LegacySubmissions.cameraFor(target);
+        if (camera == null || !camera.initialized) {
+            camera = minecraft.gameRenderer.getGameRenderState().levelRenderState.cameraRenderState;
+        }
+        FeatureRenderDispatcher dispatcher = features(minecraft);
+        S state = renderer.createRenderState();
+        // The source helper already decided which entries to draw. The normal level dispatcher would cull them again.
+        PoseStack transform = new PoseStack();
+        transform.last().set(pose.last());
+        try {
+            renderer.extractRenderState(blockEntity, state, partialTick, camera.pos, null);
+            state.lightCoords = light;
+            renderer.submit(state, transform, nodes, camera);
+            dispatcher.renderAllFeatures();
+        } finally {
+            // Includes failed callbacks. The next block entity cannot inherit partial submissions.
+            nodes.clear();
+        }
+    }
+
+    private FeatureRenderDispatcher features(Minecraft minecraft) {
+        if (features == null) {
+            // The target feature renderers ask BufferSource only for getBuffer. The override writes to the caller,
+            // whose original draw/submit boundary still drains its buffers. The superclass never owns the caller.
+            unusedBuffer = new ByteBufferBuilder(1);
+            MultiBufferSource.BufferSource forwarding = new MultiBufferSource.BufferSource(unusedBuffer, new LinkedHashMap<>()) {
+                @Override public VertexConsumer getBuffer(RenderType type) { return target.getBuffer(type); }
+            };
+            features = new FeatureRenderDispatcher(nodes, minecraft.getModelManager(), forwarding, minecraft.getAtlasManager(),
+                minecraft.renderBuffers().outlineBufferSource(), forwarding, minecraft.font, minecraft.gameRenderer.getGameRenderState());
+        }
+        return features;
+    }
+
+    @Override
+    public void close() {
+        try {
+            if (features != null) features.close();
+        } finally {
+            if (unusedBuffer != null) unusedBuffer.close();
+        }
+    }
+}

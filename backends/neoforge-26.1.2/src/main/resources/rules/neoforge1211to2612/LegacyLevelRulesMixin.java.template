@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.gamerules.GameRule;
+import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.storage.LevelData;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * 1.21.1 {@code Level#getGameRules()} read the level data's rules (Level.java:982-983). The project's level data classes returned a
+ * blacklist over the world rules there, so in a level holding one doWeatherCycle read false at ServerLevel.java:353 (sleep reset) and
+ * :653 (weather cycle), and doFireTick read false at FireBlock.java:160, LightningBolt.java:182 and LavaFluid.java:76. 26.1.2 levels
+ * read the server's rules (ServerLevel.java:1857): ADVANCE_WEATHER at ServerLevel.java:378 and :723, and fire spread through
+ * {@code canSpreadFireAround} (:1833-1836), whose only callers FireBlock.java:143, LightningBolt.java:182 and LavaFluid.java:82 guard
+ * the same blocks. In a level holding such data these reads answer false again; every other read is untouched.
+ */
+@Mixin(ServerLevel.class)
+public abstract class LegacyLevelRulesMixin {
+    /** The three rule reads of {@code tick} (:366, :369, :378) and the one of {@code advanceWeatherCycle} (:723); only ADVANCE_WEATHER changes. */
+    @WrapOperation(method = {"tick", "advanceWeatherCycle"}, at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/level/gamerules/GameRules;get(Lnet/minecraft/world/level/gamerules/GameRule;)Ljava/lang/Object;"), require = 4)
+    private Object modporter$weatherCycle(GameRules rules, GameRule<?> rule, Operation<Object> original) {
+        if (rule == GameRules.ADVANCE_WEATHER && this.modporter$noWeatherCycle()) {
+            return Boolean.FALSE;
+        }
+        return original.call(rules, rule);
+    }
+
+    @Inject(method = "canSpreadFireAround", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$fireTick(BlockPos pos, CallbackInfoReturnable<Boolean> callback) {
+        if (this.modporter$noFireTick()) {
+            callback.setReturnValue(false);
+        }
+    }
+
+    /** The level holds a project level data whose 1.21.1 rules blacklisted doWeatherCycle. */
+    @Unique
+    private boolean modporter$noWeatherCycle() {
+        LevelData data = ((ServerLevel) (Object) this).getLevelData();
+        return @WEATHER_CYCLE@;
+    }
+
+    /** The level holds a project level data whose 1.21.1 rules blacklisted doFireTick. */
+    @Unique
+    private boolean modporter$noFireTick() {
+        LevelData data = ((ServerLevel) (Object) this).getLevelData();
+        return @FIRE_TICK@;
+    }
+}

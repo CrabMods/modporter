@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.advancements.CriteriaTriggers;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.stats.Stats;
+import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.Consumable;
+import net.minecraft.world.item.component.ConsumableListener;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.gameevent.GameEvent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 eating paths of a {@link LegacyFoodItem}, run by the generated LegacyFood* mixins at the 26.1.2 counterparts
+ * of the 1.21.1 IItemExtension#getFoodProperties(ItemStack, LivingEntity) callers. Each asks the item's hook once,
+ * where and with the arguments 1.21.1 did; the steps around it are the 26.1.2 vanilla steps (Consumable#onConsume,
+ * FoodProperties#onConsume) that every vanilla food takes in 26.1.2. Use effects are the 1.21.1 ones (LegacyUseEffects).
+ */
+public final class LegacyFoods {
+    private LegacyFoods() {}
+
+    /** 1.21.1 Item#use: the hook's food decides; a food item always starts using. */
+    public static InteractionResult use(LegacyFoodItem item, Player player, InteractionHand hand) {
+        ItemStack stack = player.getItemInHand(hand);
+        LegacyFoodProperties food = item.getFoodProperties(stack, player);
+        if (food == null) {
+            return InteractionResult.PASS;
+        }
+        if (!player.canEat(food.canAlwaysEat())) {
+            return InteractionResult.FAIL;
+        }
+        player.startUsingItem(hand);
+        return InteractionResult.CONSUME;
+    }
+
+    /** 1.21.1 Item#getUseDuration: the hook's food, asked without an entity. */
+    public static int useDuration(LegacyFoodItem item, ItemStack stack) {
+        LegacyFoodProperties food = item.getFoodProperties(stack, null);
+        return food != null ? food.eatDurationTicks() : 0;
+    }
+
+    /** 1.21.1 Cat#mobInteract and Wolf#mobInteract healed by the hook's nutrition; 26.1.2 TamableAnimal#feed reads it here. */
+    public static @Nullable FoodProperties feedFood(LegacyFoodItem item, ItemStack stack, LivingEntity animal) {
+        LegacyFoodProperties food = item.getFoodProperties(stack, animal);
+        return food != null ? new FoodProperties(food.nutrition(), food.saturation(), food.canAlwaysEat()) : null;
+    }
+
+    /**
+     * 1.21.1 Item#finishUsingItem: the hook's food, then LivingEntity/Player#eat with it. The 26.1.2 Consumable#onConsume
+     * steps run in their vanilla order with that food in place of the FOOD listener and of the consume effects, without
+     * the component's use effects: 1.21.1 played those before finishing the stack (LivingEntity#completeUsingItem 3201,
+     * LegacyUseEffects), and LivingEntity#eat (3466-3482) always emitted the EAT game event.
+     */
+    public static ItemStack finishUsingItem(LegacyFoodItem item, ItemStack stack, Level level, LivingEntity user) {
+        LegacyFoodProperties food = item.getFoodProperties(stack, user);
+        if (food == null) {
+            return stack;
+        }
+        if (user instanceof ServerPlayer serverPlayer) {
+            serverPlayer.awardStat(Stats.ITEM_USED.get(stack.getItem()));
+            CriteriaTriggers.CONSUME_ITEM.trigger(serverPlayer, stack);
+        }
+        // Other 26.1.2 listeners (potion, stew and ominous bottle contents) run as vanilla runs them: with the stack's consumable.
+        Consumable consumable = stack.get(DataComponents.CONSUMABLE);
+        boolean eaten = false;
+        List<ConsumableListener> listeners = stack.<ConsumableListener>getAllOfType(ConsumableListener.class).toList();
+        for (ConsumableListener listener : listeners) {
+            if (listener instanceof FoodProperties) {
+                if (!eaten) {
+                    eat(item, food, level, user);
+                    eaten = true;
+                }
+            } else if (consumable != null) {
+                listener.onConsume(level, user, stack, consumable);
+            }
+        }
+        if (!eaten) {
+            eat(item, food, level, user);
+        }
+        if (!level.isClientSide()) {
+            for (LegacyFoodProperties.PossibleEffect effect : food.effects()) {
+                if (user.getRandom().nextFloat() < effect.probability()) {
+                    user.addEffect(effect.effect());
+                }
+            }
+        }
+        user.gameEvent(GameEvent.EAT);
+        stack.consume(1, user);
+        return stack;
+    }
+
+    /**
+     * 1.21.1 LivingEntity#eat(Level, ItemStack) (3461-3464): the stack's food hook, then LivingEntity/Player#eat with that
+     * food, the same steps as Item#finishUsingItem (167-170). Called from a dynamic food class, whose stacks are
+     * LegacyFoodItem stacks; any other stack has no proven food path here and stops the caller.
+     */
+    public static ItemStack eat(LivingEntity entity, Level level, ItemStack stack) {
+        if (stack.getItem() instanceof LegacyFoodItem item) {
+            return finishUsingItem(item, stack, level, entity);
+        }
+        throw new IllegalStateException("1.21.1 LivingEntity#eat of " + stack + " is not a dynamic food of this mod");
+    }
+
+    /** 26.1.2 FoodProperties#onConsume with the hook's values and the item's 1.21.1 eating sound. */
+    private static void eat(LegacyFoodItem item, LegacyFoodProperties food, Level level, LivingEntity user) {
+        RandomSource random = user.getRandom();
+        level.playSound(null, user.getX(), user.getY(), user.getZ(), item.getEatingSound(), SoundSource.NEUTRAL, 1.0F, random.triangle(1.0F, 0.4F));
+        if (user instanceof Player player) {
+            player.getFoodData().eat(new FoodProperties(food.nutrition(), food.saturation(), food.canAlwaysEat()));
+            level.playSound(null, player.getX(), player.getY(), player.getZ(), SoundEvents.PLAYER_BURP, SoundSource.PLAYERS, 0.5F, Mth.randomBetween(random, 0.9F, 1.0F));
+        }
+    }
+}

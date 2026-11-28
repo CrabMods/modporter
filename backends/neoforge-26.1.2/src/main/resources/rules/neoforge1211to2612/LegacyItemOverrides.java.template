@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.function.Function;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 ItemOverrides. EMPTY (and a subclass that does not override resolve) returns the model unchanged,
+ * as 1.21.1 ItemOverrides.resolve did with no overrides (ItemOverrides :76-97). The baking constructor is kept for
+ * sources that build an override list in code; 1.21.1 baked each listed override against the baker, which this
+ * transport only does for an empty list.
+ */
+public class LegacyItemOverrides {
+    public static final LegacyItemOverrides EMPTY = new LegacyItemOverrides();
+
+    protected LegacyItemOverrides() {
+    }
+
+    public LegacyItemOverrides(@Nullable ModelBaker baker, @Nullable Object owner, List<?> overrides, @Nullable Function<?, ?> spriteGetter) {
+        if (!overrides.isEmpty()) {
+            throw new IllegalArgumentException("1.21.1 ItemOverrides built in code with " + overrides.size()
+                + " overrides needs their baked models; only an empty override list has a 26.1.2 transport");
+        }
+    }
+
+    public @Nullable LegacyBakedModel resolve(LegacyBakedModel model, ItemStack stack, @Nullable ClientLevel level, @Nullable LivingEntity entity, int seed) {
+        return model;
+    }
+}

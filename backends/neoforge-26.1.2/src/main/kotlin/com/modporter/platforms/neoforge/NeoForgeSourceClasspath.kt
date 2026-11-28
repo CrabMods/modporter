@@ -26,7 +26,22 @@ class NeoForgeSourceClasspath(
         private set
     var receipt: Path? = null
         private set
-    override fun finishProject(projectDir: Path) { solver = null }
+    /** The resolved source compile classpath JARs (staged copies for project-owned outputs). */
+    var artifacts: List<Path> = emptyList()
+        private set
+    /** The NeoForge version the source build resolved (for example 21.1.230). */
+    var loaderVersion: String? = null
+        private set
+    /** Declared Java source roots bound by [solver]: main first, then every other source set with Java sources. */
+    var javaRoots: List<Path> = emptyList()
+        private set
+    /** Module identities of the resolved 1.21.1 compile and runtime artifacts of every source set. */
+    var modules: List<ResolvedSourceModule> = emptyList()
+        private set
+    /** The watchdog record of the last resolution run (modporter.resolution-watchdog.v1): durations, limits and outcome. */
+    var resolution: JsonObject? = null
+        private set
+    override fun finishProject(projectDir: Path) { solver = null; artifacts = emptyList(); javaRoots = emptyList(); modules = emptyList(); resolution = null }
     override fun analyze(projectDir: Path) = PassResult(name, emptyList(), errors = if (required(GradleModLayout.modModule(projectDir))) listOf(
         "Typed API analysis needs a source classpath receipt produced in an output project; use port to prepare it without changing the original input") else emptyList())
     override fun apply(projectDir: Path): PassResult {
@@ -40,7 +55,7 @@ class NeoForgeSourceClasspath(
             val manifest = stage.resolve("classpath-current.json")
             val leaf = GradleModLayout.modModule(projectDir)
             val taskPrefix = projectDir.toAbsolutePath().normalize().relativize(leaf.toAbsolutePath().normalize())
-                .joinToString(":").takeIf { it.isNotEmpty() }?.let { ":$it:" } ?: ""
+                .joinToString(":").takeIf { it.isNotEmpty() }?.let { ":$it:" } ?: ":" // a root task path, never an unqualified name every subproject answers
             val windows = System.getProperty("os.name").startsWith("Windows")
             val canonical = projectDir.resolve("mod-build.ps1")
             val pythonEntry = projectDir.resolve("scripts/run_gradle.py")
@@ -58,14 +73,20 @@ class NeoForgeSourceClasspath(
             builder.environment()["JAVA_HOME"] = javaHome.toString()
             builder.environment()["PATH"] = javaHome.resolve("bin").toString() + java.io.File.pathSeparator + System.getenv("PATH").orEmpty()
             val process = builder.start()
-            if (!process.waitFor(600, TimeUnit.SECONDS)) {
+            // Lead decision 4: stopped only after 600 s without new output, or after the overall cap; durations are recorded.
+            val watchdog = ResolutionWatchdog()
+            val waited = watchdog.await({ millis -> process.waitFor(millis, TimeUnit.MILLISECONDS) }, { log.toFile().length() })
+            resolution = waited.record(watchdog.stallMillis, watchdog.capMillis)
+            stage.resolve("resolve-watchdog-current.json").writeText(Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), resolution!!) + "\n")
+            if (!waited.exited) {
                 process.descendants().forEach { it.destroy() }
                 process.destroy()
-                error("Source classpath resolution timed out; see $log")
+                error("Source classpath resolution ${waited.failure} after ${waited.elapsedMillis / 1000} s; see $log")
             }
             require(process.exitValue() == 0 && manifest.exists()) { "Source classpath resolution failed; see $log" }
             val document = Json.parseToJsonElement(manifest.readText()).jsonObject
             val loaderVersion = document.getValue("loaderVersion").jsonPrimitive.content
+            this.loaderVersion = loaderVersion
             val game = profile.coordinate.minecraft
             val loaderPrefix = if (game.startsWith("1.")) game.removePrefix("1.") + "." else game + "."
             require(loaderVersion.startsWith(loaderPrefix)) { "Resolved NeoForge $loaderVersion does not match ${profile.platform}" }
@@ -75,12 +96,36 @@ class NeoForgeSourceClasspath(
             document.getValue("sourceRoots").jsonArray.map { Path.of(it.jsonPrimitive.content) }.filter { it.isDirectory() }
                 .forEach { types.add(JavaParserTypeSolver(it, configuration)) }
             val fingerprints = mutableListOf<JsonObject>()
+            val jars = mutableListOf<Path>()
             for (element in document.getValue("classpath").jsonArray) {
                 val original = Path.of(element.jsonPrimitive.content).toAbsolutePath().normalize()
                 require(original.exists()) { "Resolved classpath member is missing: $original" }
-                require(original.isRegularFile() && original.extension == "jar") { "Source classpath directory needs a compiled-artifact adapter: $original" }
+                if (original.isDirectory()) {
+                    // A sibling module of this build (worldedit-core for worldedit-neoforge) contributes its
+                    // compiled classes directory: the project's own build output, packed into a staged JAR.
+                    require(original.startsWith(projectDir.toAbsolutePath().normalize())) {
+                        "Source classpath directory needs a compiled-artifact adapter: $original"
+                    }
+                    val packed = packDirectory(original, stage.resolve("artifacts"))
+                    types.add(JarTypeSolver(packed))
+                    jars.add(packed) // a Path is also an Iterable<Path>: add it whole
+                    fingerprints += buildJsonObject { put("path", packed.toString()); put("sha256", sha256(packed)); put("packedFrom", original.toString()) }
+                    continue
+                }
+                require(original.isRegularFile()) { "Source classpath directory needs a compiled-artifact adapter: $original" }
                 val hash = sha256(original)
-                val owned = if (original.startsWith(projectDir.toAbsolutePath().normalize().resolve("build"))) {
+                if (original.extension != "jar") {
+                    // A non-JAR archive (ModDevGradle 1.0's NeoForm config zip) is on javac's classpath too;
+                    // it contributes types only if it holds class files, which this inspection proves.
+                    val classes = runCatching { java.util.zip.ZipFile(original.toFile()).use { zip -> zip.entries().asSequence().count { it.name.endsWith(".class") } } }
+                        .getOrElse { throw IllegalArgumentException("Source classpath member is not a readable archive: $original") }
+                    require(classes == 0) { "Source classpath archive holds classes but is not a JAR: $original" }
+                    fingerprints += buildJsonObject { put("path", original.toString()); put("sha256", hash); put("classFiles", 0) }
+                    continue
+                }
+                // Any output of this build (the root's or a subproject's build directory) is staged: the solver keeps
+                // its JAR open for the whole port, and on Windows the migrated build could then not rewrite it.
+                val owned = if (buildOutput(projectDir, original)) {
                     val copy = stage.resolve("artifacts/$hash.jar")
                     copy.parent.createDirectories()
                     if (!copy.exists()) Files.copy(original, copy)
@@ -88,7 +133,45 @@ class NeoForgeSourceClasspath(
                     copy
                 } else original
                 types.add(JarTypeSolver(owned))
+                jars.add(owned)
                 fingerprints += buildJsonObject { put("path", owned.toString()); put("sha256", hash) }
+            }
+            // Other declared source sets (test sources, separate test mods) share one solver with main; their
+            // classpath adds library types only, and source-set outputs are bound through their source roots.
+            val mainRoots = document.getValue("sourceRoots").jsonArray.map { Path.of(it.jsonPrimitive.content).toAbsolutePath().normalize() }
+            val extraRoots = mutableListOf<Path>()
+            val extraFingerprints = mutableListOf<JsonObject>()
+            val boundJars = jars.map { it.toAbsolutePath().normalize() }.toMutableSet()
+            for (set in document["sourceSets"]?.jsonArray.orEmpty().map { it.jsonObject }) {
+                val setName = set.getValue("name").jsonPrimitive.content
+                val roots = set.getValue("sourceRoots").jsonArray.map { Path.of(it.jsonPrimitive.content).toAbsolutePath().normalize() }
+                    .filter { it.isDirectory() && it !in mainRoots && it !in extraRoots }
+                if (roots.none { root -> Files.walk(root).use { files -> files.anyMatch { it.isRegularFile() && it.extension == "java" } } }) continue
+                roots.forEach { types.add(JavaParserTypeSolver(it, configuration)); extraRoots.add(it) }
+                for (element in set.getValue("classpath").jsonArray) {
+                    val original = Path.of(element.jsonPrimitive.content).toAbsolutePath().normalize()
+                    require(original.exists()) { "Source set '$setName' classpath member is missing: $original" }
+                    if (original in boundJars) continue
+                    val member = if (original.isDirectory()) {
+                        require(original.startsWith(projectDir.toAbsolutePath().normalize())) {
+                            "Source set '$setName' classpath directory needs a compiled-artifact adapter: $original"
+                        }
+                        packDirectory(original, stage.resolve("artifacts"))
+                    } else {
+                        require(original.extension == "jar") { "Source set '$setName' classpath member is not a JAR: $original" }
+                        if (buildOutput(projectDir, original)) {
+                            val hash = sha256(original)
+                            stage.resolve("artifacts/$hash.jar").also { copy ->
+                                copy.parent.createDirectories()
+                                if (!copy.exists()) Files.copy(original, copy)
+                                require(sha256(copy) == hash)
+                            }
+                        } else original
+                    }
+                    types.add(JarTypeSolver(member))
+                    boundJars.add(original)
+                    extraFingerprints += buildJsonObject { put("sourceSet", setName); put("path", member.toString()); put("sha256", sha256(member)) }
+                }
             }
             types.add(ReflectionTypeSolver())
             val bound = stage.resolve("inventory-current.json")
@@ -105,9 +188,26 @@ class NeoForgeSourceClasspath(
                     } }.toList()
                 } else emptyList()))
                 put("module", document.getValue("project"))
+                resolution?.let { put("resolution", it) }
                 put("artifacts", JsonArray(fingerprints))
+                if (extraRoots.isNotEmpty()) {
+                    put("sourceSetFiles", JsonArray(extraRoots.flatMap { root -> Files.walk(root).use { paths ->
+                        paths.filter { it.isRegularFile() && it.extension == "java" }.sorted().map { source -> buildJsonObject {
+                            put("path", leaf.relativize(source).toString().replace('\\', '/')); put("sha256", sha256(source))
+                        } }.toList()
+                    } }))
+                    put("sourceSetArtifacts", JsonArray(extraFingerprints))
+                }
             }) + "\n")
             solver = types
+            javaRoots = mainRoots.filter { it.isDirectory() } + extraRoots
+            artifacts = jars.toList()
+            modules = document["modules"]?.jsonArray.orEmpty().map { element ->
+                val record = element.jsonObject
+                fun field(name: String) = record.getValue(name).jsonPrimitive.content
+                ResolvedSourceModule(field("group"), field("module"), field("version"), Path.of(field("file")).toAbsolutePath().normalize(),
+                    field("configuration"), record["introducedBy"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }.toSet())
+            }.filter { it.file.isRegularFile() }
             receipt = bound
             PassResult(name, emptyList())
         } catch (failure: Exception) {
@@ -132,6 +232,40 @@ class NeoForgeSourceClasspath(
         } ?: throw IllegalArgumentException("Source Java $releaseMajor is required; set MODPORTER_JAVA_${releaseMajor}_HOME")
     }
 
+    /** A JAR built by this build: inside the build root and under a `build` directory (the root's or a subproject's). */
+    private fun buildOutput(projectDir: Path, jar: Path): Boolean {
+        val root = projectDir.toAbsolutePath().normalize()
+        return jar.startsWith(root) && root.relativize(jar).any { it.toString() == "build" }
+    }
+
+    /** [directory]'s files in a JAR named by their content (sorted entries, fixed times), so the receipt binds the bytes. */
+    private fun packDirectory(directory: Path, artifacts: Path): Path {
+        val files = Files.walk(directory).use { paths -> paths.filter { it.isRegularFile() }.sorted().toList() }
+        val digest = MessageDigest.getInstance("SHA-256")
+        for (file in files) {
+            digest.update(directory.relativize(file).toString().replace('\\', '/').toByteArray())
+            digest.update(0)
+            digest.update(sha256(file).toByteArray())
+        }
+        val tree = digest.digest().joinToString("") { "%02x".format(it) }
+        artifacts.createDirectories()
+        val jar = artifacts.resolve("dir-$tree.jar")
+        if (!jar.exists()) {
+            val partial = artifacts.resolve("dir-$tree.jar.partial")
+            java.util.zip.ZipOutputStream(Files.newOutputStream(partial)).use { zip ->
+                for (file in files) {
+                    val entry = java.util.zip.ZipEntry(directory.relativize(file).toString().replace('\\', '/'))
+                    entry.time = 0L
+                    zip.putNextEntry(entry)
+                    Files.copy(file, zip)
+                    zip.closeEntry()
+                }
+            }
+            Files.move(partial, jar)
+        }
+        return jar
+    }
+
     private fun sha256(file: Path): String {
         val digest = MessageDigest.getInstance("SHA-256")
         Files.newInputStream(file).use { input ->
@@ -140,4 +274,11 @@ class NeoForgeSourceClasspath(
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
+}
+
+/** One resolved module artifact of the 1.21.1 build: its identity, the configuration that resolved it, and the file. */
+data class ResolvedSourceModule(val group: String, val module: String, val version: String, val file: Path, val configuration: String,
+    /** The first-level declared modules whose dependency graph brings this one in (empty: unknown). */
+    val introducedBy: Set<String> = emptySet()) {
+    val key get() = "$group:$module"
 }

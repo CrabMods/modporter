@@ -1,0 +1,278 @@
+"""Runtime-lane known log conditions: vanilla's lag warning and inherited 1.21.1 resource defects."""
+import copy
+import hashlib
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PWSH = shutil.which('pwsh')
+GAMETEST_MARKERS = [
+    '[ExactJarValidation] PASS target-jar-origin',
+    '[ExactJarValidation] PASS native-gametest-smoke',
+    '[ExactJarValidation] gametest receipt sealed',
+    'All 1 required tests passed :)',
+    'Game test server shutting down',
+]
+SERVER_MARKERS = [
+    '[ExactJarValidation] PASS target-jar-origin',
+    '[ExactJarValidation] dedicated server ready tick',
+    '[ExactJarValidation] PASS dedicated-server-ready-save-stop',
+    '[ExactJarValidation] server receipt sealed',
+]
+CASE = '<testsuite><testcase name="exact_jar_validation:modporter_smoke" classname="minecraft:empty"/></testsuite>'
+LAG = "[16:59:27] [Server thread/WARN] [minecraft/MinecraftServer]: Can't keep up! Is the server overloaded? Running 2295ms or 45 ticks behind"
+SOUNDS = b'{"zaia": {"subtitle": "example.sound.zaia", "sounds": [{"name": "other:zaia", "stream": true}]}}'
+LANG = b'{"example.other": "Other"}'
+MESSAGE = "Missing subtitle translation{key='example.sound.zaia', args=[]} for sound event: example:zaia"
+GAME_TEXT = f'[Render thread/ERROR] [net.minecraft.client.sounds.SoundManager/]: {MESSAGE}'
+CONSOLE = f'[17:57:17] [Render thread/ERROR] [minecraft/SoundManager]: {MESSAGE}'
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def jar_bytes(entries):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+@unittest.skipUnless(PWSH, 'PowerShell 7 is required')
+class RuntimeLogConditionTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='modporter-runtime-conditions-')
+        self.root = Path(self.temporary.name)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def run_audit(self, lane, lines, project=ROOT, harness_extra=None, game_log=None):
+        run = self.root / f'run-{len(list(self.root.glob("run-*")))}'
+        run.mkdir()
+        (run / 'runtime.log').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        scenario = {'gametest': ['target-jar-origin', 'native-gametest-smoke'],
+                    'server': ['target-jar-origin', 'dedicated-server-ready-save-stop']}[lane]
+        (run / 'harness.json').write_text(json.dumps(dict(allScenariosPassed=True, requestedScenarios=scenario,
+                                                          observedScenarios=scenario, **(harness_extra or {}))), encoding='utf-8')
+        (run / 'gametest-results.xml').write_text(CASE, encoding='utf-8')
+        command = [PWSH, '-NoProfile', '-File', str(project / 'scripts/Test-ValidationLogs.ps1'), '-Lane', lane,
+                   '-LogPath', str(run / 'runtime.log'), '-HarnessReceiptPath', str(run / 'harness.json'),
+                   '-OutputPath', str(run / 'audit.json')]
+        if game_log is not None:
+            (run / 'game-latest.log').write_text('\n'.join(game_log) + '\n', encoding='utf-8')
+            command += ['-GameLogPath', str(run / 'game-latest.log')]
+        result = subprocess.run(command, capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        audit = run / 'audit.json'
+        return result, (json.loads(audit.read_text(encoding='utf-8-sig')) if audit.exists() else None)
+
+    # --- vanilla lag warning (lead decision round 5B, decision 4) ----------------------------------------------------
+
+    def test_vanilla_lag_warning_is_a_known_platform_condition(self):
+        for lane, markers in (('gametest', GAMETEST_MARKERS), ('server', SERVER_MARKERS)):
+            with self.subTest(lane=lane):
+                result, audit = self.run_audit(lane, markers + [LAG])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(audit['allowedConditions'][0]['conditionId'], 'vanilla-server-overload-warning')
+                self.assertIn('note', audit['allowedConditions'][0])
+
+    def test_lag_condition_is_exactly_the_vanilla_line(self):
+        for line in (LAG + ' extra', LAG.replace('Server thread', 'Worker-Main-3'), LAG.replace('2295ms', 'manyms'),
+                     LAG.replace('minecraft/MinecraftServer', 'example/Example'), LAG.replace('/WARN]', '/ERROR]'),
+                     LAG.replace('overloaded?', 'overloaded!')):
+            with self.subTest(line=line):
+                result, audit = self.run_audit('gametest', GAMETEST_MARKERS + [line])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(audit['findingCount'], 1)
+
+    # --- inherited 1.21.1 resource defect --------------------------------------------------------------------------
+
+    def inherited_project(self, mutate=None):
+        """A copy of the audit script with a policy holding one inherited resource condition and its evidence."""
+        project = self.root / f'project-{len(list(self.root.glob("project-*")))}'
+        (project / 'scripts').mkdir(parents=True)
+        shutil.copy2(ROOT / 'scripts/Test-ValidationLogs.ps1', project / 'scripts/Test-ValidationLogs.ps1')
+        evidence = self.root / 'evidence'
+        evidence.mkdir(exist_ok=True)
+        (evidence / 'sounds.json').write_bytes(SOUNDS)
+        baseline = evidence / 'baseline-latest.log'
+        baseline_line = f'[18Nov2026 19:22:02.116] {GAME_TEXT}'
+        baseline.write_text('[18Nov2026 19:22:01.000] [main/INFO] [example/]: start\n' + baseline_line + '\n', encoding='utf-8')
+        session = evidence / 'baseline-session.json'
+        session.write_text('{"passed": true}', encoding='utf-8')
+        condition = dict(
+            id='inherited-1211-example-subtitle', lanes=['gametest'], matchKind='suffix',
+            value=f'[minecraft/SoundManager]: {MESSAGE}', provenance='test fixture', reason='test fixture',
+            reportNote='Inherited 1.21.1 resource defect, reproduced exactly.',
+            inheritedResource=dict(
+                rule='modporter.inherited-1211-resource-defect.v1', modId='example', level='ERROR', gameLogText=GAME_TEXT,
+                baseline1211=dict(log=baseline.as_posix(), logSha256=sha(baseline.read_bytes()), line=2, text=baseline_line,
+                                  session=dict(path=session.as_posix(), sha256=sha(session.read_bytes()))),
+                resources=[dict(entry='assets/example/sounds.json', sha256=sha(SOUNDS),
+                                input=dict(path=(evidence / 'sounds.json').as_posix(), sha256=sha(SOUNDS)))],
+                absentEntries=['assets/other/sounds/zaia.ogg'],
+                absentKeys=[dict(key='example.sound.zaia', langEntries=[dict(entry='assets/example/lang/en_us.json',
+                                                                             sha256=sha(LANG))])]))
+        if mutate:
+            mutate(condition)
+        policy = json.loads((ROOT / 'config/known-log-conditions.json').read_text(encoding='utf-8'))
+        policy['conditions'] = [condition]
+        (project / 'config').mkdir()
+        (project / 'config/known-log-conditions.json').write_text(json.dumps(policy), encoding='utf-8')
+        return project
+
+    def target(self, entries=None):
+        jar = self.root / f'target-{len(list(self.root.glob("target-*")))}.jar'
+        jar.write_bytes(jar_bytes(entries if entries is not None else
+                                  {'assets/example/sounds.json': SOUNDS, 'assets/example/lang/en_us.json': LANG}))
+        return dict(target=dict(modId='example', loadedJarPath=str(jar), jarSha256=sha(jar.read_bytes())))
+
+    def inherited(self, project=None, console=(CONSOLE,), game=(f'[21Nov2026 17:57:17.974] {GAME_TEXT}',), harness=None):
+        return self.run_audit('gametest', GAMETEST_MARKERS + list(console), project or self.inherited_project(),
+                              harness if harness is not None else self.target(), list(game))
+
+    def test_inherited_resource_line_passes_with_its_evidence(self):
+        result, audit = self.inherited()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        allowed = audit['allowedConditions'][0]
+        self.assertEqual(allowed['conditionId'], 'inherited-1211-example-subtitle')
+        evidence = allowed['evidence']
+        self.assertEqual(evidence['kind'], 'inherited-1211-resource-defect')
+        self.assertEqual((evidence['baselineLines'], evidence['gameLogLines']), ([2], [1]))
+        self.assertEqual(evidence['resources'][0]['sha256'], sha(SOUNDS))
+        self.assertEqual(evidence['absentKeys'][0]['langEntriesScanned'], ['assets/example/lang/en_us.json'])
+        self.assertIsNotNone(audit['gameLog'])
+
+    def dependency(self, overlay=False):
+        dependency = self.target()['target']
+        primary = self.target({'assets/example/sounds.json': SOUNDS} if overlay else {'META-INF/marker': b'primary'})['target']
+        primary['modId'] = 'consumer'
+        primary['runtimeModJarInventory'] = [dict(modId='consumer', path=primary['loadedJarPath'], sha256=primary['jarSha256'], regularJar=True),
+            dict(modId='example', path=dependency['loadedJarPath'], sha256=dependency['jarSha256'], regularJar=True)]
+        return dict(target=primary)
+
+    def test_dependency_uses_actual_unique_modlist_jar_readback(self):
+        harness = self.dependency()
+        result, report = self.inherited(harness=harness)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        evidence = report['allowedConditions'][0]['evidence']
+        self.assertEqual(evidence['loadedJarOrigin'], 'runtimeModJarInventory')
+        self.assertEqual(evidence['loadedJar']['sha256'], harness['target']['runtimeModJarInventory'][1]['sha256'])
+        duplicate = copy.deepcopy(harness)
+        duplicate['target']['runtimeModJarInventory'].append(duplicate['target']['runtimeModJarInventory'][1])
+        self.refused('does not bind', harness=duplicate)
+        changed = copy.deepcopy(harness)
+        changed['target']['runtimeModJarInventory'][1]['sha256'] = '0' * 64
+        self.refused('does not bind', harness=changed)
+        self.refused('also provided by another loaded JAR', harness=self.dependency(overlay=True))
+
+    def refused(self, expected, count=1, **arguments):
+        result, audit = self.inherited(**arguments)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(audit['findingCount'], count, audit['findings'])
+        for finding in audit['findings']:
+            self.assertIn(expected, ' '.join(finding.get('refusedBecause', [])))
+
+    def test_inherited_resource_needs_the_identical_resource(self):
+        self.refused('is not the 1.21.1 input resource', harness=self.target(
+            {'assets/example/sounds.json': SOUNDS + b' ', 'assets/example/lang/en_us.json': LANG}))
+        self.refused('lang entry assets/example/lang/en_us.json is missing or changed', harness=self.target(
+            {'assets/example/sounds.json': SOUNDS, 'assets/example/lang/en_us.json': b'{"example.other": "Changed"}'}))
+        self.refused('defines example.sound.zaia', harness=self.target(
+            {'assets/example/sounds.json': SOUNDS, 'assets/example/lang/en_us.json': LANG,
+             'assets/other/lang/en_us.json': b'{"example.sound.zaia": "Zaia"}'}))
+        self.refused('holds assets/other/sounds/zaia.ogg', harness=self.target(
+            {'assets/example/sounds.json': SOUNDS, 'assets/example/lang/en_us.json': LANG, 'assets/other/sounds/zaia.ogg': b'x'}))
+        harness = self.target()
+        harness['target']['modId'] = 'other'
+        self.refused('does not bind the loaded example JAR', harness=harness)
+
+    def test_inherited_resource_needs_the_verbatim_baseline_and_game_log(self):
+        self.refused('game log holds the line 0 times', game=('[21Nov2026 17:57:17.974] [main/INFO] [example/]: other',))
+        self.refused('game log holds the line 0 times',
+                     game=(f'[21Nov2026 17:57:17.974] {GAME_TEXT.replace("Render thread", "Worker-Main-2")}',))
+        self.refused('not the game-log line',
+                     console=(CONSOLE.replace('Render thread', 'Worker-Main-2'),))
+        self.refused('1.21.1 baseline 1 times', count=2, console=(CONSOLE, CONSOLE),
+                     game=(f'[21Nov2026 17:57:17.974] {GAME_TEXT}', f'[21Nov2026 17:57:18.974] {GAME_TEXT}'))
+        project = self.inherited_project()
+        baseline = self.root / 'evidence' / 'baseline-latest.log'
+        baseline.write_bytes(baseline.read_bytes() + b'\n')
+        self.refused('missing or changed', project=project)
+        result, audit = self.run_audit('gametest', GAMETEST_MARKERS + [CONSOLE], self.inherited_project(), self.target())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no game log', ' '.join(audit['findings'][0]['refusedBecause']))
+
+    def test_an_error_line_passes_only_through_its_inherited_condition(self):
+        self.refused('pinned level', console=(CONSOLE.replace('/ERROR]', '/WARN]'),),
+                     game=(f'[21Nov2026 17:57:17.974] {GAME_TEXT.replace("/ERROR]", "/WARN]")}',))
+
+    def rename_project(self, to='resourceLoad', mutate=None):
+        """A WARN condition whose 1.21.1 baseline thread (Worker-Main-2) is renamed by a pinned platform change."""
+        warn = 'File other:sounds/zaia.ogg does not exist, cannot add it to event example:zaia'
+
+        def change(condition):
+            evidence = self.root / 'evidence'
+            sources = evidence / 'thread-sources.json'
+            sources.write_text('{"26.1.2": "createReload(Util.backgroundExecutor().forName(\\"resourceLoad\\"))"}', encoding='utf-8')
+            baseline = evidence / 'baseline-warn-latest.log'
+            line = f'[18Nov2026 19:22:02.116] [Worker-Main-2/WARN] [net.minecraft.client.sounds.SoundManager/]: {warn}'
+            baseline.write_text(line + '\n', encoding='utf-8')
+            condition['value'] = f'[minecraft/SoundManager]: {warn}'
+            inherited = condition['inheritedResource']
+            inherited.update(level='WARN', gameLogText=f'[{to}/WARN] [net.minecraft.client.sounds.SoundManager/]: {warn}')
+            inherited['baseline1211'].update(log=baseline.as_posix(), logSha256=sha(baseline.read_bytes()), line=1, text=line)
+            inherited['baseline1211']['platformThreadRename'] = dict(
+                **{'from': 'Worker-Main-2'}, to='resourceLoad', note='vanilla 26.1.2 names the reload executor',
+                evidence=dict(path=sources.as_posix(), sha256=sha(sources.read_bytes())))
+            if mutate:
+                mutate(condition)
+        return self.inherited_project(change), warn
+
+    def test_a_pinned_platform_thread_rename_applies_to_the_thread_only(self):
+        project, warn = self.rename_project()
+        console = f'[17:57:17] [resourceLoad/WARN] [minecraft/SoundManager]: {warn}'
+        game = f'[21Nov2026 17:57:17.102] [resourceLoad/WARN] [net.minecraft.client.sounds.SoundManager/]: {warn}'
+        result, audit = self.run_audit('gametest', GAMETEST_MARKERS + [console], project, self.target(), [game])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(audit['allowedConditions'][0]['evidence']['platformThreadRename']['to'], 'resourceLoad')
+        # Another thread in the run is not the renamed one.
+        project, warn = self.rename_project()
+        result, audit = self.run_audit('gametest', GAMETEST_MARKERS + [console.replace('resourceLoad', 'Worker-Main-2')], project,
+                                       self.target(), [game.replace('resourceLoad', 'Worker-Main-2')])
+        self.assertNotEqual(result.returncode, 0)
+        # The rename must lead from the baseline thread to the game-log thread.
+        project, _ = self.rename_project(mutate=lambda c: c['inheritedResource']['baseline1211']['platformThreadRename'].update(to='Render thread'))
+        result, audit = self.run_audit('gametest', GAMETEST_MARKERS + [console], project, self.target(), [game])
+        self.assertIsNone(audit)
+        self.assertIn('platformThreadRename is', result.stdout + result.stderr)
+
+    def test_inherited_resource_schema(self):
+        cases = {
+            'with a reportNote': lambda c: c.pop('reportNote'),
+            'is {': lambda c: c['inheritedResource'].update(rule='other'),
+            'with its message': lambda c: c['inheritedResource'].update(gameLogText='[Render thread/ERROR] [x/]: another message'),
+            'baseline1211 is': lambda c: c['inheritedResource']['baseline1211'].update(text='[00:00] [main/INFO] [x/]: other'),
+            "input's own sha256": lambda c: c['inheritedResource']['resources'][0].update(sha256='a' * 64),
+            'apply to runtime lanes': lambda c: c.update(lanes=['datagen'], devDependency={}),
+        }
+        for expected, mutate in cases.items():
+            with self.subTest(expected=expected):
+                result, audit = self.run_audit('gametest', GAMETEST_MARKERS + [CONSOLE], self.inherited_project(mutate),
+                                               self.target(), [f'[21Nov2026 17:57:17.974] {GAME_TEXT}'])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNone(audit)
+                self.assertIn(expected, result.stdout + result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

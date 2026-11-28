@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStackTemplate;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * An advancement icon that 1.21.1 built as an ItemStack and then edited with set/remove (a patch-only helper, as
+ * ModPorter proved from the source). 26.1.2 cannot build that stack before item components are bound, so the item, count
+ * and edits are kept in source order as a template; the advancement recorder drops the edits that equal the item's
+ * defaults when it saves, as ItemStack#set/remove did (LegacyAdvancementRecorder#normalize).
+ */
+public final class LegacyIconStack {
+    private final Item item;
+    private final int count;
+    private final DataComponentPatch.Builder patch = DataComponentPatch.builder();
+
+    private LegacyIconStack(Item item, int count) {
+        this.item = item;
+        this.count = count;
+    }
+
+    /** 1.21.1 {@code new ItemStack(item)} or {@code ItemProviderEntry#asStack()}. */
+    public static LegacyIconStack of(Item item) {
+        return new LegacyIconStack(item, 1);
+    }
+
+    /** 1.21.1 {@code new ItemStack(item, count)} or {@code ItemProviderEntry#asStack(count)}. */
+    public static LegacyIconStack of(Item item, int count) {
+        return new LegacyIconStack(item, count);
+    }
+
+    /** 1.21.1 ItemStack#set as a statement: a null value removes the component (PatchedDataComponentMap#set). */
+    public <T> void set(DataComponentType<T> type, @Nullable T value) {
+        net.neoforged.neoforge.common.CommonHooks.validateComponent(value);
+        if (value == null) {
+            patch.remove(type);
+        } else {
+            patch.set(type, value);
+        }
+    }
+
+    /** 1.21.1 ItemStack#remove as a statement. */
+    public <T> void remove(DataComponentType<T> type) {
+        patch.remove(type);
+    }
+
+    /** The icon as the source left it, its edits not yet compared with the item's defaults. */
+    public ItemStackTemplate template() {
+        return new ItemStackTemplate(item, count, patch.build());
+    }
+}

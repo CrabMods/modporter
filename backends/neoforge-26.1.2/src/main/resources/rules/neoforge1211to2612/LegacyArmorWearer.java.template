@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.reflect.TypeToken;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Iterator;
+import java.util.function.Supplier;
+import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.context.ContextKey;
+import net.minecraft.world.entity.LivingEntity;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RenderLivingEvent;
+import net.neoforged.neoforge.client.renderstate.RegisterRenderStateModifiersEvent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The living entity a 1.21.1 armour model hook received. 1.21.1 called IClientItemExtensions#getHumanoidArmorModel(entity,
+ * stack, slot, model) from HumanoidArmorLayer inside LivingEntityRenderer.render, with the entity being rendered; 26.1.2
+ * calls getHumanoidArmorModel(stack, layerType, model) without it, from EquipmentLayerRenderer#renderLayers inside a
+ * layer's submit.
+ *
+ * Every 26.1.2 living render state is built by EntityRenderer#createRenderState(entity, partialTicks), which runs the
+ * render state modifiers; the modifier registered here stores the living entity in the state ({@link #WEARER}). Every
+ * 26.1.2 caller of the armour hooks (HumanoidArmorLayer, WingsLayer, SimpleEquipmentLayer, LlamaDecorLayer and
+ * WolfArmorLayer through EquipmentLayerRenderer) is a render layer, submitted from LivingEntityRenderer#submit between
+ * its RenderLivingEvent.Pre and Post (every living renderer that overrides submit calls super.submit), and a legacy
+ * living renderer posts the same two events around its 1.21.1 render body and layers. Pre makes the state's entity the
+ * current wearer of this thread, Post ends it, so a hook reads the entity whose layers call it. The state was extracted in
+ * the same frame (Minecraft#renderFrame extracts, then renders; client ticks run before it), so the entity's tick
+ * values are those 1.21.1 rendered.
+ *
+ * Pre is seen first (highest priority, also when cancelled) and Post last; a render whose Pre a later listener cancelled
+ * never runs its body and gets no Post, so its frame is skipped and dropped by the next read. A legacy armour layer
+ * also makes the entity it draws the wearer around its own hook calls ({@link #call}).
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyArmorWearer {
+    /** The living entity of a 26.1.2 living render state, stored when the state is extracted. */
+    public static final ContextKey<LivingEntity> WEARER = new ContextKey<>(Identifier.fromNamespaceAndPath("@MODID@", "modporter_armor_wearer"));
+    private static final ThreadLocal<Deque<Frame>> FRAMES = ThreadLocal.withInitial(ArrayDeque::new);
+
+    private LegacyArmorWearer() {}
+
+    /** An open render of a wearer: the state of a living render (null for a legacy armour layer's own call) and its Pre. */
+    private record Frame(@Nullable Object state, @Nullable LivingEntity wearer, RenderLivingEvent.@Nullable Pre<?, ?, ?> pre) {
+        boolean cancelled() {
+            return this.pre != null && this.pre.isCanceled();
+        }
+    }
+
+    /** The living entity whose armour the running render draws, or null outside a living render. */
+    public static @Nullable LivingEntity current() {
+        Deque<Frame> frames = FRAMES.get();
+        while (!frames.isEmpty()) {
+            Frame top = frames.peek();
+            if (!top.cancelled()) {
+                return top.wearer();
+            }
+            frames.pop();
+        }
+        return null;
+    }
+
+    /** Runs a legacy armour layer's hook calls with the entity it draws as the current wearer. */
+    public static <R> R call(LivingEntity wearer, Supplier<R> hooks) {
+        Deque<Frame> frames = FRAMES.get();
+        Frame frame = new Frame(null, wearer, null);
+        frames.push(frame);
+        try {
+            return hooks.get();
+        } finally {
+            close(frames, frame);
+        }
+    }
+
+    @SubscribeEvent
+    public static void modifiers(RegisterRenderStateModifiersEvent event) {
+        event.registerEntityModifier(new TypeToken<LivingEntityRenderer<LivingEntity, LivingEntityRenderState, ?>>() {},
+            (LivingEntity entity, LivingEntityRenderState state) -> state.setRenderData(WEARER, entity));
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
+    public static void pre(RenderLivingEvent.Pre<?, ?, ?> event) {
+        // A cancelled draw has no Post; discard it even when a consumer uses only the render-state entity key.
+        current();
+        LivingEntityRenderState state = event.getRenderState();
+        FRAMES.get().push(new Frame(state, state.getRenderData(WEARER), event));
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void post(RenderLivingEvent.Post<?, ?, ?> event) {
+        Deque<Frame> frames = FRAMES.get();
+        Object state = event.getRenderState();
+        for (Frame frame : frames) {
+            if (frame.state() == state && !frame.cancelled()) {
+                close(frames, frame);
+                return;
+            }
+        }
+    }
+
+    /** Ends a frame and the frames opened above it (cancelled renders, which get no Post). */
+    private static void close(Deque<Frame> frames, Frame frame) {
+        Iterator<Frame> iterator = frames.iterator();
+        while (iterator.hasNext()) {
+            Frame open = iterator.next();
+            iterator.remove();
+            if (open == frame) {
+                return;
+            }
+        }
+    }
+}

@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.storage.TagValueOutput;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * NeoForge 1.21.1 {@code BlockEntity#saveWithId(HolderLookup.Provider)}: the entity's data, its components, then its type
+ * id, as a new compound. 26.1.2 saves the same data through {@code saveWithId(ValueOutput)} into a context-bound
+ * {@code TagValueOutput}, as its own compound-returning saves do. 1.21.1 threw for a type without a registry key after
+ * saving the data; 26.1.2 reports the failed id encoding instead, so that case throws the 1.21.1 exception here, and
+ * reported problems are logged only for a save that completed.
+ */
+public final class LegacyBlockEntityData {
+    /** The logger 26.1.2 BlockEntity's own compound saves report problems to. */
+    private static final Logger LOGGER = LoggerFactory.getLogger(BlockEntity.class);
+
+    private LegacyBlockEntityData() {
+    }
+
+    public static CompoundTag saveWithId(BlockEntity blockEntity, HolderLookup.Provider registries) {
+        ProblemReporter.Collector reporter = new ProblemReporter.Collector(blockEntity.problemPath());
+        TagValueOutput output = TagValueOutput.createWithContext(reporter, registries);
+        blockEntity.saveWithId(output);
+        if (BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(blockEntity.getType()) == null) {
+            throw new RuntimeException(blockEntity.getClass() + " is missing a mapping! This is a bug!");
+        }
+        if (!reporter.isEmpty()) {
+            LOGGER.warn("[{}] Serialization errors:\n{}", LOGGER.getName(), reporter.getTreeReport());
+        }
+        return output.buildResult();
+    }
+}

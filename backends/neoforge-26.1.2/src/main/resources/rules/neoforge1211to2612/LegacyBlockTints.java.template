@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.color.block.BlockTintSource;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * 1.21.1 BlockColor functions as 26.1.2 BlockTintSource layers. 1.21.1 asked one function for every
+ * tint index with the level and position, or with nulls where no level was involved; 26.1.2 asks
+ * one source per tint index, with colorInWorld in the level and color without it. Tint indices
+ * beyond the generated layer count read -1 in 26.1.2, so the count covers every tintindex of the
+ * project's models and of the 1.21.1 vanilla models.
+ */
+@SUBSCRIBER@public final class LegacyBlockTints {
+    /** 1.21.1 net.minecraft.client.color.block.BlockColor. */
+    @FunctionalInterface
+    public interface BlockColor @EXTENDS@{
+        int getColor(BlockState state, @Nullable BlockAndTintGetter level, @Nullable BlockPos pos, int tintIndex);
+    }
+
+    public static final int LAYERS = @LAYERS@;
+
+    private LegacyBlockTints() {}@LINK@
+
+    public static List<BlockTintSource> layers(BlockColor color) {
+        List<BlockTintSource> layers = new ArrayList<>(LAYERS);
+        for (int index = 0; index < LAYERS; index++) layers.add(new Layer(color, index));
+        return List.copyOf(layers);
+    }
+
+    /** 1.21.1 BlockColors.getColor(state, null, null, tintIndex): the registered colour without a level, or -1. */
+    public static int color(BlockState state, int tintIndex) {
+        BlockTintSource source = Minecraft.getInstance().getBlockColors().getTintSource(state, tintIndex);
+        return source == null ? -1 : source.color(state);
+    }
+
+    /**
+     * 1.21.1 BlockColors#getColor(state, level, pos, tintIndex) at colour time for a block whose 1.21.1 BlockColor this
+     * mod registered (proven at port time): 1.21.1 called the registered BlockColor with the same arguments; here it is
+     * the function behind the block's tint sources. A block whose sources are no longer this mod's (re-registered by
+     * another mod) has no 1.21.1 BlockColor to call.
+     */
+    public static int getColor(BlockState state, @Nullable BlockAndTintGetter level, @Nullable BlockPos pos, int tintIndex) {
+        List<BlockTintSource> sources = Minecraft.getInstance().getBlockColors().getTintSources(state);
+        if (!sources.isEmpty() && sources.get(0) instanceof Layer layer) return layer.function().getColor(state, level, pos, tintIndex);
+        throw new IllegalStateException("1.21.1 BlockColors#getColor(" + state + "): the block's tint sources are not this mod's 1.21.1 BlockColor");
+    }
+
+    private record Layer(BlockColor function, int index) implements BlockTintSource {
+        @Override
+        public int color(BlockState state) {
+            return function.getColor(state, null, null, index);
+        }
+
+        @Override
+        public int colorInWorld(BlockState state, BlockAndTintGetter level, BlockPos pos) {
+            return function.getColor(state, level, pos, index);
+        }
+    }
+}

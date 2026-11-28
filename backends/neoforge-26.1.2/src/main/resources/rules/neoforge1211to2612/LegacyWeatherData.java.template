@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.saveddata.WeatherData;
+import net.minecraft.world.level.storage.DerivedLevelData;
+import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.level.storage.PrimaryLevelData;
+import net.minecraft.world.level.storage.ServerLevelData;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
+
+/**
+ * NeoForge 1.21.1 LevelData boolean weather. This deliberately does not call Level#isRaining or
+ * Level#isThundering: those target methods are interpolation-threshold views, not the removed data booleans.
+ */
+public final class LegacyWeatherData {
+    /** Named rather than linked so loading this common helper on a dedicated server never resolves a client class. */
+    private static final String CLIENT_LEVEL_DATA = "net.minecraft.client.multiplayer.ClientLevel$ClientLevelData";
+    private static final ReferenceQueue<LevelData> CLIENT_QUEUE = new ReferenceQueue<>();
+    /** Only true bits need entries; absence is the legacy constructor's false default. */
+    private static final Map<IdentityWeakReference, Boolean> CLIENT_RAINING = new HashMap<>();
+
+    private LegacyWeatherData() {
+    }
+
+    public static boolean isRaining(LevelData data) {
+        Objects.requireNonNull(data, "data");
+        if (client(data)) {
+            return clientRaining(data);
+        }
+        return serverWeather(data, "isRaining").isRaining();
+    }
+
+    public static boolean isThundering(LevelData data) {
+        Objects.requireNonNull(data, "data");
+        if (client(data)) {
+            return false;
+        }
+        return serverWeather(data, "isThundering").isThundering();
+    }
+
+    public static void setRaining(LevelData data, boolean value) {
+        Objects.requireNonNull(data, "data");
+        if (client(data)) {
+            setClientRaining(data, value);
+            return;
+        }
+        // 1.21.1 DerivedLevelData#setRaining was empty and did not inspect its wrapped data.
+        if (data.getClass() == DerivedLevelData.class) {
+            return;
+        }
+        serverWeather(data, "setRaining").setRaining(value);
+    }
+
+    /** Used only by the source-pinned ClientPacketListener START/STOP wrappers, before their native rain-level writes. */
+    public static void packetRaining(LevelData data, boolean value) {
+        Objects.requireNonNull(data, "data");
+        if (!client(data)) {
+            throw unknown(data, "packetRaining");
+        }
+        setClientRaining(data, value);
+    }
+
+    private static WeatherData serverWeather(LevelData data, String member) {
+        if (data.getClass() == PrimaryLevelData.class) {
+            MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+            if (server != null && data == server.getWorldData().overworldData()) {
+                return server.getWeatherData();
+            }
+            throw new IllegalStateException("1.21.1 PrimaryLevelData#" + member + " receiver is not the current server primary data");
+        }
+        if (data.getClass() == DerivedLevelData.class) {
+            if (!(data instanceof @ACCESS@ access)) {
+                throw new IllegalStateException("Generated DerivedLevelData weather accessor was not applied");
+            }
+            ServerLevelData wrapped = access.modporter$legacyWeatherWrapped();
+            return serverWeather(Objects.requireNonNull(wrapped, "wrapped"), member);
+        }
+        throw unknown(data, member);
+    }
+
+    private static boolean client(LevelData data) {
+        return CLIENT_LEVEL_DATA.equals(data.getClass().getName());
+    }
+
+    private static synchronized boolean clientRaining(LevelData data) {
+        drainClientQueue();
+        return CLIENT_RAINING.containsKey(new IdentityWeakReference(data));
+    }
+
+    private static synchronized void setClientRaining(LevelData data, boolean value) {
+        drainClientQueue();
+        IdentityWeakReference key = new IdentityWeakReference(data);
+        if (value) {
+            CLIENT_RAINING.put(retainedKey(data), Boolean.TRUE);
+        } else {
+            CLIENT_RAINING.remove(key);
+        }
+    }
+
+    private static void drainClientQueue() {
+        Reference<? extends LevelData> reference;
+        while ((reference = CLIENT_QUEUE.poll()) != null) {
+            CLIENT_RAINING.remove(reference);
+        }
+    }
+
+    private static IllegalStateException unknown(LevelData data, String member) {
+        return new IllegalStateException(
+            "1.21.1 LevelData#" + member + " receiver has an untransported runtime class: " + data.getClass().getName()
+        );
+    }
+
+    /** Weak equality by live referent identity; cleared references only equal themselves for queue removal. */
+    private static final class IdentityWeakReference extends WeakReference<LevelData> {
+        private final int identityHash;
+
+        private IdentityWeakReference(LevelData referent) {
+            super(referent);
+            this.identityHash = System.identityHashCode(referent);
+        }
+
+        private IdentityWeakReference(LevelData referent, ReferenceQueue<LevelData> queue) {
+            super(referent, queue);
+            this.identityHash = System.identityHashCode(referent);
+        }
+
+        @Override
+        public int hashCode() {
+            return this.identityHash;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof IdentityWeakReference reference)) {
+                return false;
+            }
+            LevelData mine = get();
+            return mine != null && mine == reference.get();
+        }
+    }
+
+    private static IdentityWeakReference retainedKey(LevelData data) {
+        return new IdentityWeakReference(data, CLIENT_QUEUE);
+    }
+}

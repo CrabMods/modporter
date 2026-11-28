@@ -1,0 +1,31 @@
+// Route data generation: the named ModDevGradle or NeoGradle userdev data run gets its own owned game directory, a
+// bounded heap and a plain console. Nothing else of the candidate build changes.
+allprojects { p ->
+    def settings = {
+        def runName = p.providers.gradleProperty('modporterDataRun').get()
+        def maxHeap = p.providers.gradleProperty('modporterDataMaxHeap').get()
+        if (!(maxHeap ==~ /[1-9][0-9]{0,4}[MG]/)) throw new GradleException("modporterDataMaxHeap must be a bounded -Xmx size: ${maxHeap}")
+        def runtime = p.file(p.providers.gradleProperty('modporterRuntimeDirectory').get()).canonicalPath
+        [runName: runName, runtime: runtime, jvm: ['-Dmodporter.runtimeDirectory=' + runtime, '-Dterminal.jline=false', '-Xmx' + maxHeap]]
+    }
+    p.plugins.withId('net.neoforged.moddev') {
+        def route = settings()
+        p.extensions.getByName('neoForge').runs.configureEach { run ->
+            if (run.name == route.runName) {
+                run.gameDirectory = p.file(route.runtime)
+                run.jvmArguments.addAll(route.jvm)
+            }
+        }
+    }
+    // NeoGradle 7.x: the build script's own run block sets its working directory after a configureEach action would, so the
+    // owned directory is set once the project is evaluated, before NeoGradle reads the run (the plugin's own
+    // afterEvaluate actions are registered later, when the build script applies it).
+    p.afterEvaluate {
+        if (!p.plugins.hasPlugin('net.neoforged.gradle.userdev')) return
+        def route = settings()
+        def run = p.extensions.getByName('runs').findByName(route.runName)
+        if (run == null) return
+        run.workingDirectory.set(p.file(route.runtime))
+        run.jvmArguments.addAll(route.jvm)
+    }
+}

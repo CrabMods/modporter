@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @SUPPORT@.LegacyPickFace;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.BlockHitResult;
+import net.neoforged.neoforge.client.network.ClientPacketDistributor;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+@Mixin(Minecraft.class)
+abstract class LegacyPickFaceClientMixin {
+    @WrapOperation(method = "pickBlockOrEntity()V", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/multiplayer/MultiPlayerGameMode;handlePickItemFromBlock(Lnet/minecraft/core/BlockPos;Z)V"), require = 1)
+    private void modporter$sendPickWithFace(MultiPlayerGameMode gameMode, BlockPos pos, boolean includeData, Operation<Void> original) {
+        Minecraft client = (Minecraft) (Object) this;
+        var connection = client.getConnection();
+        if (client.level != null && client.hitResult instanceof BlockHitResult hit && hit.getBlockPos().equals(pos)
+            && client.level.getBlockState(pos).getBlock() instanceof LegacyPickFace.UsesFace && connection != null
+            && NetworkRegistry.hasChannel(connection, LegacyPickFace.Pick.TYPE.id())) {
+            ClientPacketDistributor.sendToServer(new LegacyPickFace.Pick(pos, includeData, hit.getDirection()));
+        } else {
+            original.call(gameMode, pos, includeData);
+        }
+    }
+}

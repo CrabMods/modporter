@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+
+/**
+ * The 1.21.1 spider eyes layer: the parent spider model in the eyes render type of the spider eyes texture (1.21.1
+ * {@code textures/entity/spider_eyes.png} is the pixel-identical 26.1.2 {@code textures/entity/spider/spider_eyes.png}).
+ */
+public class LegacySpiderEyesLayer<T extends Entity, M extends LegacySpiderModel<T>> extends LegacyEyesLayer<T, M> {
+    private static final RenderType SPIDER_EYES = RenderTypes.eyes(Identifier.withDefaultNamespace("textures/entity/spider/spider_eyes.png"));
+
+    public LegacySpiderEyesLayer(LegacyRenderLayerParent<T, M> renderer) {
+        super(renderer);
+    }
+
+    @Override
+    public RenderType renderType() {
+        return SPIDER_EYES;
+    }
+}

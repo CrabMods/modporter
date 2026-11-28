@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.util.List;
+import java.util.function.Consumer;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ItemLike;
+import net.minecraft.world.level.storage.loot.LootContext;
+import net.minecraft.world.level.storage.loot.entries.LootItem;
+import net.minecraft.world.level.storage.loot.entries.LootPoolSingletonContainer;
+import net.minecraft.world.level.storage.loot.functions.LootItemFunction;
+import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.registries.RegisterEvent;
+
+/** Source AIR item entries still emit an empty stack to their function chain and raw consumer. */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyAirLootItem extends LootPoolSingletonContainer {
+    public static final Identifier TYPE = Identifier.fromNamespaceAndPath("@MODID@", "modporter_legacy_air");
+    public static final MapCodec<LegacyAirLootItem> CODEC = RecordCodecBuilder.mapCodec(i -> singletonFields(i).apply(i, LegacyAirLootItem::new));
+    private LegacyAirLootItem(int weight, int quality, List<LootItemCondition> conditions, List<LootItemFunction> functions) {
+        super(weight, quality, conditions, functions);
+    }
+    @Override public MapCodec<LegacyAirLootItem> codec() { return CODEC; }
+    @Override public void createItemStack(Consumer<ItemStack> output, LootContext context) { output.accept(new ItemStack(Items.AIR)); }
+    @SubscribeEvent public static void register(RegisterEvent event) {
+        event.register(Registries.LOOT_POOL_ENTRY_TYPE, helper -> helper.register(TYPE, CODEC));
+    }
+    public static LootPoolSingletonContainer.Builder<?> lootTableItem(ItemLike drop) {
+        // Vanilla resolves asItem only when the entry is built, after callers set functions and conditions.
+        return simpleBuilder((weight, quality, conditions, functions) -> {
+            Item item = drop.asItem();
+            if (item == Items.AIR) return new LegacyAirLootItem(weight, quality, conditions, functions);
+            var nativeBuilder = LootItem.lootTableItem(() -> item).setWeight(weight).setQuality(quality);
+            conditions.forEach(condition -> nativeBuilder.when(() -> condition));
+            functions.forEach(function -> nativeBuilder.apply(() -> function));
+            return (LootPoolSingletonContainer) nativeBuilder.build();
+        });
+    }
+}

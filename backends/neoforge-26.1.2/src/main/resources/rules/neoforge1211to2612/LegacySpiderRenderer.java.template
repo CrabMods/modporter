@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.geom.ModelLayerLocation;
+import net.minecraft.client.model.geom.ModelLayers;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.monster.spider.Spider;
+
+/**
+ * The 1.21.1 spider renderer: the 1.21.1 spider model with a 0.8 shadow, the spider eyes layer, a 180 degree death
+ * flip and the spider texture (pixel-identical in 26.1.2). The vanilla spider and cave spider layers bake their 1.21.1
+ * definition; a mod layer bakes through the provider context.
+ */
+public class LegacySpiderRenderer<T extends Spider> extends LegacyMobRenderer<T, LegacySpiderModel<T>> {
+    private static final Identifier SPIDER_LOCATION = Identifier.withDefaultNamespace("textures/entity/spider/spider.png");
+
+    public LegacySpiderRenderer(EntityRendererProvider.Context context) {
+        this(context, ModelLayers.SPIDER);
+    }
+
+    public LegacySpiderRenderer(EntityRendererProvider.Context context, ModelLayerLocation layer) {
+        super(context, new LegacySpiderModel<>(bake(context, layer)), 0.8F);
+        this.addLayer(new LegacySpiderEyesLayer<>(this));
+    }
+
+    private static ModelPart bake(EntityRendererProvider.Context context, ModelLayerLocation layer) {
+        return layer == ModelLayers.SPIDER || layer == ModelLayers.CAVE_SPIDER
+            ? LegacySpiderModel.createSpiderBodyLayer().bakeRoot() : context.bakeLayer(layer);
+    }
+
+    @Override
+    protected float getFlipDegrees(T entity) {
+        return 180.0F;
+    }
+
+    @Override
+    public Identifier getTextureLocation(T entity) {
+        return SPIDER_LOCATION;
+    }
+}

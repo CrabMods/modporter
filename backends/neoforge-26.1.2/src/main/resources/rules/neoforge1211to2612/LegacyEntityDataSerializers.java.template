@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.syncher.EntityDataSerializer;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.registries.NeoForgeRegistries;
+import net.neoforged.neoforge.registries.RegisterEvent;
+
+/**
+ * Entity data serializers of 1.21.1 that 26.1.2 removed (lead decision, data round 6), registered by this mod.
+ *
+ * <p>{@link #COMPOUND_TAG} is 1.21.1 EntityDataSerializers.COMPOUND_TAG (EntityDataSerializers.java 1.21.1:93-102): its stream
+ * codec is ByteBufCodecs.TRUSTED_COMPOUND_TAG, which 26.1.2 keeps byte for byte (ByteBufCodecs.java 1.21.1:139, 242-271 and
+ * 26.1.2:172, 291-320: FriendlyByteBuf#writeNbt/#readNbt through NbtIo#writeAnyTag/#readAnyTag, 1.21.1 :507-542 and 26.1.2
+ * :522-554, under NbtAccounter#unlimitedHeap, Long.MAX_VALUE bytes and depth 512 in both, NbtAccounter.java 1.21.1:21-23 and
+ * 26.1.2:31-33; a null or end tag and a non-compound tag fail as in 1.21.1), and its copy is CompoundTag#copy, which
+ * SynchedEntityData applies to every value it packs (SynchedEntityData.java 1.21.1:219, 26.1.2:217).
+ *
+ * <p>A serializer needs an id before an entity defines a value with it (SynchedEntityData.Builder#define, 26.1.2:154-155:
+ * "Unregistered serializer"); defineId only numbers the accessor. This mod registers it to NeoForgeRegistries.ENTITY_DATA_SERIALIZERS
+ * (a synced registry, NeoForgeRegistries.java:34) in the RegisterEvent that precedes every entity instance, as 1.21.1
+ * required of modded serializers (EntityDataSerializers.java 1.21.1:133-139); the vanilla id the 1.21.1 serializer had
+ * only numbers it on the wire between a 26.1.2 server and client, which agree on the synced registry.
+ */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyEntityDataSerializers {
+    public static final EntityDataSerializer<CompoundTag> COMPOUND_TAG = new EntityDataSerializer<CompoundTag>() {
+        @Override
+        public StreamCodec<? super RegistryFriendlyByteBuf, CompoundTag> codec() {
+            return ByteBufCodecs.TRUSTED_COMPOUND_TAG;
+        }
+
+        @Override
+        public CompoundTag copy(CompoundTag value) {
+            return value.copy();
+        }
+    };
+
+    private LegacyEntityDataSerializers() {}
+
+    @SubscribeEvent
+    static void register(RegisterEvent event) {
+        event.register(NeoForgeRegistries.Keys.ENTITY_DATA_SERIALIZERS, helper -> helper.register(
+            ResourceKey.create(NeoForgeRegistries.Keys.ENTITY_DATA_SERIALIZERS, Identifier.fromNamespaceAndPath("@MODID@", "legacy_compound_tag")), COMPOUND_TAG));
+    }
+}

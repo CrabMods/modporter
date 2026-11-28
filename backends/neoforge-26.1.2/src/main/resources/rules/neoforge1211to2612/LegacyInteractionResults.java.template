@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.world.InteractionResult;
+
+/**
+ * The 1.21.1 enum views of the sealed 26.1.2 interaction result, for source that switches on or compares
+ * legacy constants. A legacy constant is identified by the contract its 1.21.1 consumers observed:
+ * consumption, a swing on the returning side, and item use.
+ */
+public final class LegacyInteractionResults {
+    private LegacyInteractionResults() {}
+
+    /** Preserve a method-invocation statement or expression lambda after the old factory becomes a conditional value. */
+    public static InteractionResult statementValue(InteractionResult value) { return value; }
+
+    public enum Legacy { SUCCESS, SUCCESS_NO_ITEM_USED, CONSUME, CONSUME_PARTIAL, PASS, FAIL }
+
+    public enum LegacyItem { SUCCESS, CONSUME, CONSUME_PARTIAL, PASS_TO_DEFAULT_BLOCK_INTERACTION, SKIP_DEFAULT_BLOCK_INTERACTION, FAIL }
+
+    public static Legacy of(InteractionResult result) {
+        return switch (Objects.requireNonNull(result)) {
+            case InteractionResult.Success success -> success.swingSource() != InteractionResult.SwingSource.NONE
+                ? (success.wasItemInteraction() ? Legacy.SUCCESS : Legacy.SUCCESS_NO_ITEM_USED)
+                : (success.wasItemInteraction() ? Legacy.CONSUME : Legacy.CONSUME_PARTIAL);
+            case InteractionResult.Fail fail -> Legacy.FAIL;
+            case InteractionResult.Pass pass -> Legacy.PASS;
+            // ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION.result() was InteractionResult.PASS.
+            case InteractionResult.TryEmptyHandInteraction tryEmptyHand -> Legacy.PASS;
+        };
+    }
+
+    public static LegacyItem item(InteractionResult result) {
+        return switch (Objects.requireNonNull(result)) {
+            case InteractionResult.Success success -> success.swingSource() != InteractionResult.SwingSource.NONE
+                ? LegacyItem.SUCCESS
+                : (success.wasItemInteraction() ? LegacyItem.CONSUME : LegacyItem.CONSUME_PARTIAL);
+            case InteractionResult.Fail fail -> LegacyItem.FAIL;
+            case InteractionResult.Pass pass -> LegacyItem.SKIP_DEFAULT_BLOCK_INTERACTION;
+            case InteractionResult.TryEmptyHandInteraction tryEmptyHand -> LegacyItem.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+        };
+    }
+
+    public static boolean is(InteractionResult result, Legacy expected) {
+        return result != null && of(result) == expected;
+    }
+
+    public static boolean isItem(InteractionResult result, LegacyItem expected) {
+        return result != null && item(result) == expected;
+    }
+
+    public static InteractionResult result(InteractionResult itemResult) {
+        return Objects.requireNonNull(itemResult) instanceof InteractionResult.TryEmptyHandInteraction ? InteractionResult.PASS : itemResult;
+    }
+
+    public static boolean shouldSwing(InteractionResult result) {
+        return Objects.requireNonNull(result) instanceof InteractionResult.Success success && success.swingSource() != InteractionResult.SwingSource.NONE;
+    }
+
+    public static boolean indicateItemUse(InteractionResult result) {
+        return Objects.requireNonNull(result) instanceof InteractionResult.Success success && success.wasItemInteraction();
+    }
+}

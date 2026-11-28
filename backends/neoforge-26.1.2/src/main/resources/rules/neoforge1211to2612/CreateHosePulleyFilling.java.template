@@ -1,0 +1,22 @@
+private record FillState(@JOURNAL@.SearchQueue.State queue,
+                         List<BlockPosEntry> frontier, Set<BlockPos> visited) {}
+
+private final @TRANSACTION@.SnapshotJournal<FillState> fillJournal = new @TRANSACTION@.SnapshotJournal<>() {
+    @Override protected FillState createSnapshot() {
+        return new FillState(queue.snapshot(), List.copyOf(infinityCheckFrontier), Set.copyOf(infinityCheckVisited));
+    }
+
+    @Override protected void revertToSnapshot(FillState state) {
+        queue.restore(state.queue());
+        infinityCheckFrontier.clear();
+        infinityCheckFrontier.addAll(state.frontier());
+        infinityCheckVisited.clear();
+        infinityCheckVisited.addAll(state.visited());
+    }
+};
+
+@Override protected void modporterSnapshotSearch() {
+    super.modporterSnapshotSearch();
+    var transaction = @TRANSACTION@.Transaction.getCurrentOpenedTransaction();
+    if (transaction != null) fillJournal.updateSnapshots(transaction);
+}

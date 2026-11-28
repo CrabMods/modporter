@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ToolMaterial;
+
+/** Source class identity for 1.21.1 DiggerItem and PickaxeItem subclasses; the properties carry the tool. */
+public class LegacyDiggerItem extends LegacyTieredItem {
+    public LegacyDiggerItem(ToolMaterial tier, Item.Properties properties) {
+        super(tier, properties);
+    }
+}

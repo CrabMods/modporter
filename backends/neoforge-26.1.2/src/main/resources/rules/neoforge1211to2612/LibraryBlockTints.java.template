@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.client.color.block.BlockTintSource;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 block colour registrations of this library as 26.1.2 block tint sources. 1.21.1 asked one
+ * BlockColor for every tint index; 26.1.2 asks one source per tint index and reads -1 beyond the list.
+ * The tint indices a block uses are its mod's models, which this library does not own: the consuming
+ * mod's port links the layer count of its own and the vanilla models for its namespace, before this
+ * library's registrations run on the same mod bus. A block of an unlinked namespace fails closed.
+ */
+public final class LegacyBlockTints {
+    /** 1.21.1 net.minecraft.client.color.block.BlockColor. */
+    @FunctionalInterface
+    public interface BlockColor {
+        int getColor(BlockState state, @Nullable BlockAndTintGetter level, @Nullable BlockPos pos, int tintIndex);
+    }
+
+    private static final Map<String, Integer> LAYERS = new ConcurrentHashMap<>();
+
+    private LegacyBlockTints() {}
+
+    /** The tint layer count a consuming mod's port proved for the blocks of its namespace. */
+    public static void link(String namespace, int layers) {
+        if (layers < 1) throw new IllegalArgumentException("Tint layer count of " + namespace + " must be positive: " + layers);
+        Integer previous = LAYERS.putIfAbsent(namespace, layers);
+        if (previous != null && previous != layers) {
+            throw new IllegalStateException("Tint layer count of " + namespace + " linked twice: " + previous + " and " + layers);
+        }
+    }
+
+    /** 1.21.1 RegisterColorHandlersEvent.Block.register(color, blocks), one block at a time. */
+    public static void register(RegisterColorHandlersEvent.BlockTintSources event, BlockColor color, Block... blocks) {
+        for (Block block : blocks) {
+            String namespace = BuiltInRegistries.BLOCK.getKey(block).getNamespace();
+            Integer layers = LAYERS.get(namespace);
+            if (layers == null) {
+                throw new IllegalStateException("Block colour of " + BuiltInRegistries.BLOCK.getKey(block)
+                    + " has no linked tint layer count for namespace " + namespace + "; its mod must be ported with this library's client contracts");
+            }
+            List<BlockTintSource> sources = new ArrayList<>(layers);
+            for (int index = 0; index < layers; index++) sources.add(new Layer(color, index));
+            event.register(List.copyOf(sources), block);
+        }
+    }
+
+    private record Layer(BlockColor function, int index) implements BlockTintSource {
+        @Override
+        public int color(BlockState state) {
+            return function.getColor(state, null, null, index);
+        }
+
+        @Override
+        public int colorInWorld(BlockState state, BlockAndTintGetter level, BlockPos pos) {
+            return function.getColor(state, level, pos, index);
+        }
+    }
+}

@@ -73,7 +73,13 @@ internal class ProjectSourceDeclarations private constructor(sources: Collection
         for (text in sources) {
             val code = JavaSourceText.maskCommentsAndLiterals(text)
             val packageName = PACKAGE.find(code)?.groupValues?.get(1).orEmpty()
+            var cursor = 0
+            var depth = 0
             for (match in TOP_LEVEL_TYPE.findAll(code)) {
+                while (cursor < match.range.first) {
+                    when (code[cursor++]) { '{' -> depth++; '}' -> depth-- }
+                }
+                if (depth != 0) continue
                 val name = match.groupValues[1]
                 val qualified = if (packageName.isEmpty()) name else "$packageName.$name"
                 if (indexed.put(qualified, text) != null) duplicated += qualified
@@ -415,9 +421,7 @@ internal class ProjectSourceDeclarations private constructor(sources: Collection
 
         private val PACKAGE = Regex("""(?m)^\s*package\s+([\w.]+)\s*;""")
         private val TOP_LEVEL_TYPE = Regex(
-            """(?m)^(?:@[\w.]+(?:\([^)]*\))?\s+)*""" +
-                """(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp)\s+)*""" +
-                """(?:class|interface|enum|record|@interface)\s+([A-Za-z_$][\w$]*)"""
+            """\b(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)"""
         )
         private val IMPLICIT_ROOTS = setOf("java.lang.Object", "java.lang.Record", "java.lang.Enum")
         private val ELEMENT_CONTAINERS = setOf(

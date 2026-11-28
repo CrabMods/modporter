@@ -1,0 +1,25 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "tags": [
+    {
+      "owner": "net.minecraft.tags.BlockTags",
+      "sourceField": "BAMBOO_PLANTABLE_ON",
+      "targetField": "SUPPORTS_BAMBOO",
+      "sourceId": "minecraft:bamboo_plantable_on",
+      "targetId": "minecraft:supports_bamboo",
+      "sourceTagSha256": "6e2e5dbc753a6cc3baac55f7306456d8386c09855f0da2ac11821577249aeae7",
+      "targetTagSha256": "3d11eaccececc7c180f07c29103f4e0c0de0eae88cef00cb6c830df27fe6bbb1",
+      "targetOwnerSource": "net/minecraft/tags/BlockTags.java",
+      "targetOwnerSha256": "ed8fbbdb80cd9a69a3fb53765f5844d620eb3c080a164075cdd3b83942133568",
+      "sourceMembers": [
+        "minecraft:bamboo", "minecraft:bamboo_sapling", "minecraft:coarse_dirt", "minecraft:dirt",
+        "minecraft:grass_block", "minecraft:gravel", "minecraft:moss_block", "minecraft:mud",
+        "minecraft:muddy_mangrove_roots", "minecraft:mycelium", "minecraft:podzol", "minecraft:red_sand",
+        "minecraft:rooted_dirt", "minecraft:sand", "minecraft:suspicious_gravel", "minecraft:suspicious_sand"
+      ],
+      "targetOnlyMembers": ["minecraft:pale_moss_block"],
+      "evidence": "The pinned vanilla tag closures agree on all blocks present in 1.21.1. 26.1.2 adds pale_moss_block through substrate_overworld. Rename the field, typed block-tag identifiers, definitions and references together. Preserve replace/required flags and mod-provided values."
+    }
+  ]
+}

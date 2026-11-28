@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import java.util.Optional;
+import java.util.function.Supplier;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.storage.loot.LootContext;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 LootContext.Builder#create drew a keyed loot random from the level's own sequences
+ * (`Optional.ofNullable(random).or(() -> key.map(level::getRandomSequence))`); 26.1.2 draws it from the server's
+ * (`key.map(server::getRandomSequence)`). For a level the generated holder registered, and only when no explicit random was
+ * set, the fallback reads that level's sequences instead; otherwise the 26.1.2 call runs unchanged.
+ */
+@Mixin(LootContext.Builder.class)
+public abstract class LegacyLootRandomSequenceMixin {
+    @WrapOperation(method = "create", at = @At(value = "INVOKE", target = "Ljava/util/Optional;or(Ljava/util/function/Supplier;)Ljava/util/Optional;", ordinal = 0), require = 1)
+    private Optional<RandomSource> modporter$levelSequence(Optional<RandomSource> random, Supplier<?> fallback, Operation<Optional<RandomSource>> original,
+                                                           @Local ServerLevel level, @Local(argsOnly = true) Optional<Identifier> randomSequenceKey) {
+        if (random.isEmpty() && @HOLDER@.owned(level) != null) {
+            return randomSequenceKey.map(key -> @HOLDER@.ownedRandom(level, key));
+        }
+        return original.call(random, fallback);
+    }
+}

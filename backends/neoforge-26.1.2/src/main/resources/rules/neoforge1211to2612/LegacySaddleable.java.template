@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+package @ENTITY_PACKAGE@;
+
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.animal.equine.AbstractHorse;
+import net.minecraft.world.entity.animal.pig.Pig;
+import net.minecraft.world.entity.monster.Strider;
+import net.minecraft.world.item.ItemStack;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 {@code net.minecraft.world.entity.Saddleable} contract (26.1.2 keeps a saddle in the saddle equipment slot
+ * instead): all four 1.21.1 members, with the 1.21.1 default saddle sound (26.1.2 {@code SoundEvents.HORSE_SADDLE} is the
+ * holder of the same {@code entity.horse.saddle} event). A project entity implementing it keeps its own saddle state; the
+ * port's generated saddle mixins give it the 1.21.1 saddle item interaction and saddle dispensing.
+ */
+public interface LegacySaddleable {
+    boolean isSaddleable();
+
+    void equipSaddle(ItemStack stack, @Nullable SoundSource source);
+
+    default SoundEvent getSaddleSoundEvent() {
+        return SoundEvents.HORSE_SADDLE.value();
+    }
+
+    boolean isSaddled();
+
+    /**
+     * 1.21.1 {@code entity instanceof Saddleable && ((Saddleable) entity).isSaddled()} for any entity (a port contract, no
+     * 1.21.1 member). A legacy saddleable answers its own state. The 1.21.1 vanilla saddleables were Pig, Strider and
+     * AbstractHorse (1.21.1 Pig.java, Strider.java, AbstractHorse.java, Camel.java declare Saddleable); their 26.1.2 classes
+     * keep the saddle in the saddle equipment slot, which 26.1.2 {@code Mob#isSaddled} reads (Mob.java:847). No other entity
+     * was saddleable in 1.21.1.
+     */
+    static boolean legacySaddled(Entity entity) {
+        if (entity instanceof LegacySaddleable saddleable) {
+            return saddleable.isSaddled();
+        }
+        return (entity instanceof Pig || entity instanceof Strider || entity instanceof AbstractHorse) && ((Mob) entity).isSaddled();
+    }
+}

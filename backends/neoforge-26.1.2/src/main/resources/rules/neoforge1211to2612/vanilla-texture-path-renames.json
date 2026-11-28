@@ -1,0 +1,51 @@
+{
+  "decision": "lead decision 2, client round 16: a bound 1.21.1 vanilla texture path that the 26.1.2 client jar moved takes its 26.1.2 path in a path literal when vanilla code of both versions binds the two files for the same role (class, field, line), with a pixel comparison; pixels that differ need a platform note (vanilla 26.1.2 draws the new art everywhere). Without role identity the literal keeps failing closed. Applies to texture path literals only, never to atlas sprite ids.",
+  "sourceJar": "minecraft_1.21.1_client.jar",
+  "sourceSha256": "499f6897d1837516680f3114072d8106e11c9adcd933fe5cf051b551089b0c99",
+  "targetJar": "minecraft_26.1.2_client.jar",
+  "targetSha256": "b1b3158572666445eff01e82fad8c7de2e4953db6d354f311730d77a8359d0b0",
+  "renamed": {
+    "minecraft:entity/guardian_beam": {
+      "target": "minecraft:entity/guardian/guardian_beam",
+      "role": {
+        "1.21.1": "GuardianRenderer:25 GUARDIAN_BEAM_LOCATION = withDefaultNamespace(\"textures/entity/guardian_beam.png\"), bound by BEAM_RENDER_TYPE (26: entityCutoutNoCull) for the guardian attack beam (render, 107)",
+        "26.1.2": "GuardianRenderer:31 GUARDIAN_BEAM_LOCATION = withDefaultNamespace(\"textures/entity/guardian/guardian_beam.png\"), bound by BEAM_RENDER_TYPE (32: entityCutout) for the guardian attack beam (submit, 112)"
+      },
+      "size": [32, 32],
+      "sourceSha256": "b64459ca6b401bbe92210fe5e9580aea7a33b36b54f0cb0949437e0e04bd7029",
+      "targetSha256": "408a473ce3ed9130e4229ffef4817d4ae8888fc0b268f33c479073578d0d9a90",
+      "pixels": "RGBA differs at 566 of 1024 texels, each with alpha 0 in both files and only in its colour channels; alpha is equal everywhere and every texel with alpha above 0 is identical; neither version has a .png.mcmeta",
+      "mcmeta": null,
+      "platform": "the differing texels are fully transparent in both versions (cutout discards them, blending weighs them 0, the standalone texture samples nearest without mipmaps), and vanilla 26.1.2's own guardian beam (GuardianRenderer:31) draws this same file"
+    },
+    "minecraft:entity/enchanting_table_book": {
+      "target": "minecraft:entity/enchantment/enchanting_table_book",
+      "role": {
+        "1.21.1": "EnchantmentScreen:51 ENCHANTING_BOOK_LOCATION = withDefaultNamespace(\"textures/entity/enchanting_table_book.png\"), the BookModel texture of the enchanting screen (renderBook, 163: bookModel.renderType(ENCHANTING_BOOK_LOCATION))",
+        "26.1.2": "EnchantmentScreen:48 ENCHANTING_BOOK_LOCATION = withDefaultNamespace(\"textures/entity/enchantment/enchanting_table_book.png\"), the BookModel texture of the enchanting screen (148: graphics.book(bookModel, ENCHANTING_BOOK_LOCATION, ...))"
+      },
+      "size": [64, 32],
+      "sourceSha256": "efcc111150f0f3c7d0b8e88a8d430dbeeb04618300034ea2180fa0d0257a24f2",
+      "targetSha256": "8ea11fb9590b0d6e7858ad20adcc196c832af4466601764d6e290d611b0959a0",
+      "pixels": "identical: raw RGBA equal at all 2048 texels; neither version has a .png.mcmeta",
+      "mcmeta": null,
+      "platform": null
+    },
+    "minecraft:environment/sun": {
+      "target": "minecraft:environment/celestial/sun",
+      "role": {
+        "1.21.1": "LevelRenderer:157 SUN_LOCATION = withDefaultNamespace(\"textures/environment/sun.png\"), bound for the sun quad of renderSky (1652: RenderSystem.setShaderTexture(0, SUN_LOCATION))",
+        "26.1.2": "SkyRenderer:47 SUN_SPRITE = withDefaultNamespace(\"sun\") of the celestials atlas (atlases/celestials.json: directory source environment/celestial, prefix \"\"; AtlasProvider:165), the sun quad of buildSunQuad (131-132), so the file textures/environment/celestial/sun.png"
+      },
+      "size": [32, 32],
+      "sourceSha256": "c7188d5685ec66b0200d716e53161803c119f609d9b2a67f6a86b30bd96043eb",
+      "targetSha256": "c7188d5685ec66b0200d716e53161803c119f609d9b2a67f6a86b30bd96043eb",
+      "pixels": "identical: the same file bytes (sha256 equal); neither version has a .png.mcmeta",
+      "mcmeta": null,
+      "platform": null
+    }
+  },
+  "unrenamed": {
+    "minecraft:environment/moon_phases": "26.1.2 has no single moon texture: SkyRenderer#buildMoonPhases (158-167) draws eight celestials atlas sprites moon/<phase> (textures/environment/celestial/moon/<phase>.png); each is pixel-identical to its 32x32 cell of the 1.21.1 128x64 sheet (phase i at x 32*(i%4), y 32*(i/4)), but a literal naming the sheet has no 26.1.2 file, so a ported sky renderer must draw the phase sprites"
+  }
+}

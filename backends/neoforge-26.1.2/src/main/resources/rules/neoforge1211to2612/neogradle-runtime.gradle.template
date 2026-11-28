@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+// NeoGradle's SDK can put the same library on the classpath that NeoForge already supplies as a nested JAR.
+// Keep compile configurations intact. Filter a launch only when both copies match the reviewed release bytes.
+plugins.withId('@PLUGIN@') {
+    tasks.withType(JavaExec).configureEach { task ->
+        if (!task.name.startsWith('run')) return
+        task.doFirst {
+            if (task.group != 'NeoGradle/Runs') return
+            def launchFiles = task.classpath.files
+            def direct = launchFiles.findAll { it.name == '@FILE@' }
+            def container = launchFiles.findAll { it.name == '@CONTAINER@' }
+            if (direct.size() != 1 || container.size() != 1) return
+
+            def sha = { byte[] contents ->
+                java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance('SHA-256').digest(contents))
+            }
+            if (sha(direct.first().bytes) != '@SHA256@') return
+            def expectedCopy = new java.util.zip.ZipFile(container.first()).withCloseable { archive ->
+                def entry = archive.getEntry('@ENTRY@')
+                entry != null && archive.getInputStream(entry).withCloseable { sha(it.bytes) } == '@SHA256@'
+            }
+            if (!expectedCopy) return
+
+            task.setClasspath(files(launchFiles.findAll { it != direct.first() }))
+        }
+    }
+}

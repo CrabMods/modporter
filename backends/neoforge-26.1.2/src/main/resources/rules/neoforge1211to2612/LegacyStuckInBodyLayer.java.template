@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+
+/**
+ * The 1.21.1 StuckInBodyLayer: a subclass's count of items stuck in the player model, each drawn
+ * by the subclass at a random point of a random cube of a random model part (a random source seeded
+ * with the entity id), facing out of that point.
+ */
+public abstract class LegacyStuckInBodyLayer<T extends LivingEntity, M extends LegacyPlayerModel<T>> extends LegacyRenderLayer<T, M> {
+    public LegacyStuckInBodyLayer(LegacyRenderLayerParent<T, M> renderer) {
+        super(renderer);
+    }
+
+    protected abstract int numStuck(T entity);
+
+    protected abstract void renderStuckItem(PoseStack poseStack, MultiBufferSource buffers, int packedLight, Entity entity, float x, float y, float z,
+                                            float partialTick);
+
+    @Override
+    public void render(PoseStack poseStack, MultiBufferSource buffers, int packedLight, T entity, float limbSwing, float limbSwingAmount,
+                       float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
+        int count = this.numStuck(entity);
+        RandomSource random = RandomSource.create((long) entity.getId());
+        if (count > 0) {
+            for (int i = 0; i < count; i++) {
+                poseStack.pushPose();
+                ModelPart part = this.getParentModel().getRandomModelPart(random);
+                ModelPart.Cube cube = part.getRandomCube(random);
+                part.translateAndRotate(poseStack);
+                float x = random.nextFloat();
+                float y = random.nextFloat();
+                float z = random.nextFloat();
+                float px = Mth.lerp(x, cube.minX, cube.maxX) / 16.0F;
+                float py = Mth.lerp(y, cube.minY, cube.maxY) / 16.0F;
+                float pz = Mth.lerp(z, cube.minZ, cube.maxZ) / 16.0F;
+                poseStack.translate(px, py, pz);
+                x = -1.0F * (x * 2.0F - 1.0F);
+                y = -1.0F * (y * 2.0F - 1.0F);
+                z = -1.0F * (z * 2.0F - 1.0F);
+                this.renderStuckItem(poseStack, buffers, packedLight, entity, x, y, z, partialTick);
+                poseStack.popPose();
+            }
+        }
+    }
+}

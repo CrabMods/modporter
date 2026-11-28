@@ -1,0 +1,1415 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.InstanceOfExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.resolution.TypeSolver
+import com.modporter.core.pipeline.ReportNote
+import java.nio.file.Path
+import java.util.IdentityHashMap
+
+/**
+ * 1.21.1 `Level#getRecipeManager()` lookups, including those on a client level.
+ *
+ * Evidence (1.21.1 = NeoForge 21.1 sourcesAndCompiled; 26.1.2 = minecraft-patched-26.1.2.126 and NeoForge
+ * 26.1.2.126 sources):
+ *  - 1.21.1 PlayerList#placeNewPlayer and #reloadResources post OnDatapackSyncEvent and then send
+ *    ClientboundUpdateRecipesPacket(RecipeManager#getOrderedRecipes()), every recipe grouped by type in server
+ *    order; ClientPacketListener#handleUpdateRecipes rebuilds its RecipeManager from it (ClientLevel and
+ *    ServerLevel#getRecipeManager return the connection's or the server's manager).
+ *  - 26.1.2 sends no recipes to clients unless OnDatapackSyncEvent#sendRecipes requested their types:
+ *    PlayerList sends RecipeContentPayload right after ClientboundUpdateRecipesPacket at the same two points, and
+ *    ClientPayloadHandler posts RecipesReceivedEvent(types, RecipeMap.create(recipes)) on the main thread. The
+ *    payload lists RecipeMap#values() (recipe id order), while the server's RecipeMap#byType was reordered by
+ *    NeoForge recipe priorities, so the generated helper also sends the server's per-type order wherever it
+ *    differs and reorders the client map with it.
+ *  - Query semantics are re-implemented over RecipeMap exactly as 1.21.1 RecipeManager did: getAllRecipesFor =
+ *    List.copyOf(byType), getRecipeFor = empty input -> empty, else first match, byKey = key lookup,
+ *    getRecipesFor = matches sorted (stable) by the result's 1.21.1 description id, collected to a mutable list.
+ *    getRecipes = every recipe in 26.1.2 recipe-id order, a platform-wide order change with a note ([orderNote]).
+ */
+internal class Neo2612RecipeLookups(private val project: Path, private val units: List<CompilationUnit>,
+                                     mixins: Neo2612GeneratedMixins = Neo2612GeneratedMixins(),
+                                     private val types: TypeSolver? = null) {
+    private val results = Neo2612RecipeResults(project, units, mixins)
+    private val createSnapshot = Neo2612CreateSourceSnapshot()
+    private val modId by lazy { Neo2612Datagen().modId(project) }
+    private val helperPackage by lazy { "com.modporter.generated.$modId.v2612.recipes" }
+    private val sourceTypes = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
+        .mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
+    private val callsByName by lazy { units.flatMap { it.findAll(MethodCallExpr::class.java) }.groupBy { it.nameAsString } }
+    private val referencesByName by lazy {
+        units.flatMap { it.findAll(MethodReferenceExpr::class.java) }.groupBy { it.identifier }
+    }
+    private data class LevelDelegate(val method: MethodDeclaration, val owner: ClassOrInterfaceDeclaration, val getter: MethodCallExpr)
+
+    private val sourceLevelOverrides = units.flatMap { unit -> unit.findAll(MethodDeclaration::class.java) }
+        .filter { it.nameAsString == "getRecipeManager" && it.parameters.isEmpty() }
+        .mapNotNull { method ->
+            val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return@mapNotNull null
+            val resolved = runCatching { owner.resolve() }.getOrNull() ?: return@mapNotNull null
+            (resolved.qualifiedName to method).takeIf { resolved.allAncestors.any { it.qualifiedName == LEVEL } }
+        }.toMap()
+    private val levelDelegates = sourceLevelOverrides.mapNotNull { (name, method) -> levelDelegate(method)?.let { name to it } }.toMap()
+    private val levelOverrides = sourceLevelOverrides.keys - levelDelegates.keys
+    private var used = false
+    private val unknownLevelSites = mutableListOf<ReportNote>()
+
+    /**
+     * The generated helper registers a required play payload, so the mod must be present on both sides. That holds
+     * already when the project registers into a registry NeoForge 26.1.2 syncs (NeoForgeRegistriesSetup
+     * VANILLA_SYNC_REGISTRIES): registry sync refuses a peer without those entries. A project without such content
+     * could join servers or clients that lack it, which the required channel would change.
+     */
+    private val syncedContent: Boolean = units.any { unit ->
+        unit.findAll(MethodCallExpr::class.java).any { call ->
+            val owner = { runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() }
+            fun syncedKey(argument: Expression?): Boolean {
+                val field = argument as? com.github.javaparser.ast.expr.FieldAccessExpr ?: return false
+                val holder = runCatching { field.resolve() }.getOrNull()?.takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName
+                return field.nameAsString in SYNCED_REGISTRIES && holder in setOf(REGISTRIES, BUILT_IN_REGISTRIES)
+            }
+            when (call.nameAsString) {
+                "createBlocks", "createItems", "createDataComponents" -> owner() == DEFERRED_REGISTER
+                "create" -> owner() == DEFERRED_REGISTER && syncedKey(call.arguments.firstOrNull())
+                "register" -> call.arguments.size >= 2 && owner() == REGISTER_EVENT && syncedKey(call.getArgument(0))
+                else -> false
+            }
+        }
+    }
+
+    /** Lookups whose Level may be an implementation the helper refuses at runtime (neither ServerLevel nor ClientLevel). */
+    fun notes(): List<ReportNote> = unknownLevelSites.toList() + orderSites
+
+    private val orderSites = mutableListOf<ReportNote>()
+
+    /**
+     * 1.21.1 RecipeManager#getRecipes (RecipeManager 151-153, `byName.values()`) iterated the server's recipes in the
+     * order of the HashMap SimpleJsonResourceReloadListener#prepare (29) collected their JSON in, and a client's in the
+     * update packet's per-type grouping (RecipeManager#replaceRecipes 166-178). 26.1.2 iterates recipe-id order on both
+     * sides (RecipeManager#prepare 70-71 TreeMap, RecipeMap#values 59-61; the client payload lists that map's values),
+     * for vanilla and every mod, and the 1.21.1 hash order cannot be rebuilt (it depends on the HashMap's capacity
+     * history and the 1.21.1 recipe set). Lead decision 2026-11-22 (option A): the 26.1.2 order, with a platform note.
+     */
+    private fun orderNote(unit: CompilationUnit, call: MethodCallExpr) {
+        val file = unit.storage.map { project.relativize(it.path).toString().replace('\\', '/') }.orElseGet {
+            call.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse("?")
+        }
+        orderSites += ReportNote("Platform semantics", "$file:${call.begin.map { it.line }.orElse(0)}: `$call` iterates the recipes in " +
+            "26.1.2 recipe-id order (RecipeManager#prepare TreeMap, RecipeMap#values), as vanilla and every mod do in 26.1.2; 1.21.1 iterated " +
+            "the server's recipe JSON HashMap order (SimpleJsonResourceReloadListener#prepare) and the client's per-type packet grouping")
+    }
+
+    fun plan(unit: CompilationUnit, actions: MutableList<() -> Unit>, replaced: (MethodCallExpr) -> Boolean) {
+        val delegates = levelDelegates.values.filter { it.method.findCompilationUnit().orElse(null) === unit }
+        for (delegate in delegates) actions += {
+            delegate.getter.replace(delegate.getter.scope.orElseThrow().clone())
+            delegate.method.setName("modporter\$recipeLevel").setType(LEVEL)
+        }
+        adaptCreateStockKeeperRecipe(unit, actions)
+        adaptCreateBlueprintIngredients(unit, actions)
+        adaptCreateIngredientLists(unit, actions, replaced)
+        resultItems(unit, actions)
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "getRecipes" || call.arguments.isNotEmpty()) continue
+            if (runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == RECIPE_MANAGER) orderNote(unit, call)
+        }
+        val names = IdentityHashMap<MethodCallExpr, Pair<String, String>>()
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "getRecipeManager" || call.arguments.isNotEmpty()) continue
+            if (delegates.any { it.getter === call }) continue
+            val bound = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
+            val declaring = if (bound in levelDelegates) LEVEL else bound
+            val either = declaring == LEVEL || declaring == CLIENT_LEVEL
+            if (!either && declaring != SERVER_LEVEL && declaring != MINECRAFT_SERVER) continue
+            val query = (call.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === call }
+            if (!either) {
+                // 26.1.2 RecipeManager keeps getRecipeFor and byKey for the server; only the removed queries move.
+                if (query == null || query.nameAsString !in setOf("getAllRecipesFor", "getRecipesFor", "getRemainingItemsFor")) continue
+            } else {
+                val held = if (query == null) heldManager(call) else null
+                require(query != null || held != null) { "1.21.1 Level#getRecipeManager result escapes the supported recipe lookups: ${call.parentNode.orElse(call)}" }
+                require(levelOverrides.isEmpty()) {
+                    "Level subclasses answer getRecipeManager themselves, which a side-dispatching recipe lookup cannot follow: ${levelOverrides.joinToString()}"
+                }
+                if (held != null) {
+                    require(call.scope.isPresent) { "Recipe lookup needs an explicit level or server receiver: $call" }
+                    val (variable, uses) = held
+                    for (use in uses) planQuery(unit, use.parentNode.get() as MethodCallExpr, declaring, names, actions) { lookup ->
+                        // Every query asks the level's current recipes, as the live 1.21.1 manager object did.
+                        use.replace(lookup)
+                        lookup.addArgument(use)
+                    }
+                    actions += {
+                        // The local keeps the level the source asked once; its 1.21.1 manager was that level's live manager.
+                        val receiver = call.scope.orElseThrow()
+                        variable.setType(StaticJavaParser.parseClassOrInterfaceType(declaring))
+                        call.replace(receiver)
+                    }
+                    continue
+                }
+            }
+            query!!
+            require(call.scope.isPresent) { "Recipe lookup needs an explicit level or server receiver: $call" }
+            planQuery(unit, query, declaring, names, actions) { lookup ->
+                val receiver = call.scope.orElseThrow()
+                call.replace(lookup)
+                lookup.addArgument(receiver)
+            }
+        }
+    }
+
+    private fun levelDelegate(method: MethodDeclaration): LevelDelegate? {
+        if (method.isStatic || !method.isPublic || method.typeParameters.isNotEmpty() || method.thrownExceptions.isNotEmpty()) return null
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        if (owner.methods.any { it.nameAsString == "modporter\$recipeLevel" }) return null
+        val getter = (method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null) as? MethodCallExpr
+            ?: return null
+        val receiver = getter.scope.orElse(null) as? NameExpr ?: return null
+        if (getter.nameAsString != "getRecipeManager" || getter.arguments.isNotEmpty()) return null
+        val declaration = runCatching { getter.resolve() }.getOrNull() ?: return null
+        if (declaration.returnType.describe() != RECIPE_MANAGER || declaration.declaringType().qualifiedName !in setOf(LEVEL, CLIENT_LEVEL, SERVER_LEVEL)) return null
+        val resolved = runCatching { receiver.resolve() }.getOrNull()?.takeIf { it.isField } ?: return null
+        val field = when (val node = resolved.toAst().orElse(null)) {
+            is FieldDeclaration -> node
+            is VariableDeclarator -> node.parentNode.orElse(null) as? FieldDeclaration
+            else -> null
+        } ?: return null
+        if (resolved.asField().declaringType().qualifiedName != owner.resolve().qualifiedName || !field.isFinal || field.isStatic ||
+            resolved.type.erasure().describe() != LEVEL) return null
+        return LevelDelegate(method, owner, getter)
+    }
+
+    fun lateActions(unit: CompilationUnit): List<() -> Unit> = levelDelegates.values.filter { it.owner.findCompilationUnit().orElse(null) === unit }
+        .map { delegate -> { delegate.owner.addImplementedType(StaticJavaParser.parseClassOrInterfaceType("$helperPackage.LegacyRecipeLevel")); Unit } }
+
+    fun printed(unit: CompilationUnit, text: String): String = levelDelegates.values.filter { it.owner.findCompilationUnit().orElse(null) === unit }
+        .fold(text) { current, delegate -> Neo2612PrintedSource.classHeader(delegate.owner, current) }
+
+    /**
+     * `RecipeManager manager = level.getRecipeManager();` as a local that is never reassigned and is used only as
+     * the receiver of queries: the variable and those uses, or null. 1.21.1 ClientLevel and ServerLevel return the
+     * connection's or the server's one manager object, whose contents a reload replaces in place, so every query
+     * through the local reads that level's recipes at the time of the query.
+     */
+    private fun heldManager(call: MethodCallExpr): Pair<VariableDeclarator, List<NameExpr>>? {
+        val variable = call.parentNode.orElse(null) as? VariableDeclarator ?: return null
+        if (variable.initializer.orElse(null) !== call || variable.parentNode.orElse(null) !is VariableDeclarationExpr) return null
+        if (runCatching { variable.type.resolve().asReferenceType().qualifiedName }.getOrNull() != RECIPE_MANAGER) return null
+        val body = variable.findAncestor(com.github.javaparser.ast.stmt.BlockStmt::class.java).orElse(null) ?: return null
+        val uses = body.findAll(NameExpr::class.java).filter { it.nameAsString == variable.nameAsString }
+            .filter { name -> runCatching { name.resolve().toAst().orElse(null) }.getOrNull().let { it === variable || it === variable.parentNode.orElse(null) } }
+        if (body.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == variable.nameAsString }) return null
+        if (uses.isEmpty() || uses.any { use -> (use.parentNode.orElse(null) as? MethodCallExpr)?.scope?.orElse(null) !== use }) return null
+        return variable to uses
+    }
+
+    private fun planQuery(unit: CompilationUnit, query: MethodCallExpr, declaring: String, names: IdentityHashMap<MethodCallExpr, Pair<String, String>>,
+                          actions: MutableList<() -> Unit>, attach: (MethodCallExpr) -> Unit) {
+        val call = query.scope.orElseThrow()
+            // Lambda and fastutil entry arguments are often not inferable; the receiver's unique declaration of
+            // that name and arity is then the method the source compiled against.
+            val resolved = runCatching { query.resolve() }.getOrNull() ?: runCatching {
+                call.calculateResolvedType().asReferenceType().typeDeclaration.orElseThrow().declaredMethods
+                    .filter { it.name == query.nameAsString && it.numberOfParams == query.arguments.size }.singleOrNull()
+            }.getOrNull()
+            require(resolved != null && resolved.declaringType().qualifiedName == RECIPE_MANAGER) {
+                "Recipe lookup has no resolvable 1.21.1 RecipeManager declaration: $query"
+            }
+            val parameters = (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() }
+            val supported = when (query.nameAsString) {
+                "getRecipes" -> parameters.isEmpty()
+                "getAllRecipesFor" -> parameters.size == 1
+                "byKey" -> parameters == listOf(RESOURCE_LOCATION)
+                "getRecipeFor", "getRecipesFor", "getRemainingItemsFor" -> parameters.size == 3 && parameters[2] == LEVEL
+                else -> false
+            }
+            require(supported) { "1.21.1 RecipeManager#${query.nameAsString} has no exact recipe-map lookup: $query" }
+            val table = query.nameAsString == "getRecipesFor" && tableResult(query)
+            if (query.nameAsString == "getRecipesFor") {
+                names[query] = fresh(unit, "modporterRecipe") to fresh(unit, "modporterRegistries")
+            }
+            if (query.nameAsString == "getRemainingItemsFor") {
+                requireRemainingItems(query)
+                names[query] = fresh(unit, "modporterRecipe") to fresh(unit, "modporterInput")
+            }
+            require(syncedContent) {
+                "Recipe lookups need the server's recipes on the client through a required channel, but the project registers no synced registry content: $query"
+            }
+            if (declaring == LEVEL) {
+                val file = unit.storage.map { project.relativize(it.path).toString().replace('\\', '/') }.orElseGet {
+                    query.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse("?")
+                }
+                unknownLevelSites += ReportNote(UNKNOWN_LEVEL_SECTION, "$file:${query.begin.map { it.line }.orElse(0)}: `$query` stops with " +
+                    "IllegalStateException on a Level that is neither a ServerLevel nor a ClientLevel (1.21.1 asked that Level's own getRecipeManager)")
+            }
+            used = true
+            actions += {
+                attach(MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyRecipeLookup"), "of"))
+                names[query]?.let { (recipe, second) ->
+                    val result = when {
+                        query.nameAsString == "getRemainingItemsFor" -> "$recipe.getRemainingItems($second)"
+                        // The sort callback receives the holder, whose id the result table may need.
+                        table -> "${results.helper}.getResultItem($recipe, $second)"
+                        else -> "$recipe.value().getResultItem($second)"
+                    }
+                    query.addArgument(StaticJavaParser.parseExpression<Expression>("($recipe, $second) -> $result"))
+                }
+            }
+    }
+
+    /**
+     * The 1.21.1 sort key is `recipe.getResultItem(level.registryAccess()).getDescriptionId()`. 26.1.2 Recipe has no
+     * getResultItem: a recipe class of the queried type keeps its own source declaration, and the crafting recipes
+     * (CraftingRecipe and its subtypes) read the generated result table. True when the table answers.
+     */
+    private fun tableResult(query: MethodCallExpr): Boolean {
+        val type = runCatching { query.getArgument(0).calculateResolvedType() }.getOrNull()
+        val recipe = type?.takeIf { it.isReferenceType && it.asReferenceType().qualifiedName == RECIPE_TYPE }
+            ?.asReferenceType()?.typeParametersValues()?.singleOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
+        if ((recipe == null || recipe.qualifiedName == RECIPE) && registeredCreateResult(query)) {
+            results.use()
+            return true
+        }
+        require(recipe != null) { "Sorted recipe lookup needs a concrete recipe class to read its result: $query" }
+        val owners = recipe.typeDeclaration.orElseThrow().allMethods
+            .filter { it.name == "getResultItem" && it.paramTypes.size == 1 && it.paramTypes.single().describe() == HOLDER_LOOKUP_PROVIDER }
+            .map { it.declaringType().qualifiedName }
+        if (owners.any { it in sourceTypes }) return false
+        require(covered(recipe)) {
+            "Sorted recipe lookup reads 1.21.1 Recipe#getResultItem, which ${recipe.qualifiedName} does not declare in source " +
+                "and the recipe result table does not cover: $query"
+        }
+        results.use()
+        return true
+    }
+
+    /**
+     * The audited AllRecipeTypes enum registers distinct types and serializers for these two factories.
+     * Both serializers construct a ProcessingRecipe, which keeps its concrete getResultItem in the port.
+     * The queries intentionally use Recipe<I>; sort through the holder table and keep the caller's generic type.
+     */
+    private fun registeredCreateResult(query: MethodCallExpr): Boolean {
+        val lookup = query.arguments.firstOrNull() as? MethodCallExpr ?: return false
+        if (lookup.nameAsString != "getType" || lookup.arguments.isNotEmpty()) return false
+        val constant = lookup.scope.orElse(null) as? FieldAccessExpr ?: return false
+        val owner = query.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse(null)
+        val expected = when (constant.nameAsString) {
+            "SANDPAPER_POLISHING" -> "com.simibubi.create.content.equipment.sandPaper.SandPaperPolishingRecipe"
+            "FILLING" -> "com.simibubi.create.content.fluids.spout.FillingBySpout"
+            else -> return false
+        }
+        if (owner != expected || !createSnapshot.matches(project)) return false
+        return runCatching {
+            val enumeration = "com.simibubi.create.AllRecipeTypes"
+            constant.resolve().isEnumConstant && constant.calculateResolvedType().describe() == enumeration &&
+                lookup.resolve().declaringType().qualifiedName == enumeration
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 1.21.1 getRemainingItemsFor asked the first match's Recipe#getRemainingItems. 26.1.2 declares it on CraftingRecipe
+     * (22-24) only, so the queried recipe class must be a crafting recipe or keep its own source declaration.
+     */
+    private fun requireRemainingItems(query: MethodCallExpr) {
+        val type = runCatching { query.getArgument(0).calculateResolvedType() }.getOrNull()
+        val recipe = type?.takeIf { it.isReferenceType && it.asReferenceType().qualifiedName == RECIPE_TYPE }
+            ?.asReferenceType()?.typeParametersValues()?.singleOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
+        require(recipe != null) { "Remaining items lookup needs a concrete recipe class: $query" }
+        val owners = recipe.typeDeclaration.orElseThrow().allMethods.filter { it.name == "getRemainingItems" && it.paramTypes.size == 1 }
+            .map { it.declaringType().qualifiedName }
+        require(crafting(recipe) || owners.any { it in sourceTypes }) {
+            "1.21.1 Recipe#getRemainingItems of ${recipe.qualifiedName} has no 26.1.2 declaration: $query"
+        }
+    }
+
+    private fun crafting(type: com.github.javaparser.resolution.types.ResolvedReferenceType): Boolean =
+        type.qualifiedName == Neo2612RecipeResults.CRAFTING_RECIPE || type.allAncestors.any { it.qualifiedName == Neo2612RecipeResults.CRAFTING_RECIPE }
+
+    private fun covered(type: com.github.javaparser.resolution.types.ResolvedReferenceType): Boolean =
+        results.covers(type.qualifiedName, type.allAncestors.map { it.qualifiedName })
+
+    /**
+     * The holder a recipe receiver was read from: `holder.value()`, or a local initialized from it, when neither the
+     * local nor the holder variable is ever reassigned in the enclosing body. The holder carries the recipe id that
+     * the 26.1.2 TransmuteRecipe entry needs.
+     */
+    private fun holderOf(scope: Expression?): Expression? {
+        fun holderCall(expression: Expression?): Expression? {
+            val call = expression as? MethodCallExpr ?: return null
+            if (call.nameAsString != "value" || call.arguments.isNotEmpty()) return null
+            val holder = call.scope.orElse(null) ?: return null
+            val type = runCatching { holder.calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: return null
+            return holder.takeIf { type.qualifiedName == RECIPE_HOLDER && it is NameExpr && !reassigned(it) }
+        }
+        holderCall(scope)?.let { return it }
+        val name = scope as? NameExpr ?: return null
+        val variable = runCatching { name.resolve().toAst().orElse(null) }.getOrNull() as? VariableDeclarator ?: return null
+        if (variable.parentNode.orElse(null) !is VariableDeclarationExpr || reassigned(name)) return null
+        return holderCall(variable.initializer.orElse(null))
+    }
+
+    private fun reassigned(name: NameExpr): Boolean {
+        val body = name.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) ?: return true
+        return body.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == name.nameAsString } ||
+            body.findAll(com.github.javaparser.ast.expr.UnaryExpr::class.java).any { it.operator.name.contains("CREMENT") && (it.expression as? NameExpr)?.nameAsString == name.nameAsString }
+    }
+
+    /**
+     * Whether the receiver [name] of [call] is proven a value of the result table's domain (crafting, cooking and
+     * stonecutting recipes) where [call] reads it, although its static type is wider:
+     * - a guard: [call] lies in the right operand of a `&&`, the then-branch of a conditional or of an `if`, whose condition
+     *   holds only when [name] is such a recipe ([implies]); [name] is a local or parameter ([local]) declared before that
+     *   condition and never reassigned in its method, so the condition and [call] read the same value;
+     * - provenance: [name] is an unreassigned local initialized with `array[i]` of an unreassigned local array that is only
+     *   read ([readOnlyArray]) and was initialized by a call of a project method nothing overrides, whose every return is
+     *   `list.toArray(new T[0])` ([freshToArray]) of a local `new java.util.ArrayList<>()` used only by `list.add(value)`
+     *   statements each adding a proven value (its static type, or a guard at the add).
+     * The table answers each such value as 1.21.1 did, and throws for a runtime class it does not know.
+     */
+    private fun domainReceiver(name: NameExpr, call: Expression): Boolean = guarded(name, call) || provenance(name)
+
+    private fun unreassigned(name: String, scope: com.github.javaparser.ast.Node): Boolean =
+        scope.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).none { (it.target as? NameExpr)?.nameAsString == name } &&
+            scope.findAll(com.github.javaparser.ast.expr.UnaryExpr::class.java).none { it.operator.name.contains("CREMENT") && (it.expression as? NameExpr)?.nameAsString == name }
+
+    /**
+     * The local variable or parameter [name] denotes where it stands, by Java's scope rules, and the node its scope starts
+     * below: a declaration statement earlier in an enclosing block, a for, for-each, resource or catch variable, or a
+     * parameter of the enclosing callable or lambda. Null for a field, a pattern variable or a name declared elsewhere, so
+     * a guard or provenance proof never reasons about a value other code may change.
+     */
+    private fun local(name: NameExpr): Pair<com.github.javaparser.ast.Node, com.github.javaparser.ast.Node>? {
+        val id = name.nameAsString
+        fun declared(expression: Expression?) = (expression as? VariableDeclarationExpr)?.variables?.firstOrNull { it.nameAsString == id }
+        var child: com.github.javaparser.ast.Node = name
+        var parent = name.parentNode.orElse(null)
+        while (parent != null) {
+            val current: com.github.javaparser.ast.Node = parent
+            val previous = child
+            when (current) {
+                is com.github.javaparser.ast.stmt.BlockStmt -> {
+                    val index = current.statements.indexOfFirst { it === previous }
+                    val found = if (index > 0) current.statements.subList(0, index).asReversed().firstNotNullOfOrNull {
+                        declared((it as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression)
+                    } else null
+                    if (found != null) return found to current
+                }
+                is com.github.javaparser.ast.stmt.ForStmt -> if (current.initialization.none { it === previous }) {
+                    val found = current.initialization.firstNotNullOfOrNull { declared(it) }
+                    if (found != null) return found to current
+                }
+                is com.github.javaparser.ast.stmt.ForEachStmt -> if (current.body === previous) {
+                    val found = declared(current.variable)
+                    if (found != null) return found to current
+                }
+                is com.github.javaparser.ast.stmt.TryStmt -> if (current.tryBlock === previous) {
+                    val found = current.resources.firstNotNullOfOrNull { declared(it) }
+                    if (found != null) return found to current
+                }
+                is com.github.javaparser.ast.stmt.CatchClause -> if (current.body === previous && current.parameter.nameAsString == id) return current.parameter to current
+                is com.github.javaparser.ast.expr.LambdaExpr -> {
+                    val found = current.parameters.firstOrNull { it.nameAsString == id } ?: return null
+                    return found to current
+                }
+                is com.github.javaparser.ast.body.CallableDeclaration<*> -> {
+                    val found = current.parameters.firstOrNull { it.nameAsString == id } ?: return null
+                    return found to current
+                }
+                is com.github.javaparser.ast.body.TypeDeclaration<*> -> return null
+                // An anonymous class body declares its own members; a constructor argument reads the enclosing scope.
+                is com.github.javaparser.ast.expr.ObjectCreationExpr -> if (current.anonymousClassBody.map { body -> body.any { it === previous } }.orElse(false)) return null
+            }
+            child = current
+            parent = current.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun guarded(name: NameExpr, at: Expression): Boolean {
+        val callable = at.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) ?: return false
+        if (!unreassigned(name.nameAsString, callable)) return false
+        // Only a guard inside the local's scope (after its declaration) tests the same variable the call reads.
+        val scope = local(name)?.second ?: return false
+        var child: com.github.javaparser.ast.Node = at
+        var parent = at.parentNode.orElse(null)
+        while (parent != null && parent !== scope && parent !== callable && parent !is com.github.javaparser.ast.expr.LambdaExpr) {
+            val condition = when {
+                parent is com.github.javaparser.ast.expr.BinaryExpr && parent.operator == com.github.javaparser.ast.expr.BinaryExpr.Operator.AND && parent.right === child -> parent.left
+                parent is com.github.javaparser.ast.expr.ConditionalExpr && parent.thenExpr === child -> parent.condition
+                parent is com.github.javaparser.ast.stmt.IfStmt && parent.thenStmt === child -> parent.condition
+                else -> null
+            }
+            if (condition != null && implies(condition, name.nameAsString, 0)) return true
+            child = parent
+            parent = parent.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    /** Whether [condition], when true, makes the variable [variable] a recipe of the table's domain. */
+    private fun implies(condition: Expression, variable: String, depth: Int): Boolean = when (condition) {
+        is com.github.javaparser.ast.expr.EnclosedExpr -> implies(condition.inner, variable, depth)
+        is com.github.javaparser.ast.expr.InstanceOfExpr -> (condition.expression as? NameExpr)?.nameAsString == variable &&
+            runCatching { condition.type.resolve().asReferenceType() }.getOrNull()?.let { covered(it) } == true
+        is com.github.javaparser.ast.expr.BinaryExpr -> when (condition.operator) {
+            com.github.javaparser.ast.expr.BinaryExpr.Operator.AND -> implies(condition.left, variable, depth) || implies(condition.right, variable, depth)
+            com.github.javaparser.ast.expr.BinaryExpr.Operator.OR -> implies(condition.left, variable, depth) && implies(condition.right, variable, depth)
+            else -> false
+        }
+        is com.github.javaparser.ast.expr.ConditionalExpr -> implies(condition.thenExpr, variable, depth) && implies(condition.elseExpr, variable, depth)
+        is MethodCallExpr -> depth < 3 && predicate(condition, variable, depth)
+        else -> false
+    }
+
+    /**
+     * The project's own node of a method the symbol solver bound in its separate parse of the file (same owner type and
+     * position), so later resolution runs in the project's units.
+     */
+    private fun own(method: MethodDeclaration): MethodDeclaration {
+        fun key(node: MethodDeclaration) = node.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse("?") +
+            "@" + node.range.map { it.begin.toString() }.orElse("?")
+        val wanted = key(method)
+        return units.asSequence().flatMap { it.findAll(MethodDeclaration::class.java).asSequence() }.firstOrNull { it.nameAsString == method.nameAsString && key(it) == wanted } ?: method
+    }
+
+    /**
+     * `m(..., variable, ...)` of a project method no subclass can override (static, private or final) whose body is one
+     * `return` implying its parameter (never reassigned) is a domain recipe.
+     */
+    private fun predicate(call: MethodCallExpr, variable: String, depth: Int): Boolean {
+        if (call.scope.isPresent && call.scope.get() !is com.github.javaparser.ast.expr.ThisExpr) return false
+        val index = call.arguments.indexOfFirst { (it as? NameExpr)?.nameAsString == variable }.takeIf { it >= 0 } ?: return false
+        val method = (runCatching { call.resolve().toAst().orElse(null) }.getOrNull() as? MethodDeclaration)?.let { own(it) } ?: return false
+        if (!(method.isStatic || method.isPrivate || method.isFinal)) return false
+        val parameter = method.parameters.getOrNull(index)?.nameAsString ?: return false
+        val returned = (method.body.orElse(null)?.statements?.singleOrNull() as? com.github.javaparser.ast.stmt.ReturnStmt)?.expression?.orElse(null) ?: return false
+        return unreassigned(parameter, method) && implies(returned, parameter, depth + 1)
+    }
+
+    /** The local variable (not a parameter) [name] denotes, by [local]. */
+    private fun localVariable(name: NameExpr): VariableDeclarator? =
+        (local(name)?.first as? VariableDeclarator)?.takeIf { it.parentNode.orElse(null) is VariableDeclarationExpr }
+
+    /**
+     * Whether every use of the local array [name] in [callable] only reads an element (`array[i]`, never written, incremented
+     * or otherwise escaping) or its `length`, so its elements stay the ones its initializer returned.
+     */
+    private fun readOnlyArray(name: NameExpr, callable: com.github.javaparser.ast.Node): Boolean =
+        callable.findAll(NameExpr::class.java).filter { it.nameAsString == name.nameAsString }.all { use ->
+            when (val parent = use.parentNode.orElse(null)) {
+                is com.github.javaparser.ast.expr.ArrayAccessExpr -> parent.name === use && parent.parentNode.orElse(null).let { holder ->
+                    !(holder is com.github.javaparser.ast.expr.AssignExpr && holder.target === parent) && holder !is com.github.javaparser.ast.expr.UnaryExpr
+                }
+                is com.github.javaparser.ast.expr.FieldAccessExpr -> parent.scope === use && parent.nameAsString == "length"
+                else -> false
+            }
+        }
+
+    /**
+     * `list.toArray(new T[0])` (or `list.toArray(T[]::new)`): ArrayList#toArray then returns a new array holding exactly the
+     * list's elements. A longer argument array would be returned itself, with its own elements after the list's.
+     */
+    private fun freshToArray(call: MethodCallExpr): Boolean {
+        if (call.nameAsString != "toArray" || call.arguments.size != 1) return false
+        return when (val argument = call.getArgument(0)) {
+            is com.github.javaparser.ast.expr.ArrayCreationExpr -> !argument.initializer.isPresent && argument.levels.size == 1 &&
+                (argument.levels[0].dimension.orElse(null) as? com.github.javaparser.ast.expr.IntegerLiteralExpr)?.value == "0"
+            is MethodReferenceExpr -> argument.identifier == "new" && (argument.scope as? com.github.javaparser.ast.expr.TypeExpr)?.type is com.github.javaparser.ast.type.ArrayType
+            else -> false
+        }
+    }
+
+    private fun provenance(name: NameExpr): Boolean {
+        val variable = localVariable(name) ?: return false
+        val callable = name.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) ?: return false
+        if (!unreassigned(name.nameAsString, callable)) return false
+        val access = variable.initializer.orElse(null) as? com.github.javaparser.ast.expr.ArrayAccessExpr ?: return false
+        val array = access.name as? NameExpr ?: return false
+        val arrayVariable = localVariable(array) ?: return false
+        if (!unreassigned(array.nameAsString, callable) || !readOnlyArray(array, callable)) return false
+        val source = arrayVariable.initializer.orElse(null) as? MethodCallExpr ?: return false
+        val method = (runCatching { source.resolve().toAst().orElse(null) }.getOrNull() as? MethodDeclaration)?.let { own(it) } ?: return false
+        if (!(method.isStatic || method.isPrivate || method.isFinal)) return false
+        val returns = method.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java).filter { it.findAncestor(com.github.javaparser.ast.expr.LambdaExpr::class.java).isEmpty }
+        return returns.isNotEmpty() && returns.all { statement ->
+            val toArray = statement.expression.orElse(null) as? MethodCallExpr ?: return@all false
+            val list = toArray.scope.orElse(null) as? NameExpr ?: return@all false
+            freshToArray(toArray) && provenList(list, method)
+        }
+    }
+
+    /** A local `new java.util.ArrayList<>()` of [method] used only by `list.add(value)` statements of proven values and returned `toArray` calls. */
+    private fun provenList(list: NameExpr, method: MethodDeclaration): Boolean {
+        val declarator = localVariable(list) ?: return false
+        val created = declarator.initializer.orElse(null) as? com.github.javaparser.ast.expr.ObjectCreationExpr ?: return false
+        if (created.arguments.isNotEmpty() || created.anonymousClassBody.isPresent ||
+            runCatching { created.type.resolve().asReferenceType().qualifiedName }.getOrNull() != "java.util.ArrayList") return false
+        if (!unreassigned(list.nameAsString, method)) return false
+        return method.findAll(NameExpr::class.java).filter { it.nameAsString == list.nameAsString }.all { use ->
+            val call = use.parentNode.orElse(null) as? MethodCallExpr ?: return@all false
+            if (call.scope.orElse(null) !== use) return@all false
+            when (call.nameAsString) {
+                "toArray" -> call.parentNode.orElse(null) is com.github.javaparser.ast.stmt.ReturnStmt
+                "add" -> call.arguments.size == 1 && call.parentNode.orElse(null) is com.github.javaparser.ast.stmt.ExpressionStmt && call.getArgument(0).let { value ->
+                    runCatching { value.calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()?.let { covered(it) } == true ||
+                        value is NameExpr && guarded(value, call)
+                }
+                else -> false
+            }
+        }
+    }
+
+    /**
+     * Direct 1.21.1 `recipe.getResultItem(registries)` calls that bind to a vanilla declaration read the generated
+     * result table, which reproduces the 1.21.1 answer of every crafting recipe class this mod could see. A `super`
+     * call or a receiver outside the crafting recipes has no table entry and refuses.
+     */
+    private fun resultItems(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "getResultItem" || call.arguments.size != 1) continue
+            val declaration = runCatching { call.resolve() }.getOrNull() ?: continue
+            val owner = declaration.declaringType()
+            if (owner.qualifiedName in sourceTypes || declaration.numberOfParams != 1 || declaration.getParam(0).type.describe() != HOLDER_LOOKUP_PROVIDER) continue
+            if (owner.qualifiedName != RECIPE && owner.allAncestors.none { it.qualifiedName == RECIPE }) continue
+            val scope = call.scope.orElse(null)
+            require(scope !is com.github.javaparser.ast.expr.SuperExpr) {
+                "1.21.1 super.getResultItem reads a vanilla result field that 26.1.2 Recipe no longer declares: $call"
+            }
+            // An implicit receiver is the enclosing class's `this`.
+            val receiver: Pair<String, Boolean>? = if (scope == null) {
+                call.findAncestor(ClassOrInterfaceDeclaration::class.java).map { runCatching { it.resolve() }.getOrNull() }.orElse(null)?.let { type ->
+                    type.qualifiedName to results.covers(type.qualifiedName, type.allAncestors.map { it.qualifiedName })
+                }
+            } else {
+                runCatching { scope.calculateResolvedType() }.getOrNull()?.let { type ->
+                    // Optional<? extends AbstractCookingRecipe>#get exposes a captured result.
+                    // An extends bound proves the same table domain as a direct reference.
+                    if (type.isWildcard && type.asWildcard().isExtends) type.asWildcard().boundedType else type
+                }?.takeIf { it.isReferenceType }?.asReferenceType()
+                    ?.let { it.qualifiedName to covered(it) }
+            }
+            refusal = null
+            val createResult = (scope as? NameExpr)?.let { createResultContext(it, call) }
+            val proven = createResult != null ||
+                scope is NameExpr && (createSandpaperConverter(scope, call) || createJeiCookingComparison(scope, call)) ||
+                receiver != null && (receiver.second || scope is NameExpr && (domainReceiver(scope, call) || passedRecipes(scope, 0) != null)) ||
+                // Lead decision 3: a receiver whose every value is proven by its flow (a lambda parameter has no static type).
+                scope is NameExpr && run { refusal = null; flows(Flow.VALUE, scope, Visited(), 0) }
+            require(proven) {
+                "1.21.1 Recipe#getResultItem on ${receiver?.first ?: "an untyped receiver"} has no 26.1.2 result table for the proven receiver: $call" + (refusal?.let { ": $it" } ?: "")
+            }
+            results.use()
+            val holder = holderOf(scope)
+            val useLevel = createResult == CreateResultContext.LEVEL && holder == null
+            if (useLevel) {
+                used = true
+                results.requireLevelResult()
+            }
+            actions += {
+                val argument = if (useLevel) call.getArgument(0).asMethodCallExpr().scope.orElseThrow() else call.getArgument(0)
+                val replacement = MethodCallExpr(StaticJavaParser.parseExpression(results.helper),
+                    if (useLevel) "getResultItemInLevel" else "getResultItem")
+                call.replace(replacement)
+                replacement.addArgument(holder?.let { NameExpr((it as NameExpr).nameAsString) } ?: scope ?: com.github.javaparser.ast.expr.ThisExpr())
+                replacement.addArgument(argument)
+            }
+        }
+    }
+
+    private enum class CreateResultContext { DIRECT, LEVEL }
+
+    private fun adaptCreateIngredientLists(unit: CompilationUnit, actions: MutableList<() -> Unit>, replaced: (MethodCallExpr) -> Boolean) {
+        val reads = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getIngredients" && it.arguments.isEmpty() }
+        if (reads.isEmpty() || !createSnapshot.matches(project)) return
+        for (call in reads) {
+            val caller = call.parentNode.orElse(null) as? MethodCallExpr
+            if (caller != null && replaced(caller)) continue
+            val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+            if (method?.nameAsString == "assignCompleteRecipe" &&
+                method.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }
+                    .orElse(null) == Neo2612CreateBlueprintIngredients.OWNER) continue
+            val owner = runCatching {
+                val resolved = types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve()
+                resolved.declaringType().qualifiedName
+            }.getOrNull()
+            if (owner !in Neo2612RecipeResults.LEGACY_INGREDIENT_OWNERS) continue
+            if (call.scope.orElse(null) is SuperExpr) continue
+            results.requireCreateIngredientLists()
+            actions += {
+                val receiver = call.scope.map { it.clone() }.orElseGet { com.github.javaparser.ast.expr.ThisExpr() }
+                val replacement = MethodCallExpr(StaticJavaParser.parseExpression(results.helper), "getLegacyIngredients")
+                    .addArgument(receiver)
+                check(call.replace(replacement)) { "Ingredient-list read left its recipe receiver: $call" }
+            }
+        }
+    }
+
+    private fun adaptCreateBlueprintIngredients(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return
+        val owner = type.fullyQualifiedName.orElse(null)
+        if (owner !in setOf(Neo2612CreateBlueprintIngredients.OWNER, CREATE_PROCESSING_RECIPE) || !createSnapshot.matches(project)) return
+        if (owner == CREATE_PROCESSING_RECIPE) {
+            val method = type.getMethodsByName("getIngredients").single()
+            actions += { method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") } }
+            return
+        }
+        val method = type.getMethodsByName("assignCompleteRecipe").single()
+        val call = method.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getIngredients" && it.arguments.isEmpty() }
+        require(call.resolve().declaringType().qualifiedName == RECIPE) { "The blueprint ingredient read changed: $call" }
+        val recipe = call.scope.orElseThrow()
+        val level = method.getParameter(0).nameAsString
+        results.requireCreateBlueprintIngredients()
+        used = true
+        actions += {
+            val lookup = MethodCallExpr(StaticJavaParser.parseExpression(results.helper), "getBlueprintIngredients")
+                .addArgument(recipe.clone()).addArgument(NameExpr(level))
+            check(call.replace(lookup)) { "The blueprint ingredient read left its source data flow" }
+        }
+    }
+
+    /** JEI 29 supplies holders for its vanilla categories, and still passes raw recipes for project categories. */
+    private fun adaptCreateStockKeeperRecipe(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return
+        if (owner.fullyQualifiedName.orElse(null) != CREATE_STOCK_KEEPER || !createSnapshot.matches(project)) return
+        val entry = owner.getMethodsByName("transferRecipe").single()
+        val input = entry.getParameter(1)
+        val guard = entry.findAll(InstanceOfExpr::class.java).single {
+            it.expression.toString() == input.nameAsString && it.type.resolve().asReferenceType().qualifiedName == RECIPE
+        }
+        val value = guard.expression.asNameExpr()
+        val statement = guard.findAncestor(com.github.javaparser.ast.stmt.IfStmt::class.java).orElseThrow()
+        results.requireRecipeValue()
+        actions += {
+            val block = entry.body.orElseThrow()
+            val index = block.statements.indexOf(statement)
+            check(index >= 0) { "The stock keeper recipe left its source guard" }
+            block.addStatement(index, StaticJavaParser.parseStatement(
+                "Object recipeInput = ${results.helper}.recipeValue(${value.nameAsString});"))
+            value.setName("recipeInput")
+        }
+    }
+
+    /**
+     * The pinned Create source closes these four dispatch paths. Saw's private cache key only admits CUTTING and
+     * STONECUTTING, and its predicate is the only caller of outputMatchesFilter. ApplyRecipeOn's in-project callers
+     * pass cooking or project ProcessingRecipe values. The mixer and press admit crafting, mixing, compacting and
+     * source brewing results. The basin, blueprint and stock keeper can receive transmute recipes, so retain their loaded
+     * identity. Blueprint uses the level's recipe-manager value, while JEI and Create's client lookup share the same
+     * RecipesReceivedEvent values. The stock keeper stores that same recipe in the request rather than a copy.
+     */
+    private fun createResultContext(scope: NameExpr, call: MethodCallExpr): CreateResultContext? {
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        val type = owner.fullyQualifiedName.orElse(null)
+        val methodName = method.nameAsString
+        val matches = when (type) {
+            "com.simibubi.create.content.kinetics.saw.SawBlockEntity" ->
+                scope.nameAsString == "recipe" && method.nameAsString == "applyRecipe"
+            "com.simibubi.create.foundation.recipe.RecipeConditions" ->
+                scope.nameAsString == "r" && method.nameAsString == "outputMatchesFilter"
+            "com.simibubi.create.foundation.recipe.RecipeApplier" ->
+                scope.nameAsString == "recipe" && method.nameAsString == "applyRecipeOn"
+            "com.simibubi.create.content.processing.basin.BasinRecipe" ->
+                scope.nameAsString == "recipe" && method.nameAsString in setOf("match", "apply", "convertShapeless")
+            "com.simibubi.create.content.equipment.blueprint.BlueprintItem" ->
+                scope.nameAsString == "recipe" && methodName == "assignCompleteRecipe"
+            CREATE_STOCK_KEEPER ->
+                scope.nameAsString == "recipe" && methodName == "transferRecipeOnClient"
+            "com.simibubi.create.content.logistics.stockTicker.CraftableBigItemStack" ->
+                scope.nameAsString == "recipe" && methodName == "getOutputCount"
+            else -> false
+        }
+        if (!matches || !createSnapshot.matches(project)) return null
+        val readsLevel = type in setOf("com.simibubi.create.content.processing.basin.BasinRecipe",
+            "com.simibubi.create.content.equipment.blueprint.BlueprintItem", CREATE_STOCK_KEEPER,
+            "com.simibubi.create.content.logistics.stockTicker.CraftableBigItemStack")
+        if (!readsLevel) return CreateResultContext.DIRECT
+        val registries = call.getArgument(0).asMethodCallExpr()
+        require(registries.nameAsString == "registryAccess" && registries.arguments.isEmpty() && registries.scope.isPresent) {
+            "The Create legacy result needs the level that owns its recipes: $call"
+        }
+        return CreateResultContext.LEVEL
+    }
+
+    /** The pinned JEI registration runs this converter only over the sandpaper polishing recipe type. */
+    private fun createSandpaperConverter(scope: NameExpr, call: MethodCallExpr): Boolean {
+        if (scope.nameAsString != "sandpaperRecipe") return false
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (!method.isStatic || method.nameAsString != "convert" ||
+            owner.fullyQualifiedName.orElse(null) != "com.simibubi.create.content.kinetics.deployer.DeployerApplicationRecipe" ||
+            method.parameters.singleOrNull()?.nameAsString != scope.nameAsString || !createSnapshot.matches(project)) return false
+        val converter = referencesByName["convert"].orEmpty().singleOrNull { it.toString() == "DeployerApplicationRecipe::convert" }
+            ?: return false
+        val registration = converter.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        return registration.nameAsString == "addTypedRecipes" && registration.arguments.size == 2 &&
+            registration.getArgument(1) === converter && registration.getArgument(0).toString() == "AllRecipeTypes.SANDPAPER_POLISHING::getType" &&
+            results.covers("com.simibubi.create.content.equipment.sandPaper.SandPaperPolishingRecipe", emptyList())
+    }
+
+    /** The pinned fan-blasting category compares its smelting and blasting lists to smoking exclusions. */
+    private fun createJeiCookingComparison(scope: NameExpr, call: MethodCallExpr): Boolean {
+        if (scope.nameAsString !in setOf("recipe1", "recipe2")) return false
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        val jei = "com.simibubi.create.compat.jei.CreateJEI"
+        if (!method.isStatic || method.nameAsString != "doOutputsMatch" || owner.fullyQualifiedName.orElse(null) != jei ||
+            method.parameters.map { it.nameAsString } != listOf("recipe1", "recipe2") || !createSnapshot.matches(project)) return false
+        val removal = callsByName["removeRecipes"].orEmpty().singleOrNull {
+            it.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { owner -> owner.fullyQualifiedName }.orElse(null) == jei
+        } ?: return false
+        val blasting = removal.scope.orElse(null) as? MethodCallExpr ?: return false
+        val smelting = blasting.scope.orElse(null) as? MethodCallExpr ?: return false
+        return removal.arguments.singleOrNull()?.toString() == "() -> RecipeType.SMOKING" &&
+            blasting.nameAsString == "addTypedRecipes" && blasting.arguments.singleOrNull()?.toString() == "() -> RecipeType.BLASTING" &&
+            smelting.nameAsString == "addTypedRecipesExcluding" &&
+            smelting.arguments.map { it.toString() } == listOf("() -> RecipeType.SMELTING", "() -> RecipeType.BLASTING") &&
+            results.covers("net.minecraft.world.item.crafting.AbstractCookingRecipe", emptyList())
+    }
+
+    private fun createFanDisplayParameter(parameter: Parameter, method: MethodDeclaration): Boolean {
+        if (parameter.nameAsString != "recipe" || method.nameAsString != "setRecipe") return false
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        // FanBlasting and FanSmoking inherit this body. The MultiOutput branches have their own setRecipe.
+        return owner.fullyQualifiedName.orElse(null) == "com.simibubi.create.compat.jei.category.ProcessingViaFanCategory" &&
+            createSnapshot.matches(project) && results.covers("net.minecraft.world.item.crafting.AbstractCookingRecipe", emptyList())
+    }
+
+    /**
+     * A recipe parameter (never reassigned) of a project method no platform code calls: a static, private or final method, or
+     * one of a class nothing extends, that no method reference names and that overrides no platform method. Every project
+     * call passes a value of the table's domain: an expression of a crafting, cooking or stonecutting recipe type, a local
+     * initialized with one, null (1.21.1 getResultItem and the table both throw a NullPointerException on it), or such a
+     * parameter of a caller. Static types are the compiler's: `getRecipeFor(RecipeType.SMELTING, ...)` yields
+     * `RecipeHolder<SmeltingRecipe>` (RecipeType.java:13), and each value a 1.21.1 cooking query returns is cast to that type's
+     * recipe class where vanilla reads it. Returns the parameter's callers, or null when the proof fails.
+     */
+    private var refusal: String? = null
+
+    private fun refuse(reason: String): List<MethodCallExpr>? { if (refusal == null) refusal = reason; return null }
+
+    private fun passedRecipes(name: NameExpr, depth: Int): List<MethodCallExpr>? {
+        if (depth > 3) return refuse("the recipe passes through more than three parameters")
+        val parameter = runCatching { name.resolve().toAst().orElse(null) }.getOrNull() as? Parameter ?: return refuse("`$name` is not a parameter")
+        val method = parameter.parentNode.orElse(null) as? MethodDeclaration ?: return refuse("`$name` is not a method parameter")
+        if (method.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == parameter.nameAsString }) return refuse("`$name` is reassigned")
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return refuse("`$name` is a parameter of a method outside a class")
+        val qualified = owner.fullyQualifiedName.orElse(null) ?: return refuse("${owner.nameAsString} has no qualified name")
+        val subclassed = units.any { unit -> unit.findAll(ClassOrInterfaceDeclaration::class.java).any { declaration ->
+            declaration.extendedTypes.any { type -> runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull().let { it == qualified || it == null && type.nameAsString == owner.nameAsString } } } }
+        if (!(method.isStatic || method.isPrivate || method.isFinal || owner.isFinal || !subclassed)) return refuse("${owner.nameAsString}#${method.nameAsString} may be overridden by a project subclass")
+        val target = runCatching { method.resolve() }.getOrNull() ?: return refuse("${owner.nameAsString}#${method.nameAsString} does not resolve")
+        val inherited = runCatching { owner.resolve().allAncestors.any { ancestor ->
+            ancestor.typeDeclaration.orElse(null)?.declaredMethods?.any { it.name == method.nameAsString && it.numberOfParams == method.parameters.size } == true } }.getOrNull()
+        if (inherited != false) return refuse("${owner.nameAsString}#${method.nameAsString} may override a platform method")
+        val index = method.parameters.indexOf(parameter)
+        val calls = projectCalls(method, qualified, target.qualifiedSignature) ?: return null
+        if (calls.isEmpty()) return refuse("no project call of ${owner.nameAsString}#${method.nameAsString} proves its recipe")
+        for (call in calls) {
+            val argument = call.getArgument(index)
+            if (argument is com.github.javaparser.ast.expr.NullLiteralExpr || domain(argument)) continue
+            // The symbol solver may answer a local with its declaration expression, or not at all: the name's single
+            // declarator in the calling method is the local then.
+            val local = (argument as? NameExpr)?.let { argumentName ->
+                when (val resolved = runCatching { argumentName.resolve().toAst().orElse(null) }.getOrNull()) {
+                    is VariableDeclarator, is Parameter -> resolved
+                    is VariableDeclarationExpr -> resolved.variables.firstOrNull { it.nameAsString == argumentName.nameAsString }
+                    else -> argumentName.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null)?.let { callable ->
+                        callable.parameters.firstOrNull { it.nameAsString == argumentName.nameAsString }
+                            ?: callable.findAll(VariableDeclarator::class.java).filter { it.nameAsString == argumentName.nameAsString }.singleOrNull()
+                    }
+                }
+            }
+            when {
+                local is VariableDeclarator && local.parentNode.orElse(null) is VariableDeclarationExpr && !reassigned(argument as NameExpr) &&
+                    local.initializer.map { domain(it) }.orElse(false) -> Unit
+                local is Parameter && passedRecipes(argument as NameExpr, depth + 1) != null -> Unit
+                else -> return refuse("`$call` passes `$argument`, which is not proven a crafting, cooking or stonecutting recipe")
+            }
+        }
+        return calls
+    }
+
+    /** The caller proof has already excluded virtual overrides. An unrelated name does not enter its argument flow. */
+    private fun projectCalls(method: MethodDeclaration, owner: String, signature: String): List<MethodCallExpr>? {
+        val owners = setOf(owner)
+        for (reference in referencesByName[method.nameAsString].orEmpty()) {
+            val resolved = runCatching { reference.resolve().qualifiedSignature }.getOrNull()
+            if (resolved == signature || resolved == null && types?.let { Neo2612Resolution.cannotBeOwnedBy(reference, owners, it) } != true) {
+                return refuse("${owner.substringAfterLast('.')}#${method.nameAsString} is named by a method reference")
+            }
+        }
+        val calls = mutableListOf<MethodCallExpr>()
+        for (call in callsByName[method.nameAsString].orEmpty()) {
+            if (call.arguments.size != method.parameters.size) continue
+            val resolved = runCatching {
+                (types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve()).qualifiedSignature
+            }.getOrNull()
+            if (resolved == null) {
+                val solver = types ?: return refuse("the call `$call` does not resolve")
+                if (Neo2612Resolution.cannotBeOwnedBy(call, owners, solver) || disjointCallArgument(method, call, solver)) continue
+                if (!uniqueStaticCaller(method, call, solver, signature)) return refuse("the call `$call` does not resolve")
+                calls += call
+            }
+            if (resolved == signature) calls += call
+        }
+        return calls
+    }
+
+    /** A unique static declaration can bind even when JavaParser cannot infer an argument in a nested callback. */
+    private fun uniqueStaticCaller(method: MethodDeclaration, call: MethodCallExpr, solver: TypeSolver, signature: String): Boolean {
+        if (!method.isStatic || method.parameters.any { it.isVarArgs }) return false
+        return runCatching {
+            fun unique(type: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration): Boolean =
+                type.allMethods.filter { it.name == method.nameAsString }.map { it.declaration.qualifiedSignature }
+                    .distinct().singleOrNull() == signature
+            if (call.scope.isPresent) {
+                val type = Neo2612Resolution.receiverType(call, solver)
+                return@runCatching type.isReferenceType && type.asReferenceType().typeDeclaration.map { unique(it) }.orElse(false)
+            }
+            for (node in generateSequence(call.parentNode.orElse(null)) { it.parentNode.orElse(null) }) {
+                if (node is com.github.javaparser.ast.expr.ObjectCreationExpr && node.anonymousClassBody.isPresent ||
+                    node is com.github.javaparser.ast.body.EnumConstantDeclaration && node.classBody.isNotEmpty()) return@runCatching false
+                if (node !is com.github.javaparser.ast.body.TypeDeclaration<*>) continue
+                val type = node.resolve()
+                if (type.allMethods.any { it.name == method.nameAsString }) return@runCatching unique(type)
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    /** A resolved method result whose erased type cannot be assigned to the parameter excludes that invocation. */
+    private fun disjointCallArgument(method: MethodDeclaration, call: MethodCallExpr, solver: TypeSolver): Boolean {
+        if (method.parameters.any { it.isVarArgs }) return false
+        return call.arguments.indices.any { index ->
+            val argument = call.getArgument(index) as? MethodCallExpr ?: return@any false
+            runCatching {
+                val parameter = method.getParameter(index).type.resolve().erasure()
+                val result = Neo2612Resolution.method(argument, solver).returnType
+                result.isReferenceType && parameter.isReferenceType && !parameter.isAssignableBy(result.erasure())
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * An expression whose static type is a crafting, cooking or stonecutting recipe; or `recipes.getRecipeFor(type, ...)`
+     * `.map(RecipeHolder::value)` and `.orElse(null)` / `.orElseThrow()` / `.get()`, whose recipe type's type argument is one
+     * (1.21.1 RecipeManager#getRecipeFor returns `Optional<RecipeHolder<T>>` of a `RecipeType<T>`; the symbol solver does
+     * not infer the method reference's result).
+     */
+    private fun no(reason: String): Boolean { if (refusal == null) refusal = reason; return false }
+
+    private fun domain(expression: Expression): Boolean {
+        val type = runCatching { expression.calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
+        if (type != null && covered(type)) return true
+        val unwrapped = (expression as? MethodCallExpr)?.takeIf {
+            it.nameAsString == "orElse" && it.arguments.singleOrNull() is com.github.javaparser.ast.expr.NullLiteralExpr ||
+                it.nameAsString in setOf("orElseThrow", "get") && it.arguments.isEmpty()
+        }?.scope?.orElse(null) as? MethodCallExpr ?: return false
+        val value = unwrapped.takeIf { it.nameAsString == "map" && (it.arguments.singleOrNull() as? MethodReferenceExpr)?.let { reference ->
+            reference.identifier == "value" && runCatching { (reference.scope as com.github.javaparser.ast.expr.TypeExpr).type.resolve().asReferenceType().qualifiedName }.getOrNull() == RECIPE_HOLDER } == true }
+            ?.scope?.orElse(null) as? MethodCallExpr ?: return no("`$unwrapped` is not a map(RecipeHolder::value) of a recipe query")
+        if (value.nameAsString != "getRecipeFor" || value.arguments.isEmpty() ||
+            runCatching { value.scope.orElseThrow().calculateResolvedType().asReferenceType().qualifiedName }.getOrNull() != RECIPE_MANAGER) return no("`$value` is not a RecipeManager#getRecipeFor query")
+        val recipeType = runCatching { value.getArgument(0).calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
+            ?: return no("the recipe type `${value.getArgument(0)}` is not typed")
+        if (recipeType.qualifiedName != RECIPE_TYPE) return no("`${value.getArgument(0)}` is a ${recipeType.qualifiedName}, not a RecipeType")
+        val argument = recipeType.typeParametersValues().singleOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
+            ?: return no("`${value.getArgument(0)}` has no recipe class argument")
+        return covered(argument) || no("`${value.getArgument(0)}` queries ${argument.qualifiedName}")
+    }
+
+    // ---- Value and element flows of recipe receivers (lead decision 3) ----
+
+    /** What a flow proves of an expression: its value, or every element of the collection it holds, is null or a domain recipe. */
+    internal enum class Flow { VALUE, ELEMENTS }
+
+    /**
+     * The declarations on the current flow path, compared by identity: JavaParser nodes are equal when structurally equal,
+     * so two parameters `List<? extends Recipe<?>> recipes` of different methods would otherwise pass for one.
+     */
+    internal class Visited private constructor(private val nodes: List<com.github.javaparser.ast.Node>) {
+        constructor() : this(emptyList())
+        operator fun contains(node: com.github.javaparser.ast.Node): Boolean = nodes.any { it === node }
+        operator fun plus(node: com.github.javaparser.ast.Node): Visited = Visited(nodes + node)
+    }
+
+    /**
+     * Whether every value [expression] can hold where it is read is null or a recipe of the result table's domain
+     * ([Flow.VALUE]), or every element of every collection it can hold is ([Flow.ELEMENTS]). The proof follows where values
+     * come from, inside the project's own sources:
+     * - a static type the table covers (a collection whose element type is covered), null, and fresh empty collections;
+     * - parentheses, casts, conditionals and switch expressions (each result); `list.get(i)` (an element of `list`);
+     * - an unreassigned local or for-each variable (its initializer, or an element of what it iterates); a parameter of a
+     *   method or constructor no platform code calls (every project call's argument, [arguments]); a private field (its
+     *   initializer and every assignment in its top-level class); a call of a project method nothing overrides (every
+     *   return); the key extractor's parameter of `Comparator.comparing*` sorting a list (an element of that list); the
+     *   value of an entry of a local map iterated by `entrySet()` (every list the map holds, [mapValues]).
+     * A collection reachable through a variable whose static type could take any other recipe (`List<Recipe<?>>`) must
+     * also never receive one: every use of that variable is a read or removal, an insertion of proven values, or an escape
+     * into a type that cannot take new elements (`List<? extends Recipe<?>>`, [aliasUse]). Java's type system then keeps
+     * every other alias from adding anything but null, as it guarantees every static type the table already trusts.
+     * A value revisited on its own path is the flow's induction hypothesis: values only move around a cycle, so the
+     * proof needs every other source. The table still throws for a runtime class it does not know.
+     */
+    internal fun flows(flow: Flow, expression: Expression, seen: Visited, depth: Int): Boolean {
+        if (depth > 24) return no("the recipe flows through more than 24 steps")
+        when (expression) {
+            is com.github.javaparser.ast.expr.EnclosedExpr -> return flows(flow, expression.inner, seen, depth + 1)
+            is com.github.javaparser.ast.expr.CastExpr -> return flows(flow, expression.expression, seen, depth + 1)
+            is com.github.javaparser.ast.expr.NullLiteralExpr -> return true
+            is com.github.javaparser.ast.expr.ConditionalExpr ->
+                return flows(flow, expression.thenExpr, seen, depth + 1) && flows(flow, expression.elseExpr, seen, depth + 1)
+            is com.github.javaparser.ast.expr.SwitchExpr -> {
+                val branches = switchResults(expression) ?: return no("`$expression` has a switch result that is not an expression")
+                return branches.all { flows(flow, it, seen, depth + 1) }
+            }
+            else -> Unit
+        }
+        if (flow == Flow.VALUE && domain(expression)) return true
+        if (flow == Flow.ELEMENTS && (coveredElements(expression) || freshCollection(expression))) return true
+        return when (expression) {
+            is NameExpr -> named(flow, expression, seen, depth)
+            is com.github.javaparser.ast.expr.FieldAccessExpr -> {
+                val declarator = fieldOf(expression) ?: return no("`$expression` is not a project field")
+                field(flow, declarator, seen, depth)
+            }
+            is MethodCallExpr -> when {
+                flow == Flow.VALUE && listGet(expression) -> flows(Flow.ELEMENTS, expression.scope.orElseThrow(), seen, depth + 1)
+                flow == Flow.ELEMENTS && createJeiTypedList(expression) -> true
+                flow == Flow.ELEMENTS && expression.nameAsString == "getValue" && expression.arguments.isEmpty() ->
+                    entryValues(expression, seen, depth)
+                else -> returned(flow, expression, seen, depth)
+            }
+            else -> no("`$expression` is not a proven recipe ${if (flow == Flow.VALUE) "value" else "collection"}")
+        }
+    }
+
+    /** These pinned builders return a freshly queried recipe list; the excluding form only removes entries. */
+    private fun createJeiTypedList(call: MethodCallExpr): Boolean {
+        if (call.nameAsString !in setOf("getTypedRecipes", "getTypedRecipesExcluding") || call.arguments.isEmpty()) return false
+        return runCatching {
+            val method = types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve()
+            if (!method.isStatic || method.declaringType().qualifiedName != "com.simibubi.create.compat.jei.CreateJEI" ||
+                !createSnapshot.matches(project)) return@runCatching false
+            val argument = call.getArgument(0)
+            val type = types?.let { Neo2612Resolution.type(argument, it) } ?: argument.calculateResolvedType()
+            if (!type.isReferenceType || type.asReferenceType().qualifiedName != RECIPE_TYPE) return@runCatching false
+            val element = type.asReferenceType().typeParametersValues().singleOrNull() ?: return@runCatching false
+            val recipe = if (element.isWildcard && element.asWildcard().isExtends) element.asWildcard().boundedType else element
+            recipe.isReferenceType && covered(recipe.asReferenceType())
+        }.getOrDefault(false)
+    }
+
+    /** The result expressions of a switch expression: arrow cases with an expression, or `yield` in a case block. */
+    private fun switchResults(switch: com.github.javaparser.ast.expr.SwitchExpr): List<Expression>? = switch.entries.flatMap { entry ->
+        val single = entry.statements.singleOrNull()
+        when {
+            single is com.github.javaparser.ast.stmt.ExpressionStmt && entry.type == com.github.javaparser.ast.stmt.SwitchEntry.Type.EXPRESSION -> listOf(single.expression)
+            single is com.github.javaparser.ast.stmt.ThrowStmt -> emptyList()
+            else -> {
+                val yields = entry.findAll(com.github.javaparser.ast.stmt.YieldStmt::class.java)
+                    .filter { it.findAncestor(com.github.javaparser.ast.expr.SwitchExpr::class.java).orElse(null) === switch }
+                if (yields.isEmpty() || entry.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java).isNotEmpty()) return null
+                yields.map { it.expression }
+            }
+        }
+    }
+
+    /** `list.get(index)` of java.util.List. */
+    private fun listGet(call: MethodCallExpr): Boolean {
+        if (call.nameAsString != "get" || call.arguments.size != 1 || !call.scope.isPresent) return false
+        val type = runCatching { call.scope.get().calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: return false
+        return type.qualifiedName == LIST || type.allAncestors.any { it.qualifiedName == LIST }
+    }
+
+    /** The element type of a java.lang.Iterable type, or null. */
+    private fun elementType(type: com.github.javaparser.resolution.types.ResolvedType?): com.github.javaparser.resolution.types.ResolvedType? {
+        val reference = type?.takeIf { it.isReferenceType }?.asReferenceType() ?: return null
+        val iterable = if (reference.qualifiedName == ITERABLE) reference else reference.allAncestors.firstOrNull { it.qualifiedName == ITERABLE } ?: return null
+        return iterable.typeParametersValues().singleOrNull()
+    }
+
+    /** Whether no element but null can be put into a collection through [type]: its element type is `?`, `? extends X` or covered. */
+    private fun noInsert(type: com.github.javaparser.resolution.types.ResolvedType?): Boolean {
+        val element = elementType(type) ?: return false
+        if (element.isWildcard) return !element.asWildcard().isSuper
+        return element.isReferenceType && covered(element.asReferenceType())
+    }
+
+    /** Whether [expression]'s static type is a collection whose elements the table covers. */
+    private fun coveredElements(expression: Expression): Boolean {
+        val element = elementType(runCatching { expression.calculateResolvedType() }.getOrNull()) ?: return false
+        val bound = if (element.isWildcard) element.asWildcard().takeIf { it.isExtends }?.boundedType else element
+        return bound != null && bound.isReferenceType && covered(bound.asReferenceType())
+    }
+
+    /** `new ArrayList<>()` and the like: a java.util collection created empty (no argument, or an initial capacity). */
+    private fun freshCollection(expression: Expression): Boolean {
+        val creation = expression as? com.github.javaparser.ast.expr.ObjectCreationExpr ?: return false
+        if (creation.anonymousClassBody.isPresent || creation.scope.isPresent) return false
+        if (creation.arguments.size > 1 || creation.arguments.size == 1 &&
+            runCatching { creation.getArgument(0).calculateResolvedType().describe() }.getOrNull() != "int") return false
+        val type = runCatching { creation.type.resolve().asReferenceType() }.getOrNull() ?: return false
+        return type.qualifiedName.startsWith("java.util.") && (type.qualifiedName == ITERABLE || type.allAncestors.any { it.qualifiedName == ITERABLE })
+    }
+
+    /** The project field [access] (`this.f` or `x.f`) names, as its declarator. */
+    private fun fieldOf(access: Expression): VariableDeclarator? {
+        val resolved = runCatching { (access as com.github.javaparser.resolution.Resolvable<*>).resolve() as com.github.javaparser.resolution.declarations.ResolvedValueDeclaration }
+            .getOrNull()?.takeIf { it.isField } ?: return null
+        val name = resolved.name
+        val declaration = runCatching { resolved.toAst().orElse(null) }.getOrNull() ?: return null
+        val declarator = when (declaration) {
+            is VariableDeclarator -> declaration
+            is com.github.javaparser.ast.body.FieldDeclaration -> declaration.variables.firstOrNull { it.nameAsString == name }
+            else -> null
+        } ?: return null
+        // The solver may answer from its own parse of the file: the project's own declarator of that field.
+        val owner = declarator.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse(null) ?: return null
+        return units.asSequence().flatMap { it.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).asSequence() }
+            .firstOrNull { it.fullyQualifiedName.orElse(null) == owner }?.fields?.flatMap { it.variables }?.firstOrNull { it.nameAsString == name } ?: declarator
+    }
+
+    /** A name: a local, for-each, lambda or callable parameter ([local]), else a project field. */
+    private fun named(flow: Flow, name: NameExpr, seen: Visited, depth: Int): Boolean {
+        val found = local(name) ?: return fieldOf(name)?.let { field(flow, it, seen, depth) } ?: no("`$name` is not a local, parameter or project field")
+        val declaration = found.first
+        if (declaration in seen) return true
+        val next = seen + declaration
+        return when (declaration) {
+            is VariableDeclarator -> {
+                val holder = declaration.parentNode.orElse(null) as? VariableDeclarationExpr ?: return no("`$name` is not a local variable")
+                val scope = found.second
+                if (!unreassigned(name.nameAsString, scope)) return no("`$name` is reassigned")
+                val loop = holder.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ForEachStmt
+                if (loop != null && loop.variable === holder) {
+                    if (flow != Flow.VALUE) return no("`$name` iterates collections whose elements are not proven")
+                    return flows(Flow.ELEMENTS, loop.iterable, next, depth + 1)
+                }
+                val initializer = declaration.initializer.orElse(null) ?: return no("`$name` has no initializer")
+                flows(flow, initializer, next, depth + 1) &&
+                    (flow == Flow.VALUE || noInsert(runCatching { declaration.type.resolve() }.getOrNull()) ||
+                        uses(name.nameAsString, scope).all { aliasUse(it, next, depth) })
+            }
+            is Parameter -> when (val owner = declaration.parentNode.orElse(null)) {
+                is com.github.javaparser.ast.expr.LambdaExpr -> flow == Flow.VALUE && sortedElement(declaration, owner, next, depth)
+                is com.github.javaparser.ast.body.CallableDeclaration<*> -> {
+                    if (!unreassigned(declaration.nameAsString, owner)) return no("`$name` is reassigned")
+                    if (flow == Flow.VALUE && owner is MethodDeclaration && createFanDisplayParameter(declaration, owner)) return true
+                    val values = arguments(declaration, owner) ?: return false
+                    values.all { flows(flow, it, next, depth + 1) } &&
+                        (flow == Flow.VALUE || noInsert(runCatching { declaration.type.resolve() }.getOrNull()) ||
+                            uses(declaration.nameAsString, owner).all { aliasUse(it, next, depth) })
+                }
+                else -> no("`$name` is a parameter of ${owner?.javaClass?.simpleName}")
+            }
+            else -> no("`$name` is not a local variable or parameter")
+        }
+    }
+
+    /** Uses of the local or parameter [name] in [scope] (its scope's names, never a shadowing declaration's). */
+    private fun uses(name: String, scope: com.github.javaparser.ast.Node): List<Expression> =
+        scope.findAll(NameExpr::class.java).filter { it.nameAsString == name }
+
+    /** A private field: its initializer and every assignment in its top-level class, and its uses if it could take other recipes. */
+    private fun field(flow: Flow, field: VariableDeclarator, seen: Visited, depth: Int): Boolean {
+        if (field in seen) return true
+        val next = seen + field
+        val declaration = field.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration ?: return no("`${field.nameAsString}` is not a field")
+        val type = runCatching { field.type.resolve() }.getOrNull()
+        if (flow == Flow.ELEMENTS && elementType(type)?.let { element ->
+                val bound = if (element.isWildcard) element.asWildcard().takeIf { it.isExtends }?.boundedType else element
+                bound != null && bound.isReferenceType && covered(bound.asReferenceType()) } == true) return true
+        if (!declaration.isPrivate) return no("`${field.nameAsString}` is not private: other classes may assign it")
+        val top = generateSequence(declaration.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java).orElse(null) as com.github.javaparser.ast.Node?) {
+            it.parentNode.orElse(null)?.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java)?.orElse(null)
+        }.lastOrNull() ?: return no("`${field.nameAsString}` has no top-level class")
+        val qualified = declaration.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse(null)
+        fun names(expression: Expression): Boolean = when (expression) {
+            is NameExpr -> expression.nameAsString == field.nameAsString && local(expression) == null &&
+                fieldOf(expression)?.let { it === field } == true
+            is com.github.javaparser.ast.expr.FieldAccessExpr -> expression.nameAsString == field.nameAsString && fieldOf(expression)?.let { it === field } == true
+            else -> false
+        }
+        val references = top.findAll(Expression::class.java).filter { (it is NameExpr || it is com.github.javaparser.ast.expr.FieldAccessExpr) &&
+            (it as com.github.javaparser.ast.nodeTypes.NodeWithSimpleName<*>).nameAsString == field.nameAsString }
+        val sources = mutableListOf<Expression>()
+        field.initializer.ifPresent { sources += it }
+        for (reference in references) {
+            val assignment = reference.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr
+            if (assignment == null || assignment.target !== reference) continue
+            if (!names(reference)) {
+                // Another variable of that name (a local, a parameter, another class's field); an unresolved target refuses.
+                if (fieldOf(reference) == null && (reference !is NameExpr || local(reference) == null)) return no("the assignment `$assignment` does not resolve")
+                continue
+            }
+            if (assignment.operator != com.github.javaparser.ast.expr.AssignExpr.Operator.ASSIGN) return no("`$assignment` is a compound assignment")
+            sources += assignment.value
+        }
+        if (qualified == null) return no("`${field.nameAsString}` has no qualified owner")
+        if (!sources.all { flows(flow, it, next, depth + 1) }) return false
+        if (flow == Flow.VALUE || noInsert(type)) return true
+        return references.filter { names(it) && (it.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr)?.target !== it }
+            .all { aliasUse(it, next, depth) }
+    }
+
+    /**
+     * A use of a collection alias that could take other recipes: a read or removal, an insertion of proven values, the
+     * iterable of a for-each loop, or an escape into a variable, parameter or return type that cannot take new elements.
+     */
+    private fun aliasUse(use: Expression, seen: Visited, depth: Int): Boolean {
+        val parent = use.parentNode.orElse(null)
+        if (parent is MethodCallExpr && parent.scope.orElse(null) === use) {
+            val arguments = parent.arguments
+            return when {
+                parent.nameAsString in NO_INSERT -> true
+                parent.nameAsString == "add" && arguments.size in 1..2 -> flows(Flow.VALUE, arguments.last(), seen, depth + 1)
+                parent.nameAsString == "set" && arguments.size == 2 -> flows(Flow.VALUE, arguments.last(), seen, depth + 1)
+                parent.nameAsString == "addAll" && arguments.size in 1..2 -> flows(Flow.ELEMENTS, arguments.last(), seen, depth + 1)
+                else -> no("`$parent` may put other recipes into the collection")
+            }
+        }
+        if (parent is com.github.javaparser.ast.stmt.ForEachStmt && parent.iterable === use) return true
+        val destination: com.github.javaparser.resolution.types.ResolvedType? = when (parent) {
+            is VariableDeclarator -> runCatching { parent.type.resolve() }.getOrNull()
+            is com.github.javaparser.ast.expr.AssignExpr -> if (parent.value === use) runCatching { parent.target.calculateResolvedType() }.getOrNull() else null
+            is MethodCallExpr -> parent.arguments.indexOfFirst { it === use }.takeIf { it >= 0 }?.let { index ->
+                runCatching { parent.resolve() }.getOrNull()?.takeIf { index < it.numberOfParams && !it.hasVariadicParameter() }?.getParam(index)?.type
+            }
+            is com.github.javaparser.ast.expr.ObjectCreationExpr -> parent.arguments.indexOfFirst { it === use }.takeIf { it >= 0 }?.let { index ->
+                runCatching { parent.resolve() }.getOrNull()?.takeIf { index < it.numberOfParams && !it.hasVariadicParameter() }?.getParam(index)?.type
+            }
+            is com.github.javaparser.ast.stmt.ReturnStmt -> (parent.findAncestor(MethodDeclaration::class.java).orElse(null))?.let { runCatching { it.type.resolve() }.getOrNull() }
+            else -> null
+        }
+        return noInsert(destination) || no("`${parent ?: use}` lets other code put recipes into the collection")
+    }
+
+    /**
+     * The values a local map holds: a local `new HashMap<>()` (or another empty java.util map) whose every use reads it,
+     * creates a value with `computeIfAbsent(key, k -> new ArrayList<>())` (an empty list), puts a proven collection, or
+     * iterates `entrySet()`/`values()`; a value alias (the result of computeIfAbsent or get, an entry's getValue, a values
+     * loop variable) that could take other recipes is followed by [aliasUse].
+     */
+    private fun mapValues(map: NameExpr, seen: Visited, depth: Int): Boolean {
+        val found = local(map) ?: return no("`$map` is not a local map")
+        val declarator = found.first as? VariableDeclarator ?: return no("`$map` is not a local map")
+        if (declarator in seen) return true
+        val next = seen + declarator
+        if (!unreassigned(map.nameAsString, found.second)) return no("`$map` is reassigned")
+        val creation = declarator.initializer.orElse(null) as? com.github.javaparser.ast.expr.ObjectCreationExpr ?: return no("`$map` is not created empty")
+        val mapType = runCatching { creation.type.resolve().asReferenceType() }.getOrNull()
+        if (creation.arguments.isNotEmpty() || creation.anonymousClassBody.isPresent || mapType == null || !mapType.qualifiedName.startsWith("java.util.") ||
+            mapType.allAncestors.none { it.qualifiedName == "java.util.Map" }) return no("`$map` is not an empty java.util map")
+        val valueType = runCatching { declarator.type.resolve().asReferenceType() }.getOrNull()?.let { type ->
+            (if (type.qualifiedName == "java.util.Map") type else type.allAncestors.firstOrNull { it.qualifiedName == "java.util.Map" })?.typeParametersValues()?.getOrNull(1)
+        } ?: return no("`$map` has no value type")
+        val capable = !noInsert(valueType)
+        fun valueAlias(alias: Expression) = !capable || aliasUse(alias, next, depth)
+        for (use in uses(map.nameAsString, found.second)) {
+            val call = use.parentNode.orElse(null) as? MethodCallExpr
+            if (call == null || call.scope.orElse(null) !== use) return no("`$map` escapes as `${use.parentNode.orElse(use)}`")
+            val ok = when (call.nameAsString) {
+                "containsKey", "containsValue", "size", "isEmpty", "keySet" -> true
+                "computeIfAbsent" -> call.arguments.size == 2 && (call.getArgument(1) as? com.github.javaparser.ast.expr.LambdaExpr)?.let { lambda ->
+                    val body = lambda.body
+                    val created = (body as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression
+                        ?: ((body as? com.github.javaparser.ast.stmt.BlockStmt)?.statements?.singleOrNull() as? com.github.javaparser.ast.stmt.ReturnStmt)?.expression?.orElse(null)
+                    created != null && freshCollection(created)
+                } == true && valueAlias(call)
+                "get" -> call.arguments.size == 1 && valueAlias(call)
+                "put" -> call.arguments.size == 2 && flows(Flow.ELEMENTS, call.getArgument(1), next, depth + 1)
+                "entrySet", "values" -> {
+                    val loop = (call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ForEachStmt)?.takeIf { it.iterable === call }
+                    val variable = loop?.variable?.variables?.singleOrNull()
+                    loop != null && variable != null && unreassigned(variable.nameAsString, loop.body) && uses(variable.nameAsString, loop.body).all { entry ->
+                        if (call.nameAsString == "values") valueAlias(entry) else {
+                            val read = entry.parentNode.orElse(null) as? MethodCallExpr
+                            read != null && read.scope.orElse(null) === entry && read.arguments.isEmpty() &&
+                                (read.nameAsString == "getKey" || read.nameAsString == "getValue" && valueAlias(read))
+                        }
+                    }
+                }
+                else -> false
+            }
+            if (!ok) return no("`$call` may put other recipes into `$map`")
+        }
+        return true
+    }
+
+    /** `entry.getValue()` of a for-each variable over a local map's `entrySet()`: a list the map holds ([mapValues]). */
+    private fun entryValues(call: MethodCallExpr, seen: Visited, depth: Int): Boolean {
+        val entry = call.scope.orElse(null) as? NameExpr ?: return no("`$call` is not an entry's value")
+        val declarator = local(entry)?.first as? VariableDeclarator ?: return no("`$entry` is not a loop variable")
+        val loop = (declarator.parentNode.orElse(null) as? VariableDeclarationExpr)?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.ForEachStmt
+            ?: return no("`$entry` is not a loop variable")
+        val entries = loop.iterable as? MethodCallExpr
+        val map = entries?.takeIf { it.nameAsString == "entrySet" && it.arguments.isEmpty() }?.scope?.orElse(null) as? NameExpr
+            ?: return no("`$entry` does not iterate a local map's entrySet()")
+        if (!unreassigned(entry.nameAsString, loop.body)) return no("`$entry` is reassigned")
+        return mapValues(map, seen, depth + 1)
+    }
+
+    /** A call of a project method nothing overrides (static, private, final, or of a final class): every own return. */
+    private fun returned(flow: Flow, call: MethodCallExpr, seen: Visited, depth: Int): Boolean {
+        val method = (runCatching { call.resolve().toAst().orElse(null) }.getOrNull() as? MethodDeclaration)?.let { own(it) }
+            ?: return no("`$call` is not a project method call")
+        if (method in seen) return true
+        if (!(method.isStatic || method.isPrivate || method.isFinal || (method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration)?.isFinal == true))
+            return no("${method.nameAsString} may be overridden")
+        val body = method.body.orElse(null) ?: return no("${method.nameAsString} has no body")
+        val values = body.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java).filter { statement ->
+            statement.findAncestor(com.github.javaparser.ast.expr.LambdaExpr::class.java).map { !body.isAncestorOf(it) }.orElse(true) &&
+                statement.findAncestor(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java).map { !body.isAncestorOf(it) }.orElse(true)
+        }.map { it.expression.orElse(null) ?: return no("${method.nameAsString} returns no value") }
+        return values.isNotEmpty() && values.all { flows(flow, it, seen + method, depth + 1) }
+    }
+
+    /**
+     * The key extractor's parameter of `Comparator.comparing*(r -> ...)` passed to `list.sort(...)` (List#sort compares
+     * only elements of the list; Comparator#comparing applies the extractor to the two compared values): an element of
+     * that list. The parameter has no static type in the source (the symbol solver cannot infer it).
+     */
+    private fun sortedElement(parameter: Parameter, lambda: com.github.javaparser.ast.expr.LambdaExpr, seen: Visited, depth: Int): Boolean {
+        if (lambda.parameters.size != 1 || !unreassigned(parameter.nameAsString, lambda.body)) return no("`$lambda` is not a one-parameter key extractor")
+        val comparing = lambda.parentNode.orElse(null) as? MethodCallExpr
+        if (comparing == null || comparing.nameAsString !in setOf("comparing", "comparingInt", "comparingLong", "comparingDouble") ||
+            comparing.arguments.singleOrNull() !== lambda) return no("`$lambda` is not a Comparator.comparing key extractor")
+        val owner = runCatching { comparing.resolve().declaringType().qualifiedName }.getOrNull()
+            ?: (comparing.scope.orElse(null) as? NameExpr)?.takeIf { scope -> scope.nameAsString == "Comparator" && "Comparator" !in sourceTypes.map { it.substringAfterLast('.') } &&
+                comparing.findCompilationUnit().map { unit -> unit.imports.any { it.nameAsString == "java.util.Comparator" || it.isAsterisk && it.nameAsString == "java.util" } }.orElse(false) }
+                ?.let { "java.util.Comparator" }
+        if (owner != "java.util.Comparator") return no("`$comparing` is not java.util.Comparator#${comparing.nameAsString}")
+        val sort = comparing.parentNode.orElse(null) as? MethodCallExpr
+        if (sort == null || sort.nameAsString != "sort" || sort.arguments.singleOrNull() !== comparing || !sort.scope.isPresent) return no("`$comparing` does not sort a list")
+        val list = runCatching { sort.scope.get().calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
+        if (list == null || list.qualifiedName != LIST && list.allAncestors.none { it.qualifiedName == LIST }) return no("`$sort` does not sort a java.util.List")
+        return flows(Flow.ELEMENTS, sort.scope.get(), seen, depth + 1)
+    }
+
+    /**
+     * The argument [parameter] receives at every project call of its method or constructor, or null when platform code or
+     * an override could call it: a method as for [passedRecipes] (static, private or final, or of a class nothing extends;
+     * no method reference; no platform method it overrides); a constructor through every `new` of its class (anonymous
+     * subclasses included) and every `this(...)`/`super(...)` that resolves to it.
+     */
+    private fun arguments(parameter: Parameter, owner: com.github.javaparser.ast.body.CallableDeclaration<*>): List<Expression>? {
+        fun stop(reason: String): List<Expression>? { refuse(reason); return null }
+        val index = owner.parameters.indexOf(parameter)
+        if (owner.parameters.any { it.isVarArgs }) return stop("`${owner.nameAsString}` has variadic parameters")
+        val type = owner.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return stop("`${owner.nameAsString}` is not declared in a class")
+        val qualified = type.fullyQualifiedName.orElse(null) ?: return stop("${type.nameAsString} has no qualified name")
+        val target = runCatching {
+            when (owner) {
+                is MethodDeclaration -> owner.resolve().qualifiedSignature
+                is com.github.javaparser.ast.body.ConstructorDeclaration -> owner.resolve().qualifiedSignature
+                else -> null
+            }
+        }.getOrNull() ?: return stop("${type.nameAsString}#${owner.nameAsString} does not resolve")
+        val calls: List<com.github.javaparser.ast.nodeTypes.NodeWithArguments<*>> = if (owner is com.github.javaparser.ast.body.ConstructorDeclaration) {
+            val creations = units.flatMap { it.findAll(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java) }.filter { creation ->
+                creation.arguments.size == owner.parameters.size && creation.type.nameAsString == type.nameAsString
+            }
+            // `this(...)` in the class itself, `super(...)` in a class that names it as its superclass.
+            val explicit = units.flatMap { it.findAll(com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt::class.java) }
+                .filter { invocation ->
+                    val holder = invocation.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    invocation.arguments.size == owner.parameters.size && holder != null &&
+                        (if (invocation.isThis) holder === type else holder.extendedTypes.any { it.nameAsString == type.nameAsString })
+                }
+            (creations + explicit).filter { call ->
+                val signature = runCatching {
+                    when (call) {
+                        is com.github.javaparser.ast.expr.ObjectCreationExpr -> call.resolve().qualifiedSignature
+                        is com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt -> call.resolve().qualifiedSignature
+                        else -> null
+                    }
+                }.getOrNull() ?: return stop("the construction `$call` does not resolve")
+                signature == target
+            }
+        } else {
+            val method = owner as MethodDeclaration
+            val subclassed = units.any { unit -> unit.findAll(ClassOrInterfaceDeclaration::class.java).any { declaration ->
+                declaration.extendedTypes.any { extended -> runCatching { extended.resolve().asReferenceType().qualifiedName }.getOrNull().let { it == qualified || it == null && extended.nameAsString == type.nameAsString } } } }
+            if (!(method.isStatic || method.isPrivate || method.isFinal || type.isFinal || !subclassed)) return stop("${type.nameAsString}#${method.nameAsString} may be overridden by a project subclass")
+            val inherited = runCatching { type.resolve().allAncestors.any { ancestor ->
+                ancestor.typeDeclaration.orElse(null)?.declaredMethods?.any { it.name == method.nameAsString && it.numberOfParams == method.parameters.size } == true } }.getOrNull()
+            if (inherited != false) return stop("${type.nameAsString}#${method.nameAsString} may override a platform method")
+            projectCalls(method, qualified, target) ?: return null
+        }
+        if (calls.isEmpty()) return stop("no project call of ${type.nameAsString}#${owner.nameAsString} proves its recipe")
+        return calls.map { it.arguments[index] }
+    }
+
+    private fun fresh(unit: CompilationUnit, base: String): String {
+        val used = unit.findAll(SimpleName::class.java).map { it.identifier }.toSet()
+        var name = base
+        var suffix = 0
+        while (name in used) name = base + ++suffix
+        return name
+    }
+
+    fun generated(): Map<Path, String> = results.generated() + lookupHelpers()
+
+    private fun lookupHelpers(): Map<Path, String> {
+        val names = (if (used) listOf("LegacyRecipeLookup", "LegacyClientRecipeLookup") else emptyList()) +
+            (if (levelDelegates.isEmpty()) emptyList() else listOf("LegacyRecipeLevel"))
+        return names.associate { name ->
+            val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template")) { "Missing recipe lookup template: $name" }
+                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", helperPackage).replace("@MODID@", modId)
+                .replace(Regex("@LEVEL_DELEGATE@\\r?\\n")) {
+                    if (levelDelegates.isEmpty()) "" else
+                        "        if (level instanceof LegacyRecipeLevel delegate) return of(delegate.modporter\$recipeLevel());\n"
+                }
+            project.resolve("src/main/java/${helperPackage.replace('.', '/')}/$name.java") to template
+        }
+    }
+
+    private companion object {
+        const val CREATE_STOCK_KEEPER = "com.simibubi.create.compat.jei.StockKeeperTransferHandler"
+        const val CREATE_PROCESSING_RECIPE = "com.simibubi.create.content.processing.recipe.ProcessingRecipe"
+        const val LEVEL = "net.minecraft.world.level.Level"
+        const val CLIENT_LEVEL = "net.minecraft.client.multiplayer.ClientLevel"
+        const val SERVER_LEVEL = "net.minecraft.server.level.ServerLevel"
+        const val MINECRAFT_SERVER = "net.minecraft.server.MinecraftServer"
+        const val RECIPE_MANAGER = "net.minecraft.world.item.crafting.RecipeManager"
+        const val RECIPE_TYPE = "net.minecraft.world.item.crafting.RecipeType"
+        const val RECIPE = "net.minecraft.world.item.crafting.Recipe"
+        const val RECIPE_HOLDER = "net.minecraft.world.item.crafting.RecipeHolder"
+        const val RESOURCE_LOCATION = "net.minecraft.resources.ResourceLocation"
+        const val HOLDER_LOOKUP_PROVIDER = "net.minecraft.core.HolderLookup.Provider"
+        const val DEFERRED_REGISTER = "net.neoforged.neoforge.registries.DeferredRegister"
+        const val REGISTER_EVENT = "net.neoforged.neoforge.registries.RegisterEvent"
+        const val REGISTRIES = "net.minecraft.core.registries.Registries"
+        const val BUILT_IN_REGISTRIES = "net.minecraft.core.registries.BuiltInRegistries"
+        const val LIST = "java.util.List"
+        const val ITERABLE = "java.lang.Iterable"
+        /** java.util collection calls that put no element into the collection (reads, iteration, sorting, removal). */
+        val NO_INSERT = setOf("get", "size", "isEmpty", "contains", "containsAll", "indexOf", "lastIndexOf", "iterator", "stream",
+            "forEach", "toArray", "equals", "hashCode", "toString", "getFirst", "getLast", "sort", "clear", "remove", "removeIf",
+            "removeAll", "retainAll")
+        const val UNKNOWN_LEVEL_SECTION = "Recipe lookups on Level implementations other than ServerLevel and ClientLevel"
+        /** NeoForge 26.1.2 NeoForgeRegistriesSetup#VANILLA_SYNC_REGISTRIES. */
+        val SYNCED_REGISTRIES = setOf("SOUND_EVENT", "MOB_EFFECT", "BLOCK", "ENTITY_TYPE", "ITEM", "FLUID", "PARTICLE_TYPE",
+            "BLOCK_ENTITY_TYPE", "MENU", "COMMAND_ARGUMENT_TYPE", "STAT_TYPE", "VILLAGER_TYPE", "VILLAGER_PROFESSION", "DATA_COMPONENT_TYPE",
+            "RECIPE_SERIALIZER", "ATTRIBUTE", "POTION", "NUMBER_FORMAT_TYPE", "CUSTOM_STAT", "POSITION_SOURCE_TYPE", "MAP_DECORATION_TYPE",
+            "CONSUME_EFFECT_TYPE", "RECIPE_DISPLAY", "SLOT_DISPLAY", "RECIPE_BOOK_CATEGORY", "RECIPE_TYPE", "POINT_OF_INTEREST_TYPE",
+            "GAME_EVENT", "DEBUG_SUBSCRIPTION")
+    }
+}

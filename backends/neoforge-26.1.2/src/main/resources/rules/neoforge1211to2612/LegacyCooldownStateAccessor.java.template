@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Map;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.ItemCooldowns;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(ItemCooldowns.class)
+public interface LegacyCooldownStateAccessor {
+    @Accessor("cooldowns") Map<Identifier,?> modporter$cooldowns();
+    @Accessor("tickCount") int modporter$tickCount();
+}

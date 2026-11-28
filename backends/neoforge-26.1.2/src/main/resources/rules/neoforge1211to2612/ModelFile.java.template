@@ -1,16 +1,61 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
+
+/**
+ * A model reference. Existence follows the source datagen contract: a referenced model must be present in the
+ * client resources or have been generated earlier in the same gather event, and the check runs when the
+ * reference is used.
+ */
 public class ModelFile {
-    private final net.minecraft.resources.Identifier location;
-    public ModelFile(net.minecraft.resources.Identifier location) { this.location = location; }
-    public net.minecraft.resources.Identifier getLocation() { return location; }
-    public static class ExistingModelFile extends ModelFile {
-        public ExistingModelFile(net.minecraft.resources.Identifier location, net.minecraft.server.packs.resources.ResourceManager resources) {
+    protected final Identifier location;
+
+    public ModelFile(Identifier location) {
+        this.location = Objects.requireNonNull(location, "Model location must not be null");
+    }
+
+    protected boolean exists() {
+        return true;
+    }
+
+    public Identifier getLocation() {
+        assertExistence();
+        return location;
+    }
+
+    public Identifier getUncheckedLocation() {
+        return location;
+    }
+
+    public void assertExistence() {
+        if (!exists()) throw new IllegalStateException("Model at " + location + " does not exist");
+    }
+
+    public static class UncheckedModelFile extends ModelFile {
+        public UncheckedModelFile(String location) {
+            this(Identifier.parse(location));
+        }
+
+        public UncheckedModelFile(Identifier location) {
             super(location);
-            if (resources.getResource(location.withPrefix("models/").withSuffix(".json")).isEmpty()) throw new IllegalStateException("Missing model: " + location);
         }
     }
-    public static class UncheckedModelFile extends ModelFile {
-        public UncheckedModelFile(net.minecraft.resources.Identifier location) { super(location); }
+
+    public static class ExistingModelFile extends ModelFile {
+        private final ResourceManager resources;
+
+        public ExistingModelFile(Identifier location, ResourceManager resources) {
+            super(location);
+            this.resources = Objects.requireNonNull(resources, "Existing model check needs the datagen resource manager");
+        }
+
+        @Override
+        protected boolean exists() {
+            Identifier path = location.getPath().contains(".") ? location.withPrefix("models/") : location.withPrefix("models/").withSuffix(".json");
+            return LegacyGeneratedResources.exists(resources, path);
+        }
     }
 }

@@ -86,7 +86,7 @@ class Neo2612RecipeContractsTest {
         assertTrue(helper.exists())
     }
 
-    @Test fun `assembly using a registry context is refused rather than losing that input`() {
+    @Test fun `assembly reading its registry context reads the 1_2_1_1 argument`() {
         val (source, api) = fixture()
         val file = put(source, "src/main/java/example/NeedsRegistry.java", """
             package example;
@@ -96,11 +96,35 @@ class Neo2612RecipeContractsTest {
             abstract class NeedsRegistry extends CustomRecipe {
                 public NeedsRegistry(CraftingBookCategory category) { super(category); }
                 @Override public ItemStack assemble(CraftingInput input, HolderLookup.Provider registry) { registry.toString(); return new ItemStack(); }
+                static ItemStack call(CustomRecipe recipe, CraftingInput input, HolderLookup.Provider registries) { return recipe.assemble(input, registries); }
+            }
+        """.trimIndent())
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        val helper = "com.modporter.generated.example.v2612.recipes.LegacyRecipeRegistries"
+        assertTrue("final net.minecraft.core.HolderLookup.Provider registry = $helper.current();" in output, output)
+        assertTrue("return $helper.assemble(this, input, registry);" in output, output)
+        assertTrue("return $helper.assemble(recipe, input, registries);" in output, output)
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/recipes/LegacyRecipeRegistries.java").readText()
+        assertTrue("server != null && server.isSameThread()" in generated, generated)
+    }
+
+    @Test fun `assembly reassigning its registry context refuses`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/NeedsRegistry.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.item.crafting.*;
+            abstract class NeedsRegistry extends CustomRecipe {
+                public NeedsRegistry(CraftingBookCategory category) { super(category); }
+                @Override public ItemStack assemble(CraftingInput input, HolderLookup.Provider registry) { registry = null; return new ItemStack(); }
             }
         """.trimIndent())
         val before = file.readText()
         val result = apply(source, api)
-        assertTrue(result.errors.any { it.contains("registry context") }, result.errors.joinToString())
+        assertTrue(result.errors.any { it.contains("reassigns its 1.21.1 registry context") }, result.errors.joinToString())
         assertEquals(before, file.readText())
     }
 }

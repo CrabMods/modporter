@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.createmod.catnip.api.math.BlockFace;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+
+/** Reads and writes the Catnip 1.21.1 save format. */
+public final class LegacyCatnipNbt {
+    private LegacyCatnipNbt() {}
+
+    public static CompoundTag serializeNBT(BlockFace face) {
+        CompoundTag tag = new CompoundTag();
+        BlockPos pos = face.getPos();
+        tag.putIntArray("Pos", new int[]{pos.getX(), pos.getY(), pos.getZ()});
+        writeEnum(tag, "Face", face.getFace());
+        return tag;
+    }
+
+    public static BlockFace fromNBT(CompoundTag tag) {
+        int[] coordinates = tag.getIntArray("Pos").filter(value -> value.length == 3).orElse(null);
+        BlockPos pos;
+        if (coordinates != null) {
+            pos = new BlockPos(coordinates[0], coordinates[1], coordinates[2]);
+        } else {
+            CompoundTag legacy = tag.getCompoundOrEmpty("Pos");
+            pos = new BlockPos(legacy.getIntOr("X", 0), legacy.getIntOr("Y", 0), legacy.getIntOr("Z", 0));
+        }
+        return new BlockFace(pos, readEnum(tag, "Face", Direction.class));
+    }
+
+    public static <T extends Enum<?>> T readEnum(CompoundTag tag, String key, Class<T> type) {
+        T[] constants = type.getEnumConstants();
+        if (constants == null) throw new IllegalArgumentException(type.getName() + " is not an enum");
+        String name = tag.getStringOr(key, "");
+        for (T candidate : constants) {
+            if (candidate.name().equals(name)) return candidate;
+        }
+        return constants[0];
+    }
+
+    public static <T extends Enum<?>> void writeEnum(CompoundTag tag, String key, T value) {
+        tag.putString(key, value.name());
+    }
+}

@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import com.llamalad7.mixinextras.sugar.Local;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl;
+import net.minecraft.world.level.portal.TeleportTransition;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 26.1.2 {@code ThrownEnderpearl#teleport} places a portal ticket after the teleport; 1.21.1 ThrownEnderpearl did not
+ * override {@code changeDimension}, so a pearl moved by this project's 1.21.1 dimension change places none.
+ */
+@Mixin(ThrownEnderpearl.class)
+public abstract class LegacyDimensionPearlMixin {
+    @WrapWithCondition(method = "teleport(Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/world/entity/Entity;",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;placePortalTicket(Lnet/minecraft/core/BlockPos;)V"))
+    private boolean modporter$legacyPlacesNoTicket(Entity moved, BlockPos position, @Local(argsOnly = true) TeleportTransition transition) {
+        return !@SERVER@.LegacyServerPlayers.isLegacy(transition);
+    }
+}

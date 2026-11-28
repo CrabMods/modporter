@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Map;
+import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.equipment.trim.TrimMaterial;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.ModifyDefaultComponentsEvent;
+
+/**
+ * The ingredients of this mod's 1.21.1 trim materials. 1.21.1 SmithingTrimRecipe found the material of an addition by
+ * {@code stack.is(material.ingredient())} over the trim material registry (TrimMaterials#getFromIngredient); 26.1.2 reads the
+ * item's {@code provides_trim_material} component (SmithingTrimRecipe.java:64), which vanilla sets with
+ * {@code Item.Properties#trimMaterial}: a delayed holder component resolved with the item's components (Item.java:642-643,
+ * :702-705). Each ingredient item gets the same component here, resolved from the same lookup, for the material whose 1.21.1
+ * JSON named it.
+ */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyTrimMaterialIngredients {
+    /** Ingredient item id -> trim material id, from this mod's 1.21.1 trim material JSON. */
+    private static final Map<Identifier, ResourceKey<TrimMaterial>> INGREDIENTS = Map.of(
+        @ENTRIES@
+    );
+
+    private LegacyTrimMaterialIngredients() {}
+
+    private static ResourceKey<TrimMaterial> material(String id) {
+        return ResourceKey.create(Registries.TRIM_MATERIAL, Identifier.parse(id));
+    }
+
+    @SubscribeEvent
+    public static void ingredients(ModifyDefaultComponentsEvent event) {
+        event.modifyMatching((item, components) -> INGREDIENTS.containsKey(BuiltInRegistries.ITEM.getKey(item)), (builder, context, item) -> {
+            Holder<TrimMaterial> value = context.getOrThrow(INGREDIENTS.get(BuiltInRegistries.ITEM.getKey(item)));
+            net.neoforged.neoforge.common.CommonHooks.validateComponent(value);
+            builder.set(DataComponents.PROVIDES_TRIM_MATERIAL, value);
+        });
+    }
+}

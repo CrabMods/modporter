@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: Apache-2.0
+package @ENTITY_PACKAGE@;
+
+import java.util.function.IntFunction;
+import java.util.function.Supplier;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.util.ByIdMap;
+import net.minecraft.util.StringRepresentable;
+import net.minecraft.world.entity.EntityDimensions;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
+import net.minecraft.world.entity.vehicle.boat.Boat;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 Boat a project boat extends, as a 26.1.2 Boat. 26.1.2 replaced the 1.21.1 boat variant by one EntityType
+ * per wood and fixes the drop item per type (AbstractBoat(type, level, Supplier dropItem), getDropItem() final); the
+ * 1.21.1 behaviour a project boat inherited from its variant stays here: the variant itself (synched, the "Type" key of
+ * the entity data), the drop item (1.21.1 getDropItem, a source override becomes {@link #legacyDropItem}), the rider
+ * height of a raft variant and the name (1.21.1 Boat#getTypeName: the drop item's name). The rest is the 26.1.2 boat,
+ * as for vanilla boats (26.1.2 boats no longer break into planks and sticks when they fall).
+ */
+public class LegacyBoat extends Boat {
+    private static final EntityDataAccessor<Integer> DATA_ID_TYPE = SynchedEntityData.defineId(LegacyBoat.class, EntityDataSerializers.INT);
+
+    /** 1.21.1 Boat(EntityType, Level); the type is the project type creating this boat. */
+    public LegacyBoat(EntityType<? extends AbstractBoat> type, Level level) {
+        this(type, level, new Drop());
+    }
+
+    /** The boat of a 1.21.1 variant's own entity type ({@link LegacyBoatTypes}): 1.21.1 BoatItem set the variant it placed. */
+    public LegacyBoat(EntityType<? extends AbstractBoat> type, Level level, LegacyBoat.Type variant) {
+        this(type, level);
+        this.setVariant(variant);
+    }
+
+    @SuppressWarnings("unchecked")
+    private LegacyBoat(EntityType<? extends AbstractBoat> type, Level level, Drop drop) {
+        super((EntityType<? extends Boat>) type, level, drop);
+        drop.boat = this::legacyDropItem;
+    }
+
+    /**
+     * 1.21.1 Boat#getVariant of any boat: a legacy boat's own variant; a 26.1.2 vanilla boat's wood, which its entity type
+     * names since 26.1.2 split the 1.21.1 variants into entity types (BoatSplitFix). A boat of no 1.21.1 variant (the
+     * 26.1.2 pale oak boat, another mod's boat) answers OAK, the variant BoatSplitFix and 1.21.1 Boat.Type#byName give an
+     * unknown name, and 1.21.1 a boat whose variant was never set.
+     */
+    public static LegacyBoat.Type variantOf(AbstractBoat boat) {
+        if (boat instanceof LegacyBoat legacy) {
+            return legacy.getVariant();
+        }
+        if (boat instanceof LegacyChestBoat legacy) {
+            return legacy.getVariant();
+        }
+        EntityType<?> type = boat.getType();
+        if (type == EntityType.SPRUCE_BOAT || type == EntityType.SPRUCE_CHEST_BOAT) {
+            return LegacyBoat.Type.SPRUCE;
+        } else if (type == EntityType.BIRCH_BOAT || type == EntityType.BIRCH_CHEST_BOAT) {
+            return LegacyBoat.Type.BIRCH;
+        } else if (type == EntityType.JUNGLE_BOAT || type == EntityType.JUNGLE_CHEST_BOAT) {
+            return LegacyBoat.Type.JUNGLE;
+        } else if (type == EntityType.ACACIA_BOAT || type == EntityType.ACACIA_CHEST_BOAT) {
+            return LegacyBoat.Type.ACACIA;
+        } else if (type == EntityType.CHERRY_BOAT || type == EntityType.CHERRY_CHEST_BOAT) {
+            return LegacyBoat.Type.CHERRY;
+        } else if (type == EntityType.DARK_OAK_BOAT || type == EntityType.DARK_OAK_CHEST_BOAT) {
+            return LegacyBoat.Type.DARK_OAK;
+        } else if (type == EntityType.MANGROVE_BOAT || type == EntityType.MANGROVE_CHEST_BOAT) {
+            return LegacyBoat.Type.MANGROVE;
+        } else if (type == EntityType.BAMBOO_RAFT || type == EntityType.BAMBOO_CHEST_RAFT) {
+            return LegacyBoat.Type.BAMBOO;
+        }
+        return LegacyBoat.Type.OAK;
+    }
+
+    @Override
+    protected void defineSynchedData(SynchedEntityData.Builder builder) {
+        super.defineSynchedData(builder);
+        builder.define(DATA_ID_TYPE, LegacyBoat.Type.OAK.ordinal());
+    }
+
+    /** 1.21.1 Boat#getDropItem: the item of the variant. */
+    public Item legacyDropItem() {
+        return switch (this.getVariant()) {
+            case SPRUCE -> Items.SPRUCE_BOAT;
+            case BIRCH -> Items.BIRCH_BOAT;
+            case JUNGLE -> Items.JUNGLE_BOAT;
+            case ACACIA -> Items.ACACIA_BOAT;
+            case CHERRY -> Items.CHERRY_BOAT;
+            case DARK_OAK -> Items.DARK_OAK_BOAT;
+            case MANGROVE -> Items.MANGROVE_BOAT;
+            case BAMBOO -> Items.BAMBOO_RAFT;
+            case OAK -> Items.OAK_BOAT;
+            default -> this.getVariant().boatItem();
+        };
+    }
+
+    public void setVariant(LegacyBoat.Type variant) {
+        this.entityData.set(DATA_ID_TYPE, variant.ordinal());
+    }
+
+    public LegacyBoat.Type getVariant() {
+        return LegacyBoat.Type.byId(this.entityData.get(DATA_ID_TYPE));
+    }
+
+    /** 1.21.1 Boat#getPassengerAttachmentPoint: a raft variant seats its riders higher. */
+    @Override
+    protected double rideHeight(EntityDimensions dimensions) {
+        return heightOf(this.getVariant(), dimensions);
+    }
+
+    static double heightOf(LegacyBoat.Type variant, EntityDimensions dimensions) {
+        return variant.isRaft() ? (double) (dimensions.height() * 0.8888889F) : (double) (dimensions.height() / 3.0F);
+    }
+
+    /** 1.21.1 Boat#getTypeName. */
+    @Override
+    protected Component getTypeName() {
+        return Component.translatable(this.getDropItem().getDescriptionId());
+    }
+
+    @Override
+    protected void addAdditionalSaveData(ValueOutput output) {
+        super.addAdditionalSaveData(output);
+        output.putString("Type", this.getVariant().getSerializedName());
+    }
+
+    @Override
+    protected void readAdditionalSaveData(ValueInput input) {
+        super.readAdditionalSaveData(input);
+        input.getString("Type").ifPresent(name -> this.setVariant(LegacyBoat.Type.byName(name)));
+    }
+
+    /** The drop item the 26.1.2 boat asks for: this boat's 1.21.1 drop item. */
+    static final class Drop implements Supplier<Item> {
+        @Nullable Supplier<Item> boat;
+
+        @Override
+        public Item get() {
+            Supplier<Item> item = this.boat;
+            if (item == null) {
+                throw new IllegalStateException("Boat drop item asked for before the boat was constructed");
+            }
+            return item.get();
+        }
+    }
+
+    /** The 1.21.1 Boat.Type: the 1.21.1 constants in their order@EXTENSION_NOTE@. */
+    public enum Type implements StringRepresentable {
+        OAK(Blocks.OAK_PLANKS, "oak"),
+        SPRUCE(Blocks.SPRUCE_PLANKS, "spruce"),
+        BIRCH(Blocks.BIRCH_PLANKS, "birch"),
+        JUNGLE(Blocks.JUNGLE_PLANKS, "jungle"),
+        ACACIA(Blocks.ACACIA_PLANKS, "acacia"),
+        CHERRY(Blocks.CHERRY_PLANKS, "cherry"),
+        DARK_OAK(Blocks.DARK_OAK_PLANKS, "dark_oak"),
+        MANGROVE(Blocks.MANGROVE_PLANKS, "mangrove"),
+        BAMBOO(Blocks.BAMBOO_PLANKS, "bamboo", true)@EXTENDED_TYPES@;
+
+        public static final StringRepresentable.EnumCodec<LegacyBoat.Type> CODEC = StringRepresentable.fromEnum(LegacyBoat.Type::values);
+        private static final IntFunction<LegacyBoat.Type> BY_ID = ByIdMap.continuous(Enum::ordinal, values(), ByIdMap.OutOfBoundsStrategy.ZERO);
+        private final String name;
+        private final Supplier<Block> planks;
+        private final Supplier<Item> boatItem;
+        private final Supplier<Item> chestBoatItem;
+        private final Supplier<Item> stickItem;
+        private final boolean raft;
+
+        Type(Block planks, String name) {
+            this(planks, name, false);
+        }
+
+        Type(Block planks, String name, boolean raft) {
+            this(() -> planks, name, () -> Items.AIR, () -> Items.AIR, () -> Items.STICK, raft);
+        }
+
+        Type(Supplier<Block> planks, String name, Supplier<Item> boatItem, Supplier<Item> chestBoatItem, Supplier<Item> stickItem, boolean raft) {
+            this.name = name;
+            this.planks = planks;
+            this.boatItem = boatItem;
+            this.chestBoatItem = chestBoatItem;
+            this.stickItem = stickItem;
+            this.raft = raft;
+        }
+
+        @Override
+        public String getSerializedName() {
+            return this.name;
+        }
+
+        public String getName() {
+            return this.name;
+        }
+
+        public Block getPlanks() {
+            return this.planks.get();
+        }
+
+        public Item getSticks() {
+            return this.stickItem.get();
+        }
+
+        public boolean isRaft() {
+            return this.raft;
+        }
+
+        Item boatItem() {
+            return this.boatItem.get();
+        }
+
+        Item chestBoatItem() {
+            return this.chestBoatItem.get();
+        }
+
+        @Override
+        public String toString() {
+            return this.name;
+        }
+
+        public static LegacyBoat.Type byId(int id) {
+            return BY_ID.apply(id);
+        }
+
+        public static LegacyBoat.Type byName(String name) {
+            return CODEC.byName(name, OAK);
+        }
+    }
+}

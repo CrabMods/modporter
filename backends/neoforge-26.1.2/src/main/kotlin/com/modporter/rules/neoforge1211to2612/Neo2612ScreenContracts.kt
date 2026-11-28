@@ -5,10 +5,25 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 
 /** Preserve the source handler body while adapting the target render and input entry points. */
 internal object Neo2612ScreenContracts {
+    /** The extraction name of a source render entry point, or null when the method keeps its name. */
+    private fun extractionName(resolved: ResolvedMethodDeclaration): String? {
+        if (resolved.name !in setOf("render", "renderBackground")) return null
+        val ancestors = resolved.declaringType().allAncestors.map { it.qualifiedName } + resolved.declaringType().qualifiedName
+        val isScreen = "net.minecraft.client.gui.screens.Screen" in ancestors
+        val parameters = (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() }
+        if ((isScreen || "net.minecraft.client.gui.components.Renderable" in ancestors) &&
+            parameters == listOf("net.minecraft.client.gui.GuiGraphics", "int", "int", "float") && resolved.returnType.isVoid) {
+            return if (resolved.name == "render") "extractRenderState" else "extractBackground"
+        }
+        return null
+    }
+
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (method in unit.findAll(MethodDeclaration::class.java)) {
@@ -17,12 +32,7 @@ internal object Neo2612ScreenContracts {
             val ancestors = resolved.declaringType().allAncestors.map { it.qualifiedName }
             val isScreen = "net.minecraft.client.gui.screens.Screen" in ancestors
             val parameters = (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() }
-            if ((isScreen || "net.minecraft.client.gui.components.Renderable" in ancestors) &&
-                method.nameAsString in setOf("render", "renderBackground") &&
-                parameters == listOf("net.minecraft.client.gui.GuiGraphics", "int", "int", "float") && resolved.returnType.isVoid) {
-                val target = if (method.nameAsString == "render") "extractRenderState" else "extractBackground"
-                actions += { method.setName(target) }
-            }
+            extractionName(resolved)?.let { target -> actions += { method.setName(target) } }
             if (isScreen && method.nameAsString == "keyPressed" && parameters == listOf("int", "int", "int") && resolved.returnType.describe() == "boolean") {
                 require(method.body.isPresent)
                 val names = method.findAll(NameExpr::class.java).map { it.nameAsString }.toSet() + method.parameters.map { it.nameAsString }
@@ -38,6 +48,13 @@ internal object Neo2612ScreenContracts {
                     }
                 }
             }
+        }
+        // Calls bound to a renamed source declaration follow it; SDK owners use the API deltas.
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString !in setOf("render", "renderBackground") || call.arguments.size != 4) continue
+            val resolved = call.resolve()
+            if (resolved.toAst().orElse(null) !is MethodDeclaration) continue
+            extractionName(resolved)?.let { target -> actions += { call.setName(target) } }
         }
         return actions
     }

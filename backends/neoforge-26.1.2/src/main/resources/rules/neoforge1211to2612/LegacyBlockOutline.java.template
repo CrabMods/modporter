@@ -1,40 +1,116 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.WeakHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.ShapeRenderer;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent;
+import org.joml.Matrix4f;
 
+/**
+ * The 1.21.1 RenderHighlightEvent.Block drawing of one handler run: what it drew into the line
+ * buffer and whether it cancelled the vanilla outline, sealed once and replayed by the target
+ * outline callback. 1.21.1 float colours were packed as (int) (value * 255), which
+ * ARGB.colorFromFloat reproduces for 0..1.
+ */
 public final class LegacyBlockOutline {
-    private record Line(AABB box, int color) {}
+    private static final Set<ExtractBlockOutlineRenderStateEvent> SUPPRESSED =
+        Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+
+    @FunctionalInterface
+    private interface Draw {
+        void draw(PoseStack poses, VertexConsumer vertices, float width);
+    }
+
     private final ExtractBlockOutlineRenderStateEvent event;
-    private final List<Line> lines = new ArrayList<>();
+    private final List<Draw> draws = new ArrayList<>();
     private final float width;
+    private boolean cancelled;
     private boolean submitted;
+
     public LegacyBlockOutline(ExtractBlockOutlineRenderStateEvent event) {
         this.event = event;
-        this.width = Minecraft.getInstance().gameRenderer.getGameRenderState().windowRenderState.appropriateLineWidth;
+        this.width = lineWidth();
     }
+
+    private static float lineWidth() {
+        return Minecraft.getInstance().gameRenderer.getGameRenderState().windowRenderState.appropriateLineWidth;
+    }
+
+    /** The old bus skipped subsequent ordinary listeners after a handler cancelled the highlight. */
+    public static boolean hasSuppressedVanilla(ExtractBlockOutlineRenderStateEvent event) {
+        return SUPPRESSED.contains(event);
+    }
+
+    private void open() {
+        if (submitted) throw new IllegalStateException("Outline snapshot is already sealed");
+    }
+
+    /** 1.21.1 LevelRenderer.renderLineBox(pose, lines, box, r, g, b, a). */
     public void lineBox(AABB box, float red, float green, float blue, float alpha) {
-        if (submitted) throw new IllegalStateException("Outline snapshot is already sealed");
-        lines.add(new Line(box, ARGB.colorFromFloat(alpha, red, green, blue)));
+        open();
+        int color = ARGB.colorFromFloat(alpha, red, green, blue);
+        VoxelShape shape = Shapes.create(box);
+        draws.add((poses, vertices, lineWidth) -> ShapeRenderer.renderShape(poses, vertices, shape, 0, 0, 0, color, lineWidth));
     }
-    public void submit(boolean suppressVanilla) {
-        if (submitted) throw new IllegalStateException("Outline snapshot is already sealed");
+
+    /** 1.21.1 LevelRenderer.renderShape(pose, lines, shape, x, y, z, r, g, b, a): every edge with its normal. */
+    public void shape(VoxelShape shape, double x, double y, double z, float red, float green, float blue, float alpha) {
+        open();
+        int color = ARGB.colorFromFloat(alpha, red, green, blue);
+        draws.add((poses, vertices, lineWidth) -> ShapeRenderer.renderShape(poses, vertices, shape, x, y, z, color, lineWidth));
+    }
+
+    /** Capture a rigid transform, independent of subsequent rotations in the source shape walk. */
+    public void transformedShape(PoseStack localPose, VoxelShape shape, int color) {
+        open();
+        Matrix4f transform = new Matrix4f(localPose.last().pose());
+        draws.add((poses, vertices, width) -> {
+            poses.pushPose();
+            try {
+                poses.mulPose(transform);
+                ShapeRenderer.renderShape(poses, vertices, shape, 0, 0, 0, color, width);
+            } finally {
+                poses.popPose();
+            }
+        });
+    }
+
+    /** Draw the same shape from a separate world render stage with the target line format. */
+    public static void drawShape(PoseStack poses, VertexConsumer vertices, VoxelShape shape, int color) {
+        ShapeRenderer.renderShape(poses, vertices, shape, 0, 0, 0, color, lineWidth());
+    }
+
+    /** 1.21.1 RenderHighlightEvent.setCanceled: the last value decides whether vanilla draws its outline. */
+    public void cancel(boolean value) {
+        open();
+        this.cancelled = value;
+    }
+
+    public void submit() {
+        open();
         submitted = true;
-        List<Line> snapshot = List.copyOf(lines);
+        List<Draw> snapshot = List.copyOf(draws);
+        boolean suppressVanilla = cancelled;
         float lineWidth = width;
-        // The callback captures only immutable geometry/color/width and the cancellation value.
+        if (snapshot.isEmpty() && !suppressVanilla) return;
+        if (suppressVanilla) SUPPRESSED.add(event);
+        // The callback captures only immutable geometry, colour, width and the cancellation value.
         event.addCustomRenderer((state, buffer, poses, translucent, level) -> {
             if (state.isTranslucent() == translucent && !snapshot.isEmpty()) {
                 var vertices = buffer.getBuffer(RenderTypes.lines());
-                for (Line line : snapshot) ShapeRenderer.renderShape(poses, vertices, Shapes.create(line.box()), 0, 0, 0, line.color(), lineWidth);
+                for (Draw draw : snapshot) draw.draw(poses, vertices, lineWidth);
                 buffer.endLastBatch();
             }
             return suppressVanilla;

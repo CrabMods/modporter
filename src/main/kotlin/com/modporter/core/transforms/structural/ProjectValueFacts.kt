@@ -80,9 +80,9 @@ internal data class ProjectValueFacts(
                         block.name to if (pkg.isBlank()) it else "$pkg.$it"
                     }
                 }.groupBy({ it.first }, { it.second })
-                val imports = Regex("""(?m)^\s*import\s+(?!static\b)([\w.]+)\s*;""").findAll(code)
+                val imports = Regex("""(?m)(?:^|(?<=;))\s*import\s+(?!static\b)([\w.]+)\s*;""").findAll(code)
                     .associate { it.groupValues[1].substringAfterLast('.') to it.groupValues[1] }
-                val onDemandImports = Regex("""(?m)^\s*import\s+(?!static\b)([\w.]+)\.\*\s*;""").findAll(code)
+                val onDemandImports = Regex("""(?m)(?:^|(?<=;))\s*import\s+(?!static\b)([\w.]+)\.\*\s*;""").findAll(code)
                     .map { it.groupValues[1] }
                     .toList()
                 fun ownerAt(at: Int): String? = blocks.filter { at in it.bodyStart..it.end }

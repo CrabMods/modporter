@@ -295,7 +295,140 @@ foreach ($sourceFile in $sourceFiles) {
 }
 
 $derivedIds = @()
-if ($modId -eq 'constructionwand') {
+$runtimeReceiptEvidence = $null
+$noItemCompleteness = $null
+$derivationRule = if ($manifest.Contains('derivationRule')) { [string]$manifest.derivationRule } else { '' }
+$noItemRegistrations = [bool]$manifestEvidence.noItemRegistrations
+$sourceModule = if ($noItemRegistrations) { [string]$manifestEvidence.noItemRegistrationProof.module } else { '' }
+
+# Generic static derivation (scripts/source_registrations.py) re-run over exactly the pinned files the manifest
+# records; each was verified above to equal its pinned blob in a clean pinned tree.
+function Invoke-PinnedDerivation {
+    $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $derivationOutput = Join-Path ([IO.Path]::GetTempPath()) ("modporter-registrations-$([guid]::NewGuid().ToString('N')).json")
+    $moduleArguments = if ($sourceModule) { @('--module', $sourceModule) } else { @() }
+    try {
+        & $python -B -I (Join-Path $PSScriptRoot 'source_registrations.py') $sourceRoot $modId $derivationOutput @moduleArguments --files @($gitPaths) | Out-Null
+        $exitCode = $LASTEXITCODE
+        $document = Get-Content -Raw -LiteralPath $derivationOutput | ConvertFrom-Json
+    } finally {
+        if (Test-Path -LiteralPath $derivationOutput) { Remove-Item -LiteralPath $derivationOutput -Force }
+    }
+    return [pscustomobject]@{ exitCode = $exitCode; document = $document }
+}
+
+if ($noItemRegistrations -and $derivationRule -ne 'modporter.registered-items.v1') {
+    throw 'A noItemRegistrations manifest must use derivation rule modporter.registered-items.v1'
+}
+if ($noItemRegistrations) {
+    # The zero-item proof holds only over the complete module: the pinned files must be every Java file of
+    # [<module>/]src/main/java at the pinned commit, and no other JVM source may ship beside them.
+    $sourcePrefix = if ($sourceModule) { "$sourceModule/src/" } else { 'src/' }
+    $tracked = @((Invoke-ReadOnlyGitText $sourceRoot @(
+        'ls-tree', '-r', '-z', '--name-only', $pinnedCommit, '--', $sourcePrefix.TrimEnd('/'))) -split [char]0 |
+        Where-Object { $_ })
+    $javaMain = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $unscanned = @()
+    foreach ($path in $tracked) {
+        if ($path.StartsWith("${sourcePrefix}main/java/", [StringComparison]::Ordinal) -and $path.EndsWith('.java')) {
+            [void]$javaMain.Add($path)
+        } elseif (-not $path.StartsWith("${sourcePrefix}test/", [StringComparison]::Ordinal) -and
+                [IO.Path]::GetExtension($path) -in @('.java', '.kt', '.kts', '.scala', '.groovy', '.clj')) {
+            $unscanned += $path
+        }
+    }
+    if ($unscanned.Count -gt 0) {
+        throw "Zero-item proof cannot cover JVM sources outside ${sourcePrefix}main/java: $($unscanned -join ', ')"
+    }
+    $pinnedSet = [Collections.Generic.HashSet[string]]::new([string[]]$gitPaths, [StringComparer]::Ordinal)
+    if (-not $pinnedSet.SetEquals($javaMain)) {
+        throw "Zero-item proof does not pin exactly the Java files of ${sourcePrefix}main/java: pinned $($pinnedSet.Count), tracked $($javaMain.Count)"
+    }
+    $noItemCompleteness = [ordered]@{
+        module = $sourceModule
+        trackedJavaFileCount = $javaMain.Count
+        pinnedFileCount = $pinnedSet.Count
+        otherJvmSourceCount = 0
+    }
+}
+
+if ($derivationRule -eq 'modporter.registered-items.v1') {
+    $result = Invoke-PinnedDerivation
+    $derivation = $result.document
+    if ($result.exitCode -ne 0 -or [bool]$derivation.refused) {
+        throw "Pinned source items are not statically enumerable: $(@($derivation.reasons) -join '; ')"
+    }
+    if ([bool]$derivation.noItemRegistrations -ne $noItemRegistrations) {
+        throw "Pinned source zero-item proof ($([bool]$derivation.noItemRegistrations)) differs from the manifest ($noItemRegistrations)"
+    }
+    $derivedIds = @($derivation.itemIds | Sort-Object -CaseSensitive -Unique)
+} elseif ($derivationRule -eq 'modporter.runtime-registry-receipt.v1') {
+    # The item set is the exact runtime registry receipt of the accepted 1.21.1 build; the pinned source anchors
+    # it: every registration the static rule proves from the pinned files must be in the receipt.
+    if (-not $manifest.source.Contains('runtimeReceipt') -or
+            $manifest.source.runtimeReceipt -isnot [Collections.IDictionary]) {
+        throw 'Runtime-receipt manifest lacks source.runtimeReceipt'
+    }
+    $receiptReference = $manifest.source.runtimeReceipt
+    $receiptRelative = Get-ManifestJsonString $receiptReference 'path' 'Runtime registry receipt'
+    if ($receiptRelative.Contains('\') -or [IO.Path]::IsPathRooted($receiptRelative)) {
+        throw "Runtime registry receipt path must be portable and relative: $receiptRelative"
+    }
+    $receiptPath = [IO.Path]::GetFullPath((Join-Path $projectRoot $receiptRelative))
+    Assert-ManifestChildPath $receiptPath $projectRoot
+    if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) {
+        throw "Runtime registry receipt is missing: $receiptPath"
+    }
+    $receiptSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $receiptPath).Hash.ToLowerInvariant()
+    if ($receiptSha256 -cne ([string]$receiptReference.sha256).ToLowerInvariant()) {
+        throw "Runtime registry receipt SHA-256 differs from the manifest: $receiptSha256"
+    }
+    $registryReceipt = Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json -AsHashtable
+    if ([string]$registryReceipt.schema -cne 'modporter.runtime-registry-receipt.v1' -or
+            [string]$registryReceipt.targetModId -cne $modId -or [string]$registryReceipt.namespace -cne $modId) {
+        throw 'Runtime registry receipt schema, target or namespace differs'
+    }
+    $receiptIds = [string[]]@($registryReceipt.registeredItemIds)
+    $ordinalIds = [string[]]$receiptIds.Clone()
+    [Array]::Sort($ordinalIds, [StringComparer]::Ordinal)
+    $uniqueReceiptIds = [Collections.Generic.HashSet[string]]::new($receiptIds, [StringComparer]::Ordinal)
+    if ($receiptIds.Count -eq 0 -or $uniqueReceiptIds.Count -ne $receiptIds.Count -or
+            [long]$registryReceipt.registeredItemCount -ne $receiptIds.Count -or
+            (($receiptIds -join "`n") -cne ($ordinalIds -join "`n"))) {
+        throw 'Runtime registry receipt item IDs must be a nonempty, unique, ordinally sorted list matching their count'
+    }
+    foreach ($itemId in $receiptIds) {
+        if ($itemId -cnotmatch ('^' + [regex]::Escape($modId) + ':[a-z0-9/._-]+$')) {
+            throw "Runtime registry receipt lists an item outside namespace ${modId}: $itemId"
+        }
+    }
+    $result = Invoke-PinnedDerivation
+    $derivation = $result.document
+    $provable = @(if ([bool]$derivation.refused) { $derivation.provableSubsetItemIds } else { $derivation.itemIds })
+    if ($provable.Count -eq 0) {
+        throw 'The pinned source files prove no registration; they do not anchor the runtime receipt'
+    }
+    $outside = @($provable | Where-Object { -not $uniqueReceiptIds.Contains([string]$_) })
+    if ($outside.Count -gt 0) {
+        throw "Source-proven items are missing from the runtime registry receipt: $($outside -join ', ')"
+    }
+    if (-not [bool]$derivation.refused -and $provable.Count -ne $receiptIds.Count) {
+        throw 'The pinned source fully derives a different item set than the runtime registry receipt'
+    }
+    $derivedIds = @($receiptIds | Sort-Object -CaseSensitive -Unique)
+    $runtimeReceiptEvidence = [ordered]@{
+        path = $receiptPath
+        sha256 = $receiptSha256
+        bytes = (Get-Item -LiteralPath $receiptPath).Length
+        registeredItemCount = $receiptIds.Count
+        inputTreeDigest = [string]$registryReceipt.input.treeDigest
+        jarSha256 = [string]$registryReceipt.build.jar.sha256
+        sourceProvenSubsetCount = $provable.Count
+        sourceDerivationRefused = [bool]$derivation.refused
+    }
+} elseif ($derivationRule -ne '') {
+    throw "Unknown expected-content derivation rule: $derivationRule"
+} elseif ($modId -eq 'constructionwand') {
     $relative = 'src/main/java/thetadev/constructionwand/items/ModItems.java'
     $ids = Get-RegexGroupValuesFromContent $sourceContent[$relative] (
         'ITEMS\.register\("([a-z0-9_]+)"')
@@ -373,6 +506,10 @@ $receipt = [ordered]@{
         derivedRegisteredItemIds = $derivedIds
         derivedRegisteredItemIdsCanonicalSha256 =
             Get-Utf8Sha256 $derivedIdsCanonical
+        derivationRule = $derivationRule
+        noItemRegistrations = $noItemRegistrations
+        noItemRegistrationCompleteness = $noItemCompleteness
+        runtimeRegistryReceipt = $runtimeReceiptEvidence
     }
     capturedAtUtc = [DateTime]::UtcNow.ToString('o')
 }

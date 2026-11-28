@@ -52,9 +52,34 @@ def runtimeDependencies = targetProperties.getProperty("runtimeDependencies", ""
     .collect { it.trim() }
     .findAll { !it.isEmpty() }
 
-def clientRuntimeDirectory = layout.buildDirectory.dir("validation-runtime/client")
-def serverRuntimeDirectory = layout.buildDirectory.dir("validation-runtime/server")
-def gameTestRuntimeDirectory = layout.buildDirectory.dir("validation-runtime/gametest")
+// GameTest lane mode: "smoke" runs the harness-owned test only; "upstream" selects the candidate's own
+// ported tests natively. The selector is exactly one candidate namespace wildcard.
+def gameTestMode = providers.gradleProperty("validationGameTestMode").orElse("smoke").get()
+def gameTestNamespace = providers.gradleProperty("validationGameTestNamespace").orElse("").get()
+def gameTestSelector = gameTestMode == "upstream" ? gameTestNamespace + ":*" : "exact_jar_validation:modporter_smoke"
+def gameTestMaxHeap = providers.gradleProperty("validationGameTestMaxHeap").orElse("4G").get()
+if (!(gameTestMode in ["smoke", "upstream"])) {
+    throw new GradleException("validationGameTestMode must be smoke or upstream: ${gameTestMode}")
+}
+if (gameTestMode == "smoke" && !gameTestNamespace.isEmpty()) {
+    throw new GradleException("Smoke mode runs only exact_jar_validation:modporter_smoke")
+}
+if (gameTestMode == "upstream" && (!(gameTestSelector ==~ /[a-z0-9_.\-]+:\*/) ||
+        gameTestSelector.startsWith("exact_jar_validation:"))) {
+    throw new GradleException("Upstream mode needs one candidate namespace selector <namespace>:*: ${gameTestSelector}")
+}
+if (!(gameTestMaxHeap ==~ /[1-9][0-9]{0,4}[MG]/)) {
+    throw new GradleException("validationGameTestMaxHeap must be a bounded -Xmx size: ${gameTestMaxHeap}")
+}
+
+def runtimeGroup = providers.gradleProperty("validationRuntimeGroup").getOrElse("")
+if (runtimeGroup && !(runtimeGroup ==~ /[a-z0-9][a-z0-9._-]{0,38}/)) {
+    throw new GradleException("validationRuntimeGroup must name one runtime group")
+}
+def runtimeRoot = runtimeGroup ? "validation-runtime/groups/${runtimeGroup}" : "validation-runtime"
+def clientRuntimeDirectory = layout.buildDirectory.dir("${runtimeRoot}/client")
+def serverRuntimeDirectory = layout.buildDirectory.dir("${runtimeRoot}/server")
+def gameTestRuntimeDirectory = layout.buildDirectory.dir("${runtimeRoot}/gametest")
 
 def prepareValidationGameTest = tasks.register("prepareValidationGameTest", Exec) {
     group = "verification"
@@ -64,6 +89,7 @@ def prepareValidationGameTest = tasks.register("prepareValidationGameTest", Exec
         "-Lane", "gametest", "-TargetConfig", targetConfigFile.absolutePath,
         "-HarnessReceipt", harnessReceiptPath, "-BaselineReceipt", baselineReceiptPath
     )
+    if (runtimeGroup) args("-RuntimeGroup", runtimeGroup)
 }
 
 def prepareValidationClient = tasks.register("prepareValidationClient", Exec) {
@@ -76,6 +102,7 @@ def prepareValidationClient = tasks.register("prepareValidationClient", Exec) {
         "-HarnessReceipt", harnessReceiptPath,
         "-BaselineReceipt", baselineReceiptPath
     )
+    if (runtimeGroup) args("-RuntimeGroup", runtimeGroup)
 }
 
 def prepareValidationServer = tasks.register("prepareValidationServer", Exec) {
@@ -88,6 +115,7 @@ def prepareValidationServer = tasks.register("prepareValidationServer", Exec) {
         "-HarnessReceipt", harnessReceiptPath,
         "-BaselineReceipt", baselineReceiptPath
     )
+    if (runtimeGroup) args("-RuntimeGroup", runtimeGroup)
 }
 
 neoForge {
@@ -112,7 +140,10 @@ neoForge {
             systemProperty "exactJarValidation.runtimeDirectory",
                 gameTestRuntimeDirectory.map { it.asFile.absolutePath }.get()
             systemProperty "exactJarValidation.receiptPath", harnessReceiptPath
-            programArguments.addAll("--tests", "exact_jar_validation:modporter_smoke",
+            systemProperty "exactJarValidation.gameTestMode", gameTestMode
+            systemProperty "exactJarValidation.gameTestSelector", gameTestSelector
+            jvmArguments.add("-Xmx" + gameTestMaxHeap)
+            programArguments.addAll("--tests", gameTestSelector,
                 "--universe", gameTestRuntimeDirectory.map { it.dir("test-universe").asFile.absolutePath }.get())
             if (!harnessReceiptPath.isEmpty()) {
                 programArguments.addAll("--report",
@@ -181,7 +212,24 @@ repositories {
 
 dependencies {
     runtimeDependencies.each { coordinate ->
-        runtimeOnly(coordinate)
+        // A port-catalog candidate is an exact local JAR: file:<absolute path>#sha256=<hex>.
+        def local = coordinate =~ /^file:(.+)#sha256=([0-9a-f]{64})$/
+        if (local.matches()) {
+            def dependencyJar = new File(local.group(1))
+            if (!dependencyJar.isFile()) {
+                throw new GradleException("Runtime dependency JAR does not exist: ${dependencyJar}")
+            }
+            def observed = java.security.MessageDigest.getInstance("SHA-256").digest(dependencyJar.bytes)
+                .collect { String.format("%02x", it) }.join()
+            if (observed != local.group(2)) {
+                throw new GradleException("Runtime dependency JAR SHA-256 mismatch: ${dependencyJar}")
+            }
+            runtimeOnly(files(dependencyJar))
+        } else if (coordinate.startsWith("file:")) {
+            throw new GradleException("Local runtime dependency must pin its SHA-256: ${coordinate}")
+        } else {
+            runtimeOnly(coordinate)
+        }
     }
 }
 

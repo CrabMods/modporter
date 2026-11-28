@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Set;
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.fog.FogData;
+import net.minecraft.core.Holder;
+import net.minecraft.util.Mth;
+import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.level.material.FogType;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ViewportEvent;
+
+/**
+ * The NeoForge 1.21.1 ViewportEvent.RenderFog, posted to this mod's listener as 1.21.1 posted it.
+ *
+ * 1.21.1 LevelRenderer#renderLevel set up fog for the sky (953), for every run of the setupFog callback it handed
+ * renderSky (956), and for the terrain (959); FogRenderer#setupFog computed each pass's start, end and shape and
+ * ClientHooks#onFogRender posted one RenderFog with them, applying a cancelled event's start, end and shape to that
+ * pass. 26.1.2 computes one FogData per frame (FogRenderer#setupFog from GameRenderer#extractCamera) and posts the
+ * 26.1.2 RenderFog with it. Each frame this class rebuilds the 1.21.1 passes with the 1.21.1 FogRenderer#setupFog
+ * formulas, posts each to the listener in the 1.21.1 order, and writes the cancelled passes into the FogData fields
+ * 26.1.2 draws the same geometry with: the sky pass that fogged 1.21.1's sky disc into skyEnd (the 26.1.2 sky shader
+ * fogs from 0 to skyEnd); the terrain pass's start and end into the render-distance fields when its shape is
+ * cylindrical and into the environmental fields when it is spherical, and its end into cloudEnd (1.21.1 drew clouds
+ * under the terrain pass, LevelRenderer 959 then 1212). A pass the listener did not cancel keeps 26.1.2's own values.
+ * A ported 1.21.1 renderSky (dimension family) binds each of its draws to the sky fog of its own setupFog call
+ * through {@link #skyFog(int)}.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyRenderFog {
+    /** 1.21.1 FogRenderer.FogMode. */
+    public enum FogMode { FOG_SKY, FOG_TERRAIN }
+
+    /** 1.21.1 com.mojang.blaze3d.shaders.FogShape. */
+    public enum FogShape { SPHERE, CYLINDER }
+
+    /**
+     * The fog 1.21.1 held for sky geometry after one FOG_SKY FogRenderer#setupFog call and its RenderFog post
+     * (ClientHooks#onFogRender): the listener's start, end and shape when it cancelled, else setupFog's own.
+     */
+    public record SkyFog(float start, float end, FogShape shape, boolean canceled) {
+    }
+
+    /** 1.21.1 #minecraft:has_closer_water_fog (1.21.1 client jar data, and this project's own tag files). */
+    private static final Set<String> CLOSER_WATER_FOG = Set.of(@CLOSER_WATER_FOG@);
+    /**
+     * True when every 1.21.1 FOG_SKY setupFog call of a frame is posted, in count and order (the listener writes state);
+     * false when the listener writes no state and calls only proven queries, so every FOG_SKY call of a frame computed
+     * the same result and one post stands for all of them.
+     */
+    private static final boolean ALL_PASSES = @ALL_PASSES@;
+    /** This frame's FOG_SKY setupFog calls in 1.21.1 order: [0] LevelRenderer#renderLevel's own (953), [n] renderSky's n-th run (956). */
+    private static SkyFog[] skyCalls = new SkyFog[0];
+
+    private final FogMode mode;
+    private final FogType type;
+    private final Camera camera;
+    private final double partialTick;
+    private final float setupNear;
+    private final float setupFar;
+    private final FogShape setupShape;
+    private float farPlaneDistance;
+    private float nearPlaneDistance;
+    private FogShape fogShape;
+    private boolean canceled;
+
+    private LegacyRenderFog(FogMode mode, FogType type, Camera camera, double partialTick, float nearPlaneDistance, float farPlaneDistance, FogShape fogShape) {
+        this.mode = mode;
+        this.type = type;
+        this.camera = camera;
+        this.partialTick = partialTick;
+        this.setupNear = nearPlaneDistance;
+        this.setupFar = farPlaneDistance;
+        this.setupShape = fogShape;
+        this.farPlaneDistance = farPlaneDistance;
+        this.nearPlaneDistance = nearPlaneDistance;
+        this.fogShape = fogShape;
+    }
+
+    public FogMode getMode() {
+        return mode;
+    }
+
+    public FogType getType() {
+        return type;
+    }
+
+    public Camera getCamera() {
+        return camera;
+    }
+
+    public double getPartialTick() {
+        return partialTick;
+    }
+
+    public GameRenderer getRenderer() {
+        return Minecraft.getInstance().gameRenderer;
+    }
+
+    public float getFarPlaneDistance() {
+        return farPlaneDistance;
+    }
+
+    public float getNearPlaneDistance() {
+        return nearPlaneDistance;
+    }
+
+    public FogShape getFogShape() {
+        return fogShape;
+    }
+
+    public void setFarPlaneDistance(float distance) {
+        farPlaneDistance = distance;
+    }
+
+    public void setNearPlaneDistance(float distance) {
+        nearPlaneDistance = distance;
+    }
+
+    public void setFogShape(FogShape shape) {
+        fogShape = shape;
+    }
+
+    public void scaleFarPlaneDistance(float factor) {
+        farPlaneDistance *= factor;
+    }
+
+    public void scaleNearPlaneDistance(float factor) {
+        nearPlaneDistance *= factor;
+    }
+
+    public void setCanceled(boolean canceled) {
+        this.canceled = canceled;
+    }
+
+    public boolean isCanceled() {
+        return canceled;
+    }
+
+    /** The fog 1.21.1 applied after this pass: ClientHooks#onFogRender re-applied the event's values only when it was cancelled. */
+    private SkyFog applied() {
+        return canceled ? new SkyFog(nearPlaneDistance, farPlaneDistance, fogShape, true) : new SkyFog(setupNear, setupFar, setupShape, false);
+    }
+
+    /**
+     * The sky fog of this frame's 1.21.1 FOG_SKY setupFog call [call] as the listener left it: 0 is LevelRenderer#renderLevel's
+     * own call (953), n >= 1 the n-th run of the skyFogSetup runnable 1.21.1 handed renderSky (956). A ported 1.21.1
+     * DimensionSpecialEffects#renderSky binds each draw to the call that preceded it in 1.21.1. The listener ran for every
+     * call at this frame's 26.1.2 RenderFog post, before the frame's sky is drawn.
+     */
+    public static SkyFog skyFog(int call) {
+        SkyFog[] calls = skyCalls;
+        if (call < 0 || calls.length == 0 || ALL_PASSES && call >= calls.length) {
+            throw new IllegalStateException("1.21.1 FOG_SKY setupFog call " + call + " of this frame was not posted: the frame posted " + calls.length
+                + " (LevelRenderer#renderLevel's own and the skyFogSetup runs the level's 1.21.1 renderSky makes)");
+        }
+        // A listener that writes no state computed the same fog in every FOG_SKY call of a frame.
+        return ALL_PASSES ? calls[call] : calls[0];
+    }
+
+    @SubscribeEvent
+    public static void renderFog(ViewportEvent.RenderFog event) {
+        Minecraft minecraft = Minecraft.getInstance();
+        ClientLevel level = minecraft.level;
+        if (level == null) return;
+        Camera camera = event.getCamera();
+        double partialTick = event.getPartialTick();
+        // 1.21.1 GameRenderer#renderDistance and LevelRenderer 951-952.
+        float renderDistance = minecraft.options.getEffectiveRenderDistance() * 16;
+        // LevelRenderer 952: the level's 1.21.1 effects at (floor(x), floor(y)) of the camera, or boss-bar world fog.
+        Vec3 position = camera.position();
+        boolean foggy = @DIMENSION_EFFECTS@.isFoggyAt(level, Mth.floor(position.x), Mth.floor(position.y))
+            || minecraft.gui.getBossOverlay().shouldCreateWorldFog();
+        FogType type = camera.getFluidInCamera();
+        int runs = 0;
+        /*@ALL_PASSES{*/runs = renderSkyRuns(level, camera, (float) partialTick, foggy, type);/*}@*/
+        SkyFog[] calls = new SkyFog[1 + runs];
+        for (int call = 0; call < calls.length; call++) {
+            calls[call] = post(FogMode.FOG_SKY, type, camera, partialTick, renderDistance, foggy).applied();
+        }
+        skyCalls = calls;
+        LegacyRenderFog terrain = post(FogMode.FOG_TERRAIN, type, camera, partialTick, Math.max(renderDistance, 32.0F), foggy);
+        FogData fog = event.getFogData();
+        // 1.21.1 drew the sky disc after renderSky's first run (LevelRenderer 1590-1609); with no run, after 953.
+        SkyFog sky = calls[Math.min(1, calls.length - 1)];
+        /*@ALL_PASSES{*/darkDisc(level, (float) partialTick, calls);/*}@*/
+        if (sky.canceled()) fog.skyEnd = sky.end();
+        if (terrain.canceled) {
+            if (terrain.fogShape == FogShape.CYLINDER) {
+                fog.renderDistanceStart = terrain.nearPlaneDistance;
+                fog.renderDistanceEnd = terrain.farPlaneDistance;
+            } else {
+                fog.environmentalStart = terrain.nearPlaneDistance;
+                fog.environmentalEnd = terrain.farPlaneDistance;
+            }
+            fog.cloudEnd = terrain.farPlaneDistance;
+        }
+    }
+    /*@ALL_PASSES{*/
+
+    /**
+     * The skyFogSetup runs of the level's 1.21.1 renderSky this frame: those of its effects' ported renderSky override
+     * (dimension family), else LevelRenderer#renderSky's own: one (1590), and one more after the stars (1681) when the sky
+     * is not foggy, the camera is in neither powder snow nor lava, no blindness or darkness blocks the sky (1591-1593), the
+     * effects' sky type is NORMAL (1598) and the star brightness times one minus the rain level is positive (1645, 1674-1675).
+     */
+    private static int renderSkyRuns(ClientLevel level, Camera camera, float partialTick, boolean foggy, FogType type) {
+        int custom = @DIMENSION_EFFECTS@.skyFogRuns(level, camera, partialTick, foggy);
+        if (custom >= 0) return custom;
+        if (foggy || type == FogType.POWDER_SNOW || type == FogType.LAVA || mobEffectBlocksSky(camera)) return 1;
+        if (!"NORMAL".equals(@DIMENSION_EFFECTS@.skyType(level))) return 1;
+        float rain = 1.0F - level.getRainLevel(partialTick);
+        float stars = starBrightness(@DIMENSION_EFFECTS@.timeOfDay(level, partialTick)) * rain;
+        return stars > 0.0F ? 2 : 1;
+    }
+
+    /** 1.21.1 LevelRenderer#doesMobEffectBlockSky (1706-1710). */
+    private static boolean mobEffectBlocksSky(Camera camera) {
+        return camera.entity() instanceof LivingEntity living && (living.hasEffect(MobEffects.BLINDNESS) || living.hasEffect(MobEffects.DARKNESS));
+    }
+
+    /** 1.21.1 ClientLevel#getStarBrightness (838-843) of the 1.21.1 time of day. */
+    private static float starBrightness(float timeOfDay) {
+        float f = 1.0F - (cos1211(timeOfDay * (float) (Math.PI * 2)) * 2.0F + 0.25F);
+        f = Mth.clamp(f, 0.0F, 1.0F);
+        return f * f * 0.5F;
+    }
+
+    /** 1.21.1 Mth#cos: the 65536-entry table of (float) Math.sin(i * PI * 2 / 65536) at (int) (x * 10430.378F + 16384.0F) & 65535. */
+    private static float cos1211(float x) {
+        int index = (int) (x * 10430.378F + 16384.0F) & 65535;
+        return (float) Math.sin((double) index * Math.PI * 2.0 / 65536.0);
+    }
+
+    /**
+     * 1.21.1 fogged the dark disc with the second renderSky run (LevelRenderer 1681, then 1688-1694) and the sky disc with the
+     * first; 26.1.2 fogs both with the frame's skyEnd. The frame is reproduced only when both runs left the same sky fog end.
+     */
+    private static void darkDisc(ClientLevel level, float partialTick, SkyFog[] calls) {
+        if (calls.length != 3) return;
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null || player.getEyePosition(partialTick).y - level.getLevelData().getHorizonHeight(level) >= 0.0) return;
+        SkyFog disc = calls[1];
+        SkyFog dark = calls[2];
+        if (disc.canceled() != dark.canceled() || disc.canceled() && disc.end() != dark.end()) {
+            throw new IllegalStateException("The 1.21.1 RenderFog listener @LISTENER@ left the sky disc (renderSky run 1: " + disc + ") and the dark disc "
+                + "(run 2: " + dark + ") different sky fog; 26.1.2 draws both with one FogData.skyEnd");
+        }
+    }
+    /*}@*/
+
+    private static LegacyRenderFog post(FogMode mode, FogType type, Camera camera, double partialTick, float distance, boolean foggy) {
+        LegacyRenderFog event = setupFog(mode, type, camera, (float) partialTick, distance, foggy);
+        @LISTENER@(event);
+        return event;
+    }
+
+    /** 1.21.1 FogRenderer#setupFog: the pass's start, end and shape before ClientHooks#onFogRender. */
+    static LegacyRenderFog setupFog(FogMode mode, FogType type, Camera camera, float partialTick, float distance, boolean foggy) {
+        Entity entity = camera.entity();
+        float start;
+        float end;
+        FogShape shape = FogShape.SPHERE;
+        // 1.21.1 getPriorityFogFunction: the first of MOB_EFFECT_FOG (blindness, darkness) whose effect the entity has.
+        Holder<MobEffect> function = null;
+        if (entity instanceof LivingEntity living) {
+            if (living.hasEffect(MobEffects.BLINDNESS)) function = MobEffects.BLINDNESS;
+            else if (living.hasEffect(MobEffects.DARKNESS)) function = MobEffects.DARKNESS;
+        }
+        if (type == FogType.LAVA) {
+            if (entity.isSpectator()) {
+                start = -8.0F;
+                end = distance * 0.5F;
+            } else if (entity instanceof LivingEntity living && living.hasEffect(MobEffects.FIRE_RESISTANCE)) {
+                start = 0.0F;
+                end = 5.0F;
+            } else {
+                start = 0.25F;
+                end = 1.0F;
+            }
+        } else if (type == FogType.POWDER_SNOW) {
+            if (entity.isSpectator()) {
+                start = -8.0F;
+                end = distance * 0.5F;
+            } else {
+                start = 0.0F;
+                end = 2.0F;
+            }
+        } else if (function != null) {
+            // 1.21.1 left start and end at 0 when the instance it looked up was gone.
+            start = 0.0F;
+            end = 0.0F;
+            MobEffectInstance effect = ((LivingEntity) entity).getEffect(function);
+            if (effect != null && function == MobEffects.BLINDNESS) {
+                float f = effect.isInfiniteDuration() ? 5.0F : Mth.lerp(Math.min(1.0F, (float) effect.getDuration() / 20.0F), distance, 5.0F);
+                if (mode == FogMode.FOG_SKY) {
+                    start = 0.0F;
+                    end = f * 0.8F;
+                } else {
+                    start = f * 0.25F;
+                    end = f;
+                }
+            } else if (effect != null) {
+                float f = Mth.lerp(effect.getBlendFactor((LivingEntity) entity, partialTick), distance, 15.0F);
+                start = mode == FogMode.FOG_SKY ? 0.0F : f * 0.75F;
+                end = f;
+            }
+        } else if (type == FogType.WATER) {
+            start = -8.0F;
+            end = 96.0F;
+            if (entity instanceof LocalPlayer player) {
+                end = end * Math.max(0.25F, player.getWaterVision());
+                String biome = player.level().getBiome(player.blockPosition()).unwrapKey().map(key -> key.identifier().toString()).orElse("");
+                if (CLOSER_WATER_FOG.contains(biome)) end *= 0.85F;
+            }
+            if (end > distance) {
+                end = distance;
+                shape = FogShape.CYLINDER;
+            }
+        } else if (foggy) {
+            start = distance * 0.05F;
+            end = Math.min(distance, 192.0F) * 0.5F;
+        } else if (mode == FogMode.FOG_SKY) {
+            start = 0.0F;
+            end = distance;
+            shape = FogShape.CYLINDER;
+        } else {
+            float f = Mth.clamp(distance / 10.0F, 4.0F, 64.0F);
+            start = distance - f;
+            end = distance;
+            shape = FogShape.CYLINDER;
+        }
+        return new LegacyRenderFog(mode, type, camera, partialTick, start, end, shape);
+    }
+}

@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.item.ItemModel;
+import net.minecraft.client.renderer.item.ItemModels;
+import net.minecraft.client.renderer.item.ItemModelResolver;
+import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.item.properties.numeric.RangeSelectItemModelProperties;
+import net.minecraft.client.renderer.item.properties.numeric.RangeSelectItemModelProperty;
+import net.minecraft.client.resources.model.ResolvableModel;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.ItemOwner;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterItemModelsEvent;
+import org.joml.Matrix4fc;
+import org.jspecify.annotations.Nullable;
+
+/** Source ItemOverrides evaluates distinct properties once, then tests authored predicates in reverse override order. */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public record LegacyPredicateItemModel(List<Entry> overrides, ItemModel.Unbaked fallback) implements ItemModel.Unbaked {
+    public record Predicate(RangeSelectItemModelProperty property, float threshold) {
+        static final Codec<Predicate> CODEC = RecordCodecBuilder.create(i -> i.group(
+            RangeSelectItemModelProperties.MAP_CODEC.forGetter(Predicate::property),
+            Codec.FLOAT.fieldOf("threshold").forGetter(Predicate::threshold)
+        ).apply(i, Predicate::new));
+    }
+    public record Entry(List<Predicate> predicates, ItemModel.Unbaked model) {
+        static final Codec<Entry> CODEC = RecordCodecBuilder.create(i -> i.group(
+            Predicate.CODEC.listOf().fieldOf("predicates").forGetter(Entry::predicates),
+            ItemModels.CODEC.fieldOf("model").forGetter(Entry::model)
+        ).apply(i, Entry::new));
+    }
+    public static final MapCodec<LegacyPredicateItemModel> CODEC = RecordCodecBuilder.mapCodec(i -> i.group(
+        Entry.CODEC.listOf().fieldOf("overrides").forGetter(LegacyPredicateItemModel::overrides),
+        ItemModels.CODEC.fieldOf("fallback").forGetter(LegacyPredicateItemModel::fallback)
+    ).apply(i, LegacyPredicateItemModel::new));
+    @SubscribeEvent public static void register(RegisterItemModelsEvent event) {
+        event.register(Identifier.fromNamespaceAndPath("@MODID@", "modporter_legacy_overrides"), CODEC);
+    }
+    @Override public MapCodec<LegacyPredicateItemModel> type() { return CODEC; }
+    @Override public void resolveDependencies(ResolvableModel.Resolver resolver) {
+        fallback.resolveDependencies(resolver);
+        overrides.forEach(entry -> entry.model.resolveDependencies(resolver));
+    }
+    @Override public ItemModel bake(ItemModel.BakingContext context, Matrix4fc transformation) {
+        var properties = new LinkedHashMap<RangeSelectItemModelProperty, Integer>();
+        int[][] indices = new int[overrides.size()][];
+        float[][] thresholds = new float[overrides.size()][];
+        ItemModel[] models = new ItemModel[overrides.size()];
+        for (int i = 0; i < overrides.size(); i++) {
+            Entry entry = overrides.get(i);
+            indices[i] = new int[entry.predicates.size()];
+            thresholds[i] = new float[entry.predicates.size()];
+            for (int p = 0; p < entry.predicates.size(); p++) {
+                Predicate predicate = entry.predicates.get(p);
+                indices[i][p] = properties.computeIfAbsent(predicate.property, ignored -> properties.size());
+                thresholds[i][p] = predicate.threshold;
+            }
+            models[i] = entry.model.bake(context, transformation);
+        }
+        return new Baked(new ArrayList<>(properties.keySet()), indices, thresholds, models, fallback.bake(context, transformation));
+    }
+    /** Preserve the source's `< threshold` test (including NaN, infinities, signed zero, duplicate and unsorted thresholds). */
+    public static int select(float[] values, int[][] indices, float[][] thresholds) {
+        outer: for (int i = indices.length - 1; i >= 0; i--) {
+            for (int p = 0; p < indices[i].length; p++) if (values[indices[i][p]] < thresholds[i][p]) continue outer;
+            return i;
+        }
+        return -1;
+    }
+    private record Baked(List<RangeSelectItemModelProperty> properties, int[][] indices, float[][] thresholds,
+                         ItemModel[] models, ItemModel fallback) implements ItemModel {
+        @Override public void update(ItemStackRenderState output, ItemStack stack, ItemModelResolver resolver,
+                                     ItemDisplayContext display, @Nullable ClientLevel level, @Nullable ItemOwner owner, int seed) {
+            output.appendModelIdentityElement(this);
+            float[] values = new float[properties.size()];
+            for (int i = 0; i < values.length; i++) values[i] = properties.get(i).get(stack, level, owner, seed);
+            int selected = select(values, indices, thresholds);
+            (selected < 0 ? fallback : models[selected]).update(output, stack, resolver, display, level, owner, seed);
+        }
+    }
+}

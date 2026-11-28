@@ -1,0 +1,16 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "defaults": [
+    {
+      "block": "net.minecraft.world.level.block.Blocks.WHEAT",
+      "property": "mapColor",
+      "sourceValue": "net.minecraft.world.level.material.MapColor.PLANT",
+      "sourceFile": "net/minecraft/world/level/block/Blocks.java",
+      "sourceSha256": "b4e348eea0dc7242c64c1b7182e4e7c5b501ce59f8704cd65d4f9251be8f6feb",
+      "targetFile": "net/minecraft/world/level/block/Blocks.java",
+      "targetSha256": "4b26b7c9abb7bdc7510c45ccf538bba5edebc502ac5d80ae227059f63d86e5be",
+      "evidence": "1.21.1 WHEAT has constant MapColor.PLANT. 26.1.2 WHEAT reads CropBlock.AGE and becomes yellow at age >= 6. Both property-copy factories copy the map-color function; restore the source default on the copy, including for dynamic block arguments, while leaving later explicit setters in place."
+    }
+  ]
+}

@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Arrays;
+import net.minecraft.client.model.geom.builders.UVPair;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.core.Direction;
+import net.neoforged.neoforge.client.model.quad.BakedColors;
+import net.neoforged.neoforge.client.model.quad.BakedNormals;
+import org.joml.Vector3f;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 BakedQuad: four vertices in the 1.21.1 BLOCK layout (8 ints each: x, y, z float bits, ABGR colour,
+ * u, v float bits, packed light, packed normal), its tint index, face, sprite, shade and ambient occlusion flag.
+ * A quad read from a 26.1.2 model is a view whose vertex data is that quad in the 1.21.1 layout; an unchanged
+ * view converts back to the very same 26.1.2 quad. A quad built from vertex data converts field by field:
+ * positions and UVs bit for bit, colour as ABGR -> ARGB, normals as the shared packed byte layout and the baked
+ * light of vertex 0 (the only one 1.21.1 IVertexConsumerExtension.applyBakedLighting read) as an emission, which
+ * 26.1.2 LightCoordsUtil.lightCoordsWithEmission applies to block and sky light alike.
+ */
+public class LegacyBakedQuad {
+    public static final int INTS_PER_VERTEX = 8;
+    private static final int COLOR = 3, U = 4, V = 5, LIGHT = 6, NORMAL = 7;
+
+    private final int[] vertices;
+    private final int tintIndex;
+    private final Direction direction;
+    private final TextureAtlasSprite sprite;
+    private final boolean shade;
+    private final boolean ambientOcclusion;
+    private final @Nullable BakedQuad source;
+    private final int @Nullable [] sourceVertices;
+
+    public LegacyBakedQuad(int[] vertices, int tintIndex, Direction direction, TextureAtlasSprite sprite, boolean shade) {
+        this(vertices, tintIndex, direction, sprite, shade, true);
+    }
+
+    public LegacyBakedQuad(int[] vertices, int tintIndex, Direction direction, TextureAtlasSprite sprite, boolean shade, boolean hasAmbientOcclusion) {
+        this(vertices, tintIndex, direction, sprite, shade, hasAmbientOcclusion, null, null);
+    }
+
+    private LegacyBakedQuad(int[] vertices, int tintIndex, Direction direction, TextureAtlasSprite sprite, boolean shade, boolean ambientOcclusion,
+                            @Nullable BakedQuad source, int @Nullable [] sourceVertices) {
+        this.vertices = vertices;
+        this.tintIndex = tintIndex;
+        this.direction = direction;
+        this.sprite = sprite;
+        this.shade = shade;
+        this.ambientOcclusion = ambientOcclusion;
+        this.source = source;
+        this.sourceVertices = sourceVertices;
+    }
+
+    /** The 1.21.1 view of a 26.1.2 quad. */
+    public static LegacyBakedQuad of(BakedQuad quad) {
+        int[] vertices = new int[4 * INTS_PER_VERTEX];
+        BakedQuad.MaterialInfo info = quad.materialInfo();
+        int light = info.lightEmission() == 0 ? 0 : (info.lightEmission() << 4) | (info.lightEmission() << 20);
+        for (int vertex = 0; vertex < 4; vertex++) {
+            int base = vertex * INTS_PER_VERTEX;
+            vertices[base] = Float.floatToRawIntBits(quad.position(vertex).x());
+            vertices[base + 1] = Float.floatToRawIntBits(quad.position(vertex).y());
+            vertices[base + 2] = Float.floatToRawIntBits(quad.position(vertex).z());
+            vertices[base + COLOR] = abgr(quad.bakedColors().color(vertex));
+            vertices[base + U] = Float.floatToRawIntBits(UVPair.unpackU(quad.packedUV(vertex)));
+            vertices[base + V] = Float.floatToRawIntBits(UVPair.unpackV(quad.packedUV(vertex)));
+            vertices[base + LIGHT] = light;
+            vertices[base + NORMAL] = quad.bakedNormals().normal(vertex);
+        }
+        return new LegacyBakedQuad(vertices, info.tintIndex(), quad.direction(), info.sprite(), info.shade(), info.ambientOcclusion(),
+            quad, vertices.clone());
+    }
+
+    /** Swaps the red and blue bytes: 1.21.1 vertex colours are ABGR, 26.1.2 baked colours ARGB. */
+    private static int abgr(int color) {
+        return (color & 0xFF00FF00) | ((color & 0xFF) << 16) | ((color >> 16) & 0xFF);
+    }
+
+    public int[] getVertices() {
+        return this.vertices;
+    }
+
+    public boolean isTinted() {
+        return this.tintIndex != -1;
+    }
+
+    public int getTintIndex() {
+        return this.tintIndex;
+    }
+
+    public TextureAtlasSprite getSprite() {
+        return this.sprite;
+    }
+
+    public Direction getDirection() {
+        return this.direction;
+    }
+
+    public boolean isShade() {
+        return this.shade;
+    }
+
+    public boolean hasAmbientOcclusion() {
+        return this.ambientOcclusion;
+    }
+
+    /** The 26.1.2 quad this quad views, whatever it now holds, or null for a quad built from vertex data. */
+    public @Nullable BakedQuad source() {
+        return this.source;
+    }
+
+    /** This quad as a 26.1.2 quad; its chunk layer and item render type are re-stated by the caller. */
+    public BakedQuad toQuad() {
+        BakedQuad origin = this.source;
+        if (origin != null && Arrays.equals(this.vertices, this.sourceVertices)) {
+            BakedQuad.MaterialInfo info = origin.materialInfo();
+            if (info.sprite() == this.sprite && info.tintIndex() == this.tintIndex && info.shade() == this.shade
+                && info.ambientOcclusion() == this.ambientOcclusion && origin.direction() == this.direction) {
+                return origin;
+            }
+        }
+        Vector3f[] positions = new Vector3f[4];
+        long[] uvs = new long[4];
+        int[] colors = new int[4];
+        int[] normals = new int[4];
+        for (int vertex = 0; vertex < 4; vertex++) {
+            int base = vertex * INTS_PER_VERTEX;
+            positions[vertex] = new Vector3f(Float.intBitsToFloat(this.vertices[base]), Float.intBitsToFloat(this.vertices[base + 1]),
+                Float.intBitsToFloat(this.vertices[base + 2]));
+            uvs[vertex] = UVPair.pack(Float.intBitsToFloat(this.vertices[base + U]), Float.intBitsToFloat(this.vertices[base + V]));
+            colors[vertex] = abgr(this.vertices[base + COLOR]);
+            normals[vertex] = this.vertices[base + NORMAL] & 0xFFFFFF;
+        }
+        BakedColors bakedColors = origin != null && sameColumn(COLOR) ? origin.bakedColors() : BakedColors.of(colors[0], colors[1], colors[2], colors[3]);
+        BakedNormals bakedNormals = origin != null && sameColumn(NORMAL) ? origin.bakedNormals() : BakedNormals.of(normals[0], normals[1], normals[2], normals[3]);
+        int emission = origin != null && this.vertices[LIGHT] == this.sourceVertices[LIGHT] ? origin.materialInfo().lightEmission() : emission(this.vertices[LIGHT]);
+        BakedQuad.MaterialInfo info;
+        if (origin != null) {
+            BakedQuad.MaterialInfo from = origin.materialInfo();
+            info = new BakedQuad.MaterialInfo(this.sprite, from.layer(), from.itemRenderType(), this.tintIndex, this.shade, emission, this.ambientOcclusion);
+        } else {
+            info = BakedQuad.MaterialInfo.of(new Material.Baked(this.sprite, false), this.sprite.transparency(), this.tintIndex, this.shade, emission, this.ambientOcclusion);
+        }
+        return new BakedQuad(positions[0], positions[1], positions[2], positions[3], uvs[0], uvs[1], uvs[2], uvs[3], this.direction, info, bakedNormals, bakedColors);
+    }
+
+    private boolean sameColumn(int offset) {
+        int[] origin = this.sourceVertices;
+        if (origin == null) return false;
+        for (int vertex = 0; vertex < 4; vertex++) {
+            if (this.vertices[vertex * INTS_PER_VERTEX + offset] != origin[vertex * INTS_PER_VERTEX + offset]) return false;
+        }
+        return true;
+    }
+
+    /** The 26.1.2 emission of a 1.21.1 packed baked light: block and sky light must be the same whole level. */
+    private static int emission(int packed) {
+        int block = packed & 0xFFFF;
+        int sky = (packed >>> 16) & 0xFFFF;
+        if (block == 0 && sky == 0) return 0;
+        if (block != sky || (block & 0xF) != 0 || block > 0xF0) {
+            throw new IllegalStateException("1.21.1 baked quad light " + Integer.toHexString(packed)
+                + " has block light " + block + " and sky light " + sky + "; 26.1.2 quads carry one light emission for both");
+        }
+        return block >> 4;
+    }
+}

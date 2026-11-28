@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Holder;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.clock.ClockNetworkState;
+import net.minecraft.world.clock.WorldClock;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * A legacy clock never advances on its own (round 14 design D: only the ported 1.21.1 day time writers move it) and its network state
+ * is the 1.21.1 time packet encoding of its time with rate 0 (user decision 5b; ServerClockManager.java:204-222 otherwise).
+ */
+@Mixin(targets = "net.minecraft.world.clock.ServerClockManager$ClockInstance")
+public abstract class LegacyClockInstanceMixin {
+    @Shadow
+    @Final
+    private Holder<WorldClock> holder;
+
+    @Inject(method = "ticking", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$stopped(boolean advanceTime, CallbackInfoReturnable<Boolean> callback) {
+        if (@CLOCKS@.isLegacy(this.holder)) {
+            callback.setReturnValue(false);
+        }
+    }
+
+    @Inject(method = "packNetworkState", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$legacyState(MinecraftServer server, CallbackInfoReturnable<ClockNetworkState> callback) {
+        if (@CLOCKS@.isLegacy(this.holder)) {
+            callback.setReturnValue(@CLOCKS@.networkState(server, this.holder));
+        }
+    }
+}

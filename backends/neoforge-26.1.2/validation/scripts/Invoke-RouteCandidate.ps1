@@ -1,0 +1,757 @@
+[CmdletBinding()]
+param(
+    # Run id of this acceptance attempt; names the immutable evidence root build/route-candidates/<RunId>.
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[a-z0-9][a-z0-9._-]{1,63}$')]
+    [string]$RunId,
+
+    # The ported 26.1.2 project (contains MODPORTER-PROVENANCE.json).
+    [Parameter(Mandatory = $true)]
+    [string]$ProjectRoot,
+
+    # The pinned upstream git checkout the lanes' original-source baseline binds.
+    [Parameter(Mandatory = $true)]
+    [string]$OriginalSourceRoot,
+
+    # The 1.21.1 input the candidate was ported from.
+    [Parameter(Mandatory = $true)]
+    [string]$InputRoot,
+
+    # The ModPorter JAR that produced the candidate (its SHA-256 is in MODPORTER-PROVENANCE.json).
+    [Parameter(Mandatory = $true)]
+    [string]$Producer,
+
+    # Owned, read-only 1.21.1 creative save matching fixtures/client-world.manifest.json.
+    [Parameter(Mandatory = $true)]
+    [string]$PristineWorldPath,
+
+    # Gradle subproject that is the mod (for example worldedit-forge), relative to both source roots.
+    [ValidatePattern('^$|^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$')]
+    [string]$SourceModule = '',
+
+    # Runtime registry receipt of the accepted 1.21.1 build (schema modporter.runtime-registry-receipt.v1) and its
+    # SHA-256. Only for a target whose items the static rule cannot enumerate: the receipt then is the manifest
+    # source, bound to this InputRoot by its tree digest and anchored by the registrations the rule does prove.
+    [string]$ExpectedContentReceipt = '',
+
+    [ValidatePattern('^$|^[0-9a-f]{64}$')]
+    [string]$ExpectedContentReceiptSha256 = '',
+
+    # Non-mod library candidate (docs/PORT_CANDIDATES.md): the target under the lanes is the library's own test mod
+    # (src/test with META-INF/neoforge.mods.toml) with the exact library JAR pinned on the runtime classpath; the
+    # library JAR must also link against its exact 26.1.2 runtime classpath (JarLinkage.java). The receipt is
+    # modporter.neo2612-library-gate.v1 (scripts/verify_library_gate.py).
+    [switch]$LibraryGate,
+
+    # Optional route archive record (route-archive.init.gradle) of the accepted 1.21.1 build's own Shadow archive and
+    # its SHA-256: the verifier compares the candidate archive with it, platform entries excluded.
+    [string]$BaselineArchiveRecord = '',
+
+    [ValidatePattern('^$|^[0-9a-f]{64}$')]
+    [string]$BaselineArchiveRecordSha256 = '',
+
+    # Record of a hidden 1.21.1 data run of this exact input (modporter.datagen-baseline.v1) and its SHA-256: every
+    # recipe and loot table JSON file of the candidate's data run must equal that run's under the platform rules of
+    # datagen_equivalence.py (the gate that judges replicated 1.21.1 datagen helpers by their output).
+    [string]$DatagenBaseline = '',
+
+    [ValidatePattern('^$|^[0-9a-f]{64}$')]
+    [string]$DatagenBaselineSha256 = '',
+
+    # Optional 1.21.1 build output archive of the input and its SHA-256. An input whose root has no license file is
+    # accepted only by the verifier's no-root-license carry-over, which needs it for the license files that build ships.
+    [string]$InputArchive = '',
+
+    [ValidatePattern('^$|^[0-9a-f]{64}$')]
+    [string]$InputArchiveSha256 = '',
+
+    # The accepted 1.21.1 baseline's runGameTestServer log and converted tree, cross-checked by the GameTest lane.
+    [string]$AcceptedGameTestLog = '',
+    [string]$AcceptedGameTestSourceRoot = '',
+
+    # Optional port candidate catalog (docs/PORT_CANDIDATES.md, for example S:\modporter-2612\ports-current.json): a
+    # required runtime mod may come from a verified generated candidate whose gate receipt passed for its exact JAR.
+    [string]$PortCatalog = '',
+
+    # Optional JSON catalog of required runtime mods: {"mods": {"<modId>": {"coordinate": "g:a:v"} |
+    # {"jar": "<absolute path>", "sha256": "<hex>"}}}.
+    [string]$DependencyCatalog = '',
+
+    # Reviewed recycle-only helper. Only with it may this runner recycle an existing owned lane runtime,
+    # always audited first and bound to the audited tree hash.
+    [string]$RecycleHelper = '',
+
+    # Reuse one named runtime scope for a mod across candidate iterations.
+    [ValidatePattern('(?-i)^(?:[a-z0-9][a-z0-9._-]{0,38})?$')]
+    [string]$RuntimeGroup = '',
+
+    [string]$JavaHome = 'S:\modporter-2612\toolchains\jdk-25.0.5+8',
+
+    [ValidatePattern('^[1-9][0-9]{0,4}[MG]$')]
+    [string]$MaxHeap = '4G',
+
+    [string]$Verifier = ''
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$validationRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$evidenceRoot = Join-Path $validationRoot "build\route-candidates\$RunId"
+$ledgerPath = Join-Path $evidenceRoot 'route-candidate.json'
+$ledger = [ordered]@{
+    schema = 'modporter.neo2612-route-candidate.v1'
+    runId = $RunId
+    startedAtUtc = [DateTime]::UtcNow.ToString('o')
+    steps = [ordered]@{}
+    passed = $false
+}
+
+function Write-JsonOnce([string]$PathValue, [object]$Value) {
+    if (Test-Path -LiteralPath $PathValue) { throw "Immutable route evidence already exists: $PathValue" }
+    $temporary = "$PathValue.$([guid]::NewGuid().ToString('N')).tmp"
+    $Value | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $temporary -Encoding utf8
+    [IO.File]::Move($temporary, $PathValue, $false)
+}
+
+function Save-Ledger {
+    $ledger.finishedAtUtc = [DateTime]::UtcNow.ToString('o')
+    $temporary = "$ledgerPath.$([guid]::NewGuid().ToString('N')).tmp"
+    $ledger | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $temporary -Encoding utf8
+    Move-Item -LiteralPath $temporary -Destination $ledgerPath -Force
+}
+
+function Get-PortablePath([string]$PathValue) {
+    return [IO.Path]::GetFullPath($PathValue).Replace('\', '/')
+}
+
+# Runs one command without a window; its standard output and error are written to a log file.
+function Invoke-HiddenProcess([string]$FilePath, [string[]]$Arguments, [string]$WorkingDirectory,
+        [string]$LogPath, [hashtable]$Environment) {
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $FilePath
+    $startInfo.WorkingDirectory = $WorkingDirectory
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add($argument) }
+    foreach ($key in $Environment.Keys) { $startInfo.Environment[$key] = [string]$Environment[$key] }
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    try {
+        if (-not $process.Start()) { throw "Failed to start $FilePath" }
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        [IO.File]::WriteAllText($LogPath, $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult(),
+            [Text.UTF8Encoding]::new($false))
+        return $process.ExitCode
+    } finally {
+        $process.Dispose()
+    }
+}
+function Get-BuildEnvironment {
+    return @{
+        JAVA_HOME = $JavaHome
+        PATH = (Join-Path $JavaHome 'bin') + [IO.Path]::PathSeparator + $env:PATH
+        # English compiler and Gradle diagnostics for the candidate's own build and data run.
+        JAVA_TOOL_OPTIONS = '-Duser.language=en -Duser.country=US'
+        TEMP = $env:TEMP
+        TMP = $env:TMP
+    }
+}
+
+. (Join-Path $PSScriptRoot 'RouteCandidateSupport.ps1')
+
+function Invoke-RecycleOwnedRuntime([string]$Lane) {
+    $scope = Join-Path $validationRoot 'build\validation-runtime'
+    if ($RuntimeGroup) { $scope = Join-Path $scope "groups\$RuntimeGroup" }
+    $target = Join-Path $scope $Lane
+    if (-not (Test-Path -LiteralPath $target)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($RecycleHelper)) {
+        throw "Owned $Lane runtime exists ($target); pass -RecycleHelper with the reviewed recycle-only helper"
+    }
+    $audit = & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $scope -LiteralPath $target -AuditOnly
+    if ($LASTEXITCODE -ne 0) { throw "Recycle audit refused the owned $Lane runtime: $audit" }
+    $audited = ($audit | Select-Object -Last 1) | ConvertFrom-Json
+    $result = & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $scope -LiteralPath $target -ExpectedTreeSha256 $audited.TreeSha256
+    if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $target)) { throw "Recycling the owned $Lane runtime failed: $result" }
+    return (($result | Select-Object -Last 1) | ConvertFrom-Json)
+}
+
+# Control data run (modporter.datagen-control-run.v1, datagen_log_audit.py): when a WARN line of the candidate's data run
+# has no pinned evidence without it, a generated empty-mod project with the candidate run's NeoForge build, run type and
+# exactly its development-only dependency JARs runs the same data task hidden in its own owned runtime session. Its plan,
+# project, session receipt and log stay in the evidence root, sealed into datagen-control.json for the log audit.
+function Invoke-DatagenControlRun([string]$Run, [string]$Task, [string]$CandidateLog, [string[]]$ModuleArguments) {
+    $script = Join-Path $PSScriptRoot 'datagen_log_audit.py'
+    $root = Join-Path $evidenceRoot 'datagen-control'
+    $project = Join-Path $root 'project'
+    $planPath = Join-Path $evidenceRoot 'datagen-control-plan.json'
+    & $python -B -I $script --candidate $ProjectRoot @ModuleArguments --runtime-log $CandidateLog `
+        --plan-control $project --data-run $Run --output $planPath | Out-Null
+    $planExit = $LASTEXITCODE
+    if ($planExit -eq 3) { return [ordered]@{ needed = $false; plan = Get-Artifact $planPath; record = $null } }
+    if ($planExit -eq 2) {
+        # No control run can reproduce the candidate run; the plan's reasons are the evidence, the audit keeps the lines.
+        return [ordered]@{ needed = $true; plan = Get-Artifact $planPath; record = $null }
+    }
+    if ($planExit -ne 0) { throw "The datagen control plan failed ($planExit) for $CandidateLog" }
+    $runtime = Join-Path $root 'runtime'
+    $sessionReceipt = Join-Path $root 'session.json'
+    $sessionLog = Join-Path $root 'session.log'
+    $command = [ordered]@{ executable = (Join-Path $project 'gradlew.bat'); arguments = @($Task,
+        '--init-script', (Join-Path $PSScriptRoot 'route-datagen.init.gradle'),
+        '--project-prop', "modporterRuntimeDirectory=$(Get-PortablePath $runtime)",
+        '--project-prop', "modporterDataRun=$Run", '--project-prop', "modporterDataMaxHeap=$MaxHeap",
+        '--console=plain', '--no-daemon') }
+    $saved = @{}
+    $environment = Get-BuildEnvironment
+    $environment.EXACT_ROUTE_COMMAND_JSON = ($command | ConvertTo-Json -Compress -Depth 5)
+    foreach ($key in $environment.Keys) { $saved[$key] = [Environment]::GetEnvironmentVariable($key); [Environment]::SetEnvironmentVariable($key, $environment[$key]) }
+    try {
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'Invoke-ModporterRuntimeSession.ps1') `
+            -ProjectRoot $project -RuntimeDirectory $runtime `
+            -Executable (Join-Path $PSScriptRoot 'Run-HiddenRouteCommand.ps1') `
+            -RuntimeKind other -ReceiptPath $sessionReceipt -TimeoutSeconds 3600 *> $sessionLog
+        $exit = $LASTEXITCODE
+    } finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }
+    }
+    $session = Get-Content -Raw -LiteralPath $sessionReceipt | ConvertFrom-Json
+    if ($exit -ne 0 -or -not $session.passed) { throw "The datagen control run failed ($exit): $($session.failure); see $sessionLog" }
+    $controlLog = Join-Path $runtime 'logs\latest.log'
+    if (-not (Test-Path -LiteralPath $controlLog -PathType Leaf)) { throw "The datagen control run wrote no runtime log: $controlLog" }
+    $recordPath = Join-Path $evidenceRoot 'datagen-control.json'
+    $sealLog = Join-Path $root 'seal.log'
+    & $python -B -I $script --candidate $ProjectRoot @ModuleArguments --runtime-log $CandidateLog --seal-control $planPath `
+        --control-project $project --control-session $sessionReceipt --control-log $controlLog --output $recordPath *> $sealLog
+    if ($LASTEXITCODE -notin @(0, 2) -or -not (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
+        throw "Sealing the datagen control run failed ($LASTEXITCODE); see $sealLog"
+    }
+    # A record that does not re-derive (exit 2) is still the evidence: the audit names its reasons for every line.
+    return [ordered]@{ needed = $true; plan = Get-Artifact $planPath; record = Get-Artifact $recordPath; sealed = ($LASTEXITCODE -eq 0) }
+}
+
+function Invoke-Step([string]$Name, [scriptblock]$Body) {
+    $ledger.steps[$Name] = [ordered]@{ startedAtUtc = [DateTime]::UtcNow.ToString('o'); passed = $false }
+    try {
+        $result = & $Body
+        $ledger.steps[$Name].result = $result
+        $ledger.steps[$Name].passed = $true
+    } catch {
+        $ledger.steps[$Name].failure = $_.Exception.Message
+        Save-Ledger
+        throw "Route step '$Name' failed: $($_.Exception.Message); see $ledgerPath"
+    } finally {
+        $ledger.steps[$Name].finishedAtUtc = [DateTime]::UtcNow.ToString('o')
+    }
+    Save-Ledger
+    return $result
+}
+
+# --- preconditions -------------------------------------------------------------------------------------------
+if (Test-Path -LiteralPath $evidenceRoot) { throw "Route evidence root already exists: $evidenceRoot" }
+foreach ($required in @($ProjectRoot, $OriginalSourceRoot, $InputRoot, $PristineWorldPath, $JavaHome)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Container)) { throw "Required directory does not exist: $required" }
+}
+$ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
+$OriginalSourceRoot = (Resolve-Path -LiteralPath $OriginalSourceRoot).Path
+$InputRoot = (Resolve-Path -LiteralPath $InputRoot).Path
+$Producer = (Resolve-Path -LiteralPath $Producer).Path
+if ([string]::IsNullOrWhiteSpace($Verifier)) {
+    $Verifier = [IO.Path]::GetFullPath((Join-Path $validationRoot '..\..\..\scripts\verify_neo2612_acceptance.py'))
+}
+if (-not (Test-Path -LiteralPath $Verifier -PathType Leaf)) { throw "Acceptance verifier is missing: $Verifier" }
+if ($LibraryGate -and $Verifier -like '*verify_neo2612_acceptance.py') {
+    $Verifier = [IO.Path]::GetFullPath((Join-Path $validationRoot '..\..\..\scripts\verify_library_gate.py'))
+    if (-not (Test-Path -LiteralPath $Verifier -PathType Leaf)) { throw "Library gate verifier is missing: $Verifier" }
+}
+if (-not [string]::IsNullOrWhiteSpace($PortCatalog) -and -not (Test-Path -LiteralPath $PortCatalog -PathType Leaf)) {
+    throw "Port catalog does not exist: $PortCatalog"
+}
+if (-not [string]::IsNullOrEmpty($DatagenBaseline) -and (Get-Sha256 $DatagenBaseline) -cne $DatagenBaselineSha256) {
+    throw '1.21.1 data run baseline record SHA-256 differs from -DatagenBaselineSha256'
+}
+if (-not [string]::IsNullOrEmpty($BaselineArchiveRecord)) {
+    if ($LibraryGate) { throw 'A baseline archive comparison applies to mod candidates, not to the library gate' }
+    if ((Get-Sha256 $BaselineArchiveRecord) -cne $BaselineArchiveRecordSha256) { throw 'Baseline archive record SHA-256 differs from -BaselineArchiveRecordSha256' }
+}
+if (-not [string]::IsNullOrEmpty($InputArchive)) {
+    if ($LibraryGate) { throw 'The 1.21.1 build output archive applies to mod candidates, not to the library gate' }
+    if ((Get-Sha256 $InputArchive) -cne $InputArchiveSha256) { throw 'Input archive SHA-256 differs from -InputArchiveSha256' }
+}
+# The mod's own Gradle project: the root of a single-project mod, else -SourceModule. ModPorter migrates (and writes
+# MODPORTER-PROVENANCE.json into) this project; its build/libs holds the archive and its src/generated the data output.
+$ModuleRoot = Get-CandidateModuleRoot $ProjectRoot $SourceModule
+$gradleProjectPath = if ($SourceModule) { ':' + $SourceModule.Replace('/', ':') } else { ':' }
+$provenancePath = Join-Path $ModuleRoot 'MODPORTER-PROVENANCE.json'
+if (-not (Test-Path -LiteralPath $provenancePath -PathType Leaf)) {
+    throw "Candidate has no MODPORTER-PROVENANCE.json in its mod project ($ModuleRoot); its producer cannot be bound"
+}
+$provenance = Get-Content -Raw -LiteralPath $provenancePath | ConvertFrom-Json
+# A library has no mod of its own: the lanes run its test mod, whose id its test resources declare.
+$sourceSet = if ($LibraryGate) { 'test' } else { 'main' }
+$modId = if ($LibraryGate) { Get-SourceSetModId $ProjectRoot $sourceSet } else { [string]$provenance.candidate.modId }
+if ($modId -notmatch '^[a-z][a-z0-9_]{1,63}$') { throw "Candidate mod id is not literal: $modId" }
+if ((Get-Sha256 $Producer) -ne [string]$provenance.generator.jarSha256) {
+    throw 'Producer JAR is not the one recorded in MODPORTER-PROVENANCE.json'
+}
+New-Item -ItemType Directory -Path $evidenceRoot | Out-Null
+$ledger.modId = $modId
+$ledger.libraryGate = [bool]$LibraryGate
+$ledger.projectRoot = $ProjectRoot
+$ledger.sourceModule = $SourceModule
+$ledger.moduleRoot = $ModuleRoot
+$ledger.originalSourceRoot = $OriginalSourceRoot
+$ledger.inputRoot = $InputRoot
+$ledger.producer = Get-Artifact $Producer
+Save-Ledger
+
+$python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$deriver = Join-Path $PSScriptRoot 'source_registrations.py'
+
+# --- expected-content manifest from the 1.21.1 input and the pinned original source ---------------------------
+$manifestRelative = "build/route-candidates/$RunId/$modId.expected-content.json"
+$manifestPath = Join-Path $validationRoot $manifestRelative
+Invoke-Step 'expected-content-manifest' {
+    $fromInput = Join-Path $evidenceRoot 'registrations-input.json'
+    $fromOriginal = Join-Path $evidenceRoot 'registrations-original.json'
+    $moduleArguments = @(if ($SourceModule) { '--module'; $SourceModule }) + @('--source-set', $sourceSet)
+    & $python -B -I $deriver $InputRoot $modId $fromInput @moduleArguments | Out-Null
+    $inputExit = $LASTEXITCODE
+    $inputDerivation = Get-Content -Raw -LiteralPath $fromInput | ConvertFrom-Json
+    & $python -B -I $deriver $OriginalSourceRoot $modId $fromOriginal @moduleArguments | Out-Null
+    $originalExit = $LASTEXITCODE
+    $originalDerivation = Get-Content -Raw -LiteralPath $fromOriginal | ConvertFrom-Json
+    $commit = (git -C $OriginalSourceRoot --no-optional-locks rev-parse --verify 'HEAD^{commit}').Trim().ToLowerInvariant()
+    $origin = (git -C $OriginalSourceRoot --no-optional-locks remote get-url origin).Trim()
+    $receiptEvidence = $null
+    if ([string]::IsNullOrWhiteSpace($ExpectedContentReceipt)) {
+        if ($inputExit -ne 0 -or $inputDerivation.refused) { throw "1.21.1 input items are not statically enumerable: $(@($inputDerivation.reasons) -join '; ')" }
+        if ($originalExit -ne 0 -or $originalDerivation.refused) { throw "Original source items are not statically enumerable: $(@($originalDerivation.reasons) -join '; ')" }
+        $inputIds = @($inputDerivation.itemIds | Sort-Object -CaseSensitive)
+        $originalIds = @($originalDerivation.itemIds | Sort-Object -CaseSensitive)
+        if (($inputIds -join "`n") -cne ($originalIds -join "`n")) {
+            throw "The 1.21.1 input and the pinned original source register different items: $(Compare-Object $inputIds $originalIds | ForEach-Object { "$($_.SideIndicator)$($_.InputObject)" })"
+        }
+        $noItems = [bool]$originalDerivation.noItemRegistrations
+        if ($noItems -ne [bool]$inputDerivation.noItemRegistrations) {
+            throw 'The 1.21.1 input and the pinned original source disagree on the zero-item proof'
+        }
+        $derivationRule = 'modporter.registered-items.v1'
+        $derivationText = if ($noItems) {
+            'modporter.registered-items.v1 zero-item proof (scripts/source_registrations.py): no item registration mechanism in the scanned module and every item registry use a read; the same proof holds for the 1.21.1 input. The client lane asserts that the namespace registers exactly zero items.'
+        } else {
+            'modporter.registered-items.v1 (scripts/source_registrations.py): compile-time constant names passed to item DeferredRegisters directly, through same-class wrappers, or to Registrate item chains; equal to the same derivation over the 1.21.1 input.'
+        }
+        $evidenceFiles = @($originalDerivation.evidenceFiles)
+        $expectedIds = $originalIds
+    } else {
+        # The static rule cannot enumerate this target: the exact runtime registry receipt of the accepted 1.21.1
+        # build is the manifest source, bound to this InputRoot and anchored by every registration the rule proves.
+        $receiptSource = (Resolve-Path -LiteralPath $ExpectedContentReceipt).Path
+        if ((Get-Sha256 $receiptSource) -cne $ExpectedContentReceiptSha256) { throw 'Runtime registry receipt SHA-256 differs from -ExpectedContentReceiptSha256' }
+        $registryReceipt = Get-Content -Raw -LiteralPath $receiptSource | ConvertFrom-Json
+        if ([string]$registryReceipt.schema -cne 'modporter.runtime-registry-receipt.v1' -or
+                [string]$registryReceipt.targetModId -cne $modId -or [string]$registryReceipt.namespace -cne $modId) {
+            throw 'Runtime registry receipt schema, target or namespace differs'
+        }
+        $inputTree = Get-TreeDigest $InputRoot
+        if ([string]$registryReceipt.input.treeDigest -cne $inputTree.digest -or [long]$registryReceipt.input.fileCount -ne $inputTree.fileCount) {
+            throw "Runtime registry receipt was produced from another 1.21.1 input: receipt $($registryReceipt.input.treeDigest), InputRoot $($inputTree.digest)"
+        }
+        $receiptIds = [string[]]@($registryReceipt.registeredItemIds)
+        $receiptSet = [Collections.Generic.HashSet[string]]::new($receiptIds, [StringComparer]::Ordinal)
+        foreach ($derivation in @($inputDerivation, $originalDerivation)) {
+            $provable = @(if ($derivation.refused) { $derivation.provableSubsetItemIds } else { $derivation.itemIds })
+            $outside = @($provable | Where-Object { -not $receiptSet.Contains([string]$_) })
+            if ($outside.Count -gt 0) { throw "Source-proven items are missing from the runtime registry receipt ($($derivation.sourceRoot)): $($outside -join ', ')" }
+        }
+        $evidenceFiles = @(if ($originalDerivation.refused) { $originalDerivation.provableSubsetFiles } else { $originalDerivation.evidenceFiles })
+        if ($evidenceFiles.Count -eq 0) { throw 'The pinned original source proves no registration; it cannot anchor the runtime registry receipt' }
+        $receiptCopy = Join-Path $evidenceRoot "$modId.runtime-registry-receipt.json"
+        Copy-Item -LiteralPath $receiptSource -Destination $receiptCopy
+        if ((Get-Sha256 $receiptCopy) -cne $ExpectedContentReceiptSha256) { throw 'Runtime registry receipt copy differs' }
+        $noItems = $false
+        $derivationRule = 'modporter.runtime-registry-receipt.v1'
+        $derivationText = "modporter.runtime-registry-receipt.v1: the exact item registry of namespace $modId recorded by a hidden runtime of the accepted 1.21.1 build (input tree $($inputTree.digest), JAR $($registryReceipt.build.jar.sha256)); every registration modporter.registered-items.v1 proves from the pinned files is in it."
+        $expectedIds = @($receiptIds | Sort-Object -CaseSensitive)
+        $receiptEvidence = [ordered]@{
+            path = "build/route-candidates/$RunId/$modId.runtime-registry-receipt.json"
+            sha256 = $ExpectedContentReceiptSha256
+            inputTreeDigest = $inputTree.digest
+            jarSha256 = [string]$registryReceipt.build.jar.sha256
+        }
+    }
+    $dirty = git -C $OriginalSourceRoot --no-optional-locks status --porcelain=v1 --untracked-files=all -- @($evidenceFiles)
+    if (-not [string]::IsNullOrWhiteSpace(($dirty -join ''))) { throw "Pinned derivation inputs are dirty: $dirty" }
+    $source = [ordered]@{
+        repository = $origin
+        commit = $commit
+        derivation = $derivationText
+        files = @($evidenceFiles | ForEach-Object {
+            [ordered]@{ path = $_; sha256 = Get-Sha256 (Join-Path $OriginalSourceRoot $_) } })
+    }
+    if ($null -ne $receiptEvidence) { $source.runtimeReceipt = $receiptEvidence }
+    $manifest = [ordered]@{
+        schemaVersion = 1
+        targetModId = $modId
+        derivationRule = $derivationRule
+        source = $source
+        expectedRegisteredItemIds = $expectedIds
+        iconEvidenceExceptions = @()
+    }
+    if ($noItems) {
+        $proof = $originalDerivation.zeroItemProof
+        $manifest.noItemRegistrations = $true
+        $manifest.noItemRegistrationProof = [ordered]@{
+            rule = [string]$proof.rule
+            module = [string]$proof.module
+            scannedRoot = [string]$proof.scannedRoot
+            scannedFileCount = [long]$proof.scannedFileCount
+            mechanismsAbsent = @($proof.mechanismsAbsent)
+            itemRegistryReads = @($proof.itemRegistryReads)
+        }
+    }
+    Write-JsonOnce $manifestPath $manifest
+    [ordered]@{ manifest = Get-Artifact $manifestPath; itemCount = $expectedIds.Count; noItemRegistrations = $noItems
+        derivationRule = $derivationRule; runtimeReceipt = $receiptEvidence
+        inputDerivation = Get-Artifact $fromInput; originalDerivation = Get-Artifact $fromOriginal }
+} | Out-Null
+
+# --- data generation, hidden, through the owned-runtime session ------------------------------------------------
+$datagenEvidencePath = Join-Path $evidenceRoot 'datagen-evidence.json'
+Invoke-Step 'datagen' {
+    $data = Get-DataRuns $ModuleRoot
+    $carriedRecord = if ($provenance.PSObject.Properties.Name -contains 'carriedDataOutputs') { $provenance.carriedDataOutputs } else { $null }
+    if (@($data.runs).Count -gt 1) { throw "Several data runs need an explicit order: $($data.runs -join ', ')" }
+    if (@($data.runs).Count -eq 0 -and $null -ne $carriedRecord) { throw 'Carried data generator outputs are recorded, but the candidate build declares no data run' }
+    if (@($data.runs).Count -eq 0) {
+        Write-JsonOnce $datagenEvidencePath ([ordered]@{
+            schema = 'modporter.neo2612-datagen-evidence.v1'; passed = $true; applicable = $false
+            candidate = $ProjectRoot.Replace('\', '/'); dataRuns = @(); buildFile = $data.buildFile
+            generatedJsonCount = 0; files = [ordered]@{}; evidenceMode = 'no data run declared by the candidate build'
+        })
+        return [ordered]@{ applicable = $false; evidence = Get-Artifact $datagenEvidencePath }
+    }
+    $run = [string]$data.runs[0]
+    $task = 'run' + $run.Substring(0, 1).ToUpperInvariant() + $run.Substring(1)
+    # Qualified with the mod project, so a multi-project build runs exactly that project's data run.
+    $taskPath = if ($SourceModule) { "${gradleProjectPath}:$task" } else { $task }
+    $runtime = Join-Path $evidenceRoot 'datagen-runtime'
+    $sessionReceipt = Join-Path $evidenceRoot 'datagen-session.json'
+    $sessionLog = Join-Path $evidenceRoot 'datagen-session.log'
+    $entry = Join-Path $ProjectRoot 'mod-build.ps1'
+    $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $command = if (Test-Path -LiteralPath $entry -PathType Leaf) {
+        [ordered]@{ executable = $pwshPath; arguments = @('-NoProfile', '-File', $entry, 'gradle', $taskPath) }
+    } else {
+        [ordered]@{ executable = (Join-Path $ProjectRoot 'gradlew.bat'); arguments = @($taskPath) }
+    }
+    $command.arguments += @('--init-script', (Join-Path $PSScriptRoot 'route-datagen.init.gradle'),
+        '--project-prop', "modporterRuntimeDirectory=$(Get-PortablePath $runtime)",
+        '--project-prop', "modporterDataRun=$run", '--project-prop', "modporterDataMaxHeap=$MaxHeap",
+        '--console=plain', '--no-daemon')
+    $saved = @{}
+    $environment = Get-BuildEnvironment
+    $environment.EXACT_ROUTE_COMMAND_JSON = ($command | ConvertTo-Json -Compress -Depth 5)
+    foreach ($key in $environment.Keys) { $saved[$key] = [Environment]::GetEnvironmentVariable($key); [Environment]::SetEnvironmentVariable($key, $environment[$key]) }
+    try {
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'Invoke-ModporterRuntimeSession.ps1') `
+            -ProjectRoot $ProjectRoot -RuntimeDirectory $runtime `
+            -Executable (Join-Path $PSScriptRoot 'Run-HiddenRouteCommand.ps1') `
+            -RuntimeKind other -ReceiptPath $sessionReceipt -TimeoutSeconds 3600 *> $sessionLog
+        $exit = $LASTEXITCODE
+    } finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }
+    }
+    $session = Get-Content -Raw -LiteralPath $sessionReceipt | ConvertFrom-Json
+    if ($exit -ne 0 -or -not $session.passed) { throw "Data generation failed ($exit): $($session.failure); see $sessionLog" }
+    $runtimeLog = Join-Path $runtime 'logs\latest.log'
+    if (-not (Test-Path -LiteralPath $runtimeLog -PathType Leaf)) { throw "Data generation wrote no runtime log: $runtimeLog" }
+    $auditModule = @(if ($SourceModule) { '--module'; $SourceModule })
+    # A WARN line that no pinned evidence allows without it gets a control data run (modporter.datagen-control-run.v1):
+    # the same NeoForge build and run type, exactly the run's development-only dependency JARs and an empty generated mod.
+    $control = Invoke-DatagenControlRun $run $task $runtimeLog $auditModule
+    $controlArguments = @(if ($control.record) { '--control-run'; $control.record.path })
+    # Every WARN/ERROR/FATAL line is a finding, except a WARN line a pinned datagen known log condition allows for this
+    # run: a development-only dependency's line, attributed and bound to its pinned JAR (modporter.datagen-log-audit.v1).
+    $logAuditPath = Join-Path $evidenceRoot 'datagen-log-audit.json'
+    & $python -B -I (Join-Path $PSScriptRoot 'datagen_log_audit.py') --candidate $ProjectRoot @auditModule `
+        --runtime-log $runtimeLog @controlArguments --output $logAuditPath | Out-Null
+    if ($LASTEXITCODE -notin @(0, 2) -or -not (Test-Path -LiteralPath $logAuditPath -PathType Leaf)) {
+        throw "The data-run log audit failed ($LASTEXITCODE) for $runtimeLog"
+    }
+    $logAudit = Get-Content -Raw -LiteralPath $logAuditPath | ConvertFrom-Json
+    $findings = @($logAudit.findings)
+    $findingLines = @($findings | Select-Object -First 50 | ForEach-Object { "$($_.line): $($_.text)" })
+    $generated = Join-Path $ModuleRoot 'src\generated\resources'
+    $files = [ordered]@{}
+    if (Test-Path -LiteralPath $generated) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $generated -Recurse -File | Sort-Object FullName)) {
+            $relative = [IO.Path]::GetRelativePath($generated, $file.FullName).Replace('\', '/')
+            if ($relative.Split('/') -contains '.cache') { continue }
+            if ($file.Extension -ne '.json') { throw "Generated output is not JSON: $relative" }
+            $files[$relative] = Get-Sha256 $file.FullName
+        }
+    }
+    if ($files.Count -eq 0) {
+        # Prove both inputs have no provider and the target run produced no data. Any pre-existing input JSON
+        # must be retained byte-for-byte and verified in both exact JARs during the final acceptance step.
+        if ($null -ne $carriedRecord) { throw 'Data generation produced no JSON output, but carried data generator outputs are recorded' }
+        $proofPath = Join-Path $evidenceRoot 'datagen-not-applicable.json'
+        $moduleArguments = @(if ($SourceModule) { '--module'; $SourceModule })
+        $retainedArguments = @(if ($InputArchive -and (Test-Path -LiteralPath (Join-Path $ModuleRoot 'src/modporter-retained/resources') -PathType Container)) {
+            '--retained-input'
+        })
+        & $python -B -I (Join-Path $PSScriptRoot 'datagen_applicability.py') --candidate $ProjectRoot --input $InputRoot `
+            @moduleArguments @retainedArguments --runtime-log $runtimeLog --output $proofPath | Out-Null
+        $proofExit = $LASTEXITCODE
+        $proof = Get-Content -Raw -LiteralPath $proofPath | ConvertFrom-Json
+        if ($proofExit -ne 0 -or -not $proof.proven) {
+            throw "Data generation produced no JSON output and is not proven inapplicable: $(@($proof.reasons) -join '; ')"
+        }
+        Write-JsonOnce $datagenEvidencePath ([ordered]@{
+            schema = 'modporter.neo2612-datagen-evidence.v1'
+            passed = $findings.Count -eq 0
+            applicable = $false
+            candidate = $ProjectRoot.Replace('\', '/')
+            dataRuns = @($run)
+            buildFile = $data.buildFile
+            generatedJsonCount = 0
+            files = [ordered]@{}
+            notApplicable = [ordered]@{ rule = [string]$proof.rule; proof = Get-Artifact $proofPath }
+            receipt = $sessionReceipt.Replace('\', '/')
+            runtimeLog = $runtimeLog.Replace('\', '/')
+            runtimeLogSha256 = Get-Sha256 $runtimeLog
+            runtimeWarnErrorFatalCount = $findings.Count
+            runtimeWarnErrorFatalLines = $findingLines
+            runtimeAllowedConditionCount = [int]$logAudit.allowedConditionCount
+            logAudit = Get-Artifact $logAuditPath
+            controlRunPlan = $control.plan
+            controlRun = $control.record
+            evidenceMode = "actual hidden datagen command in an owned runtime session; $($proof.rule)"
+        })
+        if ($findings.Count -ne 0) { throw "Data generation logged $($findings.Count) WARN/ERROR/FATAL line(s); see $runtimeLog" }
+        return [ordered]@{ applicable = $false; task = $taskPath; evidence = Get-Artifact $datagenEvidencePath; notApplicableProof = Get-Artifact $proofPath }
+    }
+    # Carried accepted 1.21.1 outputs (MODPORTER-PROVENANCE.json carriedDataOutputs) are packaged from their own resource
+    # root: each must match its record and be absent from what the 26.1.2 data run produced.
+    $carriedCheck = Test-CarriedDataOutputs $ModuleRoot $carriedRecord @($files.Keys)
+    $carried = $carriedCheck.files
+    $carriedRootRelative = $carriedCheck.root
+    Write-JsonOnce $datagenEvidencePath ([ordered]@{
+        schema = 'modporter.neo2612-datagen-evidence.v1'
+        passed = $findings.Count -eq 0
+        applicable = $true
+        candidate = $ProjectRoot.Replace('\', '/')
+        dataRuns = @($run)
+        buildFile = $data.buildFile
+        generatedJsonCount = $files.Count
+        files = $files
+        carriedRoot = $carriedRootRelative
+        carriedJsonCount = $carried.Count
+        carried = $carried
+        receipt = $sessionReceipt.Replace('\', '/')
+        runtimeLog = $runtimeLog.Replace('\', '/')
+        runtimeLogSha256 = Get-Sha256 $runtimeLog
+        runtimeWarnErrorFatalCount = $findings.Count
+        runtimeWarnErrorFatalLines = $findingLines
+        runtimeAllowedConditionCount = [int]$logAudit.allowedConditionCount
+        logAudit = Get-Artifact $logAuditPath
+        controlRunPlan = $control.plan
+        controlRun = $control.record
+        evidenceMode = 'actual hidden datagen command in an owned runtime session; no native gameplay claim'
+    })
+    if ($findings.Count -ne 0) { throw "Data generation logged $($findings.Count) WARN/ERROR/FATAL line(s); see $runtimeLog" }
+    [ordered]@{ applicable = $true; task = $taskPath; evidence = Get-Artifact $datagenEvidencePath; generatedJsonCount = $files.Count; carriedJsonCount = $carried.Count }
+} | Out-Null
+
+# --- recipe and loot table JSON against the 1.21.1 data run of the same input --------------------------------------
+$equivalencePath = Join-Path $evidenceRoot 'datagen-equivalence.json'
+if (-not [string]::IsNullOrEmpty($DatagenBaseline)) {
+    Invoke-Step 'datagen-equivalence' {
+        $baselineCopy = Join-Path $evidenceRoot 'datagen-baseline.json'
+        Copy-Item -LiteralPath $DatagenBaseline -Destination $baselineCopy
+        if ((Get-Sha256 $baselineCopy) -cne $DatagenBaselineSha256) { throw '1.21.1 data run baseline record copy differs' }
+        $log = Join-Path $evidenceRoot 'datagen-equivalence.log'
+        $airTemplate = Join-Path (Split-Path -Parent (Split-Path -Parent $Verifier)) 'backends/neoforge-26.1.2/src/main/resources/rules/neoforge1211to2612/LegacyAirLootItem.java.template'
+        $trimPatternBindings = Join-Path (Split-Path -Parent $airTemplate) 'vanilla-trim-patterns.json'
+        & $python -B -I (Join-Path $PSScriptRoot 'datagen_equivalence.py') --baseline $baselineCopy `
+            --candidate (Join-Path $ModuleRoot 'src\generated\resources') --project $ModuleRoot --air-loot-template $airTemplate --trim-pattern-bindings $trimPatternBindings `
+            --input $InputRoot --output $equivalencePath *> $log
+        $exit = $LASTEXITCODE
+        if (-not (Test-Path -LiteralPath $equivalencePath -PathType Leaf)) { throw "The data run comparison wrote no report ($exit); see $log" }
+        $report = Get-Content -Raw -LiteralPath $equivalencePath | ConvertFrom-Json
+        if ($exit -ne 0 -or -not $report.passed) {
+            throw "Recipe/loot table JSON differs from the 1.21.1 data run ($(@($report.findings).Count) finding(s)): $(@($report.findings | Select-Object -First 5 | ForEach-Object { "$($_.kind) $($_.path)" }) -join '; '); see $equivalencePath"
+        }
+        [ordered]@{ report = Get-Artifact $equivalencePath; baseline = Get-Artifact $baselineCopy; compared = $report.comparedCount; log = Get-Artifact $log }
+    } | Out-Null
+}
+
+# --- canonical candidate build (packages the generated output) ----------------------------------------------
+$buildLog = Join-Path $evidenceRoot 'build.log'
+$archiveExport = Join-Path $evidenceRoot 'route-archive.json'
+$libraryGateDirectory = Join-Path $evidenceRoot 'library-gate'
+$jar = if ($LibraryGate) {
+    Invoke-Step 'build' {
+        # The library JAR, its test mod JAR and the exact runtime classpath, from one hidden Gradle invocation.
+        $entry = Join-Path $ProjectRoot 'mod-build.ps1'
+        $tasks = @('modporterLibraryGate', '--init-script', (Join-Path $PSScriptRoot 'library-gate.init.gradle'),
+            '--project-prop', "modporterLibraryGateDirectory=$(Get-PortablePath $libraryGateDirectory)",
+            '--no-configuration-cache', '--no-daemon', '--console=plain')
+        $exit = if (Test-Path -LiteralPath $entry -PathType Leaf) {
+            $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry, 'gradle') + $tasks) $ProjectRoot $buildLog (Get-BuildEnvironment)
+        } else {
+            Invoke-HiddenProcess (Join-Path $ProjectRoot 'gradlew.bat') $tasks $ProjectRoot $buildLog (Get-BuildEnvironment)
+        }
+        if ($exit -ne 0) { throw "Library gate build failed with exit code $exit; see $buildLog" }
+        $export = Get-Content -Raw -LiteralPath (Join-Path $libraryGateDirectory 'library-gate.json') | ConvertFrom-Json
+        [ordered]@{ jar = Get-Artifact ([string]$export.testModJar); library = Get-Artifact ([string]$export.libraryJar)
+            export = Get-Artifact (Join-Path $libraryGateDirectory 'library-gate.json'); buildLog = Get-Artifact $buildLog }
+    }
+} else {
+    Invoke-Step 'build' {
+    $entry = Join-Path $ProjectRoot 'mod-build.ps1'
+    $libs = Join-Path $ModuleRoot 'build\libs'
+    if (Test-Path -LiteralPath $libs) {
+        $stale = @(Get-ChildItem -LiteralPath $libs -Filter *.jar -File)
+        if ($stale.Count -gt 0) { throw "Candidate build/libs already holds archives; the packaged JAR would be ambiguous: $($stale.Name -join ', ')" }
+    }
+    # The canonical build, plus the archive record of the same invocation (route-archive.init.gradle): which archive
+    # the mod project's build ships and, for a Shadow archive, every input it was assembled from. Source-format lint
+    # tasks are disabled by type and recorded: the accepted 1.21.1 baseline's standard is compile, jar, unit tests
+    # and the runtime lanes.
+    $arguments = @('build', 'modporterRouteArchive', '--init-script', (Join-Path $PSScriptRoot 'route-archive.init.gradle'),
+        '--project-prop', "modporterArchiveProject=$gradleProjectPath",
+        '--project-prop', "modporterArchiveExport=$(Get-PortablePath $archiveExport)",
+        '--no-configuration-cache', '--no-daemon', '--console=plain')
+    $exit = if (Test-Path -LiteralPath $entry -PathType Leaf) {
+        $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry) + $arguments) $ProjectRoot $buildLog (Get-BuildEnvironment)
+    } else {
+        Invoke-HiddenProcess (Join-Path $ProjectRoot 'gradlew.bat') $arguments $ProjectRoot $buildLog (Get-BuildEnvironment)
+    }
+    if ($exit -ne 0) { throw "Candidate build failed with exit code $exit; see $buildLog" }
+    $archive = Get-CandidateArchive $archiveExport $ModuleRoot $gradleProjectPath
+    [ordered]@{ jar = Get-Artifact $archive.path; archiveTask = $archive.task; archiveExport = Get-Artifact $archiveExport
+        excludedLintTasks = $archive.excludedLintTasks
+        builtArchives = @(Get-ChildItem -LiteralPath $libs -Filter *.jar -File | Sort-Object Name | ForEach-Object { Get-Artifact $_.FullName })
+        buildLog = Get-Artifact $buildLog }
+    }
+}
+$jarPath = [string]$jar.jar.path
+$jarSha256 = [string]$jar.jar.sha256
+
+# --- library linkage against its exact 26.1.2 runtime classpath -------------------------------------------------
+$linkageReport = Join-Path $libraryGateDirectory 'linkage.json'
+if ($LibraryGate) {
+    Invoke-Step 'library-linkage' {
+        $log = Join-Path $libraryGateDirectory 'linkage.log'
+        $exit = Invoke-HiddenProcess (Join-Path $JavaHome 'bin\java.exe') @((Join-Path $PSScriptRoot 'JarLinkage.java'),
+            '--jar', [string]$jar.library.path, '--classpath-file', (Join-Path $libraryGateDirectory 'runtime-classpath.txt'),
+            '--output', $linkageReport) $libraryGateDirectory $log (Get-BuildEnvironment)
+        $report = Get-Content -Raw -LiteralPath $linkageReport | ConvertFrom-Json
+        if ($exit -ne 0 -or -not $report.passed) {
+            throw "The library JAR does not link against its 26.1.2 runtime classpath: $(@($report.unresolved | Select-Object -First 10 | ForEach-Object { "$($_.kind) $($_.owner).$($_.name)$($_.descriptor) <- $($_.from)" }) -join '; ')"
+        }
+        [ordered]@{ report = Get-Artifact $linkageReport; classesChecked = $report.classesChecked; log = Get-Artifact $log }
+    } | Out-Null
+}
+
+# --- target config --------------------------------------------------------------------------------------------
+$targetConfig = Join-Path $evidenceRoot "$modId.properties"
+Invoke-Step 'target-config' {
+    $mods = @(Get-RequiredRuntimeMods $(if ($SourceModule) { Join-Path $InputRoot $SourceModule.Replace('/', '\') } else { $InputRoot }) $modId $sourceSet)
+    $resolution = Resolve-RouteRuntimeDependencies -Python $python -CatalogScript (Join-Path $PSScriptRoot 'port_catalog.py') `
+        -RequiredMods $mods -CandidateJar $jarPath -DependencyCatalog $DependencyCatalog -PortCatalog $PortCatalog `
+        -EvidencePrefix (Join-Path $evidenceRoot 'runtime-dependencies')
+    $dependencies = @($resolution.runtimeDependencies)
+    if ($LibraryGate) {
+        # The library under test, exactly, and its own declared external dependencies (what its POM will carry).
+        $export = Get-Content -Raw -LiteralPath ([string]$jar.export.path) | ConvertFrom-Json
+        $libraryPin = "file:$(Get-PortablePath ([string]$jar.library.path))#sha256=$([string]$jar.library.sha256)"
+        $dependencies = @($libraryPin) + @($export.dependencies | ForEach-Object { [string]$_.coordinate } |
+            Where-Object { $_ -notin $dependencies }) + $dependencies
+    }
+    $lines = @(
+        '# Written by Invoke-RouteCandidate.ps1; every value is exact for this acceptance run.'
+        "targetModId=$modId"
+        "targetJarPath=$(Get-PortablePath $jarPath)"
+        "targetJarSha256=$jarSha256"
+        "expectedContentManifestPath=$manifestRelative"
+        "expectedContentManifestSha256=$(Get-Sha256 $manifestPath)"
+        "pristineWorldPath=$(Get-PortablePath $PristineWorldPath)"
+        "runtimeDependencies=$(@($dependencies) -join ';')"
+    )
+    [IO.File]::WriteAllLines($targetConfig, [string[]]$lines, [Text.UTF8Encoding]::new($false))
+    [ordered]@{ config = Get-Artifact $targetConfig; requiredRuntimeMods = $mods; providedByCandidate = $resolution.providedByCandidate
+        candidateMods = $resolution.candidateMods; portCatalogResolution = $resolution.portCatalogResolution; runtimeDependencies = $dependencies }
+} | Out-Null
+
+# --- native lanes, one at a time, each in its own owned runtime ----------------------------------------------
+$laneEvidence = [ordered]@{}
+foreach ($lane in @('server', 'gametest', 'client')) {
+    $result = Invoke-Step "lane-$lane" {
+        $recycled = Invoke-RecycleOwnedRuntime $lane
+        $saved = @{ JAVA_HOME = $env:JAVA_HOME; PATH = $env:PATH }
+        $env:JAVA_HOME = $JavaHome
+        $env:PATH = (Join-Path $JavaHome 'bin') + [IO.Path]::PathSeparator + $env:PATH
+        $laneStarted = [DateTime]::UtcNow
+        try {
+            $outcome = & (Join-Path $PSScriptRoot 'Invoke-Validation.ps1') -Lane $lane -TargetConfig $targetConfig -OriginalSourceRoot $OriginalSourceRoot -SourceModule $SourceModule `
+                -AcceptedGameTestLog $AcceptedGameTestLog -AcceptedGameTestSourceRoot $AcceptedGameTestSourceRoot -RuntimeGroup $RuntimeGroup
+        } catch {
+            $attempt = @(Get-ChildItem -LiteralPath (Join-Path $validationRoot 'build\validation-evidence') -Directory -Filter "$lane-*" |
+                Where-Object { $_.CreationTimeUtc -ge $laneStarted.AddSeconds(-1) } | Sort-Object CreationTimeUtc | Select-Object -Last 1)
+            throw "$($_.Exception.Message) (evidence: $(if ($attempt) { $attempt[0].FullName } else { 'none' }))"
+        } finally {
+            $env:JAVA_HOME = $saved.JAVA_HOME
+            $env:PATH = $saved.PATH
+        }
+        $run = @($outcome | Where-Object { $_ -and $_.PSObject.Properties.Name -contains 'evidenceDirectory' }) | Select-Object -Last 1
+        if ($null -eq $run) { throw "Lane $lane returned no evidence directory" }
+        [ordered]@{ evidenceDirectory = [string]$run.evidenceDirectory; runReceipt = Get-Artifact $run.runReceipt; recycledRuntime = $recycled }
+    }
+    $laneEvidence[$lane] = [string]$result.evidenceDirectory
+}
+
+# --- sealed per-candidate acceptance --------------------------------------------------------------------------
+$receipt = Join-Path $evidenceRoot 'acceptance.json'
+Invoke-Step 'acceptance' {
+    $log = Join-Path $evidenceRoot 'acceptance-verifier.log'
+    $equivalenceArguments = @(if (Test-Path -LiteralPath $equivalencePath -PathType Leaf) { '--datagen-equivalence'; $equivalencePath })
+    $libraryArguments = $equivalenceArguments + $(if ($LibraryGate) { @('--library-gate', [string]$jar.export.path, '--linkage', $linkageReport) } else {
+        @('--archive-export', $archiveExport, '--java', (Join-Path $JavaHome 'bin\java.exe')) +
+            @(if ($SourceModule) { '--source-module'; $SourceModule }) +
+            @(if ($BaselineArchiveRecord) {
+                $baselineCopy = Join-Path $evidenceRoot 'baseline-route-archive.json'
+                Copy-Item -LiteralPath $BaselineArchiveRecord -Destination $baselineCopy
+                if ((Get-Sha256 $baselineCopy) -cne $BaselineArchiveRecordSha256) { throw 'Baseline archive record copy differs' }
+                '--baseline-archive-export'; $baselineCopy
+            }) +
+            # Evidence for an input without a root license file: the pinned upstream checkout at the commit the
+            # expected-content manifest recorded, and the 1.21.1 build output archive when one was given.
+            @('--upstream-source', $OriginalSourceRoot, '--upstream-commit',
+                [string](Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json).source.commit) +
+            @(if ($InputArchive) {
+                $inputArchiveCopy = Join-Path $evidenceRoot 'input-1211-archive.jar'
+                Copy-Item -LiteralPath $InputArchive -Destination $inputArchiveCopy
+                if ((Get-Sha256 $inputArchiveCopy) -cne $InputArchiveSha256) { throw 'Input archive copy differs' }
+                '--input-archive'; $inputArchiveCopy
+            })
+    })
+    & $python -B $Verifier --candidate $ProjectRoot --input $InputRoot --producer $Producer --build-log $buildLog `
+        --datagen-evidence $datagenEvidencePath --server $laneEvidence.server --gametest $laneEvidence.gametest `
+        --client $laneEvidence.client --receipt $receipt @libraryArguments *> $log
+    if ($LASTEXITCODE -ne 0) { throw "Acceptance verifier refused the candidate; see $log" }
+    [ordered]@{ receipt = Get-Artifact $receipt; verifierLog = Get-Artifact $log }
+} | Out-Null
+
+$ledger.passed = $true
+Save-Ledger
+[pscustomobject]@{ runId = $RunId; modId = $modId; passed = $true; acceptance = $receipt; ledger = $ledgerPath; lanes = $laneEvidence }

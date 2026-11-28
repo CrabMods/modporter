@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.function.Consumer;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.util.Util;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.SmithingTemplateItem;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.item.component.TooltipDisplay;
+
+/**
+ * A 1.21.1 SmithingTemplateItem built by this project. 1.21.1 showed the template's own upgrade description first
+ * (SmithingTemplateItem#appendHoverText, 1.21.1 lines 164-171); 26.1.2 shows the generic "Smithing Template" suffix and
+ * keeps no description. This subclass keeps the 1.21.1 lines and the 1.21.1 icon lists, with the 26.1.2 sprite ids of the
+ * same SmithingTemplateItem fields (1.21.1 lines 56-71, 26.1.2 lines 55-70); `instanceof SmithingTemplateItem` still holds.
+ */
+public class LegacySmithingTemplateItem extends SmithingTemplateItem {
+    private static final Component INGREDIENTS_TITLE = Component.translatable(
+        Util.makeDescriptionId("item", Identifier.withDefaultNamespace("smithing_template.ingredients"))).withStyle(ChatFormatting.GRAY);
+    private static final Component APPLIES_TO_TITLE = Component.translatable(
+        Util.makeDescriptionId("item", Identifier.withDefaultNamespace("smithing_template.applies_to"))).withStyle(ChatFormatting.GRAY);
+    private static final Component NETHERITE_UPGRADE = Component.translatable(
+        Util.makeDescriptionId("upgrade", Identifier.withDefaultNamespace("netherite_upgrade"))).withStyle(ChatFormatting.GRAY);
+    private static final Component ARMOR_TRIM_APPLIES_TO = Component.translatable(
+        Util.makeDescriptionId("item", Identifier.withDefaultNamespace("smithing_template.armor_trim.applies_to"))).withStyle(ChatFormatting.BLUE);
+    private static final Component ARMOR_TRIM_INGREDIENTS = Component.translatable(
+        Util.makeDescriptionId("item", Identifier.withDefaultNamespace("smithing_template.armor_trim.ingredients"))).withStyle(ChatFormatting.BLUE);
+    private static final Component ARMOR_TRIM_BASE_SLOT_DESCRIPTION = Component.translatable(
+        Util.makeDescriptionId("item", Identifier.withDefaultNamespace("smithing_template.armor_trim.base_slot_description")));
+    private static final Component ARMOR_TRIM_ADDITIONS_SLOT_DESCRIPTION = Component.translatable(
+        Util.makeDescriptionId("item", Identifier.withDefaultNamespace("smithing_template.armor_trim.additions_slot_description")));
+    private static final Component NETHERITE_UPGRADE_APPLIES_TO = Component.translatable(
+        Util.makeDescriptionId("item", Identifier.withDefaultNamespace("smithing_template.netherite_upgrade.applies_to"))).withStyle(ChatFormatting.BLUE);
+    private static final Component NETHERITE_UPGRADE_INGREDIENTS = Component.translatable(
+        Util.makeDescriptionId("item", Identifier.withDefaultNamespace("smithing_template.netherite_upgrade.ingredients"))).withStyle(ChatFormatting.BLUE);
+    private static final Component NETHERITE_UPGRADE_BASE_SLOT_DESCRIPTION = Component.translatable(
+        Util.makeDescriptionId("item", Identifier.withDefaultNamespace("smithing_template.netherite_upgrade.base_slot_description")));
+    private static final Component NETHERITE_UPGRADE_ADDITIONS_SLOT_DESCRIPTION = Component.translatable(
+        Util.makeDescriptionId("item", Identifier.withDefaultNamespace("smithing_template.netherite_upgrade.additions_slot_description")));
+    private static final Identifier EMPTY_SLOT_HELMET = Identifier.withDefaultNamespace("container/slot/helmet");
+    private static final Identifier EMPTY_SLOT_CHESTPLATE = Identifier.withDefaultNamespace("container/slot/chestplate");
+    private static final Identifier EMPTY_SLOT_LEGGINGS = Identifier.withDefaultNamespace("container/slot/leggings");
+    private static final Identifier EMPTY_SLOT_BOOTS = Identifier.withDefaultNamespace("container/slot/boots");
+    private static final Identifier EMPTY_SLOT_HOE = Identifier.withDefaultNamespace("container/slot/hoe");
+    private static final Identifier EMPTY_SLOT_AXE = Identifier.withDefaultNamespace("container/slot/axe");
+    private static final Identifier EMPTY_SLOT_SWORD = Identifier.withDefaultNamespace("container/slot/sword");
+    private static final Identifier EMPTY_SLOT_SHOVEL = Identifier.withDefaultNamespace("container/slot/shovel");
+    private static final Identifier EMPTY_SLOT_PICKAXE = Identifier.withDefaultNamespace("container/slot/pickaxe");
+    private static final Identifier EMPTY_SLOT_INGOT = Identifier.withDefaultNamespace("container/slot/ingot");
+    private static final Identifier EMPTY_SLOT_REDSTONE_DUST = Identifier.withDefaultNamespace("container/slot/redstone_dust");
+    private static final Identifier EMPTY_SLOT_QUARTZ = Identifier.withDefaultNamespace("container/slot/quartz");
+    private static final Identifier EMPTY_SLOT_EMERALD = Identifier.withDefaultNamespace("container/slot/emerald");
+    private static final Identifier EMPTY_SLOT_DIAMOND = Identifier.withDefaultNamespace("container/slot/diamond");
+    private static final Identifier EMPTY_SLOT_LAPIS_LAZULI = Identifier.withDefaultNamespace("container/slot/lapis_lazuli");
+    private static final Identifier EMPTY_SLOT_AMETHYST_SHARD = Identifier.withDefaultNamespace("container/slot/amethyst_shard");
+
+    private final Component appliesTo;
+    private final Component ingredients;
+    private final Component upgradeDescription;
+
+    public LegacySmithingTemplateItem(Component appliesTo, Component ingredients, Component upgradeDescription, Component baseSlotDescription,
+        Component additionsSlotDescription, List<Identifier> baseSlotEmptyIcons, List<Identifier> additionalSlotEmptyIcons, Item.Properties properties) {
+        super(appliesTo, ingredients, baseSlotDescription, additionsSlotDescription, baseSlotEmptyIcons, additionalSlotEmptyIcons, properties);
+        this.appliesTo = appliesTo;
+        this.ingredients = ingredients;
+        this.upgradeDescription = upgradeDescription;
+    }
+
+    /** 1.21.1 SmithingTemplateItem#createArmorTrimTemplate(ResourceKey&lt;TrimPattern&gt;, FeatureFlag...): the key's location. */
+    public static LegacySmithingTemplateItem createArmorTrimTemplate(ResourceKey<?> pattern, Item.Properties properties) {
+        return createArmorTrimTemplate(pattern.identifier(), properties);
+    }
+
+    /** 1.21.1 SmithingTemplateItem#createArmorTrimTemplate(ResourceLocation, FeatureFlag...), lines 104-115. */
+    public static LegacySmithingTemplateItem createArmorTrimTemplate(Identifier pattern, Item.Properties properties) {
+        return new LegacySmithingTemplateItem(
+            ARMOR_TRIM_APPLIES_TO,
+            ARMOR_TRIM_INGREDIENTS,
+            Component.translatable(Util.makeDescriptionId("trim_pattern", pattern)).withStyle(ChatFormatting.GRAY),
+            ARMOR_TRIM_BASE_SLOT_DESCRIPTION,
+            ARMOR_TRIM_ADDITIONS_SLOT_DESCRIPTION,
+            List.of(EMPTY_SLOT_HELMET, EMPTY_SLOT_CHESTPLATE, EMPTY_SLOT_LEGGINGS, EMPTY_SLOT_BOOTS),
+            List.of(EMPTY_SLOT_INGOT, EMPTY_SLOT_REDSTONE_DUST, EMPTY_SLOT_LAPIS_LAZULI, EMPTY_SLOT_QUARTZ, EMPTY_SLOT_DIAMOND, EMPTY_SLOT_EMERALD,
+                EMPTY_SLOT_AMETHYST_SHARD),
+            properties
+        );
+    }
+
+    /** 1.21.1 SmithingTemplateItem#createNetheriteUpgradeTemplate(), lines 117-127. */
+    public static LegacySmithingTemplateItem createNetheriteUpgradeTemplate(Item.Properties properties) {
+        return new LegacySmithingTemplateItem(
+            NETHERITE_UPGRADE_APPLIES_TO,
+            NETHERITE_UPGRADE_INGREDIENTS,
+            NETHERITE_UPGRADE,
+            NETHERITE_UPGRADE_BASE_SLOT_DESCRIPTION,
+            NETHERITE_UPGRADE_ADDITIONS_SLOT_DESCRIPTION,
+            List.of(EMPTY_SLOT_HELMET, EMPTY_SLOT_SWORD, EMPTY_SLOT_CHESTPLATE, EMPTY_SLOT_PICKAXE, EMPTY_SLOT_LEGGINGS, EMPTY_SLOT_AXE, EMPTY_SLOT_BOOTS,
+                EMPTY_SLOT_HOE, EMPTY_SLOT_SHOVEL),
+            List.of(EMPTY_SLOT_INGOT),
+            properties
+        );
+    }
+
+    @Override
+    public void appendHoverText(ItemStack itemStack, Item.TooltipContext context, TooltipDisplay display, Consumer<Component> builder, TooltipFlag tooltipFlag) {
+        builder.accept(this.upgradeDescription);
+        builder.accept(CommonComponents.EMPTY);
+        builder.accept(APPLIES_TO_TITLE);
+        builder.accept(CommonComponents.space().append(this.appliesTo));
+        builder.accept(INGREDIENTS_TITLE);
+        builder.accept(CommonComponents.space().append(this.ingredients));
+    }
+}

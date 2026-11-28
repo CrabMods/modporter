@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.math.Transformation;
+import net.minecraft.client.resources.model.cuboid.ItemTransforms;
+import net.minecraft.resources.Identifier;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The NeoForge 21.1 IGeometryBakingContext (IGeometryBakingContext :29-98): the model being baked as its custom
+ * geometry sees it. getRenderType names the 1.21.1 NamedRenderTypeManager groups (LegacyRenderTypeGroup.named).
+ */
+public interface LegacyGeometryBakingContext {
+    String getModelName();
+
+    boolean hasMaterial(String name);
+
+    @RENDER_PACKAGE@.LegacyMaterials.Material getMaterial(String name);
+
+    boolean isGui3d();
+
+    boolean useBlockLight();
+
+    boolean useAmbientOcclusion();
+
+    ItemTransforms getTransforms();
+
+    Transformation getRootTransform();
+
+    @Nullable
+    Identifier getRenderTypeHint();
+
+    boolean isComponentVisible(String component, boolean fallback);
+
+    default LegacyRenderTypeGroup getRenderType(Identifier name) {
+        return LegacyRenderTypeGroup.named(name);
+    }
+}

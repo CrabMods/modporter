@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.math.Transformation;
+
+/** Model states 1.21.1 handed to custom geometry. */
+public final class LegacyModelStates {
+    private LegacyModelStates() {}
+
+    /**
+     * A block state variant (1.21.1 Variant implemented ModelState: its x/y rotation and UV lock, never an arbitrary
+     * rotation); item models were baked with BlockModelRotation.X0_Y0. The 26.1.2 variant state has the same fields.
+     */
+    public record Variant(net.minecraft.client.renderer.block.dispatch.Variant.SimpleModelState state) implements ModelBaker.ModelState {
+        @Override
+        public Transformation getRotation() {
+            return this.state.asModelState().transformation();
+        }
+
+        @Override
+        public boolean isUvLocked() {
+            return this.state.uvLock();
+        }
+
+        @Override
+        public boolean mayApplyArbitraryRotation() {
+            return false;
+        }
+    }
+}

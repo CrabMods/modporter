@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.PartPose;
+import net.minecraft.client.model.geom.builders.CubeDeformation;
+import net.minecraft.client.model.geom.builders.CubeListBuilder;
+import net.minecraft.client.model.geom.builders.MeshDefinition;
+import net.minecraft.client.model.geom.builders.PartDefinition;
+import net.minecraft.world.entity.LivingEntity;
+
+/** The 1.21.1 humanoid armor model: the humanoid mesh with legs 0.1 thinner than the deformation (64x32 armor layers). */
+public class LegacyHumanoidArmorModel<T extends LivingEntity> extends LegacyHumanoidModel<T> {
+    public LegacyHumanoidArmorModel(ModelPart root) {
+        super(root);
+    }
+
+    public static MeshDefinition createBodyLayer(CubeDeformation deformation) {
+        MeshDefinition mesh = LegacyHumanoidModel.createMesh(deformation, 0.0F);
+        PartDefinition root = mesh.getRoot();
+        root.addOrReplaceChild("right_leg",
+            CubeListBuilder.create().texOffs(0, 16).addBox(-2.0F, 0.0F, -2.0F, 4.0F, 12.0F, 4.0F, deformation.extend(-0.1F)),
+            PartPose.offset(-1.9F, 12.0F, 0.0F));
+        root.addOrReplaceChild("left_leg",
+            CubeListBuilder.create().texOffs(0, 16).mirror().addBox(-2.0F, 0.0F, -2.0F, 4.0F, 12.0F, 4.0F, deformation.extend(-0.1F)),
+            PartPose.offset(1.9F, 12.0F, 0.0F));
+        return mesh;
+    }
+}

@@ -18,27 +18,39 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterGameTestsEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
-/** Native smoke boundary for input mods which have no upstream GameTests. */
+/**
+ * Native GameTest boundary. In smoke mode (inputs without upstream GameTests) the harness owns the single
+ * test. In upstream mode the candidate's own ported tests are selected natively; the harness only binds the
+ * exact target JAR before any test runs and seals the receipt after the server stops. The JUnit report, not
+ * this receipt, is the result of the upstream tests and is audited outside the process.
+ */
 @EventBusSubscriber(modid = ExactJarValidationMod.MOD_ID)
 public final class GameTestValidationHarness {
     private static final Identifier SMOKE = Identifier.fromNamespaceAndPath(
         ExactJarValidationMod.MOD_ID, "modporter_smoke");
     private static final List<String> REQUESTED = List.of(
         "target-jar-origin", "native-gametest-smoke");
+    private static final List<String> REQUESTED_UPSTREAM = List.of(
+        "target-jar-origin", "native-gametest-upstream");
     private static ValidationConfig config;
     private static ScenarioLedger ledger;
     private static ExactJarVerifier.Evidence target;
     private static int worldLoadCount;
     private static int invocationCount;
     private static boolean successCalled;
+    private static boolean upstreamStarted;
     private static long finishedAtTick;
 
     private GameTestValidationHarness() {}
 
     static void register(IEventBus modBus) {
+        if (upstreamMode()) {
+            return;
+        }
         DeferredRegister<Consumer<GameTestHelper>> functions =
             DeferredRegister.create(BuiltInRegistries.TEST_FUNCTION,
                 ExactJarValidationMod.MOD_ID);
@@ -90,10 +102,55 @@ public final class GameTestValidationHarness {
         }
     }
 
+    /** Upstream mode binds the exact JAR before the native runner starts the candidate's tests. */
+    @SubscribeEvent
+    public static void onStarted(ServerStartedEvent event) {
+        if (!gameTestLane() || !upstreamMode()) return;
+        try {
+            if (!(event.getServer() instanceof GameTestServer) || worldLoadCount != 1 || upstreamStarted) {
+                throw new IllegalStateException("Expected one native GameTestServer with one overworld");
+            }
+            config = ValidationConfig.load("gametest");
+            ledger = new ScenarioLedger(REQUESTED_UPSTREAM);
+            ledger.start("target-jar-origin", 0);
+            target = ExactJarVerifier.verify(config);
+            ledger.pass(0, true,
+                List.of(ReceiptSupport.artifact(config.expectedJarPath())),
+                Map.of("modListOwningFileMatched", true));
+            ExactJarValidationMod.LOGGER.info(
+                "[ExactJarValidation] PASS target-jar-origin");
+            ledger.start("native-gametest-upstream", 0);
+            upstreamStarted = true;
+        } catch (Exception exception) {
+            ExactJarValidationMod.LOGGER.error(
+                "[ExactJarValidation] FAIL native GameTest validation", exception);
+        }
+    }
+
     @SubscribeEvent
     public static void onStopped(ServerStoppedEvent event) {
         if (!gameTestLane()) return;
         try {
+            if (upstreamMode()) {
+                if (!(event.getServer() instanceof GameTestServer) || !upstreamStarted || worldLoadCount != 1) {
+                    throw new IllegalStateException("Upstream GameTests did not reach a bound native shutdown");
+                }
+                target = ExactJarVerifier.verify(config);
+                ledger.pass(event.getServer().getTickCount(), true, List.of(), Map.of(
+                    "testSelector", selector(), "candidateTestsSelectedNatively", true,
+                    "harnessTestRegistered", false));
+                ReceiptSupport.writeImmutableJson(config.receiptPath(),
+                    ledger.receipt(config, worldLoadCount, target, Map.of(
+                        "nativeGameTestServer", true,
+                        "gameTestMode", "upstream",
+                        "serverStoppedEventObserved", true,
+                        "nativeResultRequiresOuterReportAndExitAudit", true)));
+                ExactJarValidationMod.LOGGER.info(
+                    "[ExactJarValidation] PASS native-gametest-upstream");
+                ExactJarValidationMod.LOGGER.info(
+                    "[ExactJarValidation] gametest receipt sealed");
+                return;
+            }
             if (!(event.getServer() instanceof GameTestServer)
                     || !successCalled || invocationCount != 1 || worldLoadCount != 1) {
                 throw new IllegalStateException("Native smoke did not reach successful shutdown");
@@ -119,5 +176,21 @@ public final class GameTestValidationHarness {
 
     private static boolean gameTestLane() {
         return "gametest".equals(System.getProperty("exactJarValidation.lane"));
+    }
+
+    private static boolean upstreamMode() {
+        String mode = System.getProperty("exactJarValidation.gameTestMode", "smoke");
+        if (!mode.equals("smoke") && !mode.equals("upstream")) {
+            throw new IllegalStateException("Unknown exactJarValidation.gameTestMode: " + mode);
+        }
+        return gameTestLane() && mode.equals("upstream");
+    }
+
+    private static String selector() {
+        String selector = System.getProperty("exactJarValidation.gameTestSelector", "");
+        if (selector.isBlank() || selector.startsWith(ExactJarValidationMod.MOD_ID + ":")) {
+            throw new IllegalStateException("Upstream mode needs a candidate test selector: " + selector);
+        }
+        return selector;
     }
 }

@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.HolderLookup;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeInput;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
+
+/**
+ * The registries a 1.21.1 Recipe#assemble(input, registries) call received. 26.1.2 Recipe#assemble(input) (Recipe 27)
+ * has no registries; a project recipe whose 1.21.1 assembly read them reads them here.
+ */
+public final class LegacyRecipeRegistries {
+    private record Context(HolderLookup.Provider registries) {}
+
+    private static final ThreadLocal<Context> CONTEXT = new ThreadLocal<>();
+
+    private LegacyRecipeRegistries() {}
+
+    /** A 1.21.1 `recipe.assemble(input, registries)` call: the 26.1.2 assembly with the caller's registries in context. */
+    public static <I extends RecipeInput> ItemStack assemble(Recipe<I> recipe, I input, HolderLookup.Provider registries) {
+        Context previous = CONTEXT.get();
+        CONTEXT.set(new Context(registries));
+        try {
+            return recipe.assemble(input);
+        } finally {
+            if (previous == null) {
+                CONTEXT.remove();
+            } else {
+                CONTEXT.set(previous);
+            }
+        }
+    }
+
+    /**
+     * The 1.21.1 registries argument. A project call passes its own, including an explicit null ({@link #assemble}). 26.1.2 vanilla calls
+     * Recipe#assemble only on the server thread with a ServerLevel (crafting: CraftingMenu 63, CrafterMenu 110, CrafterBlock
+     * 153, DyeColor 180; also SmithingMenu 119, StonecutterMenu 166, AbstractFurnaceBlockEntity 173, CampfireBlockEntity 69,
+     * SmeltItemFunction 43; NeoForge 26.1.2.126 has no caller), and 1.21.1 vanilla passed that level's registryAccess()
+     * (CraftingMenu 80, CrafterMenu 121, CrafterBlock 165, Sheep 359), which a ServerLevel takes from its server (ServerLevel
+     * 1.21.1:225, 26.1.2:245). Any other thread has no proven 1.21.1 argument and stops the caller.
+     */
+    public static HolderLookup.Provider current() {
+        Context context = CONTEXT.get();
+        if (context != null) {
+            return context.registries();
+        }
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null && server.isSameThread()) {
+            return server.registryAccess();
+        }
+        throw new IllegalStateException("1.21.1 Recipe#assemble received its caller's registries; this 26.1.2 caller on thread "
+            + Thread.currentThread().getName() + " has no proven registry context");
+    }
+}

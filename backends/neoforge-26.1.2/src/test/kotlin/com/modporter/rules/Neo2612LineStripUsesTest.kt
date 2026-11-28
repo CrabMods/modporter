@@ -1,0 +1,226 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.resolution.TypeSolver
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.writeText
+
+class Neo2612LineStripUsesTest {
+    @TempDir lateinit var temp: Path
+
+    private data class Bound(val unit: CompilationUnit, val types: TypeSolver)
+
+    private fun put(root: Path, path: String, text: String) {
+        root.resolve(path).also { it.parent.createDirectories() }.writeText(text.trimIndent())
+    }
+
+    private fun bind(name: String, body: String): Bound {
+        val root = temp.resolve(name).createDirectories()
+        val api = root.resolve("api").createDirectories()
+        put(api, "net/minecraft/client/renderer/RenderType.java", """
+            package net.minecraft.client.renderer;
+            public class RenderType { public static RenderType lineStrip() { return null; } }
+        """)
+        put(api, "net/minecraft/client/renderer/MultiBufferSource.java", """
+            package net.minecraft.client.renderer;
+            public interface MultiBufferSource {
+                com.mojang.blaze3d.vertex.VertexConsumer getBuffer(RenderType type);
+            }
+        """)
+        put(api, "com/mojang/blaze3d/vertex/VertexConsumer.java", """
+            package com.mojang.blaze3d.vertex;
+            public interface VertexConsumer {
+                VertexConsumer addVertex(float x, float y, float z);
+                VertexConsumer setColor(int red, int green, int blue, int alpha);
+                VertexConsumer setNormal(float x, float y, float z);
+                VertexConsumer setUv(float u, float v);
+                VertexConsumer setOverlay(int overlay);
+                VertexConsumer setLight(int light);
+                VertexConsumer setLineWidth(float width);
+            }
+        """)
+        put(root, "src/main/java/example/Hook.java", """
+            package example;
+            public class Hook {
+                $body
+            }
+        """)
+        val types = CombinedTypeSolver()
+        val configuration = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types))
+        types.add(JavaParserTypeSolver(api, configuration))
+        types.add(JavaParserTypeSolver(root.resolve("src/main/java"), configuration))
+        types.add(ReflectionTypeSolver())
+        val unit = JavaParser(configuration).parse(root.resolve("src/main/java/example/Hook.java")).result.orElseThrow()
+        return Bound(unit, types)
+    }
+
+    private fun prove(bound: Bound) {
+        val buffer = bound.unit.findAll(MethodCallExpr::class.java).first {
+            it.nameAsString == "getBuffer" && (it.getArgument(0) as? MethodCallExpr)?.nameAsString == "lineStrip"
+        }
+        Neo2612LineStripUses.requireSupported(bound.unit, buffer, bound.types)
+    }
+
+    @Test fun `accepts current fishing renderer local through private static helper`() {
+        val bound = bind("helper", """
+            void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                for (int i = 0; i < 16; i++) stringVertex(line, i);
+            }
+            private static void stringVertex(com.mojang.blaze3d.vertex.VertexConsumer consumer, int i) {
+                consumer.addVertex(i, i + 1, i + 2).setColor(1, 2, 3, 255).setNormal(0, 1, 0);
+                consumer.addVertex(i + 1, i + 2, i + 3).setColor(4, 5, 6, 255).setNormal(0, 1, 0);
+            }
+        """)
+        assertDoesNotThrow { prove(bound) }
+    }
+
+    @Test fun `accepts a direct complete vertex chain`() {
+        val bound = bind("direct", """
+            void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                line.addVertex(0, 1, 2).setColor(1, 2, 3, 255).setNormal(0, 1, 0);
+            }
+        """)
+        assertDoesNotThrow { prove(bound) }
+    }
+
+    @Test fun `refuses unsupported data reached through a private static helper parameter`() {
+        val bound = bind("helper-unsupported", """
+            void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                stringVertex(line);
+            }
+            private static void stringVertex(com.mojang.blaze3d.vertex.VertexConsumer consumer) {
+                consumer.addVertex(0, 1, 2).setColor(1, 2, 3, 255).setUv(0, 0).setNormal(0, 1, 0);
+            }
+        """)
+        val failure = assertThrows<IllegalArgumentException> { prove(bound) }
+        assertTrue(failure.message.orEmpty().contains("unsupported `setUv`"), failure.message)
+    }
+
+    @Test fun `distinguishes same named locals and parameters in a nested method`() {
+        val bound = bind("shadowed", """
+            void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                line.addVertex(0, 1, 2).setColor(1, 2, 3, 255).setNormal(0, 1, 0);
+                class Local {
+                    void parameter(com.mojang.blaze3d.vertex.VertexConsumer line) {
+                        line.addVertex(0, 1, 2).setColor(1, 2, 3, 255).setUv(0, 0).setNormal(0, 1, 0);
+                    }
+                    void local() {
+                        com.mojang.blaze3d.vertex.VertexConsumer line = null;
+                        line.addVertex(0, 1, 2).setColor(1, 2, 3, 255).setLight(15).setNormal(0, 1, 0);
+                    }
+                }
+            }
+        """)
+        assertDoesNotThrow { prove(bound) }
+    }
+
+    @Test fun `accepts an unused local`() {
+        val bound = bind("unused", """
+            void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+            }
+        """)
+        assertDoesNotThrow { prove(bound) }
+    }
+
+    @Test fun `refuses reassignment`() {
+        val bound = bind("reassign", """
+            void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+            }
+        """)
+        val failure = assertThrows<IllegalArgumentException> { prove(bound) }
+        assertTrue(failure.message.orEmpty().contains("reassigned"), failure.message)
+    }
+
+    @Test fun `refuses escaping and nonprivate helper calls`() {
+        val bound = bind("escape", """
+            void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                sink(line);
+            }
+            static void sink(com.mojang.blaze3d.vertex.VertexConsumer consumer) {}
+        """)
+        val failure = assertThrows<IllegalArgumentException> { prove(bound) }
+        assertTrue(failure.message.orEmpty().contains("private static void"), failure.message)
+    }
+
+    @Test fun `refuses helper parameter that erases the typed VertexConsumer proof`() {
+        val bound = bind("object-helper", """
+            void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                sink(line);
+            }
+            private static void sink(Object consumer) {}
+        """)
+        val failure = assertThrows<IllegalArgumentException> { prove(bound) }
+        assertTrue(failure.message.orEmpty().contains("expected com.mojang.blaze3d.vertex.VertexConsumer"), failure.message)
+    }
+
+    @Test fun `refuses uv light overlay width and incomplete chains`() {
+        val cases = mapOf(
+            "uv" to "line.addVertex(0, 0, 0).setColor(1, 2, 3, 255).setUv(0, 0).setNormal(0, 1, 0);",
+            "light" to "line.addVertex(0, 0, 0).setColor(1, 2, 3, 255).setLight(15).setNormal(0, 1, 0);",
+            "overlay" to "line.addVertex(0, 0, 0).setColor(1, 2, 3, 255).setOverlay(0).setNormal(0, 1, 0);",
+            "width" to "line.addVertex(0, 0, 0).setColor(1, 2, 3, 255).setLineWidth(2).setNormal(0, 1, 0);",
+            "incomplete" to "line.addVertex(0, 0, 0).setColor(1, 2, 3, 255);"
+        )
+        for ((name, use) in cases) {
+            val bound = bind(name, """
+                void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                    com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                    $use
+                }
+            """)
+            assertThrows<IllegalArgumentException>(name) { prove(bound) }
+        }
+    }
+
+    @Test fun `refuses deferred lambda anonymous class and local type capture`() {
+        val captures = mapOf(
+            "lambda" to "Runnable task = () -> line.addVertex(0, 0, 0).setColor(1, 2, 3, 255).setNormal(0, 1, 0);",
+            "anonymous" to "Object task = new Object() { Object kept = line; };",
+            "local-type" to "class Local { Object kept = line; }"
+        )
+        for ((name, capture) in captures) {
+            val bound = bind("capture-$name", """
+                void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                    com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                    $capture
+                }
+            """)
+            val failure = assertThrows<IllegalArgumentException>(name) { prove(bound) }
+            assertTrue(failure.message.orEmpty().contains("boundary"), failure.message)
+        }
+    }
+
+    @Test fun `refuses normal before color even though runtime adapter is defensive`() {
+        val bound = bind("wrong-order", """
+            void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {
+                com.mojang.blaze3d.vertex.VertexConsumer line = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                line.addVertex(0, 0, 0).setNormal(0, 1, 0).setColor(1, 2, 3, 255);
+            }
+        """)
+        val failure = assertThrows<IllegalArgumentException> { prove(bound) }
+        assertTrue(failure.message.orEmpty().contains("expected setColor"), failure.message)
+    }
+}

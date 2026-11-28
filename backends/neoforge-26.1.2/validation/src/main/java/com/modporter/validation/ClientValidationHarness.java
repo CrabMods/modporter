@@ -59,11 +59,23 @@ import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 )
 public final class ClientValidationHarness {
     private static final String EMPTY = "<empty>";
+    private static final String ALL_ROWS_SCENARIO =
+        "mod-creative-tabs-all-rows-rendered";
+    // A proven-empty expected-content manifest (noItemRegistrations) replaces the creative traversal with the
+    // native assertion that the target namespace registers no item and owns no creative tab content.
+    private static final String NO_ITEMS_SCENARIO =
+        "target-namespace-registers-no-items";
     private static final List<String> REQUESTED = List.of(
         "target-jar-origin",
         "client-world-ready",
         "creative-inventory-rendered",
-        "mod-creative-tabs-all-rows-rendered"
+        ALL_ROWS_SCENARIO
+    );
+    private static final List<String> REQUESTED_NO_ITEMS = List.of(
+        "target-jar-origin",
+        "client-world-ready",
+        "creative-inventory-rendered",
+        NO_ITEMS_SCENARIO
     );
 
     private static ValidationConfig config;
@@ -99,6 +111,7 @@ public final class ClientValidationHarness {
     private static int nativeMouseCallbackCount;
 
     private static List<CreativeModeTab> targetTabs = List.of();
+    private static boolean noItemNamespaceVerified;
     private static int targetTabIndex;
     private static String currentTabId = "";
     private static List<ExactStackSnapshot> currentExpectedStacks =
@@ -235,8 +248,7 @@ public final class ClientValidationHarness {
                 );
                 ExactJarValidationMod.LOGGER.info(
                     "[ExactJarValidation] PASS creative-inventory-rendered");
-                ledger.start(
-                    "mod-creative-tabs-all-rows-rendered", clientTick);
+                ledger.start(finalScenarioId(), clientTick);
                 phase = Phase.DISCOVER_TABS;
             } else if (phase == Phase.WAIT_FOR_ROW_RENDER) {
                 if (clientTick <= rowScrollSetAtTick) {
@@ -345,6 +357,10 @@ public final class ClientValidationHarness {
             details.put("screenshotCount", screenshotArtifacts.size());
             details.put("expectedRegisteredItemCount",
                 expectedContent.expectedItemIds().size());
+            details.put("noItemRegistrations",
+                expectedContent.noItemRegistrations());
+            details.put("observedRegisteredItemCount",
+                registeredTargetItemIds.size());
             details.put("creativeTargetStackCount",
                 creativeTargetStacks.size());
             details.put("occupiedSlotCount", occupiedSlotCount);
@@ -378,7 +394,7 @@ public final class ClientValidationHarness {
                 details
             );
             ExactJarValidationMod.LOGGER.info(
-                "[ExactJarValidation] PASS mod-creative-tabs-all-rows-rendered");
+                "[ExactJarValidation] PASS {}", finalScenarioId());
 
             Map<String, Object> extra = new LinkedHashMap<>();
             extra.put("naturalExitRequested", true);
@@ -389,6 +405,10 @@ public final class ClientValidationHarness {
             extra.put("screenshotCount", screenshotArtifacts.size());
             extra.put("expectedRegisteredItemCount",
                 expectedContent.expectedItemIds().size());
+            extra.put("noItemRegistrations",
+                expectedContent.noItemRegistrations());
+            extra.put("observedRegisteredItemCount",
+                registeredTargetItemIds.size());
             extra.put("creativeTargetStackCount",
                 creativeTargetStacks.size());
             extra.put("occupiedSlotCount", occupiedSlotCount);
@@ -425,18 +445,34 @@ public final class ClientValidationHarness {
         }
     }
 
-    private static void ensureInitialized() {
+    private static void ensureInitialized() throws java.io.IOException {
         if (config != null) {
             return;
         }
         config = ValidationConfig.load("client");
-        ledger = new ScenarioLedger(REQUESTED);
+        expectedContent = ExpectedContentManifest.load(config);
+        ledger = new ScenarioLedger(requestedScenarios());
+    }
+
+    private static List<String> requestedScenarios() {
+        return expectedContent != null
+                && expectedContent.noItemRegistrations()
+            ? REQUESTED_NO_ITEMS
+            : REQUESTED;
+    }
+
+    private static String finalScenarioId() {
+        List<String> requested = requestedScenarios();
+        return requested.get(requested.size() - 1);
     }
 
     private static void verifyJar() throws Exception {
         ledger.start("target-jar-origin", clientTick);
         targetEvidence = ExactJarVerifier.verify(config);
-        expectedContent = ExpectedContentManifest.load(config);
+        if (expectedContent == null) {
+            throw new IllegalStateException(
+                "Expected-content manifest was not loaded before the ledger");
+        }
         expectedContentManifestArtifact =
             ReceiptSupport.copyImmutableArtifact(
                 config.expectedContentManifestPath(),
@@ -455,6 +491,8 @@ public final class ClientValidationHarness {
         details.put("expectedContentManifestMatched", true);
         details.put("expectedRegisteredItemCount",
             expectedContent.expectedItemIds().size());
+        details.put("noItemRegistrations",
+            expectedContent.noItemRegistrations());
         ledger.pass(
             clientTick,
             true,
@@ -628,6 +666,10 @@ public final class ClientValidationHarness {
                     + resourceLocationStrings(missing) + ", unexpected="
                     + resourceLocationStrings(unexpected));
         }
+        if (expectedContent.noItemRegistrations()) {
+            verifyNamespaceRegistersNoItems(minecraft, modId, actualIds);
+            return;
+        }
         if (actualIds.isEmpty()) {
             throw new IllegalStateException(
                 "Pinned expected registered-item set was unexpectedly empty");
@@ -684,6 +726,40 @@ public final class ClientValidationHarness {
 
         targetTabIndex = 0;
         phase = Phase.SELECT_TAB;
+    }
+
+    /**
+     * Proven-empty manifest: the registry holds no item of the namespace (compared above with the empty
+     * manifest list and asserted again here), no creative tab is named in the namespace and no tab displays a
+     * stack of it. The creative screen then closes through the normal cleanup and server fences.
+     */
+    private static void verifyNamespaceRegistersNoItems(
+        Minecraft minecraft,
+        String modId,
+        List<Identifier> actualIds
+    ) {
+        if (!actualIds.isEmpty()) {
+            throw new IllegalStateException(
+                "Namespace " + modId
+                    + " registers items although the pinned manifest proves none: "
+                    + resourceLocationStrings(actualIds));
+        }
+        List<String> namespaceTabs =
+            CreativeModeTabRegistry.getSortedCreativeModeTabs().stream()
+                .filter(tab -> tabContainsNamespace(tab, modId))
+                .map(ClientValidationHarness::tabId)
+                .toList();
+        if (!namespaceTabs.isEmpty()) {
+            throw new IllegalStateException(
+                "Creative tabs carry namespace " + modId
+                    + " although it registers no items: " + namespaceTabs);
+        }
+        registeredTargetItemIds = List.of();
+        targetTabs = List.of();
+        expectedDefaultStacks.clear();
+        creativeTargetStacks.clear();
+        noItemNamespaceVerified = true;
+        beginCleanup(minecraft);
     }
 
     private static void selectTab(Minecraft minecraft) {
@@ -983,6 +1059,11 @@ public final class ClientValidationHarness {
         trace.put("observedRegisteredItemIds",
             resourceLocationStrings(registeredTargetItemIds));
         trace.put("registeredItemSetExactMatch", true);
+        trace.put("noItemRegistrations",
+            expectedContent.noItemRegistrations());
+        trace.put("targetNamespaceAbsentFromCreativeTabs",
+            expectedContent.noItemRegistrations()
+                && noItemNamespaceVerified);
         trace.put("nativeStackEquality",
             "count+ItemStack.isSameItemSameComponents");
         trace.put("nativeStackBucketHashRole",
@@ -1714,6 +1795,17 @@ public final class ClientValidationHarness {
     }
 
     private static void verifyCompleteTargetCoverage() {
+        if (expectedContent.noItemRegistrations()) {
+            if (!noItemNamespaceVerified || !registeredTargetItemIds.isEmpty()
+                    || !creativeTargetStacks.isEmpty()
+                    || !observedTargetStacks.isEmpty()
+                    || !expectedDefaultStacks.isEmpty()
+                    || !tabTrace.isEmpty() || !screenshotArtifacts.isEmpty()) {
+                throw new IllegalStateException(
+                    "Proven-empty namespace check left target evidence behind");
+            }
+            return;
+        }
         Set<ExactStackSnapshot> missingRendered = new LinkedHashSet<>(
             creativeTargetStacks);
         missingRendered.removeAll(observedTargetStacks);
@@ -2052,7 +2144,7 @@ public final class ClientValidationHarness {
                 config = ValidationConfig.load("client");
             }
             if (ledger == null) {
-                ledger = new ScenarioLedger(REQUESTED);
+                ledger = new ScenarioLedger(requestedScenarios());
             }
             if (ledger.activeId() == null) {
                 ledger.startNext(clientTick);

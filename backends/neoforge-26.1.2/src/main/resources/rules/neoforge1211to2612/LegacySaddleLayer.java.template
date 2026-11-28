@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @ENTITY_PACKAGE@.LegacySaddleable;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+
+/**
+ * The 1.21.1 saddle layer (SaddleLayer): when the entity is saddled, the parent model's properties are copied to the saddle
+ * model, which is prepared and posed with the layer's animation inputs and drawn with the saddle texture at the light of the
+ * render without overlay, in the 1.21.1 no-cull cutout entity type (26.1.2 {@code entityCutout}).
+ */
+public class LegacySaddleLayer<T extends Entity & LegacySaddleable, M extends LegacyEntityModel<T>> extends LegacyRenderLayer<T, M> {
+    private final Identifier textureLocation;
+    private final M model;
+
+    public LegacySaddleLayer(LegacyRenderLayerParent<T, M> renderer, M model, Identifier textureLocation) {
+        super(renderer);
+        this.model = model;
+        this.textureLocation = textureLocation;
+    }
+
+    @Override
+    public void render(PoseStack poseStack, MultiBufferSource buffers, int packedLight, T entity, float limbSwing, float limbSwingAmount,
+                       float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
+        if (entity.isSaddled()) {
+            this.getParentModel().copyPropertiesTo(this.model);
+            this.model.prepareMobModel(entity, limbSwing, limbSwingAmount, partialTick);
+            this.model.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+            VertexConsumer buffer = buffers.getBuffer(RenderTypes.entityCutout(this.textureLocation));
+            this.model.renderToBuffer(poseStack, buffer, packedLight, OverlayTexture.NO_OVERLAY);
+        }
+    }
+}

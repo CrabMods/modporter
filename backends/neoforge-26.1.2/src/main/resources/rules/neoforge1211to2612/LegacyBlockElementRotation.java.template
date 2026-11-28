@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.resources.model.cuboid.CuboidRotation;
+import net.minecraft.core.Direction;
+import org.joml.Vector3f;
+
+/**
+ * The 1.21.1 BlockElementRotation: a rotation of an element by `angle` degrees about `axis` through `origin` (block
+ * units), optionally rescaled. Its 26.1.2 counterpart is the single-axis CuboidRotation of the same values.
+ */
+public record LegacyBlockElementRotation(Vector3f origin, Direction.Axis axis, float angle, boolean rescale) {
+    public CuboidRotation target() {
+        return new CuboidRotation(this.origin, new CuboidRotation.SingleAxisRotation(this.axis, this.angle), this.rescale);
+    }
+}

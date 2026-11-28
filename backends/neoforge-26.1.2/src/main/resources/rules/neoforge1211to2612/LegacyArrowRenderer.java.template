@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.math.Axis;
+import net.minecraft.client.model.geom.ModelLayers;
+import net.minecraft.client.model.object.projectile.ArrowModel;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.entity.state.ArrowRenderState;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+
+/**
+ * The 1.21.1 arrow renderer. A vanilla arrow texture changed its layout for the 26.1.2 arrow model,
+ * so an arrow drawn with a {@code minecraft} texture is drawn the 26.1.2 vanilla way (ArrowRenderer:
+ * the arrow model at the interpolated rotation, shaking while stuck). An arrow with the mod's own
+ * texture keeps the 1.21.1 geometry its texture was drawn for: two crossed back quads and four shaft
+ * quads, culled cutout, scaled by 0.05625 after the 45 degree roll and the shake.
+ */
+public abstract class LegacyArrowRenderer<T extends AbstractArrow> extends LegacyEntityRenderer<T> {
+    private final ArrowModel vanillaModel;
+
+    public LegacyArrowRenderer(EntityRendererProvider.Context context) {
+        super(context);
+        this.vanillaModel = new ArrowModel(context.bakeLayer(ModelLayers.ARROW));
+    }
+
+    @Override
+    public void render(T entity, float entityYaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight) {
+        Identifier texture = this.getTextureLocation(entity);
+        if ("minecraft".equals(texture.getNamespace())) {
+            this.submitVanilla(entity, texture, partialTick, poseStack, packedLight);
+        } else {
+            this.renderLegacy(entity, texture, partialTick, poseStack, buffers, packedLight);
+        }
+        super.render(entity, entityYaw, partialTick, poseStack, buffers, packedLight);
+    }
+
+    private void submitVanilla(T entity, Identifier texture, float partialTick, PoseStack poseStack, int packedLight) {
+        LegacySubmissions.Active active = LegacySubmissions.current();
+        ArrowRenderState arrow = new ArrowRenderState();
+        arrow.xRot = entity.getXRot(partialTick);
+        arrow.yRot = entity.getYRot(partialTick);
+        arrow.shake = entity.shakeTime - partialTick;
+        poseStack.pushPose();
+        poseStack.mulPose(Axis.YP.rotationDegrees(arrow.yRot - 90.0F));
+        poseStack.mulPose(Axis.ZP.rotationDegrees(arrow.xRot));
+        active.collector().submitModel(this.vanillaModel, arrow, poseStack, texture, packedLight, OverlayTexture.NO_OVERLAY, active.state().outlineColor, null);
+        poseStack.popPose();
+    }
+
+    private void renderLegacy(T entity, Identifier texture, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight) {
+        poseStack.pushPose();
+        poseStack.mulPose(Axis.YP.rotationDegrees(Mth.lerp(partialTick, entity.yRotO, entity.getYRot()) - 90.0F));
+        poseStack.mulPose(Axis.ZP.rotationDegrees(Mth.lerp(partialTick, entity.xRotO, entity.getXRot())));
+        float shake = (float) entity.shakeTime - partialTick;
+        if (shake > 0.0F) {
+            float roll = -Mth.sin(shake * 3.0F) * shake;
+            poseStack.mulPose(Axis.ZP.rotationDegrees(roll));
+        }
+        poseStack.mulPose(Axis.XP.rotationDegrees(45.0F));
+        poseStack.scale(0.05625F, 0.05625F, 0.05625F);
+        poseStack.translate(-4.0F, 0.0F, 0.0F);
+        VertexConsumer consumer = buffers.getBuffer(RenderTypes.entityCutoutCull(texture));
+        PoseStack.Pose pose = poseStack.last();
+        this.vertex(pose, consumer, -7, -2, -2, 0.0F, 0.15625F, -1, 0, 0, packedLight);
+        this.vertex(pose, consumer, -7, -2, 2, 0.15625F, 0.15625F, -1, 0, 0, packedLight);
+        this.vertex(pose, consumer, -7, 2, 2, 0.15625F, 0.3125F, -1, 0, 0, packedLight);
+        this.vertex(pose, consumer, -7, 2, -2, 0.0F, 0.3125F, -1, 0, 0, packedLight);
+        this.vertex(pose, consumer, -7, 2, -2, 0.0F, 0.15625F, 1, 0, 0, packedLight);
+        this.vertex(pose, consumer, -7, 2, 2, 0.15625F, 0.15625F, 1, 0, 0, packedLight);
+        this.vertex(pose, consumer, -7, -2, 2, 0.15625F, 0.3125F, 1, 0, 0, packedLight);
+        this.vertex(pose, consumer, -7, -2, -2, 0.0F, 0.3125F, 1, 0, 0, packedLight);
+        for (int side = 0; side < 4; side++) {
+            poseStack.mulPose(Axis.XP.rotationDegrees(90.0F));
+            this.vertex(pose, consumer, -8, -2, 0, 0.0F, 0.0F, 0, 1, 0, packedLight);
+            this.vertex(pose, consumer, 8, -2, 0, 0.5F, 0.0F, 0, 1, 0, packedLight);
+            this.vertex(pose, consumer, 8, 2, 0, 0.5F, 0.15625F, 0, 1, 0, packedLight);
+            this.vertex(pose, consumer, -8, 2, 0, 0.0F, 0.15625F, 0, 1, 0, packedLight);
+        }
+        poseStack.popPose();
+    }
+
+    /** 1.21.1 ArrowRenderer.vertex: the normal arguments are x, z, y in that order. */
+    public void vertex(PoseStack.Pose pose, VertexConsumer consumer, int x, int y, int z, float u, float v, int normalX, int normalZ, int normalY,
+                       int packedLight) {
+        consumer.addVertex(pose, (float) x, (float) y, (float) z)
+            .setColor(-1)
+            .setUv(u, v)
+            .setOverlay(OverlayTexture.NO_OVERLAY)
+            .setLight(packedLight)
+            .setNormal(pose, (float) normalX, (float) normalY, (float) normalZ);
+    }
+}

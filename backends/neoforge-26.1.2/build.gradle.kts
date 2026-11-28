@@ -26,6 +26,11 @@ tasks.test {
     maxHeapSize = "1g"
     testLogging { events("passed", "skipped", "failed") }
 }
+tasks.processResources {
+    from("validation/scripts/runtime_process_inventory.ps1") {
+        into("rules/neoforge1211to2612/public-runtime")
+    }
+}
 tasks.withType<Jar>().configureEach {
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true

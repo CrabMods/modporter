@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.Optional;
+import java.util.function.Supplier;
+import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.entity.RenderLayerParent;
+import net.minecraft.client.renderer.entity.player.AvatarRenderer;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import org.jspecify.annotations.Nullable;
+import top.theillusivec4.curios.api.SlotContext;
+import top.theillusivec4.curios.api.client.ICurioRenderer;
+
+/**
+ * The Curios 9.2.3 (1.21.1) CuriosRendererRegistry on Curios 15.0.0 (26.1.2).
+ *
+ * Curios 9.2.3 kept a supplier per item (register), called each one when AddLayers loaded the renderers (load, after its
+ * player layers were added) and answered the loaded renderer (getRenderer); its CuriosLayer, added to the player renderers
+ * only, drew the registered renderer of each rendered curio. Curios 15.0.0 keeps the same supplier per item, calls it at the
+ * end of its AddLayers listener, and its CuriosLayer, added to every living renderer, calls the Curios 15.0.0 renderer of
+ * each rendered curio (the same slot selection as 9.2.3's layer). A 1.21.1 renderer is registered behind {@link Adapter},
+ * which draws it only from the CuriosLayer of a player renderer, as 9.2.3 did: at that layer's pose (the 26.1.2 player model
+ * transform is the 1.21.1 one) with its packed light, the 1.21.1 animation inputs and the 1.21.1 player model view as its
+ * layer parent, into the 26.1.2 submission. On other entities the 1.21.1 renderer runs only where this project's own 1.21.1
+ * code calls it, as in 1.21.1.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyCuriosRendererRegistry {
+    private LegacyCuriosRendererRegistry() {
+    }
+
+    /** Curios 9.2.3 CuriosRendererRegistry.register: the supplier is called when Curios loads its renderers. */
+    public static void register(Item item, Supplier<LegacyCurioRenderer> renderer) {
+        // Curios 15.0.0 CuriosRendererRegistry.register (deprecated there) is ICurioRenderer.register.
+        ICurioRenderer.register(item, () -> new Adapter(renderer.get()));
+    }
+
+    /**
+     * Curios 9.2.3 CuriosRendererRegistry.getRenderer: the loaded renderer of the item. A renderer another mod registered for
+     * it is that mod's Curios 15.0.0 renderer (its own 26.1.2 definition): it is answered as {@link Foreign}, which submits
+     * through its Curios 15.0.0 render.
+     */
+    public static Optional<LegacyCurioRenderer> getRenderer(Item item) {
+        // Curios 15.0.0 CuriosRendererRegistry.getRenderer (deprecated there) is Optional.ofNullable(ICurioRenderer.getOrNull(item)).
+        ICurioRenderer renderer = ICurioRenderer.getOrNull(item);
+        if (renderer == null) {
+            return Optional.empty();
+        }
+        if (renderer instanceof Adapter adapter) {
+            return Optional.of(adapter.legacy);
+        }
+        return Optional.of(new Foreign(renderer));
+    }
+
+    /** The context the 26.1.2 entity renderers were made with: Curios 15.0.0 hands its layers the AddLayers event's context. */
+    private static volatile EntityRendererProvider.@Nullable Context context;
+
+    @SubscribeEvent
+    public static void context(EntityRenderersEvent.AddLayers event) {
+        context = event.getContext();
+    }
+
+    /**
+     * Another mod's Curios 15.0.0 renderer called where this project's 1.21.1 code called the renderer of a curio: its Curios
+     * 15.0.0 render runs with what the Curios 15.0.0 layer passes it for the entity being drawn. The 1.21.1 call ran inside a
+     * legacy layer of that entity's renderer (the running legacy submission of the slot's entity with these buffers), so its
+     * state is that submission's render state, its layer parent the 26.1.2 renderer drawing the entity, its collector the
+     * submission's, its context the 26.1.2 renderers' context, and pose, light, yaw and pitch the 1.21.1 call's own (the 1.21.1
+     * layer's netHeadYaw/headPitch are the 26.1.2 layer's yRot/xRot). Any other call has no 26.1.2 inputs and fails.
+     */
+    static final class Foreign implements LegacyCurioRenderer {
+        private final ICurioRenderer renderer;
+
+        Foreign(ICurioRenderer renderer) {
+            this.renderer = renderer;
+        }
+
+        @Override
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        public <T extends net.minecraft.world.entity.LivingEntity, M extends LegacyEntityModel<T>> void render(ItemStack stack, SlotContext slotContext,
+            PoseStack poseStack, LegacyRenderLayerParent<T, M> renderLayerParent, net.minecraft.client.renderer.MultiBufferSource renderTypeBuffer,
+            int light, float limbSwing, float limbSwingAmount, float partialTicks, float ageInTicks, float netHeadYaw, float headPitch) {
+            LegacySubmissions.Active active = LegacySubmissions.own(LegacySubmissions.current(), slotContext.entity(), renderTypeBuffer);
+            if (!(active.state() instanceof LivingEntityRenderState state)) {
+                throw new IllegalStateException("A Curios 15 renderer needs a living render state: " + active.state().getClass().getName());
+            }
+            net.minecraft.client.renderer.entity.EntityRenderer<?, ?> drawing =
+                net.minecraft.client.Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(slotContext.entity());
+            EntityRendererProvider.Context rendererContext = context;
+            if (!(drawing instanceof RenderLayerParent parent) || rendererContext == null) {
+                throw new IllegalStateException("A Curios 15 renderer needs the living renderer and context of " + slotContext.entity().getType());
+            }
+            this.renderer.render(stack, slotContext, poseStack, active.collector(), light, state, parent, rendererContext, netHeadYaw, headPitch);
+        }
+    }
+
+    /** A 1.21.1 curio renderer as a Curios 15.0.0 renderer. */
+    static final class Adapter implements ICurioRenderer {
+        private final LegacyCurioRenderer legacy;
+
+        Adapter(LegacyCurioRenderer legacy) {
+            this.legacy = legacy;
+        }
+
+        @Override
+        public <S extends LivingEntityRenderState, M extends EntityModel<? super S>> void render(ItemStack stack, SlotContext slotContext,
+            PoseStack poseStack, SubmitNodeCollector collector, int light, S state, RenderLayerParent<S, M> renderLayerParent,
+            EntityRendererProvider.Context context, float yRot, float xRot) {
+            // Curios 9.2.3 drew registered renderers from the CuriosLayer of the player renderers only (Curios$ClientProxy.addPlayerLayer).
+            if (!(renderLayerParent instanceof AvatarRenderer<?> renderer) || !(slotContext.entity() instanceof AbstractClientPlayer player)
+                || !(state instanceof AvatarRenderState avatar)) {
+                return;
+            }
+            LegacyVanillaLayers.curio(renderer, avatar, player, poseStack, collector, (parent, buffers, values) -> this.legacy.render(stack,
+                slotContext, poseStack, parent, buffers, light, values.limbSwing(), values.limbSwingAmount(), avatar.partialTick, values.bob(),
+                values.netHeadYaw(), values.headPitch()));
+        }
+    }
+}

@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.authlib.GameProfile;
+import java.util.Optional;
+import net.minecraft.commands.CommandSource;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.BaseCommandBlock;
+
+/**
+ * The source 26.1.2 {@code BaseCommandBlock#performCommand} creates for one execution, named by its command block. Every
+ * {@code CommandSource} member delegates to that source, so feedback, failure and admin output stay 26.1.2's; only the
+ * 1.21.1 question "is this stack's source a command block, and which" ({@link LegacyCommandBlocks#of}) can see the block.
+ */
+public final class LegacyCommandBlockSource implements CommandSource {
+    private final CommandSource source;
+    private final BaseCommandBlock block;
+
+    public LegacyCommandBlockSource(CommandSource source, BaseCommandBlock block) {
+        this.source = source;
+        this.block = block;
+    }
+
+    public BaseCommandBlock block() {
+        return this.block;
+    }
+
+    @Override
+    public void sendSystemMessage(Component message) {
+        this.source.sendSystemMessage(message);
+    }
+
+    @Override
+    public boolean acceptsSuccess() {
+        return this.source.acceptsSuccess();
+    }
+
+    @Override
+    public boolean acceptsFailure() {
+        return this.source.acceptsFailure();
+    }
+
+    @Override
+    public boolean shouldInformAdmins() {
+        return this.source.shouldInformAdmins();
+    }
+
+    @Override
+    public boolean alwaysAccepts() {
+        return this.source.alwaysAccepts();
+    }
+
+    @Override
+    public Optional<GameProfile> getGameProfile() {
+        return this.source.getGameProfile();
+    }
+}

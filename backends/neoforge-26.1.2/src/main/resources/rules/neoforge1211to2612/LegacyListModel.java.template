@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.function.Function;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+
+/** The 1.21.1 entity model that draws an ordered list of parts. */
+public abstract class LegacyListModel<E extends Entity> extends LegacyEntityModel<E> {
+    public LegacyListModel() {
+        this(RenderTypes::entityCutout);
+    }
+
+    public LegacyListModel(Function<Identifier, RenderType> renderType) {
+        super(renderType);
+    }
+
+    @Override
+    public void renderToBuffer(PoseStack poseStack, VertexConsumer buffer, int packedLight, int packedOverlay, int color) {
+        this.parts().forEach(part -> part.render(poseStack, buffer, packedLight, packedOverlay, color));
+    }
+
+    public abstract Iterable<ModelPart> parts();
+}

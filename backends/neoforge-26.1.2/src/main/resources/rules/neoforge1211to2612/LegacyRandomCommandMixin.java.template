@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import com.mojang.brigadier.context.CommandContext;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.commands.RandomCommand;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.RandomSequences;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 /random read the command source level's sequences (`source.getLevel().getRandomSequence(s)()`) and reset a
+ * sequence with that sequences' own world seed; 26.1.2 reads the server's and resets with `level.getSeed()`. For a level
+ * the generated holder registered, each of those reads returns the level's sequences and seed instead; otherwise the
+ * 26.1.2 call runs unchanged.
+ */
+@Mixin(RandomCommand.class)
+public abstract class LegacyRandomCommandMixin {
+    @WrapOperation(method = "suggestRandomSequence", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;getRandomSequences()Lnet/minecraft/world/RandomSequences;"), require = 1)
+    private static RandomSequences modporter$suggestedSequences(MinecraftServer server, Operation<RandomSequences> original,
+                                                                @Local(argsOnly = true) CommandContext<CommandSourceStack> context) {
+        RandomSequences owned = @HOLDER@.owned(context.getSource().getLevel());
+        return owned != null ? owned : original.call(server);
+    }
+
+    @WrapOperation(method = {
+        "resetSequence(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/resources/Identifier;)I",
+        "resetSequence(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/resources/Identifier;IZZ)I",
+        "resetAllSequences(Lnet/minecraft/commands/CommandSourceStack;)I",
+        "resetAllSequencesAndSetNewDefaults(Lnet/minecraft/commands/CommandSourceStack;IZZ)I"
+    }, at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;getRandomSequences()Lnet/minecraft/world/RandomSequences;"), require = 4)
+    private static RandomSequences modporter$sourceSequences(MinecraftServer server, Operation<RandomSequences> original,
+                                                             @Local(argsOnly = true) CommandSourceStack source) {
+        RandomSequences owned = @HOLDER@.owned(source.getLevel());
+        return owned != null ? owned : original.call(server);
+    }
+
+    @WrapOperation(method = "randomSample", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;getRandomSequence(Lnet/minecraft/resources/Identifier;)Lnet/minecraft/util/RandomSource;"), require = 1)
+    private static RandomSource modporter$sourceSequence(MinecraftServer server, Identifier key, Operation<RandomSource> original,
+                                                         @Local(argsOnly = true) CommandSourceStack source) {
+        RandomSource owned = @HOLDER@.ownedRandom(source.getLevel(), key);
+        return owned != null ? owned : original.call(server, key);
+    }
+
+    @WrapOperation(method = {
+        "resetSequence(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/resources/Identifier;)I",
+        "resetSequence(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/resources/Identifier;IZZ)I"
+    }, at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerLevel;getSeed()J"), require = 2)
+    private static long modporter$sequenceSeed(ServerLevel level, Operation<Long> original) {
+        return @HOLDER@.seed(level, original.call(level));
+    }
+}

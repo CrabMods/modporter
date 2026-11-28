@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.entity.BlockEntity;
+
+/** The 1.21.1 lookup has a caller-inferred result and fails at the original relative position. */
+public final class LegacyGameTestBlockEntities {
+    private LegacyGameTestBlockEntities() {}
+
+    @SuppressWarnings("unchecked")
+    public static <T extends BlockEntity> T getBlockEntity(GameTestHelper helper, BlockPos pos) {
+        BlockEntity entity = helper.getLevel().getBlockEntity(helper.absolutePos(pos));
+        if (entity == null) {
+            throw helper.assertionException(pos, Component.literal("Missing block entity"));
+        }
+        return (T) entity;
+    }
+}

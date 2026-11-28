@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.decoration.HangingEntity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+
+/** The hanging entity's directional drop, with the one-argument overload's zero vertical offset. */
+public final class LegacyHangingEntityDrops {
+    private LegacyHangingEntityDrops() {}
+
+    public static ItemEntity spawnAtLocation(HangingEntity entity, ItemStack stack) {
+        var direction = entity.getDirection();
+        ItemEntity dropped = new ItemEntity(entity.level(),
+            entity.getX() + (double) (direction.getStepX() * 0.15F),
+            entity.getY() + 0.0D,
+            entity.getZ() + (double) (direction.getStepZ() * 0.15F),
+            stack);
+        dropped.setDefaultPickUpDelay();
+        entity.level().addFreshEntity(dropped);
+        return dropped;
+    }
+}

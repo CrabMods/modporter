@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.ImmutableList.Builder;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.PartPose;
+import net.minecraft.client.model.geom.builders.CubeListBuilder;
+import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.model.geom.builders.MeshDefinition;
+import net.minecraft.client.model.geom.builders.PartDefinition;
+
+/** The 1.21.1 ChestBoatModel: the boat model with the chest bottom, lid and lock on a 128x128 texture. */
+public class LegacyChestBoatModel extends LegacyBoatModel {
+    public LegacyChestBoatModel(ModelPart root) {
+        super(root);
+    }
+
+    @Override
+    protected Builder<ModelPart> createPartsBuilder(ModelPart root) {
+        Builder<ModelPart> builder = super.createPartsBuilder(root);
+        builder.add(root.getChild("chest_bottom"));
+        builder.add(root.getChild("chest_lid"));
+        builder.add(root.getChild("chest_lock"));
+        return builder;
+    }
+
+    public static LayerDefinition createBodyModel() {
+        MeshDefinition mesh = new MeshDefinition();
+        PartDefinition root = mesh.getRoot();
+        LegacyBoatModel.createChildren(root);
+        root.addOrReplaceChild("chest_bottom", CubeListBuilder.create().texOffs(0, 76).addBox(0.0F, 0.0F, 0.0F, 12.0F, 8.0F, 12.0F),
+            PartPose.offsetAndRotation(-2.0F, -5.0F, -6.0F, 0.0F, (float) (-Math.PI / 2), 0.0F));
+        root.addOrReplaceChild("chest_lid", CubeListBuilder.create().texOffs(0, 59).addBox(0.0F, 0.0F, 0.0F, 12.0F, 4.0F, 12.0F),
+            PartPose.offsetAndRotation(-2.0F, -9.0F, -6.0F, 0.0F, (float) (-Math.PI / 2), 0.0F));
+        root.addOrReplaceChild("chest_lock", CubeListBuilder.create().texOffs(0, 59).addBox(0.0F, 0.0F, 0.0F, 2.0F, 4.0F, 1.0F),
+            PartPose.offsetAndRotation(-1.0F, -6.0F, -1.0F, 0.0F, (float) (-Math.PI / 2), 0.0F));
+        return LayerDefinition.create(mesh, 128, 128);
+    }
+}

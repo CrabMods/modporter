@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.particle.Particle;
+import net.minecraft.client.particle.ParticleProvider;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.util.RandomSource;
+
+/** Source factories keep their old call and result under the retained SDK provider ABI. */
+public interface LegacyParticleProvider<T extends ParticleOptions> extends ParticleProvider<T> {
+    Particle createParticle(T options, ClientLevel level, double x, double y, double z, double xs, double ys, double zs);
+
+    @Override default Particle createParticle(T options, ClientLevel level, double x, double y, double z, double xs, double ys, double zs, RandomSource random) {
+        return createParticle(options, level, x, y, z, xs, ys, zs);
+    }
+}

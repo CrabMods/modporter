@@ -8,17 +8,88 @@ allprojects { sourceProject ->
             def destination = providers.systemProperty('modporter.sourceClasspathOutput')
             outputs.file(destination)
             doLast {
+                // ModDevGradle configures the loader through its `neoForge` extension; NeoGradle userdev
+                // declares it as the `net.neoforged:neoforge` dependency of the compile classpath and, when
+                // the classpath resolves, substitutes its generated `ng_dummy_ng.net.neoforged:neoforge`
+                // artifact. Read the declaration first; the resolved module id names the same version.
+                def extension = sourceProject.extensions.findByName('neoForge')
+                def classpathConfiguration = configurations.getByName(sourceSets.main.compileClasspathConfigurationName)
+                def declared = extension == null ? classpathConfiguration.allDependencies
+                        .findAll { it.group == 'net.neoforged' && it.name == 'neoforge' }*.version.unique() : []
                 def paths = sourceSets.main.compileClasspath.files.collect { it.absolutePath }
-                def configuredVersion = sourceProject.extensions.getByName('neoForge').version
-                def loaderVersion = configuredVersion instanceof org.gradle.api.provider.Provider
-                        ? configuredVersion.get() : configuredVersion.toString()
+                def loaderVersion
+                if (extension != null) {
+                    def configuredVersion = extension.version
+                    loaderVersion = configuredVersion instanceof org.gradle.api.provider.Provider
+                            ? configuredVersion.get() : configuredVersion.toString()
+                } else {
+                    def resolved = classpathConfiguration.resolvedConfiguration.resolvedArtifacts*.moduleVersion*.id
+                            .findAll { it.name == 'neoforge' && it.group in ['net.neoforged', 'ng_dummy_ng.net.neoforged'] }*.version.unique()
+                    def versions = (declared + resolved).unique()
+                    if (versions.size() != 1) throw new GradleException("Expected one net.neoforged:neoforge loader dependency, found declared ${declared}, resolved ${resolved}")
+                    loaderVersion = versions[0]
+                }
+                // Every other declared source set: its Java roots and the compile classpath it adds. Outputs of
+                // source sets are named by set (their sources bind the types) instead of being built here.
+                def outputs = [:]
+                sourceSets.each { set -> set.output.files.each { outputs[it.absolutePath] = set.name } }
+                def extraSourceSets = sourceSets.findAll { it.name != 'main' }.sort { it.name }.collect { set ->
+                    def entries = set.compileClasspath.files.collect { it.absolutePath }
+                    [
+                        name: set.name,
+                        sourceRoots: set.java.srcDirs.collect { it.absolutePath },
+                        sourceSetDependencies: entries.findAll { outputs.containsKey(it) }.collect { outputs[it] }.unique(),
+                        classpath: entries.findAll { !outputs.containsKey(it) }
+                    ]
+                }
+                // Module identities of every source set's resolved compile and runtime artifacts, so a
+                // build migration can bind a declared coordinate to its 1.21.1 JAR. The view is lenient:
+                // an edge that does not resolve is missing evidence, never a substituted artifact.
+                def modules = []
+                sourceSets.each { set ->
+                    [set.compileClasspathConfigurationName, set.runtimeClasspathConfigurationName].each { name ->
+                        def resolvable = configurations.findByName(name)
+                        if (resolvable == null || !resolvable.canBeResolved) return
+                        try {
+                            // The first-level modules whose dependency graph brings each component in: a component
+                            // only removed declarations bring in leaves the classpath with them.
+                            def introducers = [:].withDefault { [] as Set }
+                            resolvable.incoming.resolutionResult.root.dependencies
+                                    .findAll { it instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult }.each { first ->
+                                def firstId = first.selected.id
+                                if (!(firstId instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier)) return
+                                def key = firstId.group + ':' + firstId.module
+                                def queue = [first.selected]
+                                def seen = [] as Set
+                                while (!queue.isEmpty()) {
+                                    def component = queue.remove(0)
+                                    if (!seen.add(component.id.displayName)) continue
+                                    introducers[component.id.displayName] << key
+                                    component.dependencies.findAll { it instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult }
+                                            .each { queue << it.selected }
+                                }
+                            }
+                            resolvable.incoming.artifactView { lenient = true }.artifacts.each { artifact ->
+                                def id = artifact.id.componentIdentifier
+                                if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
+                                    modules << [configuration: name, group: id.group, module: id.module, version: id.version,
+                                                file: artifact.file.absolutePath, introducedBy: introducers[id.displayName].toList().sort()]
+                                }
+                            }
+                        } catch (Exception ignored) {
+                            // Lenient resolution failures leave this configuration without evidence.
+                        }
+                    }
+                }
                 def output = new File(destination.get())
                 output.parentFile.mkdirs()
                 output.text = JsonOutput.prettyPrint(JsonOutput.toJson([
                     project: sourceProject.path,
                     loaderVersion: loaderVersion,
                     classpath: paths,
-                    sourceRoots: sourceSets.main.java.srcDirs.collect { it.absolutePath }
+                    sourceRoots: sourceSets.main.java.srcDirs.collect { it.absolutePath },
+                    sourceSets: extraSourceSets,
+                    modules: modules
                 ]))
             }
         }

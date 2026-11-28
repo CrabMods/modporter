@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.Optional;
+import java.util.function.Consumer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.block.BlockModelRenderState;
+import net.minecraft.client.renderer.block.BuiltInBlockModels;
+import net.minecraft.client.renderer.block.model.BlockDisplayContext;
+import net.minecraft.client.renderer.block.model.BlockModel;
+import net.minecraft.client.renderer.block.model.BlockStateModelWrapper;
+import net.minecraft.client.renderer.special.SpecialModelRenderer;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterBlockModelsEvent;
+import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+import org.joml.Matrix4fc;
+import org.joml.Vector3f;
+import org.joml.Vector3fc;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 entity-scene draw of this mod's ENTITYBLOCK_ANIMATED block states on 26.1.2. 1.21.1
+ * BlockRenderDispatcher#renderSingleBlock (:133-162), which vanilla minecarts, endermen, block displays and the other
+ * entity scenes called, drew such a state through its item's custom renderer:
+ * IClientItemExtensions.of(new ItemStack(block)).getCustomRenderer().renderByItem(stack, ItemDisplayContext.NONE, pose,
+ * buffers, light, overlay). 26.1.2 draws a block in those scenes through its BlockModel (BlockModelResolver,
+ * BlockModelSet), which RegisterBlockModelsEvent supplies: an ENTITYBLOCK_ANIMATED state gets a special block model
+ * running that call with the scene's light and overlay; every other state of the block keeps the plain block state
+ * model 26.1.2 builds itself (BlockStateModelWrapper with the state's tints). A block whose item has no custom renderer of
+ * this mod drew nothing in 1.21.1 (the vanilla BlockEntityWithoutLevelRenderer drew mod blocks only of the skull, banner,
+ * bed and shulker box families, which the port refuses), and draws nothing here. A block of those families is accepted only
+ * when the port proved that its item supplies a custom renderer ({@link #FAMILIES}), so 1.21.1 never reached the vanilla
+ * family branch for it; drawing such a block without that renderer fails instead of drawing nothing.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyEntityBlockModels {
+    /** Entity-scene family block classes (binary names) whose items the port proved to supply a custom renderer. */
+    private static final java.util.Set<String> FAMILIES = java.util.Set.of(@ENTITY_SCENE_FAMILIES@);
+
+    private LegacyEntityBlockModels() {}
+
+    @SubscribeEvent
+    static void registerBlockModels(RegisterBlockModelsEvent event) {
+        for (Block block : BuiltInRegistries.BLOCK) {
+            if (!"@MODID@".equals(BuiltInRegistries.BLOCK.getKey(block).getNamespace())) continue;
+            boolean animated = false;
+            for (BlockState state : block.getStateDefinition().getPossibleStates()) animated |= LegacyBlockLayers.entityBlockAnimated(state);
+            if (!animated) continue;
+            BuiltInBlockModels.ModelFactory factory = (colors, state) -> LegacyBlockLayers.entityBlockAnimated(state)
+                ? new Animated(state.getBlock())
+                : new BlockStateModelWrapper.Unbaked(state, colors.getTintSources(state), Optional.empty());
+            event.register(factory, block);
+        }
+    }
+
+    /**
+     * 1.21.1 BlockRenderDispatcher#renderSingleBlock, ENTITYBLOCK_ANIMATED branch, for a block of this mod: its item's
+     * custom renderer (LegacyClientItemExtensions) draws the stack into the buffers; without one nothing is drawn.
+     */
+    public static void renderByItem(Block block, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay) {
+        ItemStack stack = new ItemStack(block);
+        if (IClientItemExtensions.of(stack) instanceof LegacyClientItemExtensions extensions) {
+            LegacyItemStackRenderer renderer = extensions.getCustomRenderer();
+            if (renderer != null) {
+                renderer.renderByItem(stack, ItemDisplayContext.NONE, poseStack, buffers, light, overlay);
+                return;
+            }
+        }
+        for (Class<?> type = block.getClass(); type != null; type = type.getSuperclass()) {
+            if (FAMILIES.contains(type.getName())) {
+                throw new IllegalStateException("1.21.1 drew " + block + " in entity scenes through the vanilla BlockEntityWithoutLevelRenderer "
+                    + "family branch, which the port proved its item's custom renderer replaced");
+            }
+        }
+    }
+
+    private record Animated(Block block) implements BlockModel.Unbaked {
+        @Override
+        public BlockModel bake(BlockModel.BakingContext context, Matrix4fc transformation) {
+            SpecialModelRenderer<Void> renderer = new SpecialModelRenderer<>() {
+                @Override
+                public void submit(@Nullable Void argument, PoseStack poseStack, SubmitNodeCollector collector, int light, int overlay, boolean hasFoil, int outlineColor) {
+                    LegacyBlockEntityRenderer.Buffers buffers = new LegacyBlockEntityRenderer.Buffers(collector, null, outlineColor);
+                    renderByItem(Animated.this.block, poseStack, buffers, light, overlay);
+                    buffers.submit();
+                }
+
+                @Override
+                public void getExtents(Consumer<Vector3fc> output) {
+                    output.accept(new Vector3f(0.0F, 0.0F, 0.0F));
+                    output.accept(new Vector3f(1.0F, 1.0F, 1.0F));
+                }
+
+                @Override
+                public @Nullable Void extractArgument(ItemStack stack) {
+                    return null;
+                }
+            };
+            return (BlockModelRenderState output, BlockState state, BlockDisplayContext displayContext, long seed) -> output.setupSpecialModel(renderer, transformation);
+        }
+    }
+}

@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.MapDecoder;
+import com.mojang.serialization.MapEncoder;
+import com.mojang.serialization.MapLike;
+import com.mojang.serialization.RecordBuilder;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+import net.neoforged.neoforge.attachment.AttachmentType;
+import net.neoforged.neoforge.attachment.IAttachmentHolder;
+import net.neoforged.neoforge.attachment.IAttachmentSerializer;
+
+/**
+ * NeoForge 21.1 {@code AttachmentType.serializable} (AttachmentType.java:119-146) of this mod's {@link INBTSerializable} types on
+ * NeoForge 26.1.2 (lead decision, data round 4: option A).
+ *
+ * <p>21.1 stored {@code serializeNBT(provider)} as the attachment's tag under its id (AttachmentHolder.java:122-144, nothing
+ * when null) and read it back with {@code defaultValueConstructor.apply(holder)} then {@code deserializeNBT(provider, tag)}.
+ * 26.1.2 gives each attachment a child compound under the same id and removes it when the serializer returns false
+ * (AttachmentHolder.java:120-137), and reads that child (AttachmentHolder.java:144-165). This serializer stores every entry of
+ * the 21.1 compound into the child, so the saved compound is the 21.1 one, and reads the whole child compound back with the
+ * input's registries. The registries a write uses are those of the output's registry ops: the provider 26.1.2 created the
+ * output with (every attachment output of 26.1.2 and NeoForge is created with the holder's registries,
+ * {@code TagValueOutput.createWithContext}), the provider 21.1 passed to the same save.
+ */
+@SuppressWarnings("deprecation")
+public final class LegacyAttachments {
+    private LegacyAttachments() {}
+
+    /** 21.1 AttachmentType#serializable(Supplier): the default value ignores the holder. */
+    public static <T extends INBTSerializable<CompoundTag>> AttachmentType.Builder<T> serializable(Supplier<T> defaultValueSupplier) {
+        return serializable(holder -> defaultValueSupplier.get());
+    }
+
+    /** 21.1 AttachmentType#serializable(Function). */
+    public static <T extends INBTSerializable<CompoundTag>> AttachmentType.Builder<T> serializable(Function<IAttachmentHolder, T> defaultValueConstructor) {
+        return AttachmentType.builder(defaultValueConstructor).serialize(new IAttachmentSerializer<T>() {
+            @Override
+            public T read(IAttachmentHolder holder, ValueInput input) {
+                T value = defaultValueConstructor.apply(holder);
+                value.deserializeNBT(input.lookup(), input.read(WHOLE).orElseGet(CompoundTag::new));
+                return value;
+            }
+
+            @Override
+            public boolean write(T attachment, ValueOutput output) {
+                CompoundTag tag = attachment.serializeNBT(registries(output));
+                if (tag == null) {
+                    return false;
+                }
+                output.store(tag);
+                return true;
+            }
+        });
+    }
+
+    /** The whole compound of an input (NeoForge ValueInputExtension#keySet reads it the same way). */
+    private static final MapCodec<CompoundTag> WHOLE = MapCodec.assumeMapUnsafe(CompoundTag.CODEC);
+
+    private static final class Registries {
+        private HolderLookup.Provider provider;
+    }
+
+    /** Writes nothing; records the registries of the registry ops it is encoded with. */
+    private static final MapCodec<Registries> REGISTRIES = MapCodec.of(new MapEncoder.Implementation<Registries>() {
+        @Override
+        public <O> Stream<O> keys(DynamicOps<O> ops) {
+            return Stream.empty();
+        }
+
+        @Override
+        public <O> RecordBuilder<O> encode(Registries input, DynamicOps<O> ops, RecordBuilder<O> prefix) {
+            if (ops instanceof RegistryOps<?> registryOps && registryOps.lookupProvider instanceof RegistryOps.HolderLookupAdapter adapter) {
+                input.provider = adapter.lookupProvider;
+            }
+            return prefix;
+        }
+    }, new MapDecoder.Implementation<Registries>() {
+        @Override
+        public <O> Stream<O> keys(DynamicOps<O> ops) {
+            return Stream.empty();
+        }
+
+        @Override
+        public <O> DataResult<Registries> decode(DynamicOps<O> ops, MapLike<O> input) {
+            return DataResult.error(() -> "The registries probe is write only");
+        }
+    });
+
+    private static HolderLookup.Provider registries(ValueOutput output) {
+        Registries registries = new Registries();
+        output.store(REGISTRIES, registries);
+        if (registries.provider == null) {
+            throw new IllegalStateException("A 21.1 data attachment of @MODID@ is saved through a value output without registries; 21.1 always "
+                + "serialized attachments with the holder's registries");
+        }
+        return registries.provider;
+    }
+}

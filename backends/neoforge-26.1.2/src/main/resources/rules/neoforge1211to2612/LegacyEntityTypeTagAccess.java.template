@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Holder;
+import net.minecraft.world.entity.EntityType;
+
+public interface LegacyEntityTypeTagAccess {
+    Holder.Reference<EntityType<?>> @HOOK@();
+}

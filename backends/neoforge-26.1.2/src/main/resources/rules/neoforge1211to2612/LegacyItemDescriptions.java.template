@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Optional;
+import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.CompassItem;
+import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.PotionItem;
+import net.minecraft.world.item.ShieldItem;
+import net.minecraft.world.item.TippedArrowItem;
+import net.minecraft.world.item.alchemy.Potion;
+import net.minecraft.world.item.alchemy.PotionContents;
+
+/**
+ * NeoForge 1.21.1 per-stack description ids: {@code ItemStack#getDescriptionId()} was {@code getItem().getDescriptionId(stack)},
+ * a virtual {@code Item#getDescriptionId(ItemStack)} that this project's items and four vanilla item classes overrode; the
+ * default was the item's own id. 26.1.2 items (vanilla and native mods) cannot override it per stack.
+ */
+public final class LegacyItemDescriptions {
+    private LegacyItemDescriptions() {
+    }
+
+    /** 1.21.1 {@code ItemStack#getDescriptionId()}. */
+    public static String getDescriptionId(ItemStack stack) {
+        return describe(stack.getItem(), stack);
+    }
+
+    /** 1.21.1 {@code item.getDescriptionId(stack)}: the project's overrides, then vanilla's. */
+    public static String describe(Item item, ItemStack stack) {
+@PROJECT_DISPATCH@
+        return vanilla(item, stack);
+    }
+
+    /** 1.21.1 vanilla {@code Item#getDescriptionId(ItemStack)} for {@code item}: CompassItem:75, PotionItem:137, TippedArrowItem:31, ShieldItem:25, Item:251. */
+    public static String vanilla(Item item, ItemStack stack) {
+        if (item instanceof CompassItem) {
+            return stack.has(DataComponents.LODESTONE_TRACKER) ? "item.minecraft.lodestone_compass" : item.getDescriptionId();
+        }
+        if (item instanceof PotionItem || item instanceof TippedArrowItem) {
+            return potionName(stack.getOrDefault(DataComponents.POTION_CONTENTS, PotionContents.EMPTY).potion(), item.getDescriptionId() + ".effect.");
+        }
+        if (item instanceof ShieldItem) {
+            DyeColor color = stack.get(DataComponents.BASE_COLOR);
+            return color != null ? item.getDescriptionId() + "." + color.getName() : item.getDescriptionId();
+        }
+        return item.getDescriptionId();
+    }
+
+    /**
+     * 1.21.1 stack name of an item whose description is per stack: {@code ItemStack#getHoverName} preferred an explicit
+     * {@code item_name} (a 1.21.1 item had none by default), then {@code Item#getName(ItemStack)} =
+     * {@code translatable(getDescriptionId(stack))}.
+     */
+    public static Component name(Item item, ItemStack stack) {
+        Optional<? extends Component> explicit = stack.getComponentsPatch().getPatch(DataComponents.ITEM_NAME);
+        if (explicit != null && explicit.isPresent()) {
+            return explicit.get();
+        }
+        return Component.translatable(describe(item, stack));
+    }
+
+    /** 1.21.1 {@code Potion#getName(Optional, String)} (Potion.java:47). */
+    private static String potionName(Optional<Holder<Potion>> potion, String prefix) {
+        if (potion.isPresent()) {
+            String name = potion.get().value().name();
+            if (name != null) {
+                return prefix + name;
+            }
+        }
+        return prefix + potion.flatMap(Holder::unwrapKey).map(key -> key.identifier().getPath()).orElse("empty");
+    }
+}

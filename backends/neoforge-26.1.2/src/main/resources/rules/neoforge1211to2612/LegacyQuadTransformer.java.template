@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * NeoForge 21.1 IQuadTransformer (client/model/IQuadTransformer.java) on 1.21.1 baked quads (LegacyBakedQuad): the
+ * BLOCK layout int offsets (STRIDE 8, POSITION 0, COLOR 3, UV0 4, no UV1, UV2 6, NORMAL 7), in-place processing, and
+ * processing of copies (a new quad of a copy of the vertex data with the same tint index, face, sprite, shade and
+ * ambient occlusion flag), with the 1.21.1 default bodies.
+ */
+@FunctionalInterface
+public interface LegacyQuadTransformer {
+    int STRIDE = LegacyBakedQuad.INTS_PER_VERTEX;
+    int POSITION = 0;
+    int COLOR = 3;
+    int UV0 = 4;
+    int UV1 = -1;
+    int UV2 = 6;
+    int NORMAL = 7;
+
+    void processInPlace(LegacyBakedQuad quad);
+
+    default void processInPlace(List<LegacyBakedQuad> quads) {
+        for (LegacyBakedQuad quad : quads) processInPlace(quad);
+    }
+
+    default LegacyBakedQuad process(LegacyBakedQuad quad) {
+        LegacyBakedQuad copy = copy(quad);
+        processInPlace(copy);
+        return copy;
+    }
+
+    default List<LegacyBakedQuad> process(List<LegacyBakedQuad> inputs) {
+        return inputs.stream().map(LegacyQuadTransformer::copy).peek(this::processInPlace).toList();
+    }
+
+    default LegacyQuadTransformer andThen(LegacyQuadTransformer other) {
+        return quad -> {
+            processInPlace(quad);
+            other.processInPlace(quad);
+        };
+    }
+
+    private static LegacyBakedQuad copy(LegacyBakedQuad quad) {
+        int[] vertices = quad.getVertices();
+        return new LegacyBakedQuad(Arrays.copyOf(vertices, vertices.length), quad.getTintIndex(), quad.getDirection(), quad.getSprite(), quad.isShade(),
+            quad.hasAmbientOcclusion());
+    }
+}

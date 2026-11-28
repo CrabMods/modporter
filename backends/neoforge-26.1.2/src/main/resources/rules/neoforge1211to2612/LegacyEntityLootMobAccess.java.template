@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+public interface LegacyEntityLootMobAccess {
+    java.util.Optional<net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable>> @PREFIX@override();
+}

@@ -63,7 +63,102 @@ class Neo2612RepairContractsTest {
         assertFalse(base.readText().contains("@Override"), base.readText())
         assertTrue(base.readText().contains("boolean isValidRepairItem"))
     }
-    @Test fun `dependency pin rewrites only real declarations and preserves configuration documentation and absent target dependencies`() {
+    @Test fun `a constant item tag repair test becomes the repairable tag component and other predicates consult the anvil mixin`() {
+        val source = temp.resolve("tag").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("tag-api")
+        mapOf(
+            "net/minecraft/tags/TagKey.java" to "package net.minecraft.tags; public class TagKey<T> {}",
+            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack { public boolean is(net.minecraft.tags.TagKey<Item> tag) { return false; } }",
+            "net/minecraft/tags/ItemTags.java" to "package net.minecraft.tags; public class ItemTags { public static final TagKey<net.minecraft.world.item.Item> PLANKS = null; }",
+            "net/minecraft/world/item/ShieldItem.java" to "package net.minecraft.world.item; public class ShieldItem extends Item { public ShieldItem(Properties properties) { super(properties); } @Override public boolean isValidRepairItem(ItemStack original, ItemStack repair) { return false; } }",
+            "net/minecraft/world/item/Item.java" to """
+                package net.minecraft.world.item;
+                public class Item {
+                    public static class Properties {}
+                    public Item(Properties properties) {}
+                    public boolean isValidRepairItem(ItemStack original, ItemStack repair) { return false; }
+                }
+            """.trimIndent()
+        ).forEach { (name, text) -> put(api, name, text) }
+        put(source, "src/main/java/example/Tags.java", """
+            package example;
+            public class Tags { public static final net.minecraft.tags.TagKey<net.minecraft.world.item.Item> INGOTS = new net.minecraft.tags.TagKey<>(); }
+        """.trimIndent())
+        val chain = put(source, "src/main/java/example/Chain.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Chain extends Item {
+                public Chain(Properties properties) { super(properties); }
+                public Chain() { this(new Properties()); }
+                @Override public boolean isValidRepairItem(ItemStack stack, ItemStack repairItem) { return repairItem.is(Tags.INGOTS); }
+            }
+        """.trimIndent())
+        fun run(): com.modporter.core.pipeline.PassResult {
+            val solver = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+            return Neo2612ApiTypesPass(context(), { config }, { solver }).apply(source)
+        }
+        val result = run()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = chain.readText()
+        assertTrue(text.contains("public Chain(Properties properties) { super(properties.repairable(Tags.INGOTS)); }"), text)
+        assertTrue(text.contains("public Chain() { this(new Properties()); }") && !text.contains("@Override"), text)
+        assertTrue(text.contains("return repairItem.is(Tags.INGOTS);"), text)
+        // A predicate with an overriding subclass stays a method the generated anvil mixin consults.
+        put(source, "src/main/java/example/Chain.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Chain extends Item {
+                public Chain(Properties properties) { super(properties); }
+                @Override public boolean isValidRepairItem(ItemStack stack, ItemStack repairItem) { return repairItem.is(Tags.INGOTS); }
+            }
+        """.trimIndent())
+        val heavy = put(source, "src/main/java/example/Heavy.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Heavy extends Chain {
+                public Heavy(Properties properties) { super(properties); }
+                @Override public boolean isValidRepairItem(ItemStack stack, ItemStack repairItem) { return false; }
+            }
+        """.trimIndent())
+        val guard = put(source, "src/main/java/example/Guard.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Guard extends ShieldItem {
+                public Guard(Properties properties) { super(properties); }
+                @Override public boolean isValidRepairItem(ItemStack stack, ItemStack repair) { return repair.is(Tags.INGOTS) || !repair.is(Tags.INGOTS) && super.isValidRepairItem(stack, repair); }
+            }
+        """.trimIndent())
+        val bow = put(source, "src/main/java/example/Bow.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Bow extends Item {
+                public Bow(Properties properties) { super(properties); }
+                @Override public boolean isValidRepairItem(ItemStack stack, ItemStack repair) { return stack == repair || super.isValidRepairItem(stack, repair); }
+            }
+        """.trimIndent())
+        val dispatched = run()
+        assertTrue(dispatched.errors.isEmpty(), dispatched.errors.joinToString())
+        val chains = chain.readText()
+        assertTrue(chains.contains("public Chain(Properties properties) { super(properties); }") && !chains.contains("@Override") &&
+            chains.contains("return repairItem.is(Tags.INGOTS);"), chains)
+        // Heavy still overrides the project method.
+        assertTrue(heavy.readText().contains("@Override public boolean isValidRepairItem(ItemStack stack, ItemStack repairItem) { return false; }"), heavy.readText())
+        assertTrue(guard.readText().contains("return repair.is(Tags.INGOTS) || !repair.is(Tags.INGOTS) && repair.is(net.minecraft.tags.ItemTags.PLANKS);"), guard.readText())
+        assertTrue(bow.readText().contains("return stack == repair || false;") && !bow.readText().contains("@Override"), bow.readText())
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612")
+        val predicates = generated.resolve("items/LegacyRepairPredicates.java").readText()
+        for (type in listOf("example.Bow", "example.Chain", "example.Guard", "example.Heavy")) {
+            assertTrue(predicates.contains("if (item instanceof $type source) {\n            return source.isValidRepairItem(stack, repair);"), predicates)
+        }
+        val mixin = generated.resolve("mixin/LegacyAnvilRepairMixin.java").readText()
+        assertTrue(mixin.contains("@WrapOperation(method = \"createResultInternal()V\"") &&
+            mixin.contains("com.modporter.generated.example.v2612.items.LegacyRepairPredicates.isValidRepairItem(input, addition)"), mixin)
+    }
+
+    @Test fun `dependency pin rewrites only real declarations and preserves configuration documentation and unrelated libraries`() {
         val source = temp.resolve("build").createDirectories()
         val build = put(source, "build.gradle", """
             // compileOnly "mezz.jei:jei-1.21.1-neoforge:19.21.2.313"
@@ -71,7 +166,7 @@ class Neo2612RepairContractsTest {
             dependencies {
                 compileOnly "mezz.jei:jei-1.21.1-common-api:19.21.2.313"
                 runtimeOnly("mezz.jei:jei-1.21.1-neoforge:19.21.2.313")
-                compileOnly "vazkii.botania:botania-neoforge-1.21.1:452-SNAPSHOT"
+                compileOnly "net.fabricmc:fabric-loader:0.16.14"
             }
         """.trimIndent())
         val pass = Neo2612BuildPass(context())
@@ -83,7 +178,7 @@ class Neo2612RepairContractsTest {
         val output = build.readText()
         assertTrue(output.contains("compileOnly \"mezz.jei:jei-26.1.2-common-api:29.53.0.115\""), output)
         assertTrue(output.contains("runtimeOnly(\"mezz.jei:jei-26.1.2-neoforge:29.53.0.115\")"), output)
-        assertTrue(output.contains("compileOnly \"vazkii.botania:botania-neoforge-1.21.1:452-SNAPSHOT\""), output)
+        assertTrue(output.contains("compileOnly \"net.fabricmc:fabric-loader:0.16.14\""), output)
         assertTrue(output.contains("// compileOnly \"mezz.jei:jei-1.21.1-neoforge:19.21.2.313\""))
         assertTrue(output.contains("def example = 'mezz.jei:jei-1.21.1-neoforge:19.21.2.313'"))
         assertEquals(0, pass.apply(source).changeCount)

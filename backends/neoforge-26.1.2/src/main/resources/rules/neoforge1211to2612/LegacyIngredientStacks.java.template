@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Arrays;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackLinkedSet;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.neoforged.neoforge.common.crafting.CompoundIngredient;
+import net.neoforged.neoforge.common.crafting.DataComponentIngredient;
+import net.neoforged.neoforge.common.crafting.DifferenceIngredient;
+import net.neoforged.neoforge.common.crafting.IntersectionIngredient;
+
+/** Preserve components, tag placeholders, and first-seen ordering of the 1.21.1 ingredient stack query. */
+public final class LegacyIngredientStacks {
+    private LegacyIngredientStacks() {}
+
+    public static ItemStack[] getItems(Ingredient ingredient) {
+        return stacks(ingredient).collect(Collectors.toCollection(ItemStackLinkedSet::createTypeAndComponentsSet))
+            .toArray(ItemStack[]::new);
+    }
+
+    private static Stream<ItemStack> stacks(Ingredient ingredient) {
+        if (LegacyEmptyIngredient.isEmpty(ingredient)) {
+            return Stream.empty();
+        }
+        var custom = ingredient.getCustomIngredient();
+        if (custom == null) {
+            HolderSet<Item> values = ingredient.getValues();
+            if (values instanceof HolderSet.Named<Item> named && values.size() == 0) {
+                ItemStack placeholder = new ItemStack(Items.BARRIER);
+                placeholder.set(DataComponents.CUSTOM_NAME, Component.literal("Empty Tag: " + named.key().location()));
+                return Stream.of(placeholder);
+            }
+            return values.stream().map(ItemStack::new);
+        }
+        return switch (custom) {
+            case DataComponentIngredient components -> components.itemSet().stream()
+                .map(item -> new ItemStack(item, 1, components.components()));
+            case CompoundIngredient compound -> compound.children().stream().flatMap(LegacyIngredientStacks::childStacks);
+            case DifferenceIngredient difference -> childStacks(difference.base()).filter(difference.subtracted().negate());
+            case IntersectionIngredient intersection -> intersection.children().stream()
+                .flatMap(LegacyIngredientStacks::childStacks).filter(intersection::test);
+            default -> throw new IllegalStateException("No 1.21.1 stack query for " + custom.getClass().getName());
+        };
+    }
+
+    private static Stream<ItemStack> childStacks(Ingredient ingredient) {
+        return Arrays.stream(getItems(ingredient));
+    }
+}

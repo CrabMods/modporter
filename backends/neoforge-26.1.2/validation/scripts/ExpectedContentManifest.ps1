@@ -47,6 +47,50 @@ function Assert-ManifestChildPath(
     }
 }
 
+function Get-ManifestNoItemProof(
+    [Collections.IDictionary]$Manifest,
+    [int]$SourceFileCount
+) {
+    if (-not $Manifest.Contains('noItemRegistrationProof') -or
+            $Manifest.noItemRegistrationProof -isnot [Collections.IDictionary]) {
+        throw 'A noItemRegistrations manifest must carry its noItemRegistrationProof object'
+    }
+    $proof = $Manifest.noItemRegistrationProof
+    $rule = Get-ManifestJsonString $proof 'rule' 'No-item-registration proof'
+    if ($rule -cne 'modporter.no-item-registrations.v1') {
+        throw "Unsupported no-item-registration proof rule: $rule"
+    }
+    if (-not $proof.Contains('module') -or $proof.module -isnot [string] -or
+            $proof.module -cnotmatch '^$|^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$') {
+        throw 'No-item-registration proof module must be a portable relative path or empty'
+    }
+    $scanned = $proof['scannedFileCount']
+    if ((($scanned -isnot [int]) -and ($scanned -isnot [long])) -or
+            [long]$scanned -le 0 -or [long]$scanned -ne $SourceFileCount) {
+        throw 'No-item-registration proof must cover exactly the pinned source files'
+    }
+    $mechanisms = @($proof['mechanismsAbsent'])
+    if ($mechanisms.Count -eq 0) {
+        throw 'No-item-registration proof lists no checked mechanism'
+    }
+    foreach ($mechanism in $mechanisms) {
+        if ($mechanism -isnot [Collections.IDictionary]) {
+            throw 'No-item-registration mechanism must be an object'
+        }
+        $id = Get-ManifestJsonString $mechanism 'id' 'No-item-registration mechanism'
+        $sites = $mechanism['sites']
+        if ((($sites -isnot [int]) -and ($sites -isnot [long])) -or [long]$sites -ne 0) {
+            throw "No-item-registration proof records a present mechanism: $id"
+        }
+    }
+    return [ordered]@{
+        rule = $rule
+        module = [string]$proof.module
+        scannedFileCount = [long]$scanned
+        mechanismsAbsent = @($mechanisms | ForEach-Object { [string]$_.id })
+    }
+}
+
 function Get-ModporterExpectedContentManifestEvidence(
     [hashtable]$Values,
     [string]$ProjectRoot,
@@ -150,12 +194,31 @@ function Get-ModporterExpectedContentManifestEvidence(
         $sourceHashes[$sourcePath] = $sourceSha256
     }
 
+    # A proven-empty manifest declares noItemRegistrations=true with its proof; the client lane then asserts that
+    # the namespace registers exactly zero items. Without the flag an empty list is never accepted.
+    $noItemRegistrations = $false
+    if ($manifest.Contains('noItemRegistrations')) {
+        if ($manifest.noItemRegistrations -isnot [bool]) {
+            throw 'Expected-content noItemRegistrations must be a JSON boolean'
+        }
+        $noItemRegistrations = [bool]$manifest.noItemRegistrations
+    }
     if (-not $manifest.Contains('expectedRegisteredItemIds')) {
         throw 'Expected-content registered item IDs are missing'
     }
+    if ($manifest.expectedRegisteredItemIds -isnot [Array]) {
+        throw 'Expected-content registered item IDs must be a JSON array'
+    }
     $expectedIds = @($manifest.expectedRegisteredItemIds)
-    if ($expectedIds.Count -eq 0) {
+    if ($expectedIds.Count -eq 0 -and -not $noItemRegistrations) {
         throw 'Expected-content registered item IDs must not be empty'
+    }
+    $noItemProof = $null
+    if ($noItemRegistrations) {
+        if ($expectedIds.Count -ne 0) {
+            throw 'A noItemRegistrations manifest must list no registered item IDs'
+        }
+        $noItemProof = Get-ManifestNoItemProof $manifest $sourceFiles.Count
     }
     $uniqueIds = [Collections.Generic.HashSet[string]]::new(
         [StringComparer]::Ordinal)
@@ -216,5 +279,8 @@ function Get-ModporterExpectedContentManifestEvidence(
         sourceFiles = $sourceFiles
         expectedRegisteredItemCount = $expectedIds.Count
         iconEvidenceExceptionCount = $exceptions.Count
+        noItemRegistrations = $noItemRegistrations
+        noItemRegistrationProof = $noItemProof
+        derivationRule = if ($manifest.Contains('derivationRule')) { [string]$manifest.derivationRule } else { '' }
     }
 }

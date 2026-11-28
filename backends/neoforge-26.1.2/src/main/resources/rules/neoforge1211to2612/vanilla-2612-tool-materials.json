@@ -1,0 +1,58 @@
+{
+  "description": "26.1.2 vanilla items without a 1.21.1 identity that carry a ToolMaterial (Items registerItem with Item.Properties#sword/#pickaxe/#spear or the AxeItem/ShovelItem/HoeItem constructor): item id -> [kind, ToolMaterial constant]. Platform data: 1.21.1 had no answer for these items; a 1.21.1 TieredItem query on them answers their 26.1.2 material.",
+  "source": {
+    "jar": "minecraft-patched-26.1.2.126-sources.jar",
+    "entry": "net/minecraft/world/item/Items.java",
+    "sha256": "40c502c0667662b60ea9348587e50b111318856cdb30b675701d0562609d67ea"
+  },
+  "tools": {
+    "copper_axe": [
+      "AXE",
+      "COPPER"
+    ],
+    "copper_hoe": [
+      "HOE",
+      "COPPER"
+    ],
+    "copper_pickaxe": [
+      "PICKAXE",
+      "COPPER"
+    ],
+    "copper_shovel": [
+      "SHOVEL",
+      "COPPER"
+    ],
+    "copper_spear": [
+      "SPEAR",
+      "COPPER"
+    ],
+    "copper_sword": [
+      "SWORD",
+      "COPPER"
+    ],
+    "diamond_spear": [
+      "SPEAR",
+      "DIAMOND"
+    ],
+    "golden_spear": [
+      "SPEAR",
+      "GOLD"
+    ],
+    "iron_spear": [
+      "SPEAR",
+      "IRON"
+    ],
+    "netherite_spear": [
+      "SPEAR",
+      "NETHERITE"
+    ],
+    "stone_spear": [
+      "SPEAR",
+      "STONE"
+    ],
+    "wooden_spear": [
+      "SPEAR",
+      "WOOD"
+    ]
+  }
+}

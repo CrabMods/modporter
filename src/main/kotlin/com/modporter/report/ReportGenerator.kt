@@ -48,6 +48,15 @@ class ReportGenerator {
             }
             appendLine()
 
+            // Evidence-bound decisions (dependency pins, dropped dependencies, excluded integrations).
+            val notes = result.passResults.flatMap { pass -> pass.notes.map { pass.passName to it } }
+            for (section in notes.map { it.second.section }.distinct()) {
+                appendLine("## $section")
+                appendLine()
+                notes.filter { it.second.section == section }.forEach { (pass, note) -> appendLine("- [$pass] ${note.text}") }
+                appendLine()
+            }
+
             appendLine("## Changes Requiring Automated Validation")
             appendLine()
             appendLine("### MEDIUM Confidence (expected to validate under strict gates)")

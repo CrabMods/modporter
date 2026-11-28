@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.entity.EntityType;
+
+/** Source-native field dispatch; live tags and the original holder identity are retained. */
+public final class LegacyEntityTypeTags {
+    private LegacyEntityTypeTags() {}
+
+    private static Holder.Reference<EntityType<?>> holder(EntityType<?> receiver) {
+        if (receiver.getClass() != EntityType.class) {
+            throw new IllegalStateException("Untransported runtime EntityType subclass: " + receiver.getClass().getName());
+        }
+        return ((LegacyEntityTypeTagAccess)(Object)receiver).@HOOK@();
+    }
+
+    public static boolean is(EntityType<?> receiver, TagKey<EntityType<?>> tag) {
+        return holder(receiver).is(tag);
+    }
+
+    public static boolean is(EntityType<?> receiver, HolderSet<EntityType<?>> set) {
+        return set.contains(holder(receiver));
+    }
+}

@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.resources.Identifier;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The NeoForge 21.1 RenderTypeGroup (RenderTypeGroup :16-36): a block render type with the item render types drawn
+ * for it. {@link #named} is NamedRenderTypeManager.get (:30-60): the vanilla names with their legacy chunk render
+ * types and the legacy ITEM_LAYERED item render types (LegacyRenderTypes); any other name is EMPTY.
+ */
+public record LegacyRenderTypeGroup(@Nullable RenderType block, @Nullable RenderType entity, @Nullable RenderType entityFabulous) {
+    public static final LegacyRenderTypeGroup EMPTY = new LegacyRenderTypeGroup(null, null, null);
+
+    public LegacyRenderTypeGroup {
+        if ((block == null) != (entity == null) || (block == null) != (entityFabulous == null)) {
+            throw new IllegalArgumentException("The render types in a group must either be all null, or all non-null.");
+        }
+    }
+
+    public LegacyRenderTypeGroup(RenderType block, RenderType entity) {
+        this(block, entity, entity);
+    }
+
+    public boolean isEmpty() {
+        return this.block == null;
+    }
+
+    /** 1.21.1 NamedRenderTypeManager.get: the pre-registered vanilla groups (:48-58), EMPTY for any other name. */
+    public static LegacyRenderTypeGroup named(Identifier name) {
+        if (!name.getNamespace().equals("minecraft")) return EMPTY;
+        return switch (name.getPath()) {
+            case "solid" -> new LegacyRenderTypeGroup(LegacyRenderTypes.SOLID, LegacyRenderTypes.ITEM_LAYERED_SOLID);
+            case "cutout" -> new LegacyRenderTypeGroup(LegacyRenderTypes.CUTOUT, LegacyRenderTypes.ITEM_LAYERED_CUTOUT);
+            case "cutout_mipped" -> new LegacyRenderTypeGroup(LegacyRenderTypes.CUTOUT_MIPPED, LegacyRenderTypes.ITEM_LAYERED_CUTOUT);
+            case "cutout_mipped_all" -> new LegacyRenderTypeGroup(LegacyRenderTypes.CUTOUT_MIPPED, LegacyRenderTypes.ITEM_LAYERED_CUTOUT_MIPPED);
+            case "translucent" -> new LegacyRenderTypeGroup(LegacyRenderTypes.TRANSLUCENT, LegacyRenderTypes.ITEM_LAYERED_TRANSLUCENT);
+            case "tripwire" -> new LegacyRenderTypeGroup(LegacyRenderTypes.TRIPWIRE, LegacyRenderTypes.ITEM_LAYERED_TRANSLUCENT);
+            default -> EMPTY;
+        };
+    }
+}

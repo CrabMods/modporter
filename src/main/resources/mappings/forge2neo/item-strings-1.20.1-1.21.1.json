@@ -1,0 +1,28 @@
+{
+  "from": "forge@1.20.1",
+  "to": "neoforge@1.21.1",
+  "source": {
+    "itemClassSha256": "8ae4c4a214645613caa7386c979643dae391dc91fecd3fa5b311ad61759f692d",
+    "blockClassSha256": "07e07261f6959fb6ef8c6ee5bfbd0bb93f2b6a6b1c23b9869f5cae1710da5f1b",
+    "itemLikeClassSha256": "2926be41aab45530e32eaa8c0ab524b660b0da2e24372a9dc5a5fcff95955309",
+    "forgeVersion": "47.2.20",
+    "forgeItemPatchSha256": "8e2173933fc4506a38a7ead710c52016c73c1669818a177ac5d49b29d23bd1b7",
+    "forgeBlockPatchSha256": "0ef37770e4d2d95447f01faf9027c0b934377e32dbb3f11a705f8cbf3bf6827c",
+    "defaultBody": "BuiltInRegistries.ITEM.getKey(this).getPath()",
+    "virtual": true
+  },
+  "target": {
+    "itemSourceSha256": "c4f2c7b6a36a100a2354f6c3024036b4a7608af69cf64473d1acba8bed766b56",
+    "blockSourceSha256": "90e336f7151e3719a1ae8c0694f0023104a2c599c5851aa2d871ffbd1a95ea8f",
+    "holderSourceSha256": "9b027fee0f0079df949ba2768a330a578eced30078932204aa6b608d294a8fb5",
+    "defaultBody": "BuiltInRegistries.ITEM.wrapAsHolder(this).getRegisteredName()"
+  },
+  "runtimeDeclaringOwner": "net.minecraft.world.item.Item",
+  "acceptedStaticTypes": ["net.minecraft.world.item.Item", "net.minecraft.world.level.ItemLike"],
+  "runtimeBlockDefaultBody": "Block{ + BuiltInRegistries.BLOCK.getKey(block) + }",
+  "nonItemLikeBehavior": "Guard Item and Block defaults; delegate other virtual toString; never invoke asItem",
+  "contexts": ["direct-toString", "string-concatenation", "String.valueOf"],
+  "nullDirect": "NullPointerException",
+  "nullStringConversion": "null",
+  "unknownOverrides": "refuse"
+}

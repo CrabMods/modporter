@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @EFFECTS_CLASS@;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.world.attribute.EnvironmentAttribute;
+import net.minecraft.world.attribute.EnvironmentAttributeLayer;
+import net.minecraft.world.attribute.EnvironmentAttributeSystem;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * Timeline track layers (EnvironmentAttributeSystem.java:185-195) of the level whose default layers are being built pass through
+ * {@code LegacyDimensionSpecialEffects#timelineLayer}, which skips a track while the override names a type whose 1.21.1 effects
+ * ignored the time of day for that attribute.
+ */
+@Mixin(EnvironmentAttributeSystem.Builder.class)
+public abstract class LegacyEffectsTimelineMixin {
+    @WrapOperation(method = "addTimelineLayerForAttribute",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/attribute/EnvironmentAttributeSystem$Builder;addTimeBasedLayer(Lnet/minecraft/world/attribute/EnvironmentAttribute;Lnet/minecraft/world/attribute/EnvironmentAttributeLayer$TimeBased;)Lnet/minecraft/world/attribute/EnvironmentAttributeSystem$Builder;"))
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private EnvironmentAttributeSystem.Builder modporter$maskTrack(EnvironmentAttributeSystem.Builder builder, EnvironmentAttribute attribute,
+            EnvironmentAttributeLayer.TimeBased layer, Operation<EnvironmentAttributeSystem.Builder> original) {
+        return original.call(builder, attribute, LegacyDimensionSpecialEffects.timelineLayer(attribute, layer));
+    }
+}

@@ -26,6 +26,7 @@ class Neo2612PlayerInputContractsTest {
             "net/minecraft/core/Direction.java" to "package net.minecraft.core; public class Direction { public Object getNormal() { return null; } }",
             "net/minecraft/world/entity/player/Inventory.java" to "package net.minecraft.world.entity.player; public class Inventory { public java.util.List<Object> offhand; }",
             "net/minecraft/world/entity/player/Player.java" to "package net.minecraft.world.entity.player; public class Player { public void displayClientMessage(String text, boolean overlay) {} }",
+            "net/minecraft/client/player/LocalPlayer.java" to "package net.minecraft.client.player; public class LocalPlayer extends net.minecraft.world.entity.player.Player { @Override public void displayClientMessage(String text, boolean overlay) {} }",
             "net/neoforged/neoforge/event/level/BlockEvent.java" to "package net.neoforged.neoforge.event.level; public class BlockEvent { public static class BreakEvent {} }"
         ).forEach { (path, value) -> put(api, path, value) }
         return source to api
@@ -37,7 +38,7 @@ class Neo2612PlayerInputContractsTest {
         val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
         Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
     }
-    @Test fun `window lookup message destination and eager offhand copies preserve evaluation count`() {
+    @Test fun `window lookup message destination and offhand list reads preserve evaluation count`() {
         val (source, api) = fixture()
         val file = put(source, "src/main/java/example/Calls.java", """
             package example;
@@ -49,6 +50,7 @@ class Neo2612PlayerInputContractsTest {
                 Window window() { return null; }
                 Inventory inventory() { return null; }
                 Player player() { return null; }
+                net.minecraft.client.player.LocalPlayer local() { return null; }
                 String message() { return "value"; }
                 void run(Direction face) {
                     InputConstants.isKeyDown(window().getWindow(), 2);
@@ -56,6 +58,8 @@ class Neo2612PlayerInputContractsTest {
                     face.getNormal();
                     player().displayClientMessage(message(), true);
                     player().displayClientMessage(message(), false);
+                    local().displayClientMessage(message(), true);
+                    local().displayClientMessage(message(), false);
                     new java.util.ArrayList<>(inventory().offhand);
                     new java.util.ArrayList<>().addAll(inventory().offhand);
                     BlockEvent.BreakEvent event = new BlockEvent.BreakEvent();
@@ -70,19 +74,104 @@ class Neo2612PlayerInputContractsTest {
         assertTrue(output.contains("face.getUnitVec3i()"), output)
         assertTrue(output.contains("player().sendOverlayMessage(message())"), output)
         assertTrue(output.contains("player().sendSystemMessage(message())"), output)
-        assertEquals(2, Regex("singletonList\\(inventory\\(\\).getItem").findAll(output).count())
+        // A LocalPlayer receiver resolved to LocalPlayer's own 1.21.1 override takes the same split.
+        assertTrue(output.contains("local().sendOverlayMessage(message())") && output.contains("local().sendSystemMessage(message())"), output)
+        // The offhand list becomes a live slot-backed view; its receiver is still evaluated once per access.
+        assertEquals(2, Regex("""com\.modporter\.generated\.example\.v2612\.inventory\.LegacyInventoryLists\.offhand\(inventory\(\)\)""").findAll(output).count(), output)
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/inventory/LegacyInventoryLists.java").isRegularFile())
         assertEquals(2, Regex("net.neoforged.neoforge.event.level.block.BreakBlockEvent").findAll(output).count())
     }
-    @Test fun `escaping mutable offhand view aborts every Java edit`() {
+    @Test fun `a player message in a record vararg stream still binds to the player member`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/Status.java", """
+            package example;
+            import java.util.Arrays;
+            import net.minecraft.world.entity.player.Player;
+            record Status(String... messages) {
+                void displayTo(Player player) {
+                    Arrays.stream(messages).forEach(messages -> player.displayClientMessage(messages, false));
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertContains(file.readText(), "Arrays.stream(messages).forEach(messages -> player.sendSystemMessage(messages));")
+    }
+
+    @Test fun `an armor package qualifier is not an inventory field`() {
+        val (source, api) = fixture()
+        put(source, "src/main/java/example/armor/Backtank.java", """
+            package example.armor;
+            public class Backtank { public static String state() { return "value"; } }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/ArmorCaller.java", """
+            package example;
+            class ArmorCaller { String state() { return example.armor.Backtank.state(); } }
+        """.trimIndent())
+        val before = file.readText()
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertEquals(before, file.readText())
+    }
+
+    @Test fun `a window handle held in a local keeps one window evaluation for every key query`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/Keys.java", """
+            package example;
+            import com.mojang.blaze3d.platform.*;
+            class Keys {
+                static int lookups;
+                Window window() { lookups++; return null; }
+                boolean both() {
+                    long window = window().getWindow();
+                    boolean a = InputConstants.isKeyDown(window, 1);
+                    boolean b = InputConstants.isKeyDown(window, 2);
+                    return a && b && window != 0;
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue(output.contains("com.mojang.blaze3d.platform.Window modporterWindow = window();"), output)
+        assertTrue(output.contains("long window = modporterWindow.handle();"), output)
+        assertTrue(output.contains("InputConstants.isKeyDown(modporterWindow, 1)"), output)
+        assertTrue(output.contains("InputConstants.isKeyDown(modporterWindow, 2)"), output)
+        val reassigned = put(source, "src/main/java/example/Keys.java", file.readText().let { "" } + """
+            package example;
+            import com.mojang.blaze3d.platform.*;
+            class Keys {
+                Window window() { return null; }
+                boolean both() { long window = window().getWindow(); window++; return InputConstants.isKeyDown(window, 1); }
+            }
+        """.trimIndent())
+        val before = reassigned.readText()
+        val refused = pass(source, api)
+        assertTrue(refused.errors.any { "source-bound window object" in it }, refused.errors.joinToString())
+        assertEquals(before, reassigned.readText())
+    }
+
+    @Test fun `an escaping offhand list stays a live view`() {
         val (source, api) = fixture()
         val file = put(source, "src/main/java/example/Escape.java", """
             package example;
             import net.minecraft.world.entity.player.Inventory;
             class Escape { Object view(Inventory inventory) { return inventory.offhand; } }
         """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(file.readText().contains("return com.modporter.generated.example.v2612.inventory.LegacyInventoryLists.offhand(inventory);"), file.readText())
+    }
+    @Test fun `offhand list identity fails closed and aborts every Java edit`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/Identity.java", """
+            package example;
+            import net.minecraft.world.entity.player.Inventory;
+            class Identity { boolean same(Inventory inventory, Object other) { return inventory.offhand == other; } }
+        """.trimIndent())
         val before = file.readText()
         val result = pass(source, api)
-        assertTrue(result.errors.any { "eager snapshot contract" in it }, result.errors.joinToString())
+        assertTrue(result.errors.any { "list identity has no 26.1.2 counterpart" in it }, result.errors.joinToString())
         assertEquals(before, file.readText())
     }
 }

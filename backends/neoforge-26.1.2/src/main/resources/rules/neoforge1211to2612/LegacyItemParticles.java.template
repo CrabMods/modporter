@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ItemLike;
+
+/**
+ * The stack of a 1.21.1 `new ItemParticleOption(type, stack)` (ItemParticleOption 1.21.1:32-39) as the 26.1.2
+ * ItemStackTemplate: an empty stack throws the 1.21.1 IllegalArgumentException, any other keeps its item, count and
+ * component patch (ItemStackTemplate#fromNonEmptyStack, 26.1.2:82-88).
+ */
+public final class LegacyItemParticles {
+    private LegacyItemParticles() {}
+
+    public static ItemStackTemplate template(ItemStack stack) {
+        if (stack.isEmpty()) {
+            throw new IllegalArgumentException("Empty stacks are not allowed");
+        }
+        return ItemStackTemplate.fromNonEmptyStack(stack);
+    }
+
+    /** 1.21.1 `new ItemStack(item, count)` (ItemStack 1.21.1:241-259; empty for AIR or a count of 0 or less), as a template. */
+    public static ItemStackTemplate template(ItemLike item, int count) {
+        Item value = item.asItem();
+        if (value == Items.AIR || count <= 0) {
+            throw new IllegalArgumentException("Empty stacks are not allowed");
+        }
+        return new ItemStackTemplate(value, count);
+    }
+}

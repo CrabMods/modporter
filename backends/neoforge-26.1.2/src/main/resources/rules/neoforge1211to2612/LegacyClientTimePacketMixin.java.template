@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * 1.21.1 {@code ClientPacketListener#handleSetTime} set the client level's day time from the packet through ClientLevel#setDayTime
+ * (a negative value turned doDaylightCycle off). A legacy clock entry of the 26.1.2 packet carries that 1.21.1 encoding (the generated
+ * server mixins) and is applied the same way (round 14 design D, user decision 5b); every other entry keeps 26.1.2's handling.
+ */
+@Mixin(ClientPacketListener.class)
+public abstract class LegacyClientTimePacketMixin {
+    @Shadow
+    private ClientLevel level;
+
+    @Inject(method = "handleSetTime", at = @At("TAIL"), require = 1)
+    private void modporter$legacyDayTime(ClientboundSetTimePacket packet, CallbackInfo callback) {
+        @CLIENT_CLOCKS@.handle(this.level, packet.clockUpdates());
+    }
+}

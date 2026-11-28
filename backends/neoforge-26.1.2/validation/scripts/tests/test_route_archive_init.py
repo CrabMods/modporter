@@ -1,0 +1,94 @@
+"""route-archive.init.gradle disables exactly the source-format lint tasks, by type, and records them; nothing else."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_jar_linkage import JDK  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+INIT = ROOT / 'scripts' / 'route-archive.init.gradle'
+
+
+def gradle9():
+    """A local Gradle 9 distribution (MODPORTER_GRADLE9, else the newest in the Gradle user home's wrapper dists)."""
+    explicit = os.environ.get('MODPORTER_GRADLE9', '')
+    if explicit and Path(explicit).is_file():
+        return Path(explicit)
+    dists = Path(os.environ.get('GRADLE_USER_HOME', Path.home() / '.gradle')) / 'wrapper' / 'dists'
+    launcher = 'gradle.bat' if os.name == 'nt' else 'gradle'
+    found = sorted(dists.glob(f'gradle-9.*-bin/*/gradle-9.*/bin/{launcher}')) if dists.is_dir() else []
+    return found[-1] if found else None
+
+
+GRADLE = gradle9()
+BUILD = '''plugins {
+    id 'java'
+    id 'checkstyle'
+    id 'pmd'
+}
+// A verification task that is not lint, under a lint-like name: it must run.
+def notLint = tasks.register('checkstyleLookalike') {
+    def marker = layout.buildDirectory.file('not-lint.txt')
+    outputs.file(marker)
+    doLast { marker.get().asFile.text = 'ran' }
+}
+tasks.named('check') { dependsOn(notLint) }
+version = '1.2.3'
+tasks.named('jar') { task ->
+    task.manifest.attributes('Implementation-Version': task.archiveVersion,
+                             'Deferred-Value': providers.provider { 'resolved-value' })
+}
+'''
+
+
+@unittest.skipUnless(JDK and GRADLE, 'JDK 25 and a local Gradle 9 distribution are required')
+class RouteArchiveInitTests(unittest.TestCase):
+    def test_lint_tasks_are_disabled_and_recorded_by_type(self):
+        with tempfile.TemporaryDirectory(prefix='modporter-route-archive-') as directory:
+            project = Path(directory) / 'lintprobe'
+            (project / 'src/main/java/probe').mkdir(parents=True)
+            (project / 'settings.gradle').write_text("rootProject.name = 'lintprobe'\n", encoding='utf-8')
+            (project / 'build.gradle').write_text(BUILD, encoding='utf-8')
+            # Formatted against no rule set: Checkstyle and PMD would need configurations that do not exist.
+            (project / 'src/main/java/probe/Probe.java').write_text('package probe; public class Probe {}\n', encoding='utf-8')
+            record = Path(directory) / 'route-archive.json'
+            environment = dict(os.environ, JAVA_HOME=str(JDK), TEMP=directory, TMP=directory)
+            result = subprocess.run(
+                [str(GRADLE), 'build', 'modporterRouteArchive', '--init-script', str(INIT),
+                 '--project-prop', 'modporterArchiveProject=:',
+                 '--project-prop', f'modporterArchiveExport={record.as_posix()}',
+                 '--offline', '--no-configuration-cache', '--no-daemon', '--console=plain', '--no-scan'],
+                cwd=project, env=environment, capture_output=True, text=True,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            exported = json.loads(record.read_text(encoding='utf-8'))
+            excluded = exported['excludedLintTasks']
+            self.assertEqual(excluded, [
+                {'path': ':checkstyleMain', 'type': 'org.gradle.api.plugins.quality.Checkstyle'},
+                {'path': ':checkstyleTest', 'type': 'org.gradle.api.plugins.quality.Checkstyle'},
+                {'path': ':pmdMain', 'type': 'org.gradle.api.plugins.quality.Pmd'},
+                {'path': ':pmdTest', 'type': 'org.gradle.api.plugins.quality.Pmd'},
+            ])
+            for task in excluded:
+                self.assertIn(f"> Task {task['path']} SKIPPED", result.stdout)
+            # Compile, jar, test and the non-lint verification task keep running.
+            self.assertIn('> Task :compileJava', result.stdout)
+            self.assertIn('> Task :jar', result.stdout)
+            self.assertIn('> Task :test', result.stdout)
+            self.assertEqual((project / 'build/not-lint.txt').read_text(encoding='utf-8'), 'ran')
+            self.assertEqual(exported['manifest']['Implementation-Version'], '1.2.3')
+            self.assertEqual(exported['manifest']['Deferred-Value'], 'resolved-value')
+            with zipfile.ZipFile(exported['archive']['path']) as archive:
+                manifest = archive.read('META-INF/MANIFEST.MF').decode('utf-8')
+            observed = dict(line.split(': ', 1) for line in manifest.splitlines() if ': ' in line)
+            self.assertEqual(exported['manifest'], observed)
+
+
+if __name__ == '__main__':
+    unittest.main()

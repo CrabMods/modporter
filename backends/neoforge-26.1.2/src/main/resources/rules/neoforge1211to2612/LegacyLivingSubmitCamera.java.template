@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @CLIENT_PACKAGE@.LegacySubmissions;
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * The camera state 26.1.2 LivingEntityRenderer#submit (LivingEntityRenderer.java:74) receives, for the 1.21.1 layers that
+ * run inside it: a 26.1.2 RenderLayer#submit receives none. The legacy dispatcher render reads it to tell a GUI entity render
+ * (GuiEntityRenderer#renderToTexture submits with a fresh CameraRenderState, never extracted: initialized false) from a level
+ * render (Camera#extractRenderState sets initialized from the initialized camera).
+ */
+@Mixin(LivingEntityRenderer.class)
+public abstract class LegacyLivingSubmitCamera {
+    @Inject(method = "submit(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;"
+        + "Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V", at = @At("HEAD"))
+    private void modporter$enterSubmit(LivingEntityRenderState state, PoseStack poseStack, SubmitNodeCollector collector, CameraRenderState camera,
+                                       CallbackInfo info) {
+        LegacySubmissions.enterLivingSubmit(camera);
+    }
+
+    @Inject(method = "submit(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;"
+        + "Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V", at = @At("RETURN"))
+    private void modporter$exitSubmit(LivingEntityRenderState state, PoseStack poseStack, SubmitNodeCollector collector, CameraRenderState camera,
+                                      CallbackInfo info) {
+        LegacySubmissions.exitLivingSubmit();
+    }
+}

@@ -1,0 +1,1115 @@
+package com.modporter.rules
+
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.*
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.routes.MigrationEngine
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import kotlinx.serialization.json.*
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.*
+import kotlin.test.*
+
+class Neo2612ItemRecipeContractsTest {
+    @TempDir lateinit var temp: Path
+    private fun put(root: Path, name: String, content: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(content.trimIndent()) }
+    private fun snapshot(root: Path) = Files.walk(root).use { stream -> stream.filter { it.isRegularFile() }
+        .toList().associate { root.relativize(it).toString() to it.readText() } }
+
+    /** 1.21.1 declaration shapes the rules bind to; bodies are irrelevant to the source rewrite. */
+    private fun fixture(label: String): Pair<Path, Path> {
+        val source = temp.resolve(label).createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("api-$label")
+        put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public class Level implements LevelReader { public final boolean isClientSide = false; }")
+        put(api, "net/minecraft/world/level/LevelReader.java", "package net.minecraft.world.level; public interface LevelReader {}")
+        put(api, "net/minecraft/world/InteractionHand.java", "package net.minecraft.world; public enum InteractionHand { MAIN_HAND }")
+        put(api, "net/minecraft/world/InteractionResultHolder.java", """
+            package net.minecraft.world;
+            public class InteractionResultHolder<T> {
+                public static <T> InteractionResultHolder<T> success(T value) { return null; }
+                public static <T> InteractionResultHolder<T> consume(T value) { return null; }
+                public static <T> InteractionResultHolder<T> pass(T value) { return null; }
+                public static <T> InteractionResultHolder<T> fail(T value) { return null; }
+                public static <T> InteractionResultHolder<T> sidedSuccess(T value, boolean client) { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/ItemUtils.java", """
+            package net.minecraft.world.item;
+            public class ItemUtils { public static net.minecraft.world.InteractionResultHolder<ItemStack> startUsingInstantly(net.minecraft.world.level.Level level,
+                net.minecraft.world.entity.player.Player player, net.minecraft.world.InteractionHand hand) { return null; } }
+        """)
+        put(api, "net/minecraft/world/entity/Entity.java", "package net.minecraft.world.entity; public class Entity { public net.minecraft.world.level.Level level() { return null; } }")
+        put(api, "net/minecraft/world/entity/player/Player.java", "package net.minecraft.world.entity.player; public class Player extends net.minecraft.world.entity.LivingEntity { public boolean isCreative() { return false; } }")
+        put(api, "net/neoforged/neoforge/common/extensions/IItemStackExtension.java", """
+            package net.neoforged.neoforge.common.extensions;
+            public interface IItemStackExtension {
+                default boolean hasCraftingRemainingItem() { return false; }
+                default net.minecraft.world.item.ItemStack getCraftingRemainingItem() { return null; }
+            }
+        """)
+        put(api, "net/neoforged/neoforge/common/extensions/IItemExtension.java", """
+            package net.neoforged.neoforge.common.extensions;
+            public interface IItemExtension {
+                default boolean hasCraftingRemainingItem(net.minecraft.world.item.ItemStack stack) { return false; }
+                default net.minecraft.world.item.ItemStack getCraftingRemainingItem(net.minecraft.world.item.ItemStack stack) { return null; }
+                default int getBurnTime(net.minecraft.world.item.ItemStack stack, net.minecraft.world.item.crafting.RecipeType<?> type) { return 0; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public final class ItemStack implements net.neoforged.neoforge.common.extensions.IItemStackExtension {
+                public static final ItemStack EMPTY = new ItemStack();
+                public void onCraftedBy(net.minecraft.world.level.Level level, net.minecraft.world.entity.player.Player player, int count) {}
+                public ItemStack copy() { return this; }
+                public Item getItem() { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/Item.java", """
+            package net.minecraft.world.item;
+            public class Item implements net.neoforged.neoforge.common.extensions.IItemExtension, net.minecraft.world.level.ItemLike {
+                public Item() {}
+                public Item(Properties properties) {}
+                public void onCraftedBy(ItemStack stack, net.minecraft.world.level.Level level, net.minecraft.world.entity.player.Player player) {}
+                public boolean canAttackBlock(net.minecraft.world.level.block.state.BlockState state, net.minecraft.world.level.Level level,
+                    net.minecraft.core.BlockPos pos, net.minecraft.world.entity.player.Player player) { return true; }
+                public boolean hurtEnemy(ItemStack stack, net.minecraft.world.entity.LivingEntity target, net.minecraft.world.entity.LivingEntity attacker) { return false; }
+                public net.minecraft.world.InteractionResultHolder<ItemStack> use(net.minecraft.world.level.Level level, net.minecraft.world.entity.player.Player player,
+                    net.minecraft.world.InteractionHand hand) { return null; }
+                public static class Properties { public Properties attributes(Object modifiers) { return this; } }
+            }
+        """)
+        put(api, "net/minecraft/world/entity/LivingEntity.java", """
+            package net.minecraft.world.entity;
+            public class LivingEntity extends Entity { public net.minecraft.world.item.ItemStack getItemInHand(net.minecraft.world.InteractionHand hand) { return null; } }
+        """)
+        put(api, "net/minecraft/world/level/block/state/BlockBehaviour.java", "package net.minecraft.world.level.block.state; public class BlockBehaviour { public static class Properties { public static Properties of() { return new Properties(); } } }")
+        put(api, "net/minecraft/world/level/block/state/BlockState.java", "package net.minecraft.world.level.block.state; public class BlockState {}")
+        put(api, "net/minecraft/core/BlockPos.java", "package net.minecraft.core; public class BlockPos {}")
+        put(api, "net/minecraft/tags/TagKey.java", "package net.minecraft.tags; public class TagKey<T> {}")
+        put(api, "net/minecraft/world/item/Tier.java", "package net.minecraft.world.item; public interface Tier {}")
+        put(api, "net/minecraft/world/item/Tiers.java", "package net.minecraft.world.item; public enum Tiers implements Tier { IRON }")
+        put(api, "net/minecraft/world/item/TieredItem.java", """
+            package net.minecraft.world.item;
+            public class TieredItem extends Item { public TieredItem(Tier tier, Item.Properties properties) { super(properties); } public Tier getTier() { return null; } }
+        """)
+        put(api, "net/minecraft/world/item/PickaxeItem.java", "package net.minecraft.world.item; public class PickaxeItem extends DiggerItem { public PickaxeItem(Tier tier, Item.Properties properties) { super(tier, null, properties); } }")
+        put(api, "net/minecraft/world/level/ItemLike.java", "package net.minecraft.world.level; public interface ItemLike {}")
+        put(api, "net/minecraft/world/item/Items.java", "package net.minecraft.world.item; public class Items { public static final Item SUGAR = new Item(); }")
+        put(api, "net/minecraft/world/item/crafting/RecipeType.java", "package net.minecraft.world.item.crafting; public interface RecipeType<T> {}")
+        put(api, "net/minecraft/world/item/crafting/Ingredient.java", """
+            package net.minecraft.world.item.crafting;
+            public class Ingredient {
+                public static final Ingredient EMPTY = new Ingredient();
+                public static Ingredient of(net.minecraft.world.level.ItemLike... items) { return null; }
+                public static Ingredient of(net.minecraft.tags.TagKey<net.minecraft.world.item.Item> tag) { return null; }
+            }
+        """)
+        put(api, "net/minecraft/core/registries/Registries.java", "package net.minecraft.core.registries; public class Registries { public static final Object ITEM = null; public static final Object BLOCK = null; }")
+        put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
+            package net.neoforged.neoforge.registries;
+            public class DeferredRegister<R> {
+                public static <R> DeferredRegister<R> create(Object registry, String namespace) { return null; }
+                public <I extends R> DeferredHolder<R, I> register(String name, java.util.function.Supplier<I> factory) { return null; }
+            }
+        """)
+        put(api, "net/neoforged/neoforge/common/SimpleTier.java", """
+            package net.neoforged.neoforge.common;
+            public class SimpleTier implements net.minecraft.world.item.Tier {
+                public SimpleTier(net.minecraft.tags.TagKey<?> incorrect, int uses, float speed, float bonus, int enchantment,
+                    java.util.function.Supplier<net.minecraft.world.item.crafting.Ingredient> repair) {}
+            }
+        """)
+        put(api, "net/minecraft/world/item/DiggerItem.java", """
+            package net.minecraft.world.item;
+            public class DiggerItem extends TieredItem {
+                public DiggerItem(Tier tier, net.minecraft.tags.TagKey<?> blocks, Item.Properties properties) { super(tier, properties); }
+                public static Object createAttributes(Tier tier, float damage, float speed) { return null; }
+                @Override public boolean hurtEnemy(ItemStack stack, net.minecraft.world.entity.LivingEntity target, net.minecraft.world.entity.LivingEntity attacker) { return true; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/SwordItem.java", """
+            package net.minecraft.world.item;
+            public class SwordItem extends TieredItem {
+                public SwordItem(Tier tier, Item.Properties properties) { super(tier, properties); }
+                public static Object createAttributes(Tier tier, int damage, float speed) { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/AxeItem.java", "package net.minecraft.world.item; public class AxeItem extends DiggerItem { public AxeItem(Tier tier, Item.Properties properties) { super(tier, null, properties); } }")
+        put(api, "net/minecraft/world/level/block/Block.java", "package net.minecraft.world.level.block; public class Block implements net.minecraft.world.level.ItemLike { public Block() {} public Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties properties) {} public String getDescriptionId() { return null; } }")
+        put(api, "net/neoforged/neoforge/registries/DeferredHolder.java", "package net.neoforged.neoforge.registries; public class DeferredHolder<R, T extends R> { public T get() { return null; } public net.minecraft.resources.ResourceLocation getId() { return null; } }")
+        put(api, "net/minecraft/world/item/BlockItem.java", """
+            package net.minecraft.world.item;
+            public class BlockItem extends Item {
+                public BlockItem(net.minecraft.world.level.block.Block block, Item.Properties properties) { super(properties); }
+                public String getDescriptionId() { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/ItemNameBlockItem.java", """
+            package net.minecraft.world.item;
+            public class ItemNameBlockItem extends BlockItem { public ItemNameBlockItem(net.minecraft.world.level.block.Block block, Item.Properties properties) { super(block, properties); } }
+        """)
+        put(api, "net/minecraft/resources/ResourceLocation.java", "package net.minecraft.resources; public class ResourceLocation { public String getPath() { return null; } }")
+        put(api, "net/minecraft/world/item/crafting/RecipeHolder.java", """
+            package net.minecraft.world.item.crafting;
+            public final class RecipeHolder<T> {
+                public RecipeHolder(net.minecraft.resources.ResourceLocation id, T value) {}
+                public net.minecraft.resources.ResourceLocation id() { return null; }
+                public T value() { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/crafting/RecipeManager.java", """
+            package net.minecraft.world.item.crafting;
+            public class RecipeManager { public java.util.Optional<RecipeHolder<?>> byKey(net.minecraft.resources.ResourceLocation id) { return java.util.Optional.empty(); } }
+        """)
+        put(api, "net/minecraft/world/level/storage/loot/predicates/LootItemCondition.java", "package net.minecraft.world.level.storage.loot.predicates; public interface LootItemCondition {}")
+        put(api, "com/mojang/datafixers/Products.java", """
+            package com.mojang.datafixers;
+            public final class Products {
+                public static final class P1<F, T1> {
+                    public <R> Object apply(Object instance, java.util.function.Function<T1, R> function) { return null; }
+                    public <T2> P2<F, T1, T2> and(T2 field) { return null; }
+                }
+                public static final class P2<F, T1, T2> { public <R> Object apply(Object instance, java.util.function.BiFunction<T1, T2, R> function) { return null; } }
+            }
+        """)
+        put(api, "com/mojang/serialization/codecs/RecordCodecBuilder.java", """
+            package com.mojang.serialization.codecs;
+            public final class RecordCodecBuilder { public static final class Instance<O> {} public static final class Mu<O> {} }
+        """)
+        put(api, "net/neoforged/neoforge/common/loot/IGlobalLootModifier.java", "package net.neoforged.neoforge.common.loot; public interface IGlobalLootModifier { int DEFAULT_PRIORITY = 1000; }")
+        put(api, "net/neoforged/neoforge/common/loot/LootModifier.java", """
+            package net.neoforged.neoforge.common.loot;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            public abstract class LootModifier implements IGlobalLootModifier {
+                protected LootModifier(LootItemCondition[] conditions) {}
+                protected static <T extends LootModifier> com.mojang.datafixers.Products.P1<RecordCodecBuilder.Mu<T>, LootItemCondition[]> codecStart(RecordCodecBuilder.Instance<T> instance) { return null; }
+            }
+        """)
+        return source to api
+    }
+
+    private fun apply(source: Path, api: Path) = run {
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+    }
+
+    @Test fun `crafting remainders craft notifications and recipe keys bind to their target declarations`() {
+        val (source, api) = fixture("accepted")
+        val machine = put(source, "src/main/java/example/Machine.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.item.crafting.*;
+            import net.minecraft.resources.ResourceLocation;
+            public class Machine {
+                Player player;
+                ResourceLocation last;
+                void finish(ItemStack stack, RecipeManager manager, RecipeHolder<?> holder) {
+                    if (!stack.hasCraftingRemainingItem()) return;
+                    drop(stack.getCraftingRemainingItem().copy());
+                    stack.onCraftedBy(this.player.level(), this.player, 3);
+                    last = holder.id();
+                    manager.byKey(last);
+                    java.util.function.Function<RecipeHolder<?>, ResourceLocation> ids = RecipeHolder::id;
+                    new RecipeHolder<>(last, holder.value());
+                }
+                void drop(ItemStack stack) {}
+            }
+        """)
+        val tube = put(source, "src/main/java/example/Tube.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.entity.player.Player;
+            public class Tube extends Item {
+                @Override public void onCraftedBy(ItemStack stack, Level level, Player player) { level.toString(); super.onCraftedBy(stack, level, player); }
+            }
+        """)
+        val seeds = put(source, "src/main/java/example/Seeds.java", """
+            package example;
+            import net.minecraft.world.item.ItemNameBlockItem;
+            public class Seeds extends ItemNameBlockItem { public Seeds(net.minecraft.world.level.block.Block block, Properties properties) { super(block, properties); } }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = machine.readText()
+        assertTrue(output.contains("if (!(stack.getCraftingRemainder() != null)) return;"), output)
+        assertTrue(output.contains("drop(java.util.Optional.ofNullable(stack.getCraftingRemainder()).map(net.minecraft.world.item.ItemStackTemplate::create).orElse(net.minecraft.world.item.ItemStack.EMPTY).copy());"), output)
+        assertTrue(output.contains("stack.onCraftedBy(this.player, 3);"), output)
+        assertTrue(output.contains("last = holder.id().identifier();"), output)
+        assertTrue(output.contains("manager.byKey(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.RECIPE, last));"), output)
+        assertTrue(output.contains("modporterRecipe -> modporterRecipe.id().identifier();"), output)
+        assertTrue(output.contains("new RecipeHolder<>(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.RECIPE, last), holder.value());"), output)
+        val item = tube.readText()
+        assertTrue(item.contains("public void onCraftedBy(ItemStack stack, Player player)"), item)
+        assertTrue(item.contains("net.minecraft.world.level.Level level = player.level();"), item)
+        assertTrue(item.contains("super.onCraftedBy(stack, player);"), item)
+        val block = seeds.readText()
+        assertTrue(block.contains("import net.minecraft.world.item.BlockItem;") && block.contains("extends BlockItem"), block)
+    }
+
+    @Test fun `tools move tier attribute contracts into the target tool properties`() {
+        val (source, api) = fixture("tools")
+        val knife = put(source, "src/main/java/example/Knife.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.core.BlockPos;
+            public class Knife extends DiggerItem {
+                static final net.minecraft.tags.TagKey<Object> MINEABLE = new net.minecraft.tags.TagKey<>();
+                public Knife(Tier tier, float damage, float speed, Properties properties) {
+                    super(tier, MINEABLE, properties.attributes(DiggerItem.createAttributes(tier, damage, speed)));
+                }
+                @Override public boolean canAttackBlock(BlockState state, Level level, BlockPos pos, Player player) { return !player.isCreative(); }
+                @Override public boolean hurtEnemy(ItemStack stack, LivingEntity target, LivingEntity attacker) { return true; }
+            }
+        """)
+        val tools = put(source, "src/main/java/example/Tools.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            class Tools {
+                static Item sword() { return new SwordItem(Tiers.IRON, new Item.Properties().attributes(SwordItem.createAttributes(Tiers.IRON, 3, -2.4F))); }
+                static Item axe() { return new AxeItem(Tiers.IRON, new Item.Properties().attributes(DiggerItem.createAttributes(Tiers.IRON, 6.0F, -3.1F))); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = knife.readText()
+        // A wildcard import cannot carry the generated helper, so the rename qualifies it.
+        assertTrue(output.contains("extends com.modporter.generated.example.v2612.items.LegacyDiggerItem"), output)
+        assertTrue(output.contains("super(tier, properties.tool(tier, MINEABLE, damage, speed, 0.0F));"), output)
+        assertTrue(output.contains("canDestroyBlock(net.minecraft.world.item.ItemStack modporterStack, BlockState state, Level level, BlockPos pos, net.minecraft.world.entity.LivingEntity modporterUser)"), output)
+        assertTrue(output.contains("if (!(modporterUser instanceof net.minecraft.world.entity.player.Player))") &&
+            output.contains("return super.canDestroyBlock(modporterStack, state, level, pos, modporterUser);"), output)
+        assertTrue(output.contains("net.minecraft.world.entity.player.Player player = (net.minecraft.world.entity.player.Player) modporterUser;"), output)
+        assertTrue(output.contains("public void hurtEnemy(ItemStack stack, LivingEntity target, LivingEntity attacker) {") && output.contains("return;"), output)
+        val factories = tools.readText()
+        assertTrue(factories.contains("new com.modporter.generated.example.v2612.items.LegacySwordItem(ToolMaterial.IRON, new Item.Properties().sword(ToolMaterial.IRON, 3, -2.4F))"), factories)
+        assertTrue(factories.contains("new AxeItem(ToolMaterial.IRON, 6.0F, -3.1F, new Item.Properties())"), factories)
+        for (helper in listOf("LegacyTieredItem", "LegacyDiggerItem", "LegacySwordItem")) {
+            assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/$helper.java").exists(), helper)
+        }
+    }
+
+    @Test fun `tier tests read the 1_21_1 tier table and project axes capture their material`() {
+        val (source, api) = fixture("tiers")
+        val tools = put(source, "src/main/java/example/Tools.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Tools {
+                static boolean has(ItemStack stack, Tier tier) {
+                    Item item = stack.getItem();
+                    if (item instanceof TieredItem tiered && tier.equals(tiered.getTier())) {
+                        return true;
+                    }
+                    return item instanceof AxeItem axe && tier.equals(axe.getTier());
+                }
+                static boolean tiered(ItemStack stack) { return stack.getItem() instanceof TieredItem; }
+                static Item axe() { return new AxeItem(Tiers.IRON, new Item.Properties().attributes(DiggerItem.createAttributes(Tiers.IRON, 6.0F, -3.1F))); }
+            }
+            class BigAxe extends AxeItem {
+                BigAxe(Item.Properties properties) { super(Tiers.IRON, properties.attributes(DiggerItem.createAttributes(Tiers.IRON, 7.0F, -3.0F))); }
+                Tier tier() { return getTier(); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = tools.readText()
+        val helper = "com.modporter.generated.example.v2612.items.LegacyTieredItems"
+        assertTrue("net.minecraft.world.item.ToolMaterial modporterTier = $helper.tier(item, $helper.Kind.TIERED);" in output, output)
+        assertTrue("if (modporterTier != null && tier.equals(modporterTier))" in output, output)
+        assertTrue("net.minecraft.world.item.ToolMaterial modporterTier1 = $helper.tier(item, $helper.Kind.AXE);" in output &&
+            "return modporterTier1 != null && tier.equals(modporterTier1);" in output, output)
+        assertTrue("return $helper.tier(stack.getItem(), $helper.Kind.TIERED) != null;" in output, output)
+        assertTrue("$helper.capture(new AxeItem(ToolMaterial.IRON, 6.0F, -3.1F, new Item.Properties()), ToolMaterial.IRON)" in output, output)
+        assertTrue("super(ToolMaterial.IRON, 7.0F, -3.0F, properties);" in output && "$helper.capture(this, ToolMaterial.IRON);" in output, output)
+        assertTrue("return $helper.tierOf(this);" in output, output)
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyTieredItems.java").readText()
+        assertTrue("table.put(Items.WOODEN_SWORD, new Entry(Kind.SWORD, ToolMaterial.WOOD));" in generated, generated)
+        assertTrue("table.put(Items.NETHERITE_HOE, new Entry(Kind.HOE, ToolMaterial.NETHERITE));" in generated, generated)
+        // 26.1.2-new vanilla tools answer their 26.1.2 material; nothing else stops a held-item query.
+        assertTrue("table.put(Items.COPPER_AXE, new Entry(Kind.AXE, ToolMaterial.COPPER));" in generated &&
+            "table.put(Items.NETHERITE_SPEAR, new Entry(Kind.SPEAR, ToolMaterial.NETHERITE));" in generated, generated)
+        assertFalse("throw new IllegalStateException(\"1.21.1 had no TieredItem answer" in generated, generated)
+        assertEquals(3, result.notes.count { "a 1.21.1 TieredItem query answers from LegacyTieredItems" in it.text }, result.notes.joinToString())
+    }
+
+    @Test fun `a cooking recipe's first ingredient is its 26_1_2 input and an override refuses`() {
+        val (source, api) = fixture("cooking")
+        put(api, "net/minecraft/core/NonNullList.java", "package net.minecraft.core; public class NonNullList<E> extends java.util.AbstractList<E> { public E get(int i) { return null; } public int size() { return 0; } }")
+        put(api, "net/minecraft/world/item/crafting/AbstractCookingRecipe.java", """
+            package net.minecraft.world.item.crafting;
+            public abstract class AbstractCookingRecipe { public net.minecraft.core.NonNullList<Ingredient> getIngredients() { return null; } }
+        """)
+        val serializer = put(source, "src/main/java/example/CookingSerializer.java", """
+            package example;
+            import net.minecraft.world.item.crafting.*;
+            public class CookingSerializer<T extends ModCooking> {
+                Ingredient first(T recipe) { return recipe.getIngredients().get(0); }
+            }
+            abstract class ModCooking extends AbstractCookingRecipe {}
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue("Ingredient first(T recipe) { return recipe.input(); }" in serializer.readText(), serializer.readText())
+        val (refused, refusedApi) = fixture("cookingOverride")
+        put(refusedApi, "net/minecraft/core/NonNullList.java", "package net.minecraft.core; public class NonNullList<E> extends java.util.AbstractList<E> { public E get(int i) { return null; } public int size() { return 0; } }")
+        put(refusedApi, "net/minecraft/world/item/crafting/AbstractCookingRecipe.java", """
+            package net.minecraft.world.item.crafting;
+            public abstract class AbstractCookingRecipe { public net.minecraft.core.NonNullList<Ingredient> getIngredients() { return null; } }
+        """)
+        put(refused, "src/main/java/example/CookingSerializer.java", """
+            package example;
+            import net.minecraft.world.item.crafting.*;
+            public class CookingSerializer<T extends ModCooking> {
+                Ingredient first(T recipe) { return recipe.getIngredients().get(0); }
+            }
+            abstract class ModCooking extends AbstractCookingRecipe {}
+            abstract class Special extends ModCooking { @Override public net.minecraft.core.NonNullList<Ingredient> getIngredients() { return null; } }
+        """)
+        assertTrue(apply(refused, refusedApi).errors.any { "may answer for this receiver" in it })
+    }
+
+    /**
+     * Aether AetherCookingSerializer: the getter lambda of a record codec on a 26.1.2-shaped AbstractCookingRecipe (no
+     * getIngredients); JavaParser leaves the lambda parameter at forGetter's unbound O, javac fixes O from the codec field.
+     */
+    @Test fun `a record codec getter lambda types its cooking recipe from the built codec`() {
+        val (source, api) = fixture("cookingGetter")
+        put(api, "net/minecraft/world/item/crafting/AbstractCookingRecipe.java", """
+            package net.minecraft.world.item.crafting;
+            public abstract class AbstractCookingRecipe { public Ingredient input() { return null; } }
+        """)
+        put(api, "net/minecraft/world/item/crafting/Ingredient.java", """
+            package net.minecraft.world.item.crafting;
+            public class Ingredient { public static final com.mojang.serialization.Codec<Ingredient> CODEC_NONEMPTY = null; }
+        """)
+        put(api, "com/mojang/serialization/Codec.java", "package com.mojang.serialization; public class Codec<A> { public MapCodec<A> fieldOf(String name) { return null; } }")
+        put(api, "com/mojang/serialization/MapCodec.java", """
+            package com.mojang.serialization;
+            public class MapCodec<A> { public <O> com.mojang.serialization.codecs.RecordCodecBuilder<O, A> forGetter(java.util.function.Function<O, A> getter) { return null; } }
+        """)
+        put(api, "com/mojang/serialization/codecs/RecordCodecBuilder.java", """
+            package com.mojang.serialization.codecs;
+            public final class RecordCodecBuilder<O, F> {
+                public static <O> com.mojang.serialization.MapCodec<O> mapCodec(java.util.function.Function<Instance<O>, Object> builder) { return null; }
+                public static final class Instance<O> { public <T1> P1<O, T1> group(RecordCodecBuilder<O, T1> t1) { return null; } }
+                public static final class P1<O, T1> { public Object apply(Instance<O> instance, java.util.function.Function<T1, O> function) { return null; } }
+            }
+        """)
+        val serializer = put(source, "src/main/java/example/CookingSerializer.java", """
+            package example;
+            import com.mojang.serialization.MapCodec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            import net.minecraft.world.item.crafting.*;
+            public class CookingSerializer<T extends ModCooking> {
+                private final MapCodec<T> codec;
+                public CookingSerializer(java.util.function.Function<Ingredient, T> factory) {
+                    this.codec = RecordCodecBuilder.mapCodec((instance) -> instance.group(
+                        Ingredient.CODEC_NONEMPTY.fieldOf("ingredient").forGetter((recipe) -> recipe.getIngredients().get(0))
+                    ).apply(instance, factory));
+                }
+                Ingredient first(T recipe) { return recipe.getIngredients().get(0); }
+            }
+            abstract class ModCooking extends AbstractCookingRecipe {}
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = serializer.readText()
+        assertTrue(".forGetter((recipe) -> recipe.input())" in text, text)
+        assertTrue("Ingredient first(T recipe) { return recipe.input(); }" in text, text)
+    }
+
+    @Test fun `item particle stacks become item templates and an empty stack still throws`() {
+        val (source, api) = fixture("particles")
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public final class ItemStack implements net.neoforged.neoforge.common.extensions.IItemStackExtension {
+                public static final ItemStack EMPTY = new ItemStack(null, 0);
+                public ItemStack(net.minecraft.world.level.ItemLike item) { }
+                public ItemStack(net.minecraft.world.level.ItemLike item, int count) { }
+                public void onCraftedBy(net.minecraft.world.level.Level level, net.minecraft.world.entity.player.Player player, int count) {}
+                public ItemStack copy() { return this; }
+                public Item getItem() { return null; }
+            }
+        """)
+        put(api, "net/minecraft/core/particles/ParticleType.java", "package net.minecraft.core.particles; public class ParticleType<T> {}")
+        put(api, "net/minecraft/core/particles/ItemParticleOption.java", """
+            package net.minecraft.core.particles;
+            public class ItemParticleOption { public ItemParticleOption(ParticleType<ItemParticleOption> type, net.minecraft.world.item.ItemStack stack) {} }
+        """)
+        val effects = put(source, "src/main/java/example/Effects.java", """
+            package example;
+            import net.minecraft.core.particles.*;
+            import net.minecraft.world.item.*;
+            public class Effects {
+                static ParticleType<ItemParticleOption> ITEM;
+                static Object held(ItemStack stack) { return new ItemParticleOption(ITEM, stack); }
+                static Object sugar() { return new ItemParticleOption(ITEM, new ItemStack(Items.SUGAR)); }
+                static Object two() { return new ItemParticleOption(ITEM, new ItemStack(Items.SUGAR, 2)); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val helper = "com.modporter.generated.example.v2612.items.LegacyItemParticles"
+        val output = effects.readText()
+        assertTrue("return new ItemParticleOption(ITEM, $helper.template(stack));" in output, output)
+        assertTrue("return new ItemParticleOption(ITEM, $helper.template(Items.SUGAR, 1));" in output, output)
+        assertTrue("return new ItemParticleOption(ITEM, $helper.template(Items.SUGAR, 2));" in output, output)
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyItemParticles.java").readText()
+        assertTrue("throw new IllegalArgumentException(\"Empty stacks are not allowed\");" in generated, generated)
+        assertEquals(3, result.notes.count { "keeps the stack's item, count and components as an ItemStackTemplate" in it.text })
+    }
+
+    @Test fun `fire resistant marker reads become the 26_1_2 damage resistance of the fire tag and writes refuse`() {
+        fun api(label: String): Pair<Path, Path> {
+            val (source, api) = fixture(label)
+            put(api, "net/minecraft/core/component/DataComponentType.java", "package net.minecraft.core.component; public class DataComponentType<T> {}")
+            put(api, "net/minecraft/core/component/DataComponentHolder.java", """
+                package net.minecraft.core.component;
+                public interface DataComponentHolder { default boolean has(DataComponentType<?> type) { return false; } default <T> T set(DataComponentType<T> type, T value) { return null; } }
+            """)
+            put(api, "net/minecraft/core/component/DataComponents.java", """
+                package net.minecraft.core.component;
+                public class DataComponents { public static final DataComponentType<Object> FIRE_RESISTANT = new DataComponentType<>(); }
+            """)
+            put(api, "net/minecraft/world/item/ItemStack.java", """
+                package net.minecraft.world.item;
+                public final class ItemStack implements net.neoforged.neoforge.common.extensions.IItemStackExtension, net.minecraft.core.component.DataComponentHolder {
+                    public static final ItemStack EMPTY = new ItemStack();
+                    public ItemStack copy() { return this; }
+                    public Item getItem() { return null; }
+                }
+            """)
+            return source to api
+        }
+        val (source, api) = api("fire")
+        val reader = put(source, "src/main/java/example/Lava.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            class Lava {
+                static boolean safe(ItemStack stack) { return stack.has(net.minecraft.core.component.DataComponents.FIRE_RESISTANT); }
+                static boolean unsafe(java.util.List<ItemStack> stacks) {
+                    return stacks.stream().noneMatch(stack -> stack.has(net.minecraft.core.component.DataComponents.FIRE_RESISTANT));
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue("return com.modporter.generated.example.v2612.items.LegacyFireResistance.has(stack);" in reader.readText(), reader.readText())
+        assertTrue(".noneMatch(stack -> com.modporter.generated.example.v2612.items.LegacyFireResistance.has(stack))" in reader.readText(), reader.readText())
+        val helper = source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyFireResistance.java").readText()
+        assertTrue("named.key().equals(DamageTypeTags.IS_FIRE)" in helper, helper)
+        val (written, writtenApi) = api("fireWrite")
+        put(written, "src/main/java/example/Lava.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            class Lava { static void mark(ItemStack stack) { stack.set(net.minecraft.core.component.DataComponents.FIRE_RESISTANT, new Object()); } }
+        """)
+        assertTrue(apply(written, writtenApi).errors.any { "only carried as a read" in it })
+    }
+
+    @Test fun `tier comparisons need materials that only reference equality told apart`() {
+        val (source, api) = fixture("tierEquality")
+        put(source, "src/main/java/example/Materials.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.neoforged.neoforge.common.SimpleTier;
+            public class Materials {
+                static final Tier A = new SimpleTier(null, 250, 6.0F, 2.0F, 14, () -> net.minecraft.world.item.crafting.Ingredient.of(Items.SUGAR));
+                static boolean same(Tier tier) { return tier.equals(A); }
+            }
+        """)
+        val before = snapshot(source)
+        val result = apply(source, api)
+        assertTrue(result.errors.any { "Materials.A and vanilla ToolMaterial.IRON may be equal by value" in it }, result.errors.joinToString())
+        assertEquals(before, snapshot(source))
+    }
+
+    @Test fun `a used tier without a proven positive enchantment value refuses and an unused one converts`() {
+        fun materials(label: String, value: String, use: String): Pair<Path, Path> {
+            val (source, api) = fixture(label)
+            put(source, "src/main/java/example/Materials.java", """
+                package example;
+                import net.minecraft.world.item.*;
+                import net.neoforged.neoforge.common.SimpleTier;
+                public class Materials {
+                    static final Tier DULL = new SimpleTier(null, 77, 3.5F, 1.5F, $value, () -> net.minecraft.world.item.crafting.Ingredient.of(Items.SUGAR));
+                    $use
+                }
+            """)
+            return source to api
+        }
+        for ((label, value) in listOf("enchantZero" to "0", "enchantField" to "Materials.VALUE")) {
+            val (source, api) = materials(label, value, "static final int VALUE = 3; static Tier dull() { return DULL; }")
+            val before = snapshot(source)
+            val result = apply(source, api)
+            assertTrue(result.errors.any { "1.21.1 tier Materials.DULL has enchantment value $value, which is not a proven positive literal" in it }, result.errors.joinToString())
+            assertEquals(before, snapshot(source))
+        }
+        val (unused, unusedApi) = materials("enchantUnused", "0", "")
+        val result = apply(unused, unusedApi)
+        assertTrue(result.errors.none { "enchantment value" in it }, result.errors.joinToString())
+    }
+
+    @Test fun `extended tool attributes keep the 1_21_1 modifier list after the 26_1_2 tool properties`() {
+        val (source, api) = fixture("tool-extended")
+        put(api, "net/minecraft/world/item/component/ItemAttributeModifiers.java", """
+            package net.minecraft.world.item.component;
+            public final class ItemAttributeModifiers {
+                public ItemAttributeModifiers withModifierAdded(Object attribute, Object modifier, Object slot) { return this; }
+                public ItemAttributeModifiers withTooltip(boolean show) { return this; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/Tier.java", "package net.minecraft.world.item; public interface Tier { float getSpeed(); }")
+        put(api, "net/minecraft/world/item/Tiers.java", "package net.minecraft.world.item; public enum Tiers implements Tier { IRON; public float getSpeed() { return 6.0F; } }")
+        put(api, "net/minecraft/world/item/DiggerItem.java", """
+            package net.minecraft.world.item;
+            public class DiggerItem extends TieredItem {
+                public DiggerItem(Tier tier, net.minecraft.tags.TagKey<?> blocks, Item.Properties properties) { super(tier, properties); }
+                public static net.minecraft.world.item.component.ItemAttributeModifiers createAttributes(Tier tier, float damage, float speed) { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/SwordItem.java", """
+            package net.minecraft.world.item;
+            public class SwordItem extends TieredItem {
+                public SwordItem(Tier tier, Item.Properties properties) { super(tier, properties); }
+                public static net.minecraft.world.item.component.ItemAttributeModifiers createAttributes(Tier tier, int damage, float speed) { return null; }
+            }
+        """)
+        val giant = put(source, "src/main/java/example/Giant.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.item.component.ItemAttributeModifiers;
+            public class Giant extends SwordItem {
+                public static ItemAttributeModifiers giantAttributes(Tier tier, int damage, float speed) {
+                    return SwordItem.createAttributes(tier, damage, speed).withModifierAdded("reach", "modifier", "hand");
+                }
+                public Giant(Tier tier, Item.Properties properties) { super(tier, properties.attributes(giantAttributes(tier, 10, -3.5F))); }
+            }
+        """)
+        val lance = put(source, "src/main/java/example/Lance.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Lance extends SwordItem {
+                public Lance(Item.Properties properties) {
+                    super(Tiers.IRON, properties.attributes(SwordItem.createAttributes(Tiers.IRON, 3, -2.7F).withModifierAdded("a", "b", "c").withModifierAdded("d", "e", "f")));
+                }
+            }
+        """)
+        val speedy = put(source, "src/main/java/example/Speedy.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Speedy extends AxeItem {
+                public Speedy(Tier material, Item.Properties properties) {
+                    super(material, properties.attributes(DiggerItem.createAttributes(material, 6F, material.getSpeed() * 0.05f - 3.4f)));
+                }
+            }
+        """)
+        val training = put(source, "src/main/java/example/TrainingSword.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class TrainingSword extends SwordItem {
+                public TrainingSword(Item.Properties properties) {
+                    super(Tiers.IRON, properties.attributes((SwordItem.createAttributes(Tiers.IRON, 3, 1.0F)).withTooltip(false)));
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val helper = "com.modporter.generated.example.v2612.items.LegacyToolAttributes"
+        val giants = giant.readText()
+        assertTrue(giants.contains("super(tier, properties.sword(tier, 10, -3.5F).attributes(giantAttributes(tier, 10, -3.5F)));"), giants)
+        assertTrue(giants.contains("return $helper.createAttributes(tier, damage, speed).withModifierAdded(\"reach\", \"modifier\", \"hand\");"), giants)
+        val lances = lance.readText()
+        assertTrue(lances.contains("properties.sword(ToolMaterial.IRON, 3, -2.7F).attributes($helper.createAttributes(ToolMaterial.IRON, 3, -2.7F)" +
+            ".withModifierAdded(\"a\", \"b\", \"c\").withModifierAdded(\"d\", \"e\", \"f\"))"), lances)
+        val axes = speedy.readText()
+        assertTrue(axes.contains("super(material, 6F, material.speed() * 0.05f - 3.4f, properties);"), axes)
+        assertContains(training.readText(), "LegacyToolTooltip.apply(properties.sword(ToolMaterial.IRON, 3, 1.0F), false)")
+        assertContains(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyToolTooltip.java").readText(),
+            "display.withHidden(DataComponents.ATTRIBUTE_MODIFIERS, !show)")
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyToolAttributes.java").exists())
+    }
+
+    @Test fun `extended attributes on an unregistered 26_1_2 axe refuse atomically`() {
+        val (source, api) = fixture("tool-extended-axe")
+        put(api, "net/minecraft/world/item/component/ItemAttributeModifiers.java", """
+            package net.minecraft.world.item.component;
+            public final class ItemAttributeModifiers { public ItemAttributeModifiers withModifierAdded(Object attribute, Object modifier, Object slot) { return this; } }
+        """)
+        put(api, "net/minecraft/world/item/DiggerItem.java", """
+            package net.minecraft.world.item;
+            public class DiggerItem extends TieredItem {
+                public DiggerItem(Tier tier, net.minecraft.tags.TagKey<?> blocks, Item.Properties properties) { super(tier, properties); }
+                public static net.minecraft.world.item.component.ItemAttributeModifiers createAttributes(Tier tier, float damage, float speed) { return null; }
+            }
+        """)
+        put(source, "src/main/java/example/Reach.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            class Reach { static Item axe() { return new AxeItem(Tiers.IRON, new Item.Properties().attributes(DiggerItem.createAttributes(Tiers.IRON, 6.0F, -3.1F).withModifierAdded("a", "b", "c"))); } }
+        """)
+        val before = snapshot(source)
+        val result = apply(source, api)
+        assertTrue(result.errors.any { "need the item's registry key" in it }, result.errors.joinToString())
+        assertEquals(before, snapshot(source))
+    }
+
+    @Test fun `tool identity loose attribute factories and partial hit callbacks refuse atomically`() {
+        val cases = listOf(
+            "Probe.java" to "package example; class Probe { Object sword(Object item) { return (net.minecraft.world.item.SwordItem) item; } }" to "runtime identity",
+            "Loose.java" to "package example; class Loose { Object modifiers() { return net.minecraft.world.item.SwordItem.createAttributes(net.minecraft.world.item.Tiers.IRON, 3, -2.4F); } }" to "outside a tool constructor",
+            "Miss.java" to """
+                package example;
+                import net.minecraft.world.item.*;
+                public class Miss extends SwordItem {
+                    public Miss(Tier tier, Item.Properties properties) { super(tier, properties.attributes(SwordItem.createAttributes(tier, 3, -2.4F))); }
+                    @Override public boolean hurtEnemy(ItemStack stack, net.minecraft.world.entity.LivingEntity target, net.minecraft.world.entity.LivingEntity attacker) { return false; }
+                }
+            """ to "post-hit damage",
+            "Plain.java" to "package example; class Plain { Object sword() { return new net.minecraft.world.item.SwordItem(net.minecraft.world.item.Tiers.IRON, new net.minecraft.world.item.Item.Properties()); } }" to "createAttributes contract")
+        for ((index, case) in cases.withIndex()) {
+            val (file, expected) = case
+            val (source, api) = fixture("tool-refused-$index")
+            put(source, "src/main/java/example/${file.first}", file.second)
+            val before = snapshot(source)
+            val result = apply(source, api)
+            assertTrue(result.errors.any { it.contains(expected, ignoreCase = true) }, "${file.first}: ${result.errors.joinToString()}")
+            assertEquals(before, snapshot(source))
+        }
+    }
+
+    @Test fun `block item and overridden descriptions become fixed property descriptions`() {
+        val (source, api) = fixture("descriptions")
+        val itemApi = api.resolve("net/minecraft/world/item/Item.java")
+        put(api, "net/minecraft/world/item/Item.java", itemApi.readText().replace("public Item() {}", """
+            public Item() {}
+            protected String getOrCreateDescriptionId() { return "item.example"; }
+            public String getDescriptionId() { return getOrCreateDescriptionId(); }
+            public net.minecraft.network.chat.Component getDescription() { return net.minecraft.network.chat.Component.translatable(getDescriptionId()); }
+        """.trimIndent()))
+        put(api, "net/minecraft/network/chat/Component.java", "package net.minecraft.network.chat; public class Component {public static Component translatable(String key){return new Component();}}")
+        val blocks = put(source, "src/main/java/example/Blocks.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.block.Block;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            public class Blocks {
+                static final String MOD = "example";
+                static DeferredHolder<Block, Block> STONE;
+                static Item plain() { return new BlockItem(STONE.get(), new Item.Properties()); }
+                static net.minecraft.network.chat.Component description(Item item) { return item.getDescription(); }
+            }
+            class Herb extends BlockItem {
+                Herb(Item.Properties properties) { super(Blocks.STONE.get(), properties); }
+                @Override public String getDescriptionId() { return "item." + Blocks.MOD + ".herb"; }
+            }
+            class Rock extends BlockItem {
+                Rock(Block block, Item.Properties properties) { super(block, properties); }
+            }
+            class Link extends BlockItem {
+                Link(Block block, Item.Properties properties) { super(block, properties); }
+                @Override public String getDescriptionId() { return this.getOrCreateDescriptionId(); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = blocks.readText()
+        assertTrue(output.contains("new BlockItem(STONE.get(), new Item.Properties().overrideDescription(STONE.get().getDescriptionId()))"), output)
+        assertTrue(output.contains("super(Blocks.STONE.get(), properties.overrideDescription(\"item.\" + Blocks.MOD + \".herb\"));"), output)
+        assertTrue(!output.contains("getDescriptionId() {"), output)
+        assertTrue(output.contains("super(block, properties.overrideDescription(block.getDescriptionId()));"), output)
+        assertTrue(output.contains("super(block, properties.useItemDescriptionPrefix());"), output)
+        assertTrue(output.contains("LegacyItemBaseDescriptions.description(item)"), output)
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/item/LegacyItemBaseDescriptions.java").exists())
+    }
+
+    @Test fun `repeated block operands and dynamic descriptions refuse atomically`() {
+        val cases = listOf(
+            "Fresh.java" to """
+                package example;
+                class Fresh { Object item() { return new net.minecraft.world.item.BlockItem(new net.minecraft.world.level.block.Block(), new net.minecraft.world.item.Item.Properties()); } }
+            """ to "block operand twice",
+            "Dynamic.java" to """
+                package example;
+                class Dynamic extends net.minecraft.world.item.Item {
+                    Dynamic(net.minecraft.world.item.Item.Properties properties) { super(properties); }
+                    @Override public String getDescriptionId() { return String.valueOf(hashCode()); }
+                }
+            """ to "does not have a proven translation-key transport")
+        for ((index, case) in cases.withIndex()) {
+            val (file, expected) = case
+            val (source, api) = fixture("description-refused-$index")
+            put(source, "src/main/java/example/${file.first}", file.second)
+            val before = snapshot(source)
+            val result = apply(source, api)
+            assertTrue(result.errors.any { it.contains(expected, ignoreCase = true) }, "${file.first}: ${result.errors.joinToString()}")
+            assertEquals(before, snapshot(source))
+        }
+    }
+
+    @Test fun `holder constructions are their factories and container access levels become the crafter's`() {
+        val (source, api) = fixture("holder-new")
+        put(api, "net/minecraft/world/InteractionResult.java", "package net.minecraft.world; public enum InteractionResult { SUCCESS, CONSUME, PASS, FAIL }")
+        put(api, "net/minecraft/world/InteractionResultHolder.java", """
+            package net.minecraft.world;
+            public class InteractionResultHolder<T> {
+                public InteractionResultHolder(InteractionResult result, T value) {}
+                public static <T> InteractionResultHolder<T> pass(T value) { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/inventory/ContainerLevelAccess.java", """
+            package net.minecraft.world.inventory;
+            public interface ContainerLevelAccess { void execute(java.util.function.BiConsumer<net.minecraft.world.level.Level, Object> action); }
+        """)
+        val items = put(source, "src/main/java/example/Horn.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.world.InteractionResult;
+            import net.minecraft.world.InteractionResultHolder;
+            public class Horn extends Item {
+                @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                    ItemStack stack = player.getItemInHand(hand);
+                    if (player.isCreative()) return new InteractionResultHolder<>(InteractionResult.PASS, stack);
+                    return new InteractionResultHolder<>(InteractionResult.CONSUME, player.getItemInHand(hand));
+                }
+            }
+            class Table {
+                void take(net.minecraft.world.inventory.ContainerLevelAccess access, ItemStack stack, Player player) {
+                    access.execute((world, pos) -> stack.onCraftedBy(world, player, 1));
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = items.readText().replace(Regex("\\s+"), " ")
+        val target = "net.minecraft.world.InteractionResult"
+        assertTrue(output.contains("if (player.isCreative()) return com.modporter.generated.example.v2612.world.LegacyItemUseResults.held($target.PASS, stack);"), output)
+        assertTrue(output.contains("return $target.CONSUME.heldItemTransformedTo(player.getItemInHand(hand));"), output)
+        assertTrue(output.contains("access.execute((world, pos) -> stack.onCraftedBy(player, 1));"), output)
+        assertEquals(1, result.notes.count { "the container's level becomes the crafting player's level" in it.text }, result.notes.joinToString())
+        // A computed result: a Success carries the object as its transformed stack, any other result records it.
+        val (refused, refusedApi) = fixture("holder-dynamic")
+        put(refusedApi, "net/minecraft/world/InteractionResult.java", "package net.minecraft.world; public enum InteractionResult { SUCCESS, CONSUME, PASS, FAIL }")
+        put(refusedApi, "net/minecraft/world/InteractionResultHolder.java", """
+            package net.minecraft.world;
+            public class InteractionResultHolder<T> { public InteractionResultHolder(InteractionResult result, T value) {} }
+        """)
+        val computed = put(refused, "src/main/java/example/Horn.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.world.InteractionResult;
+            import net.minecraft.world.InteractionResultHolder;
+            public class Horn extends Item {
+                @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                    InteractionResult result = InteractionResult.PASS;
+                    return new InteractionResultHolder<>(result, player.getItemInHand(hand));
+                }
+            }
+        """)
+        val computedResult = apply(refused, refusedApi)
+        assertTrue(computedResult.errors.isEmpty(), computedResult.errors.joinToString())
+        assertTrue(computed.readText().contains("return com.modporter.generated.example.v2612.world.LegacyItemUseResults.holder(result, player.getItemInHand(hand));"), computed.readText())
+    }
+
+    @Test fun `item use holders take the interaction side and helper producers convert with their callers`() {
+        val (source, api) = fixture("item-use")
+        val wand = put(source, "src/main/java/example/Wand.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.world.InteractionResultHolder;
+            public class Wand extends Item {
+                @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                    if (player.isCreative()) return InteractionResultHolder.success(player.getItemInHand(hand));
+                    return InteractionResultHolder.sidedSuccess(player.getItemInHand(hand), level.isClientSide);
+                }
+            }
+            class Tub extends Item {
+                @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) { return Materials.open(level, player, hand); }
+            }
+            class Materials {
+                static InteractionResultHolder<ItemStack> open(Level level, Player player, InteractionHand hand) {
+                    return InteractionResultHolder.consume(player.getItemInHand(hand));
+                }
+                static void discard(Level level, Player player, InteractionHand hand) { open(level, player, hand); }
+            }
+            class Base extends Item {
+                @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                    ItemStack stack = player.getItemInHand(hand);
+                    return InteractionResultHolder.pass(stack);
+                }
+            }
+            class Mirror extends Base {
+                @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) { return super.use(level, player, hand); }
+            }
+            class Drink extends Item {
+                @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) { return ItemUtils.startUsingInstantly(level, player, hand); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = wand.readText().replace(Regex("\\s+"), " ")
+        val target = "net.minecraft.world.InteractionResult"
+        // Unknown side: the interaction level decides between the client and server swing sources.
+        assertTrue(output.contains("(level.isClientSide() ? $target.SUCCESS : $target.SUCCESS_SERVER).heldItemTransformedTo(player.getItemInHand(hand))"), output)
+        assertTrue(output.contains("(level.isClientSide() ? $target.SUCCESS : $target.CONSUME).heldItemTransformedTo(player.getItemInHand(hand))"), output)
+        assertTrue(output.contains("public $target use(Level level, Player player, InteractionHand hand) { return Materials.open(level, player, hand); }"), output)
+        assertTrue(output.contains("static $target open(Level level, Player player, InteractionHand hand) { return $target.CONSUME.heldItemTransformedTo(player.getItemInHand(hand)); }"), output)
+        assertTrue(output.contains("return com.modporter.generated.example.v2612.world.LegacyItemUseResults.held($target.PASS, stack);"), output)
+        // A source superclass use is converted by the same contract, so the inherited result is already a target result.
+        assertTrue(output.contains("public $target use(Level level, Player player, InteractionHand hand) { return super.use(level, player, hand); }"), output)
+        assertTrue(output.contains("public $target use(Level level, Player player, InteractionHand hand) { return ItemUtils.startUsingInstantly(level, player, hand); }"), output)
+    }
+
+    @Test fun `escaping holder producers and reordered sided flags refuse atomically`() {
+        val cases = listOf(
+            """
+                package example;
+                public class Leak extends net.minecraft.world.item.Item {
+                    @Override public net.minecraft.world.InteractionResultHolder<net.minecraft.world.item.ItemStack> use(net.minecraft.world.level.Level level,
+                            net.minecraft.world.entity.player.Player player, net.minecraft.world.InteractionHand hand) { return open(level, player, hand); }
+                    private static net.minecraft.world.InteractionResultHolder<net.minecraft.world.item.ItemStack> open(net.minecraft.world.level.Level level,
+                            net.minecraft.world.entity.player.Player player, net.minecraft.world.InteractionHand hand) { return net.minecraft.world.InteractionResultHolder.consume(player.getItemInHand(hand)); }
+                    static Object kept(net.minecraft.world.level.Level level, net.minecraft.world.entity.player.Player player, net.minecraft.world.InteractionHand hand) {
+                        Object held = open(level, player, hand); return held; }
+                }
+            """ to "explicit holder transport contract",
+            """
+                package example;
+                public class Flag extends net.minecraft.world.item.Item {
+                    boolean client() { return true; }
+                    @Override public net.minecraft.world.InteractionResultHolder<net.minecraft.world.item.ItemStack> use(net.minecraft.world.level.Level level,
+                            net.minecraft.world.entity.player.Player player, net.minecraft.world.InteractionHand hand) {
+                        return net.minecraft.world.InteractionResultHolder.sidedSuccess(player.getItemInHand(hand), client()); }
+                }
+            """ to "cannot move ahead")
+        for ((index, case) in cases.withIndex()) {
+            val (text, expected) = case
+            val (source, api) = fixture("use-refused-$index")
+            put(source, "src/main/java/example/Case.java", text)
+            val before = snapshot(source)
+            val result = apply(source, api)
+            assertTrue(result.errors.any { it.contains(expected, ignoreCase = true) }, result.errors.joinToString())
+            assertEquals(before, snapshot(source))
+        }
+    }
+
+    @Test fun `custom tiers become tool materials with exact repair tags`() {
+        val (source, api) = fixture("tiers")
+        val tiers = put(source, "src/main/java/example/ModTiers.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.minecraft.core.registries.Registries;
+            import net.neoforged.neoforge.common.SimpleTier;
+            import net.neoforged.neoforge.registries.*;
+            public class ModTiers {
+                static final String MODID = "example";
+                static final DeferredRegister<Item> ITEMS = DeferredRegister.create(Registries.ITEM, MODID);
+                static final DeferredHolder<Item, Item> RUBY = ITEMS.register("ruby", () -> new Item(new Item.Properties()));
+                static final net.minecraft.tags.TagKey<Item> GEMS = new net.minecraft.tags.TagKey<>();
+                public static final Tier RUBY_TIER = new SimpleTier(null, 100, 2F, 1F, 5, () -> Ingredient.of(RUBY.get()));
+                public static final Tier SWEET = new SimpleTier(null, 50, 4F, 1F, 10, () -> Ingredient.of(Items.SUGAR));
+                public static final Tier NONE = new SimpleTier(null, 50, 4F, 1F, 10, () -> Ingredient.EMPTY);
+                public static final Tier TAGGED = new SimpleTier(null, 50, 4F, 1F, 10, () -> Ingredient.of(GEMS));
+                static final DeferredRegister<net.minecraft.world.level.block.Block> BLOCKS = DeferredRegister.create(Registries.BLOCK, MODID);
+                static final DeferredHolder<net.minecraft.world.level.block.Block, net.minecraft.world.level.block.Block> HEART = BLOCKS.register("heart", () -> new net.minecraft.world.level.block.Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
+                static final DeferredHolder<Item, BlockItem> HEART_ITEM = fromBlock(HEART);
+                static DeferredHolder<Item, BlockItem> fromBlock(DeferredHolder<net.minecraft.world.level.block.Block, net.minecraft.world.level.block.Block> block) {
+                    return ITEMS.register(block.getId().getPath(), () -> new BlockItem(block.get(), new Item.Properties()));
+                }
+                public static final Tier HEARTY = new SimpleTier(null, 1, 1F, 1F, 1, () -> Ingredient.of(HEART.get()));
+            }
+            class Miner extends PickaxeItem {
+                Miner(Item.Properties properties) { super(new MinerTier(), properties.attributes(DiggerItem.createAttributes(new MinerTier(), 1, -2.8F))); }
+                private static class MinerTier implements Tier {
+                    @Override public int getUses() { return 240; }
+                    @Override public float getSpeed() { return 8.0F; }
+                    @Override public float getAttackDamageBonus() { return 3.0F; }
+                    @Override public net.minecraft.tags.TagKey<Object> getIncorrectBlocksForDrops() { return null; }
+                    @Override public int getEnchantmentValue() { return 10; }
+                    @Override public Ingredient getRepairIngredient() { return Ingredient.of(ModTiers.RUBY.get()); }
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = tiers.readText().replace(Regex("\\s+"), " ")
+        fun key(path: String) = "net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.ITEM, net.minecraft.resources.Identifier.fromNamespaceAndPath(\"example\", \"modporter/repair/$path\"))"
+        assertTrue(output.contains("RUBY_TIER = new net.minecraft.world.item.ToolMaterial(null, 100, 2F, 1F, 5, ${key("modtiers/ruby_tier")});"), output)
+        assertTrue(output.contains("TAGGED = new net.minecraft.world.item.ToolMaterial(null, 50, 4F, 1F, 10, GEMS);"), output)
+        assertTrue(output.contains("static final net.minecraft.world.item.ToolMaterial MODPORTER_MATERIAL = new net.minecraft.world.item.ToolMaterial(null, 240, 8.0F, 3.0F, 10, ${key("minertier")});"), output)
+        assertTrue(output.contains("super(MinerTier.MODPORTER_MATERIAL, properties.pickaxe(MinerTier.MODPORTER_MATERIAL, 1, -2.8F));"), output)
+        assertFalse(output.contains("implements Tier"), output)
+        fun tag(path: String) = Json.parseToJsonElement(source.resolve("src/main/resources/data/example/tags/item/modporter/repair/$path.json").readText()).jsonObject
+        assertEquals(buildJsonArray { add("example:ruby") }, tag("modtiers/ruby_tier")["values"])
+        assertEquals(buildJsonArray { add("minecraft:sugar") }, tag("modtiers/sweet")["values"])
+        assertEquals(buildJsonArray { }, tag("modtiers/none")["values"])
+        assertEquals(buildJsonArray { add("example:ruby") }, tag("minertier")["values"])
+        assertEquals(buildJsonArray { add("example:heart") }, tag("modtiers/hearty")["values"])
+    }
+
+    @Test fun `sword identities hit callbacks remainders and burn times keep their 1_21_1 behaviour`() {
+        val (source, api) = fixture("item-hooks")
+        val file = put(source, "src/main/java/example/Hooks.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.entity.LivingEntity;
+            public class Hooks {
+                static void use(Item item) {}
+                static boolean test(Object value, Item held, ItemStack stack) {
+                    if (held instanceof SwordItem sword && sword != null) use(sword);
+                    if (stack.getItem() instanceof SwordItem blade) use(blade);
+                    else if (value instanceof SwordItem other) use(other);
+                    return value instanceof SwordItem;
+                }
+            }
+            class Blade extends SwordItem {
+                Blade(Tier tier, Item.Properties properties) { super(tier, properties.attributes(SwordItem.createAttributes(tier, 3, -2.4F))); }
+                @Override public boolean hurtEnemy(ItemStack stack, LivingEntity target, LivingEntity attacker) {
+                    boolean result = super.hurtEnemy(stack, target, attacker);
+                    if (result) target.toString();
+                    return result;
+                }
+            }
+            class Fuel extends Item {
+                Fuel(Item.Properties properties) { super(properties); }
+                public int getBurnTime(ItemStack stack, net.minecraft.world.item.crafting.RecipeType<?> type) { return 1600; }
+                @Override public boolean hasCraftingRemainingItem(ItemStack stack) { return true; }
+                @Override public ItemStack getCraftingRemainingItem(ItemStack stack) { return stack.copy(); }
+            }
+        """)
+        put(api, "net/minecraft/world/item/SwordItem.java", """
+            package net.minecraft.world.item;
+            public class SwordItem extends TieredItem {
+                public SwordItem(Tier tier, Item.Properties properties) { super(tier, properties); }
+                public static Object createAttributes(Tier tier, int damage, float speed) { return null; }
+                @Override public boolean hurtEnemy(ItemStack stack, net.minecraft.world.entity.LivingEntity target, net.minecraft.world.entity.LivingEntity attacker) { return true; }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText().replace(Regex("\\s+"), " ")
+        val helper = "com.modporter.generated.example.v2612.items.LegacySwordItem"
+        assertTrue(output.contains("if ($helper.isSword(held) && held != null) use(held);"), output)
+        assertTrue(output.contains("net.minecraft.world.item.Item modporterSword = stack.getItem(); if ($helper.isSword(modporterSword)) use(modporterSword);"), output)
+        assertTrue(output.contains("else if ($helper.isSword(value)) use(((net.minecraft.world.item.Item) value));"), output)
+        assertTrue(output.contains("return $helper.isSword(value);"), output)
+        assertTrue(output.contains("super.hurtEnemy(stack, target, attacker); boolean result = true;"), output)
+        assertTrue(output.contains("public void hurtEnemy("), output)
+        val activation = "com.modporter.generated.example.v2612.items.LegacyItemHitFrames.activate(stack, this);"
+        assertTrue(output.contains("public void hurtEnemy(ItemStack stack, LivingEntity target, LivingEntity attacker) { $activation"), output)
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyItemHitFrames.java").exists())
+        val hitMixins = source.resolve("src/main/java").toFile().walk().filter { it.name == "LegacyItemHitMixin.java" }.toList()
+        assertEquals(1, hitMixins.size, "A tool-only project must generate the one shared runtime without a plain Item callback")
+        assertTrue(output.contains("getBurnTime(ItemStack stack, net.minecraft.world.item.crafting.RecipeType<?> type, net.minecraft.world.level.block.entity.FuelValues modporterFuelValues)"), output)
+        assertTrue(output.contains("public net.minecraft.world.item.ItemStackTemplate getCraftingRemainder(net.minecraft.world.item.ItemInstance modporterInstance)"), output)
+        assertTrue(output.contains("public boolean hasCraftingRemainingItem(ItemStack stack)") && !output.contains("@Override public boolean hasCraftingRemainingItem"), output)
+    }
+
+    @Test fun `sword bindings beyond Item and partial remainder overrides refuse atomically`() {
+        val cases = listOf(
+            "package example; class Tiered { Object tier(Object value) { return value instanceof net.minecraft.world.item.SwordItem sword ? sword.getTier() : null; } }" to "tier test on a non-Item operand",
+            """
+                package example;
+                class Half extends net.minecraft.world.item.Item {
+                    @Override public boolean hasCraftingRemainingItem(net.minecraft.world.item.ItemStack stack) { return true; }
+                }
+            """ to "needs both stack-sensitive methods",
+            """
+                package example;
+                class Odd {
+                    public static final net.minecraft.world.item.Tier T = new net.neoforged.neoforge.common.SimpleTier(null, 1, 1F, 1F, 1, () -> net.minecraft.world.item.crafting.Ingredient.of(make()));
+                    static net.minecraft.world.item.Item make() { return null; }
+                }
+            """ to "no statically known registry id")
+        for ((index, case) in cases.withIndex()) {
+            val (text, expected) = case
+            val (source, api) = fixture("hook-refused-$index")
+            put(source, "src/main/java/example/Case.java", text)
+            val before = snapshot(source)
+            val result = apply(source, api)
+            assertTrue(result.errors.any { it.contains(expected, ignoreCase = true) }, result.errors.joinToString())
+            assertEquals(before, snapshot(source))
+        }
+    }
+
+    @Test fun `loot modifiers receive the codec priority at every construction`() {
+        val (source, api) = fixture("loot")
+        val modifier = put(source, "src/main/java/example/Drops.java", """
+            package example;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import net.neoforged.neoforge.common.loot.LootModifier;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            public class Drops extends LootModifier {
+                static Object codec(RecordCodecBuilder.Instance<Drops> inst) { return codecStart(inst).and("item").apply(inst, Drops::new); }
+                public Drops(LootItemCondition[] conditions, String item) { super(conditions); }
+            }
+        """)
+        val provider = put(source, "src/main/java/example/Provider.java", """
+            package example;
+            class Provider { Object create() { return new Drops(new net.minecraft.world.level.storage.loot.predicates.LootItemCondition[0], "x"); } }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = modifier.readText()
+        assertTrue(output.contains("public Drops(LootItemCondition[] conditions, int modporterPriority, String item) { super(conditions, modporterPriority); }"), output)
+        assertTrue(output.contains("apply(inst, Drops::new)"), output)
+        assertTrue(provider.readText().contains("new Drops(new net.minecraft.world.level.storage.loot.predicates.LootItemCondition[0], net.neoforged.neoforge.common.loot.IGlobalLootModifier.DEFAULT_PRIORITY, \"x\")"), provider.readText())
+    }
+
+    @Test fun `unproven item and recipe shapes refuse atomically`() {
+        val cases = listOf(
+            "Craft.java" to """
+                package example;
+                public class Craft { void run(net.minecraft.world.item.ItemStack stack, net.minecraft.world.level.Level other, net.minecraft.world.entity.player.Player player) { stack.onCraftedBy(other, player, 1); } }
+            """ to "level other than",
+            "Remainder.java" to """
+                package example;
+                public class Remainder extends net.minecraft.world.item.Item { @Override public boolean hasCraftingRemainingItem(net.minecraft.world.item.ItemStack stack) { return true; } }
+            """ to "crafting remainder override",
+            "Probe.java" to """
+                package example;
+                public class Probe { boolean seeds(Object item) { return item instanceof net.minecraft.world.item.ItemNameBlockItem; } }
+            """ to "runtime identity",
+            "Loose.java" to """
+                package example;
+                public class Loose extends net.neoforged.neoforge.common.loot.LootModifier {
+                    static final java.util.function.Function<net.minecraft.world.level.storage.loot.predicates.LootItemCondition[], Loose> FACTORY = Loose::new;
+                    Loose(net.minecraft.world.level.storage.loot.predicates.LootItemCondition[] conditions) { super(conditions); }
+                }
+            """ to "not bound to the base codec fields")
+        for ((index, case) in cases.withIndex()) {
+            val (file, expected) = case
+            val (source, api) = fixture("refused-$index")
+            put(source, "src/main/java/example/${file.first}", file.second)
+            val before = snapshot(source)
+            val result = apply(source, api)
+            assertTrue(result.errors.any { it.contains(expected, ignoreCase = true) }, "${file.first}: ${result.errors.joinToString()}")
+            assertEquals(before, snapshot(source))
+        }
+    }
+}

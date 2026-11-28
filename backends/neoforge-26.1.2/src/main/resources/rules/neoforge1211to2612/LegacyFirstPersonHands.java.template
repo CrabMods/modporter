@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @CLIENT_PACKAGE@.LegacyVanillaLayers;
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.player.AvatarRenderer;
+import net.minecraft.resources.Identifier;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * What 1.21.1 PlayerRenderer#renderHand received and left for a project mixin wrapping it, on the 26.1.2 first-person hand
+ * path. 1.21.1 renderRightHand/renderLeftHand (PoseStack, MultiBufferSource, int, AbstractClientPlayer) passed their player
+ * and buffers to renderHand; 26.1.2 AvatarRenderer#renderRightHand/renderLeftHand (AvatarRenderer.java:257/:270; the
+ * 5-argument forms delegate to them with Minecraft#player, :253/:266) take the player last and call the private renderHand
+ * (:275, called from nowhere else) with their collector and without the player. At their head the player and legacy buffers
+ * of the collector are opened for the wrapped renderHand, and when they return the buffers are submitted. The 1.21.1 model
+ * the project read after renderHand posed it is the 1.21.1 player model view, which takes the 26.1.2 model's pose when
+ * renderHand returns.
+ */
+@Mixin(AvatarRenderer.class)
+public abstract class LegacyFirstPersonHands {
+    @Inject(method = {
+        "renderRightHand(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;ZLnet/minecraft/client/player/AbstractClientPlayer;)V",
+        "renderLeftHand(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;ZLnet/minecraft/client/player/AbstractClientPlayer;)V"},
+        at = @At("HEAD"))
+    private void modporter$openHand(PoseStack poseStack, SubmitNodeCollector collector, int lightCoords, Identifier skinTexture, boolean hasSleeve,
+                                    AbstractClientPlayer player, CallbackInfo info) {
+        LegacyVanillaLayers.openFirstPersonHand(player, collector);
+    }
+
+    @Inject(method = {
+        "renderRightHand(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;ZLnet/minecraft/client/player/AbstractClientPlayer;)V",
+        "renderLeftHand(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;ZLnet/minecraft/client/player/AbstractClientPlayer;)V"},
+        at = @At("RETURN"))
+    private void modporter$closeHand(PoseStack poseStack, SubmitNodeCollector collector, int lightCoords, Identifier skinTexture, boolean hasSleeve,
+                                     AbstractClientPlayer player, CallbackInfo info) {
+        LegacyVanillaLayers.closeFirstPersonHand();
+    }
+
+    @Inject(method = "renderHand(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;Lnet/minecraft/client/model/geom/ModelPart;Z)V",
+        at = @At("RETURN"))
+    @SuppressWarnings("unchecked")
+    private void modporter$handPosed(PoseStack poseStack, SubmitNodeCollector collector, int lightCoords, Identifier skinTexture, ModelPart arm, boolean hasSleeve,
+                                     CallbackInfo info) {
+        LegacyVanillaLayers.viewFirstPerson((AvatarRenderer<AbstractClientPlayer>) (Object) this);
+    }
+}

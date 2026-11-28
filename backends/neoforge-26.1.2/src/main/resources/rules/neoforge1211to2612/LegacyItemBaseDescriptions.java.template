@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.Set;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.Item;
+
+public final class LegacyItemBaseDescriptions {
+    private static final Set<String> KNOWN_SOURCE_ITEMS = Set.of(@KNOWN_SOURCE_ITEMS@);
+    private static final String[] LEGACY_METHODS = {
+        "getDescription", "getDescriptionId", "getOrCreateDescriptionId"
+    };
+    private static final ClassValue<String> LEGACY_OVERRIDE = new ClassValue<>() {
+        @Override
+        protected String computeValue(Class<?> type) {
+            for (Class<?> current = type; current != null && current != Item.class; current = current.getSuperclass()) {
+                for (String name : LEGACY_METHODS) {
+                    Method method;
+                    try {
+                        method = current.getDeclaredMethod(name);
+                    } catch (NoSuchMethodException missing) {
+                        continue;
+                    } catch (LinkageError | SecurityException failure) {
+                        throw new IllegalStateException(
+                            "Cannot inspect runtime Item description hooks for " +
+                                current.getName() + "#" + name + ": " + failure.getClass().getName(),
+                            failure);
+                    }
+                    if (isLegacyVirtualDeclaration(name, method)) {
+                        return current.getName() + "#" + name;
+                    }
+                }
+            }
+            return "";
+        }
+    };
+
+    private static boolean isLegacyVirtualDeclaration(String name, Method method) {
+        int modifiers = method.getModifiers();
+        if (Modifier.isPrivate(modifiers) || Modifier.isStatic(modifiers)) {
+            return false;
+        }
+        return switch (name) {
+            case "getDescription", "getDescriptionId" -> Modifier.isPublic(modifiers);
+            case "getOrCreateDescriptionId" ->
+                Modifier.isPublic(modifiers) || Modifier.isProtected(modifiers);
+            default -> false;
+        };
+    }
+
+    private LegacyItemBaseDescriptions() {}
+
+    public static Component description(Item item) {
+        Class<?> runtimeType = item.getClass();
+        String canonicalName = runtimeType.getCanonicalName();
+        if (canonicalName == null || !KNOWN_SOURCE_ITEMS.contains(canonicalName)) {
+            String legacyOverride = LEGACY_OVERRIDE.get(runtimeType);
+            if (!legacyOverride.isEmpty()) {
+                throw new IllegalStateException("Untransported runtime Item description override: " + legacyOverride);
+            }
+        }
+        return ((LegacyItemDescriptionAccess)(Object)item).@BRIDGE@();
+    }
+}

@@ -1,0 +1,151 @@
+package com.modporter.rules
+
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.modporter.rules.neoforge1211to2612.Neo2612MixinTargetMethods
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class Neo2612MixinTargetMethodsTest {
+    @TempDir lateinit var temp: Path
+
+    private fun source(descriptor: Boolean = false, targetShape: Boolean = false) = """
+        package example;
+        @org.spongepowered.asm.mixin.Mixin(net.minecraft.world.level.block.SweetBerryBushBlock.class)
+        abstract class SweetMixin {
+            @org.spongepowered.asm.mixin.injection.Inject(method = "${if (descriptor) "entityInside(Lnet/minecraft/world/level/block/state/BlockState;)V" else "entityInside"}",
+                at = @org.spongepowered.asm.mixin.injection.At("HEAD"))
+            private void caught(net.minecraft.world.level.block.state.BlockState state, net.minecraft.world.level.Level level,
+                    net.minecraft.core.BlockPos pos, net.minecraft.world.entity.Entity entity,
+                    ${if (targetShape) "net.minecraft.world.entity.InsideBlockEffectApplier effectApplier, boolean isPrecise," else ""}
+                    org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+                int modporterArg4 = 0; int modporterArg5 = modporterArg4;
+            }
+        }
+    """
+
+    @Test fun `SweetBerryBush injector retains old parameters and body while inserting collision safe target arguments`() {
+        val fixture = blockMigrationFixture(temp, "mixin", mapOf("example/SweetMixin.java" to source()))
+        val unit = fixture.units.single()
+        val method = unit.findAll(MethodDeclaration::class.java).single { it.nameAsString == "caught" }
+        val original = method.parameters.toList()
+        val body = method.body.orElseThrow()
+        val planner = Neo2612MixinTargetMethods()
+
+        planner.plan(unit).forEach { it() }
+        val printed = fixture.printed().single()
+        assertPrintMatches(unit, printed)
+
+        assertSame(body, method.body.orElseThrow())
+        original.take(4).forEachIndexed { index, parameter -> assertSame(parameter, method.parameters[index]) }
+        assertEquals("net.minecraft.world.entity.InsideBlockEffectApplier", method.parameters[4].typeAsString)
+        assertEquals("modporterArg4_", method.parameters[4].nameAsString)
+        assertEquals("boolean", method.parameters[5].typeAsString)
+        assertEquals("modporterArg5_", method.parameters[5].nameAsString)
+        assertSame(original[4], method.parameters[6])
+        assertEquals(1, planner.notes().size)
+        assertContains(planner.notes().single().text, "InsideBlockEffectApplier")
+
+        val before = fixture.printed().single()
+        val second = Neo2612MixinTargetMethods()
+        assertTrue(second.plan(unit).isEmpty())
+        assertTrue(second.notes().isEmpty())
+        assertEquals(before, fixture.printed().single())
+    }
+
+    @Test fun `already target shaped injector remains byte stable`() {
+        val fixture = blockMigrationFixture(temp, "target", mapOf("example/SweetMixin.java" to source(targetShape = true)))
+        val before = fixture.printed().single()
+        val planner = Neo2612MixinTargetMethods()
+        assertTrue(planner.plan(fixture.units.single()).isEmpty())
+        assertEquals(before, fixture.printed().single())
+        assertTrue(planner.notes().isEmpty())
+    }
+
+    @Test fun `descriptor qualified injector refuses before mutation`() {
+        val fixture = blockMigrationFixture(temp, "descriptor", mapOf("example/SweetMixin.java" to source(descriptor = true)))
+        val before = fixture.printed().single()
+        assertFailsWith<IllegalArgumentException> { Neo2612MixinTargetMethods().plan(fixture.units.single()) }
+        assertEquals(before, fixture.printed().single())
+    }
+
+    @Test fun `creative slot redirect takes the new invocation receiver and keeps the original handler body`() {
+        val fixture = blockMigrationFixture(temp, "creative", linkedMapOf(
+            "net/minecraft/server/network/ServerGamePacketListenerImpl.java" to """
+                package net.minecraft.server.network;
+                public class ServerGamePacketListenerImpl {}
+            """.trimIndent(),
+            "net/minecraft/server/level/ServerPlayerGameMode.java" to """
+                package net.minecraft.server.level;
+                public class ServerPlayerGameMode { public boolean isCreative() { return false; } }
+            """.trimIndent(),
+            "example/CreativeMixin.java" to """
+                package example;
+                import net.minecraft.server.level.ServerPlayerGameMode;
+                import net.minecraft.server.network.ServerGamePacketListenerImpl;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.At;
+                import org.spongepowered.asm.mixin.injection.Redirect;
+                @Mixin(ServerGamePacketListenerImpl.class)
+                class CreativeMixin {
+                    @Redirect(method = "handleSetCreativeModeSlot", at = @At(value = "INVOKE",
+                        target = "Lnet/minecraft/server/level/ServerPlayerGameMode;isCreative()Z"))
+                    private boolean redirect(final ServerPlayerGameMode gameMode) {
+                        boolean modporterServerPlayer = false;
+                        return gameMode.isCreative() || modporterServerPlayer;
+                    }
+                }
+            """.trimIndent()
+        ))
+        val unit = fixture.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" }
+        val planner = Neo2612MixinTargetMethods()
+        planner.plan(unit).single().invoke()
+        val printed = fixture.printed().single { "CreativeMixin" in it }
+        assertPrintMatches(unit, printed)
+        assertContains(printed, "ServerPlayer;hasInfiniteMaterials()Z")
+        assertContains(printed, "ServerPlayer modporterServerPlayer_")
+        assertContains(printed, "final net.minecraft.server.level.ServerPlayerGameMode gameMode = modporterServerPlayer_.gameMode;")
+        assertContains(printed, "return gameMode.isCreative() || modporterServerPlayer;")
+        assertTrue(Neo2612MixinTargetMethods().plan(unit).isEmpty())
+    }
+
+    @Test fun `creative item addition reads the original GameType through the target accessor`() {
+        val fixture = blockMigrationFixture(temp, "creative-client", linkedMapOf(
+            "net/minecraft/client/multiplayer/MultiPlayerGameMode.java" to """
+                package net.minecraft.client.multiplayer;
+                public class MultiPlayerGameMode {}
+            """.trimIndent(),
+            "net/minecraft/world/level/GameType.java" to """
+                package net.minecraft.world.level;
+                public enum GameType { SURVIVAL; public boolean isCreative() { return false; } }
+            """.trimIndent(),
+            "example/CreativeMixin.java" to """
+                package example;
+                import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+                import net.minecraft.world.level.GameType;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.At;
+                import org.spongepowered.asm.mixin.injection.Redirect;
+                @Mixin(MultiPlayerGameMode.class)
+                class CreativeMixin {
+                    @Redirect(method = "handleCreativeModeItemAdd(Lnet/minecraft/world/item/ItemStack;I)V", at = @At(value = "INVOKE",
+                        target = "Lnet/minecraft/world/level/GameType;isCreative()Z"))
+                    private boolean redirect(GameType gameMode) { return gameMode.isCreative(); }
+                }
+            """.trimIndent()
+        ))
+        val unit = fixture.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" }
+        Neo2612MixinTargetMethods().plan(unit).single().invoke()
+        val printed = fixture.printed().single { "CreativeMixin" in it }
+        assertPrintMatches(unit, printed)
+        assertContains(printed, "LocalPlayer;hasInfiniteMaterials()Z")
+        assertContains(printed, "LocalPlayer modporterLocalPlayer")
+        assertContains(printed.replace(Regex("\\s+"), ""), "gameMode=((net.minecraft.client.multiplayer.MultiPlayerGameMode)(Object)this).getPlayerMode();")
+        assertContains(printed, "return gameMode.isCreative();")
+    }
+}

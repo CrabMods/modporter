@@ -60,6 +60,36 @@ Native acceptance must come from the corresponding artifact-specific gate.
 Do not label a 1.21.1 JAR as 26.1.2: generate, build and validate the new target
 before adding its own target entry.
 
+## NeoForge 26.1.2 candidates
+
+The validation project of `backends/neoforge-26.1.2` gives each candidate its
+artifact-specific gate, publishes it and resolves it for dependents:
+
+- A mod library (for example MMLib, `mysterious_mountain_lib`) goes through
+  `validation/scripts/Invoke-RouteCandidate.ps1` like any target. Its receipt is
+  the sealed `acceptance.json` (`modporter.neo2612-candidate-strict-checkpoint.v1`).
+- A non-mod library (for example Registrate) runs the same runner with
+  `-LibraryGate`. The lanes run its own test mod (`src/test` with
+  `META-INF/neoforge.mods.toml`) with the exact library JAR pinned on the runtime
+  classpath, and `JarLinkage.java` resolves every class, field and method the
+  library's bytecode links against its exact 26.1.2 runtime classpath. The
+  receipt is `modporter.neo2612-library-gate.v1` (`scripts/verify_library_gate.py`);
+  its `proves` and `doesNotProve` lists state the scope.
+- `validation/scripts/port_catalog.py publish` takes the built JAR and that
+  receipt and writes the Maven layout (JAR, POM with the actual dependencies,
+  checksums, the copied receipt) and the catalog entry. It refuses a receipt that
+  did not pass for exactly this JAR on this platform, a second pin for the same
+  module and platform without `--supersede`, an existing coordinate or file with
+  other bytes, an abbreviated provenance commit, and a missing license.
+  Attribution comes from the input's provenance files; the POM names CrabMods as
+  the publishing organization and the upstream repository and commit as its SCM.
+- `Invoke-RouteCandidate.ps1 -PortCatalog <catalog>` resolves a dependent's
+  required runtime mods: mods its own JAR provides (including jar-in-jar mods)
+  need nothing, every other one must come from exactly one verified candidate
+  (plus its POM dependencies when `transitive`). The lanes put each candidate on
+  the runtime classpath as `file:<jar>#sha256=<hex>`; the acceptance verifier
+  requires every mod of a pinned JAR to be loaded by FML from exactly that JAR.
+
 ## Lifecycle
 
 1. Generate a port from a pinned source revision.

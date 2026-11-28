@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.function.Function;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.resources.Identifier;
+
+/**
+ * The 1.21.1 model contract: a texture-to-render-type factory and an abstract colored draw into
+ * one vertex consumer. A 26.1.2 Model only draws its root part through a bound render state, so a
+ * source model that draws its own parts keeps its 1.21.1 body on this class. The parts themselves
+ * stay 26.1.2 ModelParts, whose draw writes the same vertices as in 1.21.1.
+ */
+public abstract class LegacyModel {
+    protected final Function<Identifier, RenderType> renderType;
+
+    public LegacyModel(Function<Identifier, RenderType> renderType) {
+        this.renderType = renderType;
+    }
+
+    public final RenderType renderType(Identifier texture) {
+        return this.renderType.apply(texture);
+    }
+
+    /** The texture-to-render-type factory, which a 26.1.2 model handle of this model reuses. */
+    public final Function<Identifier, RenderType> renderTypeFunction() {
+        return this.renderType;
+    }
+
+    public abstract void renderToBuffer(PoseStack poseStack, VertexConsumer buffer, int packedLight, int packedOverlay, int color);
+
+    public final void renderToBuffer(PoseStack poseStack, VertexConsumer buffer, int packedLight, int packedOverlay) {
+        this.renderToBuffer(poseStack, buffer, packedLight, packedOverlay, -1);
+    }
+}

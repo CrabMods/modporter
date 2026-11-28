@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+import org.jspecify.annotations.Nullable;
+
+/** The 1.21.1 IClientItemExtensions custom renderer query that a legacy `builtin/entity` item model reads. */
+public interface LegacyClientItemExtensions extends IClientItemExtensions {
+    default @Nullable LegacyItemStackRenderer getCustomRenderer() {
+        return null;
+    }
+}

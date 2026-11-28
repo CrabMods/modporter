@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.Tag;
+import org.jetbrains.annotations.UnknownNullability;
+
+/**
+ * NeoForge 21.1 {@code net.neoforged.neoforge.common.util.INBTSerializable} (INBTSerializable.java), which NeoForge 26.1.2
+ * removed for {@code ValueIOSerializable}. This mod's own types keep implementing it unchanged; its data attachments
+ * reach it through {@code LegacyAttachments} with the 1.21.1 compound and registries.
+ */
+public interface INBTSerializable<T extends Tag> {
+    @UnknownNullability
+    T serializeNBT(HolderLookup.Provider provider);
+
+    void deserializeNBT(HolderLookup.Provider provider, T nbt);
+}

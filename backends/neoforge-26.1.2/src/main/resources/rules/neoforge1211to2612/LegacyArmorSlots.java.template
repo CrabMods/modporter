@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Iterator;
+import java.util.NoSuchElementException;
+import java.util.Objects;
+import net.minecraft.world.entity.EntityEquipment;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+
+/** Live read-only iteration of the four slots of 1.21.1 Mob/Player/ArmorStand armour lists. */
+public final class LegacyArmorSlots {
+    private LegacyArmorSlots() {}
+    private static final EquipmentSlot[] SLOTS = {EquipmentSlot.FEET, EquipmentSlot.LEGS, EquipmentSlot.CHEST, EquipmentSlot.HEAD};
+
+    public static Iterable<ItemStack> getArmorSlots(LivingEntity entity) {
+        Objects.requireNonNull(entity);
+@PROJECT_ARMOR_DISPATCH@        EntityEquipment equipment = ((@ACCESSOR@) (Object) entity).@EQUIPMENT_METHOD@();
+        return () -> new Iterator<ItemStack>() {
+            private int index;
+            @Override public boolean hasNext() { return this.index < SLOTS.length; }
+            @Override public ItemStack next() {
+                if (!this.hasNext()) throw new NoSuchElementException();
+                return equipment.get(SLOTS[this.index++]);
+            }
+        };
+    }
+}

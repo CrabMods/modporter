@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.level.ItemLike;
+import net.minecraft.world.level.block.Block;
+
+/** Minecraft 1.20.1's default Item string is the registry PATH, including the default key for unregistered items. */
+public final class LegacyItemStrings {
+    private LegacyItemStrings() {}
+    private static final ClassValue<Class<?>> OWNER = new ClassValue<>() {
+        @Override protected Class<?> computeValue(Class<?> type) {
+            try {
+                return type.getMethod("toString").getDeclaringClass();
+            } catch (NoSuchMethodException failure) {
+                throw new IllegalStateException("Missing ItemLike string contract: " + type.getName(), failure);
+            }
+        }
+    };
+
+    public static String string(Item item) {
+        Objects.requireNonNull(item);
+        if (OWNER.get(item.getClass()) != Item.class) {
+            throw new IllegalStateException("Untransported Item.toString override: " + item.getClass().getName());
+        }
+        return BuiltInRegistries.ITEM.getKey(item).getPath();
+    }
+
+    public static String concat(Item item) {
+        return item == null ? "null" : string(item);
+    }
+
+    /** Keep old native defaults and other virtual strings, without invoking asItem or changing value identity. */
+    public static String string(ItemLike value) {
+        Objects.requireNonNull(value);
+        if (value instanceof Item item) return string(item);
+        if (value instanceof Block block) {
+            if (OWNER.get(block.getClass()) != Block.class) {
+                throw new IllegalStateException("Untransported Block.toString override: " + block.getClass().getName());
+            }
+            return "Block{" + BuiltInRegistries.BLOCK.getKey(block) + "}";
+        }
+        return value.toString();
+    }
+
+    public static String concat(ItemLike value) {
+        return value == null ? "null" : string(value);
+    }
+}

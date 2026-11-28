@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Holder;
+import net.minecraft.world.entity.EntityType;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(EntityType.class)
+public abstract class LegacyEntityTypeTagAccessor implements @ACCESS@ {
+    @Override
+    @Accessor("builtInRegistryHolder")
+    public abstract Holder.Reference<EntityType<?>> @HOOK@();
+}

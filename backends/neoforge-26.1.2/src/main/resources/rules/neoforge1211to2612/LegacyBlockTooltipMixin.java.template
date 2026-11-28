@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.Consumer;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.BannerItem;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.item.component.TooltipDisplay;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * 1.21.1 BlockItem#appendHoverText ran Item's (empty) body and then its block's appendHoverText with the same arguments;
+ * BannerItem overrode it without either. 26.1.2 Item#appendHoverText is empty and no BlockItem subclass overrides it, so its
+ * end is the 1.21.1 forwarding point for a BlockItem itself and for a subclass reaching it through super.
+ */
+@Mixin(Item.class)
+public abstract class LegacyBlockTooltipMixin {
+    @Inject(method = "appendHoverText(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/Item$TooltipContext;Lnet/minecraft/world/item/component/TooltipDisplay;Ljava/util/function/Consumer;Lnet/minecraft/world/item/TooltipFlag;)V", at = @At("TAIL"))
+    private void modporter$blockTooltip(ItemStack stack, Item.TooltipContext context, TooltipDisplay display, Consumer<Component> tooltip, TooltipFlag flag, CallbackInfo callback) {
+        if ((Object) this instanceof BlockItem item && !((Object) this instanceof BannerItem) && item.getBlock() instanceof @TOOLTIP@ block) {
+            block.modporterAppendHoverText(stack, context, display, tooltip, flag);
+        }
+    }
+}

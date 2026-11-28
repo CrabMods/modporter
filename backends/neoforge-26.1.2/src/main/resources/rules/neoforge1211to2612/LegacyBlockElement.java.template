@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonDeserializationContext;
+import com.google.gson.JsonDeserializer;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import java.lang.reflect.Type;
+import java.util.EnumMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import net.minecraft.core.Direction;
+import net.minecraft.util.GsonHelper;
+import net.minecraft.util.Mth;
+import org.joml.Vector3f;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 BlockElement with the NeoForge 21.1 element face data: a box from `from` to `to` (0..16 block units,
+ * -16..32 allowed) with its faces, an optional rotation and the shade flag. Constructing it fills each face's
+ * missing UVs from the box ({@link #uvsByFace}) and makes it the parent of its faces, whose face data defaults to
+ * the element's. Its JSON form is a model element (`from`, `to`, `rotation`, `faces`, `shade`, `neoforge_data`).
+ */
+public class LegacyBlockElement {
+    public final Vector3f from;
+    public final Vector3f to;
+    public final Map<Direction, LegacyBlockElementFace> faces;
+    public final @Nullable LegacyBlockElementRotation rotation;
+    public final boolean shade;
+    private LegacyExtraFaceData faceData;
+
+    public LegacyBlockElement(Vector3f from, Vector3f to, Map<Direction, LegacyBlockElementFace> faces, @Nullable LegacyBlockElementRotation rotation, boolean shade) {
+        this(from, to, faces, rotation, shade, LegacyExtraFaceData.DEFAULT);
+    }
+
+    public LegacyBlockElement(Vector3f from, Vector3f to, Map<Direction, LegacyBlockElementFace> faces, @Nullable LegacyBlockElementRotation rotation, boolean shade,
+                              LegacyExtraFaceData faceData) {
+        this.from = from;
+        this.to = to;
+        this.faces = faces;
+        this.rotation = rotation;
+        this.shade = shade;
+        for (Map.Entry<Direction, LegacyBlockElementFace> entry : this.faces.entrySet()) entry.getValue().uv().setMissingUv(uvsByFace(entry.getKey()));
+        setFaceData(faceData);
+        this.faces.values().forEach(face -> face.parent().setValue(this));
+    }
+
+    /** The default UVs of a face: the box projected onto it. */
+    public float[] uvsByFace(Direction face) {
+        return switch (face) {
+            case DOWN -> new float[]{this.from.x(), 16.0F - this.to.z(), this.to.x(), 16.0F - this.from.z()};
+            case UP -> new float[]{this.from.x(), this.from.z(), this.to.x(), this.to.z()};
+            case NORTH -> new float[]{16.0F - this.to.x(), 16.0F - this.to.y(), 16.0F - this.from.x(), 16.0F - this.from.y()};
+            case SOUTH -> new float[]{this.from.x(), 16.0F - this.to.y(), this.to.x(), 16.0F - this.from.y()};
+            case WEST -> new float[]{this.from.z(), 16.0F - this.to.y(), this.to.z(), 16.0F - this.from.y()};
+            case EAST -> new float[]{16.0F - this.to.z(), 16.0F - this.to.y(), 16.0F - this.from.z(), 16.0F - this.from.y()};
+        };
+    }
+
+    public LegacyExtraFaceData getFaceData() {
+        return this.faceData;
+    }
+
+    public void setFaceData(LegacyExtraFaceData faceData) {
+        this.faceData = Objects.requireNonNull(faceData);
+    }
+
+    /** 1.21.1 BlockElement.Deserializer with the NeoForge 21.1 element face data. */
+    public static class Deserializer implements JsonDeserializer<LegacyBlockElement> {
+        @Override
+        public LegacyBlockElement deserialize(JsonElement json, Type type, JsonDeserializationContext context) throws JsonParseException {
+            JsonObject object = json.getAsJsonObject();
+            Vector3f from = bounded(object, "from");
+            Vector3f to = bounded(object, "to");
+            LegacyBlockElementRotation rotation = null;
+            if (object.has("rotation")) {
+                JsonObject value = GsonHelper.getAsJsonObject(object, "rotation");
+                Vector3f origin = vector(value, "origin").mul(0.0625F);
+                String axisName = GsonHelper.getAsString(value, "axis");
+                Direction.Axis axis = Direction.Axis.byName(axisName.toLowerCase(Locale.ROOT));
+                if (axis == null) throw new JsonParseException("Invalid rotation axis: " + axisName);
+                float angle = GsonHelper.getAsFloat(value, "angle");
+                if (angle != 0.0F && Mth.abs(angle) != 22.5F && Mth.abs(angle) != 45.0F) {
+                    throw new JsonParseException("Invalid rotation " + angle + " found, only -45/-22.5/0/22.5/45 allowed");
+                }
+                rotation = new LegacyBlockElementRotation(origin, axis, angle, GsonHelper.getAsBoolean(value, "rescale", false));
+            }
+            Map<Direction, LegacyBlockElementFace> faces = new EnumMap<>(Direction.class);
+            for (Map.Entry<String, JsonElement> entry : GsonHelper.getAsJsonObject(object, "faces").entrySet()) {
+                Direction face = Direction.byName(entry.getKey());
+                if (face == null) throw new JsonParseException("Unknown facing: " + entry.getKey());
+                faces.put(face, context.deserialize(entry.getValue(), LegacyBlockElementFace.class));
+            }
+            if (faces.isEmpty()) throw new JsonParseException("Expected between 1 and 6 unique faces, got 0");
+            if (object.has("shade") && !GsonHelper.isBooleanValue(object, "shade")) throw new JsonParseException("Expected shade to be a Boolean");
+            boolean shade = GsonHelper.getAsBoolean(object, "shade", true);
+            if (object.has("forge_data")) throw new JsonParseException("forge_data should be replaced by neoforge_data");
+            LegacyExtraFaceData data = LegacyExtraFaceData.read(object.get("neoforge_data"), LegacyExtraFaceData.DEFAULT);
+            return new LegacyBlockElement(from, to, faces, rotation, shade, data);
+        }
+
+        private static Vector3f bounded(JsonObject object, String name) {
+            Vector3f vector = vector(object, name);
+            if (vector.x() < -16.0F || vector.y() < -16.0F || vector.z() < -16.0F || vector.x() > 32.0F || vector.y() > 32.0F || vector.z() > 32.0F) {
+                throw new JsonParseException("'" + name + "' specifier exceeds the allowed boundaries: " + vector);
+            }
+            return vector;
+        }
+
+        private static Vector3f vector(JsonObject object, String name) {
+            JsonArray array = GsonHelper.getAsJsonArray(object, name);
+            if (array.size() != 3) throw new JsonParseException("Expected 3 " + name + " values, found: " + array.size());
+            float[] values = new float[3];
+            for (int index = 0; index < 3; index++) values[index] = GsonHelper.convertToFloat(array.get(index), name + "[" + index + "]");
+            return new Vector3f(values[0], values[1], values[2]);
+        }
+    }
+}

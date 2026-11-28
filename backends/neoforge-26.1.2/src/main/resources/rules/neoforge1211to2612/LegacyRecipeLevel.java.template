@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.level.Level;
+
+/** The backing level whose live recipe manager a source Level delegate used. */
+public interface LegacyRecipeLevel {
+    Level modporter$recipeLevel();
+}

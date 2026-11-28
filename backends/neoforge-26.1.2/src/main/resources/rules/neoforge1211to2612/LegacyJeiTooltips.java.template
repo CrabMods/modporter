@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.datafixers.util.Either;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.BiConsumer;
+import mezz.jei.api.gui.builder.IRecipeSlotBuilder;
+import mezz.jei.api.gui.ingredient.IRecipeSlotView;
+import net.minecraft.network.chat.Component;
+
+/**
+ * Keeps JEI 19.21.2.313's legacy Component-list callback on JEI 29.53.0.115.
+ * Source contracts: IRecipeSlotTooltipCallback#onRichTooltip, JeiTooltip#toLegacyToComponents/removeAll,
+ * and RecipeSlot#getTooltip (callbacks only when an ingredient is displayed).
+ */
+public final class LegacyJeiTooltips {
+    private LegacyJeiTooltips() {}
+
+    public static IRecipeSlotBuilder addTooltipCallback(IRecipeSlotBuilder slot,
+            BiConsumer<IRecipeSlotView, List<Component>> callback) {
+        return slot.addRichTooltipCallback((view, tooltip) -> {
+            if (view.getDisplayedIngredient().isEmpty()) return;
+            List<Component> original = new ArrayList<>();
+            for (var line : tooltip.getLines()) {
+                line.left().filter(Component.class::isInstance).map(Component.class::cast).ifPresent(original::add);
+            }
+            List<Component> changed = new ArrayList<>(original);
+            callback.accept(view, changed);
+            if (!original.equals(changed)) {
+                // The legacy API removed one occurrence per original Component and appended the changed list.
+                // Keep non-Component text, images and the ingredient metadata in the existing builder.
+                for (Component line : original) tooltip.getLines().remove(Either.left(line));
+                tooltip.addAll(changed);
+            }
+        });
+    }
+}

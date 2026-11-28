@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.block.Blocks;
+
+public final class LegacyWaterQueries {
+    private LegacyWaterQueries() {}
+
+    public static boolean isInWaterOrBubble(Entity entity) {
+        return entity.isInWater() || entity.getInBlockState().is(Blocks.BUBBLE_COLUMN);
+    }
+
+    public static boolean isInWaterRainOrBubble(Entity entity) {
+        return entity.isInWater() || ((@RAIN_ACCESSOR@) (Object) entity).@RAIN_METHOD@()
+            || entity.getInBlockState().is(Blocks.BUBBLE_COLUMN);
+    }
+}

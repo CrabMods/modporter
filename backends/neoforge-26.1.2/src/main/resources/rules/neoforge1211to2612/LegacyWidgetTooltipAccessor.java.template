@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.WidgetTooltipHolder;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+/**
+ * The tooltip holder of AbstractWidget (26.1.2 AbstractWidget.java:43, private), which 1.21.1 read through the public
+ * AbstractWidget#getTooltip (1.21.1 AbstractWidget.java:75-77, {@code return this.tooltip.get();}); 26.1.2 removed the
+ * getter and kept the holder and its get() (WidgetTooltipHolder.java).
+ */
+@Mixin(AbstractWidget.class)
+public interface LegacyWidgetTooltipAccessor {
+    @Accessor("tooltip")
+    WidgetTooltipHolder modporter$tooltip();
+}

@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.LivingEntity;
+import net.neoforged.neoforge.common.damagesource.DamageContainer;
+
+/** Marker and source-entry bridge for a migrated 1.21.1 LivingEntity#actuallyHurt body. */
+public interface LegacyActualHurt {
+    /** Public and owner-namespaced so independently ported mods cannot merge the same bridge name into one entity class. */
+    default void @BRIDGE@(DamageContainer container) {
+        LegacyActualHurtFrames.activate((LivingEntity) (Object) this, container);
+    }
+}

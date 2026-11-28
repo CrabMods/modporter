@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.Level;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(Level.class)
+public abstract class LegacyBrushLevelRandomMixin implements @ACCESS@.LevelRandom {
+    @Override
+    @Accessor("random")
+    public abstract RandomSource @PREFIX@random();
+}

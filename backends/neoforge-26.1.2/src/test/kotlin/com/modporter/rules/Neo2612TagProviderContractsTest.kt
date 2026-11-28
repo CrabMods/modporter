@@ -24,6 +24,8 @@ class Neo2612TagProviderContractsTest {
             "net/minecraft/core/HolderLookup.java" to "package net.minecraft.core; public class HolderLookup { public interface Provider {} }",
             "net/minecraft/core/Registry.java" to "package net.minecraft.core; public interface Registry<T> {}",
             "net/minecraft/resources/ResourceKey.java" to "package net.minecraft.resources; public class ResourceKey<T> {}",
+            "net/minecraft/resources/ResourceLocation.java" to "package net.minecraft.resources; public class ResourceLocation { public static ResourceLocation parse(String name) { return null; } }",
+            "net/minecraft/tags/ItemTags.java" to "package net.minecraft.tags; public class ItemTags { public static String create(net.minecraft.resources.ResourceLocation id) { return null; } }",
             "net/minecraft/data/PackOutput.java" to "package net.minecraft.data; public class PackOutput {}",
             "net/minecraft/world/level/biome/Biome.java" to "package net.minecraft.world.level.biome; public class Biome {}",
             "net/minecraft/world/level/block/Block.java" to "package net.minecraft.world.level.block; public class Block {}",
@@ -66,9 +68,14 @@ class Neo2612TagProviderContractsTest {
             import net.minecraft.data.tags.ItemTagsProvider;
             import net.minecraft.data.tags.BiomeTagsProvider;
             import net.minecraft.world.level.biome.Biome;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.tags.ItemTags;
             import net.neoforged.neoforge.common.data.BlockTagsProvider;
             import net.neoforged.neoforge.common.data.ExistingFileHelper;
             class Items extends ItemTagsProvider {
+                static final String GLASS = ItemTags.create(ResourceLocation.parse("forge:glass"));
+                static final String PANES = ItemTags.create(ResourceLocation.parse("forge:glass_panes"));
+                static final String BERRIES = ItemTags.create(ResourceLocation.parse("forge:berries"));
                 Items(PackOutput out,CompletableFuture<HolderLookup.Provider> lookup,BlockTagsProvider blocks,String id,ExistingFileHelper helper) {
                     super(out,lookup,blocks.contentsGetter(),id,helper);
                 }
@@ -76,10 +83,14 @@ class Neo2612TagProviderContractsTest {
             }
             class Biomes extends BiomeTagsProvider {
                 TagAppender<Biome> field;
+                TagAppender<?> any;
+                <T extends TagAppender<? extends Biome>> T identity(T appender) { return appender; }
                 Biomes(PackOutput out,CompletableFuture<HolderLookup.Provider> lookup,String id,ExistingFileHelper helper) { super(out,lookup,id,helper); }
                 protected void addTags(HolderLookup.Provider lookup) {}
             }
         """)
+        val authored = """{"values":["minecraft:glass_pane"]}"""
+        val authoredPanes = put(input, "src/main/resources/data/forge/tags/item/glass_panes.json", authored)
         val solver=CombinedTypeSolver();val config=ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
         solver.add(JavaParserTypeSolver(api,config));solver.add(JavaParserTypeSolver(input.resolve("src/main/java"),config));solver.add(ReflectionTypeSolver())
         val context=MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge","1.21.1"),PlatformCoordinate("neoforge","26.1.2")),allowExperimental=true)
@@ -90,8 +101,14 @@ class Neo2612TagProviderContractsTest {
         assertTrue(text.contains("super(out,lookup,blocks.contentsGetter(),id,helper)"),text)
         assertTrue(text.contains("super(out,lookup,id)"),text)
         assertTrue(text.contains("TagAppender<net.minecraft.resources.ResourceKey<Biome>, Biome>"),text)
+        assertContains(text, "TagAppender<? extends net.minecraft.resources.ResourceKey<?>, ?> any")
+        assertContains(text, "TagAppender<? extends net.minecraft.resources.ResourceKey<? extends Biome>, ? extends Biome>> T identity")
         val generated=input.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyItemTagsProvider.java").readText()
         assertTrue(generated.contains("thenCombine(blockTags"))
         assertTrue(generated.contains("getRemoveEntries().forEach(to::remove)"))
+        val fallbacks = input.resolve("src/modporter-retained/resources/data/forge/tags/item")
+        assertContains(fallbacks.resolve("glass.json").readText(), "\"#c:glass_blocks\"")
+        assertTrue(!fallbacks.resolve("glass_panes.json").exists() && !fallbacks.resolve("berries.json").exists())
+        assertEquals(authored, authoredPanes.readText())
     }
 }

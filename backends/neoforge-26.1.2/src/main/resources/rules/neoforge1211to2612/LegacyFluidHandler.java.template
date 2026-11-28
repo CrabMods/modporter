@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.capability.IFluidHandler;
+import net.neoforged.neoforge.transfer.ResourceHandler;
+import net.neoforged.neoforge.transfer.ResourceHandlerUtil;
+import net.neoforged.neoforge.transfer.TransferPreconditions;
+import net.neoforged.neoforge.transfer.fluid.FluidResource;
+import net.neoforged.neoforge.transfer.fluid.FluidUtil;
+import net.neoforged.neoforge.transfer.transaction.Transaction;
+import net.neoforged.neoforge.transfer.transaction.TransactionContext;
+
+/** Source fluid operations and native transactional resources share one journaled storage. */
+@SuppressWarnings({"removal", "deprecation"})
+public interface LegacyFluidHandler extends IFluidHandler, ResourceHandler<FluidResource> {
+    static LegacyFluidHandler wrap(ResourceHandler<FluidResource> resources) {
+        return resources == null ? null : resources instanceof LegacyFluidHandler legacy ? legacy : new Native(resources);
+    }
+    static ResourceHandler<FluidResource> nativeOf(IFluidHandler handler) {
+        if (handler == null) return null;
+        if (handler instanceof Native wrapped) return wrapped.resources;
+        if (handler instanceof LegacyFluidHandler legacy) return legacy;
+        throw new IllegalArgumentException("Legacy fluid provider has no verified native transaction journal");
+    }
+    private void index(int index) {
+        if (index < 0 || index >= getTanks()) throw new IndexOutOfBoundsException(index);
+    }
+    @Override default int size() { return getTanks(); }
+    @Override default FluidResource getResource(int index) { index(index);return FluidResource.of(getFluidInTank(index)); }
+    @Override default long getAmountAsLong(int index) { index(index);return getFluidInTank(index).getAmount(); }
+    @Override default long getCapacityAsLong(int index, FluidResource resource) {
+        index(index);int capacity=getTankCapacity(index);
+        if (capacity < 0) throw new IllegalStateException("Negative legacy fluid capacity has no native resource representation");
+        return capacity;
+    }
+    @Override default boolean isValid(int index, FluidResource resource) {
+        index(index);TransferPreconditions.checkNonEmptyNonNegative(resource,1);
+        return isFluidValid(index,resource.toStack(1));
+    }
+    private static Transaction nested(TransactionContext parent) {
+        java.util.Objects.requireNonNull(parent);
+        if (Transaction.getCurrentOpenedTransaction()!=parent) throw new IllegalStateException("Transfer parent is closed or not current");
+        return Transaction.open(parent);
+    }
+    @Override default int insert(int index, FluidResource resource, int amount, TransactionContext transaction) {
+        index(index);TransferPreconditions.checkNonEmptyNonNegative(resource,amount);
+        if (amount==0) return 0;
+        try (Transaction tx=nested(transaction)) {
+            int inserted=fill(resource.toStack(amount),FluidAction.EXECUTE);
+            if (inserted<0 || inserted>amount) throw new IllegalStateException("Legacy fluid fill returned an invalid amount");
+            tx.commit();return inserted;
+        }
+    }
+    @Override default int extract(int index, FluidResource resource, int amount, TransactionContext transaction) {
+        index(index);TransferPreconditions.checkNonEmptyNonNegative(resource,amount);
+        if (amount==0 || !getResource(index).equals(resource)) return 0;
+        try (Transaction tx=nested(transaction)) {
+            FluidStack drained=drain(resource.toStack(amount),FluidAction.EXECUTE);int extracted=drained.getAmount();
+            if (extracted<0 || extracted>amount || !drained.isEmpty() && !FluidResource.of(drained).equals(resource))
+                throw new IllegalStateException("Legacy fluid drain changed its resource or returned an excess amount");
+            tx.commit();return extracted;
+        }
+    }
+    final class Native implements LegacyFluidHandler {
+        private final ResourceHandler<FluidResource> resources;
+        private Native(ResourceHandler<FluidResource> resources) { this.resources=resources; }
+        @Override public int getTanks() { return resources.size(); }
+        @Override public FluidStack getFluidInTank(int tank) { return FluidUtil.getStack(resources,tank); }
+        @Override public int getTankCapacity(int tank) { return resources.getCapacityAsInt(tank,FluidResource.EMPTY); }
+        @Override public boolean isFluidValid(int tank, FluidStack stack) { return resources.isValid(tank,FluidResource.of(stack)); }
+        @Override public int fill(FluidStack stack, FluidAction action) {
+            if (stack.isEmpty()) return 0;
+            try (Transaction tx=Transaction.open(Transaction.getCurrentOpenedTransaction())) {
+                int result=resources.insert(FluidResource.of(stack),stack.getAmount(),tx);
+                if (action.execute()) tx.commit();return result;
+            }
+        }
+        @Override public FluidStack drain(FluidStack stack, FluidAction action) {
+            if (stack.isEmpty()) return FluidStack.EMPTY;
+            try (Transaction tx=Transaction.open(Transaction.getCurrentOpenedTransaction())) {
+                int result=resources.extract(FluidResource.of(stack),stack.getAmount(),tx);
+                if (action.execute()) tx.commit();return result==0 ? FluidStack.EMPTY : stack.copyWithAmount(result);
+            }
+        }
+        @Override public FluidStack drain(int amount, FluidAction action) {
+            if (amount<=0) return FluidStack.EMPTY;
+            try (Transaction tx=Transaction.open(Transaction.getCurrentOpenedTransaction())) {
+                var extracted=ResourceHandlerUtil.extractFirst(resources,resource->true,amount,tx);
+                if (action.execute()) tx.commit();return extracted==null ? FluidStack.EMPTY : extracted.resource().toStack(extracted.amount());
+            }
+        }
+        @Override public int size() { return resources.size(); }
+        @Override public FluidResource getResource(int index) { return resources.getResource(index); }
+        @Override public long getAmountAsLong(int index) { return resources.getAmountAsLong(index); }
+        @Override public long getCapacityAsLong(int index,FluidResource resource) { return resources.getCapacityAsLong(index,resource); }
+        @Override public boolean isValid(int index,FluidResource resource) { return resources.isValid(index,resource); }
+        @Override public int insert(int index,FluidResource resource,int amount,TransactionContext tx) { return resources.insert(index,resource,amount,tx); }
+        @Override public int extract(int index,FluidResource resource,int amount,TransactionContext tx) { return resources.extract(index,resource,amount,tx); }
+    }
+}

@@ -1,0 +1,82 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.*
+
+/**
+ * 1.21.1 AbstractButton#onPress() became 26.1.2 AbstractButton#onPress(InputWithModifiers): AbstractButton#onClick and
+ * #keyPressed pass their event where 1.21.1 called onPress().
+ * - A 1.21.1 override takes the input parameter and keeps its body, which never had an input to read.
+ * - `super.onPress()` inside it forwards the same input.
+ * - Any other press goes through a Button receiver: 1.21.1 Button#onPress() ran `this.onPress.onPress(this)`, 26.1.2
+ *   Button#onPress(InputWithModifiers) runs the same callback and ignores its input, no 26.1.2 vanilla Button subclass
+ *   overrides it, and project overrides are ported as above, so a neutral input (unknown key, no modifiers) keeps the
+ *   effect. A receiver typed above Button may dispatch to CycleButton, whose 1.21.1 press read the global shift state
+ *   and whose 26.1.2 press reads the input; it fails closed.
+ */
+internal object Neo2612ButtonContracts {
+    private const val ABSTRACT_BUTTON = "net.minecraft.client.gui.components.AbstractButton"
+    private const val BUTTON = "net.minecraft.client.gui.components.Button"
+    private const val INPUT = "modporter\$input"
+    private const val NEUTRAL = "new net.minecraft.client.input.KeyEvent(-1, 0, 0)"
+
+    private fun lineage(type: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration): Set<String> =
+        runCatching { type.allAncestors.map { it.qualifiedName }.toSet() + type.qualifiedName }.getOrDefault(setOf(type.qualifiedName))
+
+    /** The class declaring [method], or the anonymous class body around it. */
+    private fun owner(method: MethodDeclaration): Set<String>? {
+        val parent = method.parentNode.orElse(null)
+        return when (parent) {
+            is ClassOrInterfaceDeclaration -> runCatching { lineage(parent.resolve()) }.getOrNull()
+            is ObjectCreationExpr -> runCatching { lineage(parent.type.resolve().asReferenceType().typeDeclaration.orElseThrow()) }.getOrNull()
+            else -> null
+        }
+    }
+
+    fun plan(unit: CompilationUnit, types: com.github.javaparser.resolution.TypeSolver): List<() -> Unit> {
+        val actions = mutableListOf<() -> Unit>()
+        val overrides = unit.findAll(MethodDeclaration::class.java).filter { it.nameAsString == "onPress" && it.parameters.isEmpty() && !it.isStatic }
+            .filter { method ->
+                val lineage = owner(method)
+                require(lineage != null || !method.isAnnotationPresent("Override")) { "Cannot resolve the button type overriding onPress(): ${method.declarationAsString}" }
+                lineage != null && ABSTRACT_BUTTON in lineage
+            }
+        for (method in overrides) {
+            val supers = method.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "onPress" && it.arguments.isEmpty() && it.scope.orElse(null) is SuperExpr }
+            require(method.findAll(NameExpr::class.java).none { it.nameAsString == INPUT }) { "Button press input name is taken: ${method.declarationAsString}" }
+            actions += {
+                method.addParameter(StaticJavaParser.parseType("net.minecraft.client.input.InputWithModifiers"), INPUT)
+                supers.forEach { it.addArgument(NameExpr(INPUT)) }
+            }
+        }
+        // Node equality is structural; super presses already forwarded are matched by identity.
+        val handled = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodCallExpr, Boolean>()).apply {
+            overrides.forEach { method -> addAll(method.findAll(MethodCallExpr::class.java).filter { it.scope.orElse(null) is SuperExpr }) }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "onPress" || call.arguments.isNotEmpty() || call in handled) continue
+            // Receiver chains JavaParser cannot type (stream method references) take Neo2612Resolution's re-typing; a
+            // press that still cannot be typed is left alone only when its receiver provably is no button.
+            val resolved = try { Neo2612Resolution.method(call, types) } catch (failure: RuntimeException) {
+                require(Neo2612Resolution.cannotBeOwnedBy(call, setOf(ABSTRACT_BUTTON), types)) {
+                    "Cannot type the receiver of the 1.21.1 press $call (${failure.message?.lineSequence()?.firstOrNull()}); whether it reaches " +
+                        "AbstractButton#onPress, and which 26.1.2 input keeps its effect, is unproven"
+                }
+                continue
+            }
+            val declaring = runCatching { lineage(resolved.declaringType()) }.getOrNull() ?: throw IllegalArgumentException("Cannot type the owner of the button press $call")
+            if (ABSTRACT_BUTTON !in declaring) continue
+            val scope = call.scope.orElse(null)
+            val receiver = if (scope == null || scope is ThisExpr) call.findAncestor(ClassOrInterfaceDeclaration::class.java).map { runCatching { lineage(it.resolve()) }.getOrNull() }.orElse(null)
+                else runCatching { Neo2612Resolution.receiverType(call, types).asReferenceType().typeDeclaration.orElseThrow() }.getOrNull()?.let(::lineage)
+            require(receiver != null && BUTTON in receiver) {
+                "Button press through a receiver typed above Button may reach CycleButton, whose 26.1.2 press reads the input modifiers its 1.21.1 press read globally: $call"
+            }
+            actions += { call.addArgument(StaticJavaParser.parseExpression(NEUTRAL)) }
+        }
+        return actions
+    }
+}

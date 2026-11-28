@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+public interface LegacyDynamicItemName {
+    String @HOOK@();
+}

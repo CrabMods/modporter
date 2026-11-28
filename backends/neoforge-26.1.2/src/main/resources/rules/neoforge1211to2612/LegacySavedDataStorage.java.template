@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.datafixers.util.Pair;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.DynamicOps;
+import java.io.File;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.EndTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.saveddata.SavedData;
+import net.minecraft.world.level.saveddata.SavedDataType;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.level.storage.SavedDataStorage;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * NeoForge 1.21.1 DimensionDataStorage#computeIfAbsent, #get and #set (DimensionDataStorage.java:43-82) on a 26.1.2
+ * SavedDataStorage.
+ * <p>
+ * Each 1.21.1 data name is a 26.1.2 SavedDataType whose id only keys the storage cache (SavedDataType.java:35-43 compares
+ * ids): the generated SavedDataStorage mixin resolves that id to the 1.21.1 file, {@code <name>.dat} in the 1.21.1 data
+ * folder of the storage's level (DimensionType.java:152-162, ServerChunkCache.java:85; 26.1.2 DimensionStorageFileFix
+ * moves no mod file), and {@link #legacyCleanupPrefix} names the temporary files 1.21.1 cleaned there after a read
+ * (DimensionDataStorage.java:109-112). The file keeps the 1.21.1 layout: {@code data} holds the compound written by
+ * {@link LegacyPersistentData#save} and {@code DataVersion} the current version (SavedData.java:33-52,
+ * SavedDataStorage.java:220-226); a read applies the factory's data fix type exactly as both versions do
+ * (DimensionDataStorage.java:101-106, SavedDataStorage.java:133-138) and hands the factory's deserializer the
+ * {@code data} compound, or an empty compound when it is missing (CompoundTag#getCompound).
+ */
+public final class LegacySavedDataStorage {
+    private static final String NAMESPACE = "@MODID@";
+    private static final String PREFIX = "legacy_saved_data/";
+    private static final Map<Identifier, String> NAMES = new ConcurrentHashMap<>();
+
+    private LegacySavedDataStorage() {}
+
+    /** DimensionDataStorage#computeIfAbsent (DimensionDataStorage.java:43-52). */
+    public static <T extends SavedData & LegacyPersistentData> T computeIfAbsent(SavedDataStorage storage, LegacySavedData.Factory<T> factory, String name) {
+        T data = get(storage, factory, name);
+        if (data != null) {
+            return data;
+        }
+        T created = factory.constructor().get();
+        set(storage, name, created);
+        return created;
+    }
+
+    /**
+     * DimensionDataStorage#get (DimensionDataStorage.java:54-63): the cached data of {@code name}, or the data read from its
+     * file with this factory, cached even when absent (SavedDataStorage.java:85-111).
+     */
+    public static <T extends SavedData & LegacyPersistentData> @Nullable T get(SavedDataStorage storage, LegacySavedData.Factory<T> factory, String name) {
+        return storage.get(type(name, factory));
+    }
+
+    /**
+     * DimensionDataStorage#set (DimensionDataStorage.java:80-82) caches the data without changing its dirty flag;
+     * 26.1.2 SavedDataStorage#set (:113-116) also marks it dirty, so the flag is restored.
+     */
+    public static <T extends SavedData & LegacyPersistentData> void set(SavedDataStorage storage, String name, T data) {
+        boolean dirty = data.isDirty();
+        storage.set(LegacySavedDataStorage.<T>type(name, null), data);
+        data.setDirty(dirty);
+    }
+
+    /** The 1.21.1 file of a type this class created, or null for any other type. */
+    public static @Nullable Path legacyFile(Identifier id, @Nullable ServerLevel level, Path dataFolder) {
+        String name = NAMES.get(id);
+        return name == null ? null : new File(legacyFolder(level, dataFolder).toFile(), name + ".dat").toPath();
+    }
+
+    /** The prefix 1.21.1 cleaned temporary files with after reading a type this class created, or null for any other type. */
+    public static @Nullable String legacyCleanupPrefix(Identifier id) {
+        return NAMES.get(id);
+    }
+
+    /**
+     * The 1.21.1 data folder of a level storage: {@code DimensionType#getStorageFolder(dimension, world).resolve("data")}
+     * (1.21.1 DimensionType.java:152-162, ServerChunkCache.java:85). A storage without a level keeps its own folder.
+     */
+    public static Path legacyFolder(@Nullable ServerLevel level, Path dataFolder) {
+        if (level == null) {
+            return dataFolder;
+        }
+        Path world = level.getServer().getWorldPath(LevelResource.ROOT);
+        ResourceKey<Level> dimension = level.dimension();
+        Path folder;
+        if (dimension == Level.OVERWORLD) {
+            folder = world;
+        } else if (dimension == Level.END) {
+            folder = world.resolve("DIM1");
+        } else if (dimension == Level.NETHER) {
+            folder = world.resolve("DIM-1");
+        } else {
+            folder = world.resolve("dimensions").resolve(dimension.identifier().getNamespace()).resolve(dimension.identifier().getPath());
+        }
+        return folder.resolve("data");
+    }
+
+    private static <T extends SavedData & LegacyPersistentData> SavedDataType<T> type(String name, LegacySavedData.@Nullable Factory<T> factory) {
+        Identifier id = id(name);
+        Codec<T> codec = codec(name, factory);
+        return new SavedDataType<>(id, level -> {
+            if (factory == null) {
+                throw new IllegalStateException("No 1.21.1 factory creates saved data " + name);
+            }
+            return factory.constructor().get();
+        }, level -> codec, factory == null ? null : factory.type());
+    }
+
+    /** A valid, injective id path for any 1.21.1 data name: [a-z0-9.-] kept, every other character as _ and four hex digits. */
+    private static Identifier id(String name) {
+        StringBuilder path = new StringBuilder(PREFIX);
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-') {
+                path.append(c);
+            } else {
+                path.append('_').append(String.format("%04x", (int) c));
+            }
+        }
+        Identifier id = Identifier.fromNamespaceAndPath(NAMESPACE, path.toString());
+        NAMES.putIfAbsent(id, name);
+        return id;
+    }
+
+    private static <T extends SavedData & LegacyPersistentData> Codec<T> codec(String name, LegacySavedData.@Nullable Factory<T> factory) {
+        return new Codec<>() {
+            @Override
+            public <O> DataResult<Pair<T, O>> decode(DynamicOps<O> ops, O input) {
+                if (factory == null) {
+                    return DataResult.error(() -> "No 1.21.1 factory reads saved data " + name);
+                }
+                HolderLookup.Provider registries = registries(ops);
+                if (registries == null || !(ops.empty() instanceof EndTag)) {
+                    return DataResult.error(() -> "1.21.1 saved data " + name + " is read from NBT with its registries");
+                }
+                CompoundTag data = input instanceof CompoundTag compound ? compound : new CompoundTag();
+                T value = factory.deserializer().apply(data, registries);
+                if (value == null) {
+                    return DataResult.error(() -> "The 1.21.1 deserializer of saved data " + name + " returned no data");
+                }
+                return DataResult.success(Pair.of(value, input));
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public <O> DataResult<O> encode(T value, DynamicOps<O> ops, O prefix) {
+                HolderLookup.Provider registries = registries(ops);
+                if (registries == null || !(ops.empty() instanceof EndTag) || !(prefix instanceof EndTag)) {
+                    return DataResult.error(() -> "1.21.1 saved data " + name + " is written as NBT with its registries");
+                }
+                // 1.21.1 wrote a copy, so a compound shared with live state cannot change while the file is written (SavedData.java:39-40).
+                Tag tag = value.save(new CompoundTag(), registries).copy();
+                return DataResult.success((O) tag);
+            }
+        };
+    }
+
+    /** The registries of the storage's serialization context (SavedDataStorage.java:100, :212; HolderLookup.java:44). */
+    private static HolderLookup.@Nullable Provider registries(DynamicOps<?> ops) {
+        if (ops instanceof RegistryOps<?> registryOps && registryOps.lookupProvider instanceof RegistryOps.HolderLookupAdapter adapter) {
+            return adapter.lookupProvider;
+        }
+        return null;
+    }
+}

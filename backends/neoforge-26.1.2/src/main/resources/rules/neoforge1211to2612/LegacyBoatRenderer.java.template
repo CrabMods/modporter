@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.ImmutableMap;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.datafixers.util.Pair;
+import com.mojang.math.Axis;
+import java.util.Map;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import org.joml.Quaternionf;
+import @ENTITY_PACKAGE@.LegacyBoat;
+import @ENTITY_PACKAGE@.LegacyBoatTypes;
+
+/**
+ * The 1.21.1 BoatRenderer on the legacy entity renderer: the hurt wobble, the bubble column tilt (applied whatever the
+ * water state, as 1.21.1 applied it; 26.1.2 skips it under water), the boat model with the 1.21.1 paddle animation and
+ * the water patch drawn with the 26.1.2 water mask while the boat is above water.
+ * <p>
+ * The 1.21.1 renderer chose the model and texture by the boat variant, baking the vanilla boat layers of every variant
+ * (rafts with the raft model). Here the variant lookup covers the boat variants this project's 1.21.1 Boat.Type extension
+ * added ({@link LegacyBoatTypes}), which 1.21.1 drew with the boat model of a boat layer and the texture
+ * {@code textures/entity/[chest_]boat/<variant>.png} of the variant name; the port registers this renderer for each of
+ * their entity types. A source subclass overrides {@link #getModelWithLocation} (the port requires it).
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public class LegacyBoatRenderer extends LegacyEntityRenderer<AbstractBoat> {
+    private final Map<LegacyBoat.Type, Pair<Identifier, LegacyListModel<AbstractBoat>>> boatResources;
+
+    public LegacyBoatRenderer(EntityRendererProvider.Context context, boolean chest) {
+        super(context);
+        this.shadowRadius = 0.8F;
+        ImmutableMap.Builder<LegacyBoat.Type, Pair<Identifier, LegacyListModel<AbstractBoat>>> resources = ImmutableMap.builder();
+        for (LegacyBoat.Type type : LegacyBoatTypes.extended()) {
+            LegacyListModel<AbstractBoat> model = chest ? new LegacyChestBoatModel(LegacyChestBoatModel.createBodyModel().bakeRoot())
+                : new LegacyBoatModel(LegacyBoatModel.createBodyModel().bakeRoot());
+            resources.put(type, Pair.of(textureLocation(type, chest), model));
+        }
+        this.boatResources = resources.build();
+    }
+
+    /** 1.21.1 BoatRenderer#getTextureLocation(Boat.Type, boolean). */
+    private static Identifier textureLocation(LegacyBoat.Type type, boolean chest) {
+        return chest ? Identifier.parse(type.getName()).withPrefix("textures/entity/chest_boat/").withSuffix(".png")
+            : Identifier.parse(type.getName()).withPrefix("textures/entity/boat/").withSuffix(".png");
+    }
+
+    @Override
+    public void render(AbstractBoat boat, float entityYaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight) {
+        poseStack.pushPose();
+        poseStack.translate(0.0F, 0.375F, 0.0F);
+        poseStack.mulPose(Axis.YP.rotationDegrees(180.0F - entityYaw));
+        float hurt = (float) boat.getHurtTime() - partialTick;
+        float damage = boat.getDamage() - partialTick;
+        if (damage < 0.0F) {
+            damage = 0.0F;
+        }
+        if (hurt > 0.0F) {
+            poseStack.mulPose(Axis.XP.rotationDegrees(Mth.sin(hurt) * hurt * damage / 10.0F * (float) boat.getHurtDir()));
+        }
+        float bubble = boat.getBubbleAngle(partialTick);
+        if (!Mth.equal(bubble, 0.0F)) {
+            poseStack.mulPose(new Quaternionf().setAngleAxis(boat.getBubbleAngle(partialTick) * (float) (Math.PI / 180.0), 1.0F, 0.0F, 1.0F));
+        }
+        Pair<Identifier, LegacyListModel<AbstractBoat>> pair = this.getModelWithLocation(boat);
+        Identifier texture = pair.getFirst();
+        LegacyListModel<AbstractBoat> model = pair.getSecond();
+        poseStack.scale(-1.0F, -1.0F, 1.0F);
+        poseStack.mulPose(Axis.YP.rotationDegrees(90.0F));
+        model.setupAnim(boat, partialTick, 0.0F, -0.1F, 0.0F, 0.0F);
+        VertexConsumer consumer = buffers.getBuffer(model.renderType(texture));
+        model.renderToBuffer(poseStack, consumer, packedLight, OverlayTexture.NO_OVERLAY);
+        if (!boat.isUnderWater()) {
+            VertexConsumer mask = buffers.getBuffer(RenderTypes.waterMask());
+            if (model instanceof LegacyWaterPatchModel patch) {
+                patch.waterPatch().render(poseStack, mask, packedLight, OverlayTexture.NO_OVERLAY);
+            }
+        }
+        poseStack.popPose();
+        super.render(boat, entityYaw, partialTick, poseStack, buffers, packedLight);
+    }
+
+    @Override
+    public Identifier getTextureLocation(AbstractBoat boat) {
+        return this.getModelWithLocation(boat).getFirst();
+    }
+
+    public Pair<Identifier, LegacyListModel<AbstractBoat>> getModelWithLocation(AbstractBoat boat) {
+        Pair<Identifier, LegacyListModel<AbstractBoat>> resource = this.boatResources.get(LegacyBoat.variantOf(boat));
+        if (resource == null) {
+            throw new IllegalStateException("No 1.21.1 boat model for the variant of " + boat);
+        }
+        return resource;
+    }
+
+    /** The renderers of the extended variants' boat and chest boat entity types (1.21.1 drew them with BoatRenderer). */
+    @SubscribeEvent
+    static void registerRenderers(EntityRenderersEvent.RegisterRenderers event) {
+        for (LegacyBoat.Type type : LegacyBoatTypes.extended()) {
+            event.registerEntityRenderer(LegacyBoatTypes.boat(type), context -> new LegacyBoatRenderer(context, false));
+            event.registerEntityRenderer(LegacyBoatTypes.chestBoat(type), context -> new LegacyBoatRenderer(context, true));
+        }
+    }
+}

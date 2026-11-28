@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.authlib.GameProfile;
+import java.util.Set;
+import java.util.UUID;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.LevelBasedPermissionSet;
+import net.minecraft.server.permissions.PermissionLevel;
+import net.minecraft.server.players.NameAndId;
+import net.minecraft.server.players.PlayerList;
+import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.clock.WorldClocks;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.border.BorderChangeListener;
+import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.dimension.end.EnderDragonFight;
+import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.saveddata.WeatherData;
+import net.minecraft.world.level.storage.DerivedLevelData;
+import net.minecraft.world.level.storage.LevelData;
+import net.neoforged.neoforge.common.util.FakePlayer;
+import net.neoforged.neoforge.event.EventHooks;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
+
+/**
+ * 1.21.1 server members that 26.1.2 removed, with their 1.21.1 dispatch.
+ */
+public final class LegacyServerApis {
+    /** 1.21.1 {@code Mth.RANDOM} (Mth.java:37): one process-wide, thread-safe, unseeded source of insecure ids. */
+    private static final RandomSource RANDOM = RandomSource.createThreadSafe();
+    /** The client level data class, named so that a dedicated server never loads it. */
+    private static final String CLIENT_LEVEL_DATA = "net.minecraft.client.multiplayer.ClientLevel$ClientLevelData";
+
+    private LegacyServerApis() {
+    }
+
+    /**
+     * 1.21.1 {@code Entity#getServer()} (Entity.java:2917: the level's server), which only NeoForge's {@code FakePlayer}
+     * overrode (FakePlayer.java:136: the current server).
+     */
+    public static MinecraftServer getServer(Entity entity) {
+        if (entity instanceof FakePlayer) {
+            return ServerLifecycleHooks.getCurrentServer();
+        }
+        return entity.level().getServer();
+    }
+
+    /** 1.21.1 {@code Mth#createInsecureUUID()} (Mth.java:297). */
+    public static UUID createInsecureUUID() {
+        return Mth.createInsecureUUID(RANDOM);
+    }
+
+    /**
+     * 1.21.1 {@code Level#getDayTime()} (Level.java:959) read this level's data. The overworld held the primary data and every
+     * other level a {@code DerivedLevelData} over it (MinecraftServer.java:357-368, :408), whose day time is the overworld's
+     * (DerivedLevelData.java:39); a client level held the day time the server sent for its level (MinecraftServer.java:1074-1086).
+     * 26.1.2 keeps that time in the overworld clock (Level.java:875). Any other level data held a day time of its own.
+     */
+    public static long getDayTime(Level level) {
+        @LEGACY_GET_DAY_TIME@if (!primary(level) && !derived(level) && !(level.isClientSide() && CLIENT_LEVEL_DATA.equals(level.getLevelData().getClass().getName()))) {
+            throw new IllegalStateException("1.21.1 Level#getDayTime read the level's own data, which is neither the overworld's nor derived from it: "
+                + level.dimension() + " " + level.getLevelData().getClass().getName());
+        }
+        return level.getOverworldClockTime();
+    }
+
+    /** 1.21.1 LevelTimeAccess#getMoonPhase and DimensionType#moonPhase, including the proved legacy moon periods. */
+    public static int getMoonPhase(Level level) {
+        if (level.getClass() != ServerLevel.class && !"net.minecraft.client.multiplayer.ClientLevel".equals(level.getClass().getName())) {
+            throw new IllegalStateException("Untransported runtime Level moon-phase override: " + level.getClass().getName());
+        }
+        DimensionType type = level.dimensionType();
+        long time = getDayTime(level);
+        java.util.Objects.requireNonNull(type, "dimensionType");
+        @LEGACY_MOON_PHASE@return (int)(time / 24000L % 8L + 8L) % 8;
+    }
+
+    /**
+     * 1.21.1 {@code ServerLevel#setDayTime(long)} (ServerLevel.java:452) wrote this level's data: the primary data's day time
+     * (26.1.2: the overworld clock, ServerClockManager.java:84) or nothing at all through {@code DerivedLevelData}
+     * (DerivedLevelData.java:87).
+     */
+    public static void setDayTime(ServerLevel level, long time) {
+        @LEGACY_SET_DAY_TIME@if (primary(level)) {
+            level.getServer().clockManager().setTotalTicks(level.registryAccess().getOrThrow(WorldClocks.OVERWORLD), time);
+        } else if (!derived(level)) {
+            throw new IllegalStateException("1.21.1 ServerLevel#setDayTime wrote the level's own data, which is neither the overworld's nor derived from it: "
+                + level.dimension() + " " + level.getLevelData().getClass().getName());
+        }
+    }
+
+    /**
+     * 1.21.1 {@code ServerLevel#setWeatherParameters} (ServerLevel.java:313-319) wrote this level's data: the primary data's
+     * weather (26.1.2: the server-wide weather data, MinecraftServer.java:1821-1828, written in the same order) or nothing at
+     * all through {@code DerivedLevelData} (DerivedLevelData.java:54-108).
+     */
+    public static void setWeatherParameters(ServerLevel level, int clearTime, int rainTime, boolean raining, boolean thundering) {
+        if (primary(level)) {
+            level.getServer().setWeatherParameters(clearTime, rainTime, raining, thundering);
+        } else if (!derived(level)) {
+            throw new IllegalStateException("1.21.1 ServerLevel#setWeatherParameters wrote the level's own data, which is neither the overworld's nor derived from it: "
+                + level.dimension() + " " + level.getLevelData().getClass().getName());
+        }
+    }
+
+    /** The project's own dimension types (its declared 1.21.1 JSON) with 1.21.1 {@code natural: true}. */
+    private static final Set<Identifier> NATURAL_TYPES = Set.of(@NATURAL_TYPES@);
+    /** The project's own dimension types (its declared 1.21.1 JSON) with 1.21.1 {@code natural: false}. */
+    private static final Set<Identifier> UNNATURAL_TYPES = Set.of(@UNNATURAL_TYPES@);
+
+    /**
+     * 1.21.1 {@code DimensionType#natural()} (DimensionType.java:59) of the level's type, which 26.1.2 removed: the 1.21.1 flag of
+     * the vanilla types (overworld and overworld_caves true, the_nether and the_end false) and of the project's own types; for any
+     * other type the type's {@code gameplay/nether_portal_spawns_piglin}, the attribute 26.1.2 derived from {@code natural}
+     * (DimensionTypes.java:40, NetherPortalBlock.java:70), which the generated {@code LegacyNaturalSyncMixin} syncs to clients.
+     */
+    public static boolean natural(Level level) {
+        Holder<DimensionType> type = level.dimensionTypeRegistration();
+        if (type.is(BuiltinDimensionTypes.OVERWORLD) || type.is(BuiltinDimensionTypes.OVERWORLD_CAVES)) {
+            return true;
+        }
+        if (type.is(BuiltinDimensionTypes.NETHER) || type.is(BuiltinDimensionTypes.END)) {
+            return false;
+        }
+        Identifier id = type.unwrapKey().map(ResourceKey::identifier).orElse(null);
+        if (id != null && NATURAL_TYPES.contains(id)) {
+            return true;
+        }
+        if (id != null && UNNATURAL_TYPES.contains(id)) {
+            return false;
+        }
+        return type.value().attributes().applyModifier(EnvironmentAttributes.NETHER_PORTAL_SPAWNS_PIGLINS,
+            EnvironmentAttributes.NETHER_PORTAL_SPAWNS_PIGLINS.defaultValue());
+    }
+
+    /**
+     * The value a 1.21.1 {@code level.dimensionType().effectsLocation()} read carries into a client level effects override: the level's
+     * dimension type key (26.1.2 Level#dimensionTypeRegistration, Level.java:1026), whose look the generated
+     * {@code LegacyDimensionSpecialEffects} reproduces; every use of the value is proven to be a carrier or that lookup (round 13 task 2).
+     */
+    public static Identifier effectsKey(Level level) {
+        return level.dimensionTypeRegistration().unwrapKey().map(ResourceKey::identifier)
+            .orElseThrow(() -> new IllegalStateException("The dimension type of " + level.dimension() + " has no registry key"));
+    }
+
+    /** Whether {@code level} holds the server's primary level data (1.21.1 and 26.1.2 {@code MinecraftServer#createLevels}). */
+    private static boolean primary(Level level) {
+        MinecraftServer server = level.getServer();
+        return server != null && level.getLevelData() == server.getWorldData().overworldData();
+    }
+
+    /**
+     * Whether {@code level} holds a vanilla {@code DerivedLevelData}, whose day time and weather setters did nothing in 1.21.1, or
+     * a proven project level data class that keeps its DerivedLevelData day time (round 14 task 3).
+     */
+    private static boolean derived(Level level) {
+        LevelData data = level.getLevelData();
+        return data != null && (data.getClass() == DerivedLevelData.class@DATA_DERIVED_TYPES@);
+    }
+
+    /**
+     * 1.21.1 {@code ServerLevelData#setClearWeatherTime} on a server level data: the primary data's weather (26.1.2: the
+     * server-wide weather data, MinecraftServer.java:1830), nothing through a {@code DerivedLevelData} (DerivedLevelData.java:54-108),
+     * or a proven project level data class's own override.
+     */
+    public static void setClearWeatherTime(LevelData data, int value) {
+        @DATA_SETCLEARWEATHERTIME@WeatherData weather = weather(data, "setClearWeatherTime");
+        if (weather != null) {
+            weather.setClearWeatherTime(value);
+        }
+    }
+
+    /** 1.21.1 {@code LevelData#setRaining} on a server level data, dispatched as {@link #setClearWeatherTime}. */
+    public static void setRaining(LevelData data, boolean value) {
+        @DATA_SETRAINING@WeatherData weather = weather(data, "setRaining");
+        if (weather != null) {
+            weather.setRaining(value);
+        }
+    }
+
+    /** 1.21.1 {@code ServerLevelData#setRainTime} on a server level data, dispatched as {@link #setClearWeatherTime}. */
+    public static void setRainTime(LevelData data, int value) {
+        @DATA_SETRAINTIME@WeatherData weather = weather(data, "setRainTime");
+        if (weather != null) {
+            weather.setRainTime(value);
+        }
+    }
+
+    /** 1.21.1 {@code ServerLevelData#setThundering} on a server level data, dispatched as {@link #setClearWeatherTime}. */
+    public static void setThundering(LevelData data, boolean value) {
+        @DATA_SETTHUNDERING@WeatherData weather = weather(data, "setThundering");
+        if (weather != null) {
+            weather.setThundering(value);
+        }
+    }
+
+    /** 1.21.1 {@code ServerLevelData#setThunderTime} on a server level data, dispatched as {@link #setClearWeatherTime}. */
+    public static void setThunderTime(LevelData data, int value) {
+        @DATA_SETTHUNDERTIME@WeatherData weather = weather(data, "setThunderTime");
+        if (weather != null) {
+            weather.setThunderTime(value);
+        }
+    }
+
+    /**
+     * 1.21.1 {@code LevelData#getDayTime()} of a server level data: the overworld's day time for the primary data and a
+     * {@code DerivedLevelData} (DerivedLevelData.java:39; 26.1.2: the overworld clock), a proven project data class's own.
+     */
+    public static long dataDayTime(LevelData data) {
+        @DATA_GETDAYTIME@MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null && (data == server.getWorldData().overworldData() || (data != null && data.getClass() == DerivedLevelData.class))) {
+            return server.overworld().getOverworldClockTime();
+        }
+        throw new IllegalStateException("1.21.1 LevelData#getDayTime read data that is neither the overworld's, derived from it, nor a proven project level data: "
+            + (data == null ? "null" : data.getClass().getName()));
+    }
+
+    /**
+     * 1.21.1 {@code ServerLevelData#setDayTime(long)} of a server level data: the primary data's day time (26.1.2: the overworld clock; a
+     * write that changes nothing is skipped, keeping the clock's partial tick as the unchanged 1.21.1 value kept NeoForge's fraction),
+     * nothing for a {@code DerivedLevelData} (DerivedLevelData.java:87), a proven project data class's own setter.
+     */
+    public static void dataSetDayTime(LevelData data, long time) {
+        @DATA_SETDAYTIME@MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null && data == server.getWorldData().overworldData()) {
+            Holder<net.minecraft.world.clock.WorldClock> clock = server.registryAccess().getOrThrow(WorldClocks.OVERWORLD);
+            if (server.clockManager().getTotalTicks(clock) != time) {
+                server.clockManager().setTotalTicks(clock, time);
+            }
+            return;
+        }
+        if (data == null || data.getClass() != DerivedLevelData.class) {
+            throw new IllegalStateException("1.21.1 ServerLevelData#setDayTime wrote data that is neither the overworld's, derived from it, nor a proven project "
+                + "level data: " + (data == null ? "null" : data.getClass().getName()));
+        }
+    }
+
+    /** 1.21.1 dimension type effects of the vanilla and the project's declared types (type id to effects id). */
+    private static final java.util.Map<String, String> EFFECTS = java.util.Map.ofEntries(
+        java.util.Map.entry("minecraft:overworld", "minecraft:overworld"),
+        java.util.Map.entry("minecraft:overworld_caves", "minecraft:overworld"),
+        java.util.Map.entry("minecraft:the_nether", "minecraft:the_nether"),
+        java.util.Map.entry("minecraft:the_end", "minecraft:the_end")@EFFECTS_TABLE@);
+
+    /**
+     * 1.21.1 {@code level.dimensionType().effectsLocation().equals(id)} (DimensionType.java:41): the type's 1.21.1 effects for the vanilla
+     * and the project's declared types; for another mod's type its own 26.1.2 definition decides where it can (it shows the project's
+     * legacy time of day exactly when its default clock is that legacy clock), otherwise the read fails.
+     */
+    public static boolean effectsIs(net.minecraft.world.level.LevelReader level, String effects) {
+        String type = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.DIMENSION_TYPE).getResourceKey(level.dimensionType())
+            .map(key -> key.identifier().toString()).orElse(null);
+        String known = type == null ? null : EFFECTS.get(type);
+        if (known != null) {
+            return known.equals(effects);
+        }
+        @EFFECTS_CLOCKS@throw new IllegalStateException("The 1.21.1 dimension type effects of " + type + " are unknown; it cannot be compared with " + effects);
+    }
+
+    /**
+     * NeoForge 1.21.1 {@code SleepFinishedTimeEvent#getNewTime()}: the time a listener set, else the next whole day after the level's day
+     * time + 24000 (1.21.1 ServerLevel.java:349-351); 26.1.2 carries it as a clock adjustment of the level's default clock.
+     */
+    public static long sleepNewTime(net.neoforged.neoforge.event.level.SleepFinishedTimeEvent event) {
+        if (event.getAdjustment() instanceof net.neoforged.neoforge.common.util.ClockAdjustment.Absolute absolute) {
+            return absolute.ticks();
+        }
+        long time = getDayTime((Level) event.getLevel()) + 24000L;
+        return time - time % 24000L;
+    }
+
+    /** NeoForge 1.21.1 {@code SleepFinishedTimeEvent#setTimeAddition(long)}: refused before the level's day time, else the wake-up time. */
+    public static boolean sleepTimeAddition(net.neoforged.neoforge.event.level.SleepFinishedTimeEvent event, long time) {
+        if (getDayTime((Level) event.getLevel()) > time) {
+            return false;
+        }
+        event.setAdjustment(new net.neoforged.neoforge.common.util.ClockAdjustment.Absolute(time));
+        return true;
+    }
+
+    /** 1.21.1 {@code new ClientboundSetTimePacket(level.getGameTime(), level.getDayTime(), <doDaylightCycle>)}: the server's clock states. */
+    public static net.minecraft.network.protocol.game.ClientboundSetTimePacket timePacket(ServerLevel level) {
+        return level.getServer().clockManager().createFullSyncPacket();
+    }
+
+    /** The server weather a 1.21.1 primary data's setter wrote, null for a vanilla {@code DerivedLevelData}, else a failure. */
+    private static WeatherData weather(LevelData data, String member) {
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null && data == server.getWorldData().overworldData()) {
+            return server.getWeatherData();
+        }
+        if (data != null && data.getClass() == DerivedLevelData.class) {
+            return null;
+        }
+        throw new IllegalStateException("1.21.1 level data " + member + " wrote data that is neither the overworld's, derived from it, nor a proven "
+            + "project level data: " + (data == null ? "null" : data.getClass().getName()));
+    }
+
+    /**
+     * 1.21.1 {@code LevelData#getGameRules()} of a server level data: the world rules of the primary and derived data
+     * (PrimaryLevelData.java:427, DerivedLevelData.java:134) and, for every rule outside its blacklist (the only reads the port
+     * routes here), of a proven project level data class's wrapper over {@code <server>.getWorldData().getGameRules()}; 26.1.2 keeps
+     * the world rules on the server (ServerLevel.java:1857, MinecraftServer#getGameRules).
+     */
+    public static GameRules levelDataRules(LevelData data) {
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null && data != null && (data == server.getWorldData().overworldData() || data.getClass() == DerivedLevelData.class@DATA_RULES_TYPES@)) {
+            return server.getGameRules();
+        }
+        throw new IllegalStateException("1.21.1 LevelData#getGameRules read data that is neither the overworld's, derived from it, nor a proven "
+            + "project level data: " + (data == null ? "null" : data.getClass().getName()));
+    }
+
+    /**
+     * 1.21.1 {@code PlayerList#deop(GameProfile)} (PlayerList.java:610-617): the permission event, the removal, and the
+     * permission level resent to the player when online, whether or not the profile was an operator. 26.1.2
+     * {@code PlayerList#deop(NameAndId)} (PlayerList.java:572-580) resends it only after a removal; no 26.1.2 class
+     * overrides it, so this is its body with the 1.21.1 resend ({@code forLevel(ALL)} is its {@code LevelBasedPermissionSet.ALL},
+     * LevelBasedPermissionSet.java:33).
+     */
+    public static void deop(PlayerList list, GameProfile profile) {
+        NameAndId id = new NameAndId(profile);
+        if (EventHooks.onPermissionChanged(id, LevelBasedPermissionSet.forLevel(PermissionLevel.ALL), list)) {
+            return;
+        }
+        list.getOps().remove(id);
+        ServerPlayer player = list.getPlayer(id.id());
+        if (player != null) {
+            list.sendPlayerPermissionLevel(player);
+        }
+    }
+
+    /**
+     * 1.21.1 {@code new EndDragonFight(level, seed, EndDragonFight.Data.DEFAULT, origin)} (EndDragonFight.java:102-133): the
+     * default state, gateways shuffled by {@code seed} (the same LCG and {@code Util#shuffle} in 26.1.2), a fresh boss event.
+     * 26.1.2 builds the same state with {@code createDefault()} and {@code init} (EnderDragonFight.java:123-163).
+     */
+    public static EnderDragonFight newDragonFight(ServerLevel level, long seed, BlockPos origin) {
+        EnderDragonFight fight = EnderDragonFight.createDefault();
+        fight.init(level, seed, origin);
+        return fight;
+    }
+
+    /**
+     * 1.21.1 {@code ServerLevel#setDragonFight} (ServerLevel.java:309) replaced the fight that {@code saveLevelData}
+     * (:833) persists; 26.1.2 persists the fight held in the level's saved data (ServerLevel.java:305), so the new fight
+     * replaces that entry too.
+     */
+    public static void setDragonFight(ServerLevel level, EnderDragonFight fight) {
+        level.getDataStorage().set(EnderDragonFight.TYPE, fight);
+        level.setDragonFight(fight);
+    }
+
+    /**
+     * 1.21.1 {@code BorderChangeListener.DelegateBorderChangeListener} (BorderChangeListener.java:18-56): every change of the
+     * observed border is applied to {@code worldBorder} through the same setter.
+     */
+    public static final class BorderDelegate implements BorderChangeListener {
+        private final WorldBorder worldBorder;
+
+        public BorderDelegate(WorldBorder worldBorder) {
+            this.worldBorder = worldBorder;
+        }
+
+        @Override
+        public void onSetSize(WorldBorder border, double newSize) {
+            this.worldBorder.setSize(newSize);
+        }
+
+        @Override
+        public void onLerpSize(WorldBorder border, double fromSize, double targetSize, long ticks, long gameTime) {
+            this.worldBorder.lerpSizeBetween(fromSize, targetSize, ticks, gameTime);
+        }
+
+        @Override
+        public void onSetCenter(WorldBorder border, double x, double z) {
+            this.worldBorder.setCenter(x, z);
+        }
+
+        @Override
+        public void onSetWarningTime(WorldBorder border, int time) {
+            this.worldBorder.setWarningTime(time);
+        }
+
+        @Override
+        public void onSetWarningBlocks(WorldBorder border, int blocks) {
+            this.worldBorder.setWarningBlocks(blocks);
+        }
+
+        @Override
+        public void onSetDamagePerBlock(WorldBorder border, double damagePerBlock) {
+            this.worldBorder.setDamagePerBlock(damagePerBlock);
+        }
+
+        @Override
+        public void onSetSafeZone(WorldBorder border, double safeZone) {
+            this.worldBorder.setSafeZone(safeZone);
+        }
+    }
+}

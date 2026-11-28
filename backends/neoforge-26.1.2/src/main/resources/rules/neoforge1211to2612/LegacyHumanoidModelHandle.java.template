@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.entity.layers.CustomHeadLayer;
+import net.minecraft.world.entity.Mob;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 26.1.2 model slot of a legacy humanoid mob renderer: a 26.1.2 HumanoidModel whose body, arms and
+ * legs are the legacy model's own parts, so the 26.1.2 layers of the renderer (custom head, wings, items
+ * in hand) and layers added through EntityRenderersEvent.AddLayers follow the legacy pose. Its head is a
+ * part that copies the legacy head's pose after the legacy animation (the 1.21.1 hat is a sibling of
+ * the head, the 26.1.2 hat its child); it has no cubes, so a 26.1.2 layer that draws the parent model's
+ * geometry gets the body, arms and legs but not the head and hat. For a young model the root carries the
+ * 1.21.1 young body transform (0.75 up, half size), as the 1.21.1 item-in-hand layer applied it.
+ */
+public final class LegacyHumanoidModelHandle<T extends Mob> extends HumanoidModel<LegacyHumanoidState<T>> {
+    private final LegacyHumanoidModel<T> legacy;
+    private @Nullable Consumer<LegacyHumanoidState<T>> replay;
+
+    public LegacyHumanoidModelHandle(LegacyHumanoidModel<T> model) {
+        super(rootOf(model), model.renderTypeFunction());
+        this.legacy = model;
+    }
+
+    private static ModelPart rootOf(LegacyHumanoidModel<?> model) {
+        ModelPart head = new ModelPart(List.of(), Map.of("hat", new ModelPart(List.of(), Map.of())));
+        return new ModelPart(List.of(), Map.of("head", head, "body", model.body, "right_arm", model.rightArm, "left_arm", model.leftArm,
+            "right_leg", model.rightLeg, "left_leg", model.leftLeg));
+    }
+
+    /**
+     * The 1.21.1 HumanoidMobRenderer head item scale: 26.1.2 scales a head item horizontally only, so a scale is
+     * carried when its y is 1 and its x and z agree (the port proves the source arguments).
+     */
+    static CustomHeadLayer.Transforms headTransforms(float scaleX, float scaleY, float scaleZ) {
+        if (scaleY != 1.0F || scaleX != scaleZ) {
+            throw new IllegalArgumentException("1.21.1 head item scale has no 26.1.2 transform: " + scaleX + ", " + scaleY + ", " + scaleZ);
+        }
+        return new CustomHeadLayer.Transforms(0.0F, 0.0F, scaleX);
+    }
+
+    void bind(Consumer<LegacyHumanoidState<T>> replay) {
+        this.replay = replay;
+    }
+
+    @Override
+    public void setupAnim(LegacyHumanoidState<T> state) {
+        Consumer<LegacyHumanoidState<T>> pose = this.replay;
+        if (pose != null && state.entity != null) {
+            pose.accept(state);
+        }
+        LegacyModelParts.copyFrom(this.head, this.legacy.head);
+        this.head.visible = this.legacy.head.visible;
+        boolean young = this.legacy.young;
+        this.root.y = young ? 12.0F : 0.0F;
+        this.root.xScale = young ? 0.5F : 1.0F;
+        this.root.yScale = young ? 0.5F : 1.0F;
+        this.root.zScale = young ? 0.5F : 1.0F;
+    }
+}

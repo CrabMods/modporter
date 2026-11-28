@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.createmod.catnip.api.config.definition.ConfigValue;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(value = ConfigValue.class, remap = false)
+public interface LegacyCatnipConfigValue {
+    @Accessor("value")
+    void modporter$initializeValue(Object value);
+}

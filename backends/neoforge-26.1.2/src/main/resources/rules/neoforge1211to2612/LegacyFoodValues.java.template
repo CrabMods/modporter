@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import org.jspecify.annotations.Nullable;
+
+/** Reads one 1.21.1 Item or ItemStack getFoodProperties query without coalescing it with another query. */
+public final class LegacyFoodValues {
+    private LegacyFoodValues() {}
+
+    public static @Nullable FoodProperties food(ItemStack stack, @Nullable LivingEntity entity) {
+        ItemStack value = Objects.requireNonNull(stack);
+        return food(value.getItem(), value, entity);
+    }
+
+    public static @Nullable LegacyFoodProperties full(ItemStack stack, @Nullable LivingEntity entity) {
+        ItemStack value = Objects.requireNonNull(stack);
+        return full(value.getItem(), value, entity);
+    }
+
+    /** The nutrition, saturation and always-edible values retained by the 26.1.2 FOOD component. */
+    public static @Nullable FoodProperties food(Item item, ItemStack stack, @Nullable LivingEntity entity) {
+        // Java evaluates the receiver and arguments before throwing for a null invocation receiver; the helper arguments
+        // have already been evaluated when this null check runs.
+        Objects.requireNonNull(item);
+@DYNAMIC_FOOD@        return stack.get(DataComponents.FOOD);
+    }
+
+    /** The complete 1.21.1 value needed by source effect/eat-time consumers and LivingEntity#eat. */
+    public static @Nullable LegacyFoodProperties full(Item item, ItemStack stack, @Nullable LivingEntity entity) {
+        Objects.requireNonNull(item);
+@DYNAMIC_FULL@        return LegacyFoodProperties.component(stack);
+    }
+}

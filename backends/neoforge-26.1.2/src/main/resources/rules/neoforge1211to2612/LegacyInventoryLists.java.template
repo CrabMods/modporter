@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.AbstractList;
+import java.util.Objects;
+import net.minecraft.core.NonNullList;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * Minecraft 1.21.1 exposed {@code Inventory.armor} (FEET, LEGS, CHEST, HEAD) and {@code Inventory.offhand} as live,
+ * fixed-size lists. Minecraft 26.1.2 keeps the same slots in the player's equipment behind
+ * {@link Inventory#getItem(int)} / {@link Inventory#setItem(int, ItemStack)} at the same container indices
+ * ({@code Inventory.EQUIPMENT_SLOT_MAPPING}: armor 36-39, offhand {@link Inventory#SLOT_OFFHAND}). These views are
+ * {@link NonNullList}s backed by those slots, so reads, writes, {@code clear()} and iteration keep their meaning.
+ */
+public final class LegacyInventoryLists {
+    private LegacyInventoryLists() {}
+
+    public static NonNullList<ItemStack> armor(Inventory inventory) {
+        return view(inventory, Inventory.INVENTORY_SIZE, 4);
+    }
+
+    public static NonNullList<ItemStack> offhand(Inventory inventory) {
+        return view(inventory, Inventory.SLOT_OFFHAND, 1);
+    }
+
+    private static NonNullList<ItemStack> view(Inventory inventory, int first, int size) {
+        Objects.requireNonNull(inventory);
+        return new NonNullList<>(new AbstractList<ItemStack>() {
+            @Override
+            public ItemStack get(int index) {
+                Objects.checkIndex(index, size);
+                return inventory.getItem(first + index);
+            }
+
+            @Override
+            public ItemStack set(int index, ItemStack stack) {
+                Objects.checkIndex(index, size);
+                ItemStack previous = inventory.getItem(first + index);
+                inventory.setItem(first + index, stack);
+                return previous;
+            }
+
+            @Override
+            public int size() {
+                return size;
+            }
+        }, ItemStack.EMPTY) {};
+    }
+}

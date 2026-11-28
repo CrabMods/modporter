@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @ENTITY_PACKAGE@.LegacySaddleable;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * A legacy saddleable of this mod keeps its own 1.21.1 saddle state, never a saddle in the 26.1.2 saddle equipment slot:
+ * 26.1.2 LivingEntity#canEquipWithDispenser (LivingEntity.java:3933) answers false for it and a saddle, so the 26.1.2
+ * equipment dispense never puts a saddle into its equipment (1.21.1 only saddled it through its own equipSaddle).
+ */
+@Mixin(LivingEntity.class)
+public abstract class LegacySaddleEquipment {
+    @Inject(method = "canEquipWithDispenser", at = @At("HEAD"), cancellable = true)
+    private void modporter$legacySaddle(ItemStack itemStack, CallbackInfoReturnable<Boolean> result) {
+        if ((Object) this instanceof LegacySaddleable && itemStack.is(Items.SADDLE)) {
+            result.setReturnValue(false);
+        }
+    }
+}

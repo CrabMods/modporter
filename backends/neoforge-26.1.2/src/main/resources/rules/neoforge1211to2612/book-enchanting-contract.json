@@ -1,0 +1,13 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "sourceSources": {
+    "net/neoforged/neoforge/common/extensions/IItemExtension.java": "f81d0c27ee3fc80db52d43f87bdd09bcbed4a02a126b09ec2cdc59a7ea340214",
+    "net/neoforged/neoforge/common/extensions/IItemStackExtension.java": "a10a653804d14f37b42c95fdcfb28d43c75d75fc8e5283e852387847908bc7ec",
+    "net/minecraft/world/inventory/AnvilMenu.java": "676399dc049fed1d4fa5aa99dfa99ba92edc30d8715a4fd4c6704841d92bc899"
+  },
+  "targetSources": {
+    "net/minecraft/world/inventory/AnvilMenu.java": "3fef583b0eaacc3bb8a481e21d8c0c587de63cd7f097e1441bf28ffe31e727d6"
+  },
+  "contract": "The old default is true. AnvilMenu caches whether the nonempty addition has STORED_ENCHANTMENTS before repair/enchantment callbacks, and asks the copied/repaired/renamed result item using that cached flag after name changes and before setting final cost, repair penalty and enchantments. Creative mode does not bypass this veto. Target createResultInternal first ItemStack.has computes that flag; result/addition locals remain live at its fifth DataSlot.set call."
+}

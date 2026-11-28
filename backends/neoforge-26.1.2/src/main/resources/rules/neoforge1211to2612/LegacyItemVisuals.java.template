@@ -16,6 +16,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ItemLike;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -33,7 +34,7 @@ public final class LegacyItemVisuals {
         @VANILLA_PROPERTIES@
     );
 
-    private LegacyItemVisuals() {}
+    private LegacyItemVisuals() {}@LINKED_COLORS@
 
     @FunctionalInterface
     public interface PropertyFunction {
@@ -49,8 +50,25 @@ public final class LegacyItemVisuals {
         PROPERTIES.computeIfAbsent(property, ignored -> Collections.synchronizedMap(new IdentityHashMap<>())).put(item, function);
     }
 
-    public static void registerColor(ColorFunction function, Item... items) {
-        for (Item item : items) COLORS.put(item, function);
+    /**
+     * 1.21.1 ItemColors.register(color, items): the colour of each item's asItem(), the last registration winning. The table
+     * never holds minecraft:air (the port proves every registered ItemLike non-AIR), so a colour runs only where
+     * COLORS.get(stack.getItem()) found a non-AIR item, which an empty stack never has (ItemStack#getItem is AIR for it).
+     */
+    public static void registerColor(ColorFunction function, ItemLike... items) {
+        for (ItemLike like : items) {
+            Item item = like.asItem();
+            if (item == Items.AIR) {
+                throw new IllegalStateException("1.21.1 item colour registered for " + like + ", which resolves to minecraft:air; "
+                    + "1.21.1 ran it for empty stacks, which 26.1.2 item tints never receive");
+            }
+            COLORS.put(item, function);
+        }
+    }
+
+    /** 1.21.1 ItemColors.getColor(stack, layer): the registered colour, or -1 (read by legacy baked item models). */
+    public static int legacyColor(ItemStack stack, int layer) {
+        return new Tint(layer).calculate(stack, null, null);
     }
 
     @SubscribeEvent
@@ -87,8 +105,9 @@ public final class LegacyItemVisuals {
 
         @Override
         public int calculate(ItemStack stack, @Nullable ClientLevel level, @Nullable LivingEntity owner) {
-            ColorFunction function = COLORS.get(stack.getItem());
-            return function == null ? -1 : 0xFF000000 | function.color(stack, layer);
+            ColorFunction function = COLORS.get(stack.getItem());@LINKED_COLOR@@SPAWN_EGG_COLOR@
+            // 1.21.1 ItemRenderer.renderQuadList used the colour's alpha as the vertex alpha, as 26.1.2 does.
+            return function == null ? -1 : function.color(stack, layer);
         }
 
         @Override

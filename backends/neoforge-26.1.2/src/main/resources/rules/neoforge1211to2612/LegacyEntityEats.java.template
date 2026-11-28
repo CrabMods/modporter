@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.advancements.CriteriaTriggers;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.stats.Stats;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.gameevent.GameEvent;
+
+/** The source-order 1.21.1 LivingEntity/Player eat path for a proven conversion-free direct-eat item. */
+public final class LegacyEntityEats {
+    private LegacyEntityEats() {}
+
+    public static ItemStack eat(LivingEntity entity, Level level, ItemStack stack) {
+        // The old virtual call threw for a null receiver after its arguments were evaluated, before querying the stack.
+        Objects.requireNonNull(entity);
+        LegacyFoodProperties food = LegacyFoodValues.full(stack, entity);
+        if (food == null) {
+            return stack;
+        }
+        // The target ItemStack finish wrapper owns USE_REMAINDER. Admitted direct-eat item registrations are proven
+        // conversion-free; this catches an unproven runtime stack before either implementation can apply a different remainder.
+        if (stack.has(DataComponents.USE_REMAINDER)) {
+            throw new IllegalStateException("1.21.1 direct eat reached a 26.1.2 USE_REMAINDER stack: " + stack);
+        }
+        if (entity instanceof Player player) {
+            player.getFoodData().eat(food.asFoodProperties());
+            player.awardStat(Stats.ITEM_USED.get(stack.getItem()));
+            level.playSound(null, player.getX(), player.getY(), player.getZ(), SoundEvents.PLAYER_BURP,
+                SoundSource.PLAYERS, 0.5F, level.getRandom().nextFloat() * 0.1F + 0.9F);
+            if (player instanceof ServerPlayer serverPlayer) {
+                CriteriaTriggers.CONSUME_ITEM.trigger(serverPlayer, stack);
+            }
+        }
+        level.playSound(null, entity.getX(), entity.getY(), entity.getZ(), @EATING_SOUNDS@.getEatingSound(entity, stack),
+            SoundSource.NEUTRAL, 1.0F, 1.0F + (level.getRandom().nextFloat() - level.getRandom().nextFloat()) * 0.4F);
+        if (!entity.level().isClientSide()) {
+            for (LegacyFoodProperties.PossibleEffect effect : food.effects()) {
+                if (entity.getRandom().nextFloat() < effect.probability()) {
+                    entity.addEffect(effect.effect());
+                }
+            }
+        }
+        stack.consume(1, entity);
+        entity.gameEvent(GameEvent.EAT);
+        return stack;
+    }
+}

@@ -86,19 +86,23 @@ object ProjectInspector {
         }
         for (file in listOf("build.gradle", "build.gradle.kts").map { dir.resolve(it) }.filter { it.isRegularFile() }) {
             val active = SourceMask.mask(file.readText(), literals = false)
-            if (Regex("net\\.minecraftforge\\.gradle|net\\.minecraftforge:forge:").containsMatchIn(active)) loader("forge", file)
+            Regex("""net\.(?:minecraftforge|neoforged):forge:([0-9.]+)-[0-9]""").findAll(active).forEach { version(it.groupValues[1], file) }
+            Regex("""com\.mojang:minecraft:([0-9][A-Za-z0-9.+_-]*)""").findAll(active).forEach { version(it.groupValues[1], file) }
+            Regex("""(?:minecraft_version|minecraftVersion|mc_version)\s*=\s*["']([0-9][A-Za-z0-9.+_-]*)["']""")
+                .findAll(active).forEach { version(it.groupValues[1], file) }
+            // The 1.20.1 NeoGradle fork used the Forge API and published net.neoforged:forge.
+            val forgeFork = versions.singleOrNull() == "1.20.1" &&
+                Regex("""(?m)^\s*minecraft\b\s*\(?\s*["']net\.neoforged:forge:""").containsMatchIn(active)
+            if (forgeFork || Regex("net\\.minecraftforge\\.gradle|net\\.minecraftforge:forge:").containsMatchIn(active)) loader("forge", file)
             val withoutLegacyPlugin = active.replace("net.neoforged.moddev.legacyforge", "")
-            if (Regex("net\\.neoforged\\.(moddev|gradle)|net\\.neoforged:neoforge:").containsMatchIn(withoutLegacyPlugin)) loader("neoforge", file)
+            if (Regex("net\\.neoforged\\.moddev|net\\.neoforged:neoforge:").containsMatchIn(withoutLegacyPlugin) ||
+                !forgeFork && withoutLegacyPlugin.contains("net.neoforged.gradle")) loader("neoforge", file)
             if (active.contains("net.neoforged.moddev.legacyforge")) loader("forge", file)
             // NeoForge mods can compile optional Fabric compatibility code.
             // A loader API dependency is fallback evidence; an applied Loom
             // build still conflicts with a Forge/NeoForge build in this module.
             if (active.contains("fabric-loom") ||
                 (loaders.isEmpty() && active.contains("net.fabricmc:fabric-loader:"))) loader("fabric", file)
-            Regex("""net\.minecraftforge:forge:([0-9.]+)-[0-9]""").findAll(active).forEach { version(it.groupValues[1], file) }
-            Regex("""com\.mojang:minecraft:([0-9][A-Za-z0-9.+_-]*)""").findAll(active).forEach { version(it.groupValues[1], file) }
-            Regex("""(?:minecraft_version|minecraftVersion|mc_version)\s*=\s*["']([0-9][A-Za-z0-9.+_-]*)["']""")
-                .findAll(active).forEach { version(it.groupValues[1], file) }
         }
         val java = dir.resolve("src/main/java")
         val buildLoaders = loaders.toSet()

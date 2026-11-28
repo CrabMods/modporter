@@ -1,0 +1,235 @@
+# Pure helpers of Invoke-RouteCandidate.ps1 (dot-sourced; covered by tests/test_route_candidate.py).
+
+function Get-Sha256([string]$PathValue) {
+    return (Get-FileHash -Algorithm SHA256 -LiteralPath $PathValue).Hash.ToLowerInvariant()
+}
+
+function Get-Artifact([string]$PathValue) {
+    $resolved = (Resolve-Path -LiteralPath $PathValue).Path
+    return [ordered]@{ path = $resolved; sha256 = Get-Sha256 $resolved; bytes = (Get-Item -LiteralPath $resolved).Length }
+}
+
+# Canonical tree digest: SHA-256 over one "path<TAB>sha256<TAB>bytes<LF>" line per file (every file, ordinal path
+# order, UTF-8). Runtime registry receipts record it for the 1.21.1 input they were produced from.
+function Get-TreeDigest([string]$Root) {
+    $resolved = (Resolve-Path -LiteralPath $Root).Path
+    $rows = [Collections.Generic.List[string]]::new()
+    foreach ($file in Get-ChildItem -LiteralPath $resolved -Recurse -File -Force) {
+        $relative = [IO.Path]::GetRelativePath($resolved, $file.FullName).Replace('\', '/')
+        $rows.Add("$relative`t$(Get-Sha256 $file.FullName)`t$($file.Length)")
+    }
+    $sorted = $rows.ToArray()
+    [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    $text = (($sorted | ForEach-Object { $_ + "`n" }) -join '')
+    return [ordered]@{
+        digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant()
+        fileCount = $sorted.Count
+    }
+}
+
+# Exactly one data run or none: a ModDevGradle run that calls data(), clientData() or serverData(), or a NeoGradle
+# userdev run of a data run type.
+function Get-DataRuns([string]$Project) {
+    $buildFiles = @(Get-ChildItem -LiteralPath $Project -File | Where-Object { $_.Name -in @('build.gradle', 'build.gradle.kts') })
+    if ($buildFiles.Count -ne 1) { throw "Expected one root build script in $Project" }
+    $text = [IO.File]::ReadAllText($buildFiles[0].FullName)
+    $runs = @([regex]::Matches($text, '(?m)^\s*(?:(?:create|register)\s*\(\s*"(\w+)"\s*\)|(\w+))\s*\{[^{}]*?\b(?:data|clientData|serverData)\s*\(\s*\)') |
+        ForEach-Object { if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value } })
+    if ($text -match '(?m)^\s*id\s*\(?\s*[''"]net\.neoforged\.gradle\.userdev[''"]') { $runs += @(Get-NeoGradleDataRuns $text) }
+    return [ordered]@{ buildFile = Get-Artifact $buildFiles[0].FullName; runs = $runs }
+}
+
+# NeoGradle userdev (7.x) data runs: the blocks of the top-level `runs { }` container whose run type is data, clientData
+# or serverData. A run takes the run type of its own name unless it names another with runType/run (NeoGradle's
+# configureFromTypeWithName); a run block this reading cannot classify, or a runs block it cannot delimit, refuses.
+function Get-NeoGradleDataRuns([string]$Text) {
+    $types = @('data', 'clientData', 'serverData')
+    # Comments and string literals out of the way, keeping offsets (no brace in them counts).
+    $plain = [regex]::Replace($Text, '//[^\n]*|/\*[\s\S]*?\*/|''(?:\\.|[^''\\\n])*''|"(?:\\.|[^"\\\n])*"', { param($m) ' ' * $m.Length })
+    $blocks = @([regex]::Matches($plain, '(?m)^runs\s*\{'))
+    if ($blocks.Count -eq 0) { return @() }
+    if ($blocks.Count -gt 1) { throw 'Several top-level NeoGradle runs blocks' }
+    function Get-BlockEnd([string]$Source, [int]$Open) {
+        $depth = 0
+        for ($i = $Open; $i -lt $Source.Length; $i++) {
+            if ($Source[$i] -eq '{') { $depth++ } elseif ($Source[$i] -eq '}') { $depth--; if ($depth -eq 0) { return $i } }
+        }
+        throw 'Unbalanced NeoGradle runs block'
+    }
+    $open = $blocks[0].Index + $blocks[0].Length - 1
+    $end = Get-BlockEnd $plain $open
+    $found = [Collections.Generic.List[string]]::new()
+    $position = $open + 1
+    while ($position -lt $end) {
+        $child = [regex]::Match($plain.Substring($position, $end - $position), '\A\s*(?:(\w+)\s*\{|(\S))')
+        if (-not $child.Success) { break }
+        if ($child.Groups[2].Success) { throw "NeoGradle runs block holds something other than run blocks: $($Text.Substring($position, [Math]::Min(80, $end - $position)).Trim())" }
+        $name = $child.Groups[1].Value
+        $childOpen = $position + $child.Length - 1
+        $childEnd = Get-BlockEnd $plain $childOpen
+        $body = $Text.Substring($childOpen + 1, $childEnd - $childOpen - 1)
+        $named = @([regex]::Matches($body, '(?m)^\s*(?:runType|run)\s*\(?\s*[''"](\w+)[''"]') | ForEach-Object { $_.Groups[1].Value })
+        if ($name -ne 'configureEach') {
+            $type = if ($named.Count -eq 0) { $name } elseif ($named.Count -eq 1) { $named[0] } else { throw "NeoGradle run $name names several run types" }
+            if ($type -in $types) { $found.Add($name) }
+        } elseif ($named.Count -gt 0) { throw 'NeoGradle runs.configureEach names a run type' }
+        $position = $childEnd + 1
+    }
+    return $found.ToArray()
+}
+
+# Carried accepted 1.21.1 data generator outputs (MODPORTER-PROVENANCE.json carriedDataOutputs, written by the
+# Neo2612CarriedOutputs rule): every recorded file matches its SHA-256, none is also an output of the 26.1.2 data run,
+# and the carried root holds no other file. Returns the root and the path -> SHA-256 map ($null root without a record).
+function Test-CarriedDataOutputs([string]$Project, [object]$Record, [string[]]$GeneratedFiles) {
+    $carried = [ordered]@{}
+    if ($null -eq $Record) { return [ordered]@{ root = $null; files = $carried } }
+    $rootRelative = [string]$Record.root
+    if ($rootRelative -notmatch '^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$' -or $rootRelative.Split('/') -contains '..') {
+        throw "Carried resource root is not a plain project path: $rootRelative"
+    }
+    $root = Join-Path $Project $rootRelative.Replace('/', '\')
+    $generated = [Collections.Generic.HashSet[string]]::new([string[]]@($GeneratedFiles), [StringComparer]::Ordinal)
+    foreach ($entry in @($Record.files)) {
+        $name = [string]$entry.path
+        if ($generated.Contains($name)) { throw "Carried output is also produced by the 26.1.2 data run: $name" }
+        $file = Join-Path $root $name.Replace('/', '\')
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Sha256 $file) -cne [string]$entry.sha256) {
+            throw "Carried output differs from its provenance record: $name"
+        }
+        $carried[$name] = [string]$entry.sha256
+    }
+    if ($carried.Count -eq 0) { throw 'Carried data generator output record lists no file' }
+    $present = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/') })
+    $unrecorded = @($present | Where-Object { -not $carried.Contains($_) })
+    if ($unrecorded.Count -gt 0) { throw "Carried resource root holds unrecorded files: $($unrecorded -join ', ')" }
+    return [ordered]@{ root = $rootRelative; files = $carried }
+}
+
+# The runtimeDependencies of a validation target config. A required mod the candidate JAR provides itself (its own
+# [[mods]] or a jar-in-jar mod) needs nothing; every other one comes from exactly one source: the -DependencyCatalog
+# {"mods": {"<modId>": {"coordinate": ...} | {"jar": ..., "sha256": ...}}} or a verified port catalog candidate
+# (scripts/port_catalog.py resolve: hash-pinned JAR, passed gate receipt for that JAR, and for transitive candidates
+# their POM dependencies). A mod pinned by both catalogs, or by neither, is refused.
+function Resolve-RouteRuntimeDependencies {
+    param(
+        [Parameter(Mandatory)][string]$Python,
+        [Parameter(Mandatory)][string]$CatalogScript,
+        [string[]]$RequiredMods = @(),
+        [Parameter(Mandatory)][string]$CandidateJar,
+        [string]$DependencyCatalog = '',
+        [string]$PortCatalog = '',
+        [Parameter(Mandatory)][string]$EvidencePrefix,
+        [string]$TargetPlatform = 'neoforge@26.1.2'
+    )
+    $jarMods = "$EvidencePrefix.candidate-mods.json"
+    & $Python -B -I $CatalogScript jar-mods --jar $CandidateJar --output $jarMods | Out-Null
+    $listed = Get-Content -Raw -LiteralPath $jarMods | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or ($listed.PSObject.Properties.Name -contains 'refused')) { throw "Cannot read the candidate JAR's mods: $($listed.reason)" }
+    $provided = @($listed.mods | ForEach-Object { [string]$_.modId } | Sort-Object -Unique)
+    $needed = @($RequiredMods | Where-Object { $_ -notin $provided } | Sort-Object -Unique)
+    $legacy = if ([string]::IsNullOrWhiteSpace($DependencyCatalog)) { $null } else { Get-Content -Raw -LiteralPath $DependencyCatalog | ConvertFrom-Json }
+    $port = $null
+    $resolutionPath = $null
+    if (-not [string]::IsNullOrWhiteSpace($PortCatalog) -and $needed.Count -gt 0) {
+        $resolutionPath = "$EvidencePrefix.port-catalog-resolution.json"
+        $requireArguments = @($needed | ForEach-Object { '--require'; $_ })
+        & $Python -B -I $CatalogScript resolve --catalog $PortCatalog --target-platform $TargetPlatform --candidate-jar $CandidateJar @requireArguments --output $resolutionPath | Out-Null
+        $port = Get-Content -Raw -LiteralPath $resolutionPath | ConvertFrom-Json
+        if ($port.PSObject.Properties.Name -contains 'refused') { throw "Port catalog refused: $($port.reason)" }
+    }
+    $dependencies = [Collections.Generic.List[string]]::new()
+    foreach ($mod in $needed) {
+        $entry = if ($null -ne $legacy) { $legacy.mods.$mod } else { $null }
+        $resolved = if ($null -ne $port) { @($port.resolutions | Where-Object { $_.modId -ceq $mod }) } else { @() }
+        if ($null -ne $entry -and $resolved.Count -gt 0) { throw "Required runtime mod $mod is pinned by both the dependency catalog and the port catalog" }
+        if ($null -ne $entry) {
+            if ($entry.PSObject.Properties.Name -contains 'coordinate') {
+                if ([string]$entry.coordinate -notmatch '^[\w.\-]+:[\w.\-]+:[\w.\-+]+$') { throw "Unpinned coordinate for ${mod}: $($entry.coordinate)" }
+                $dependencies.Add([string]$entry.coordinate)
+            } else {
+                $dependencyJar = (Resolve-Path -LiteralPath ([string]$entry.jar)).Path
+                if ((Get-Sha256 $dependencyJar) -ne ([string]$entry.sha256).ToLowerInvariant()) { throw "Catalog candidate for $mod does not match its pinned SHA-256" }
+                $dependencies.Add("file:$([IO.Path]::GetFullPath($dependencyJar).Replace('\', '/'))#sha256=$(([string]$entry.sha256).ToLowerInvariant())")
+            }
+        } elseif ($resolved.Count -eq 0) {
+            throw "Required runtime mod $mod has no pinned 26.1.2 coordinate or port catalog candidate"
+        }
+    }
+    if ($null -ne $port) {
+        foreach ($dependency in @($port.runtimeDependencies)) {
+            if (-not $dependencies.Contains([string]$dependency)) { $dependencies.Add([string]$dependency) }
+        }
+    }
+    return [ordered]@{
+        requiredRuntimeMods = @($RequiredMods)
+        providedByCandidate = $provided
+        candidateMods = Get-Artifact $jarMods
+        portCatalogResolution = if ($resolutionPath) { Get-Artifact $resolutionPath } else { $null }
+        runtimeDependencies = @($dependencies)
+    }
+}
+
+# The one literal mod id a source set's META-INF/neoforge.mods.toml declares (a library's test mod).
+function Get-SourceSetModId([string]$ProjectDirectory, [string]$SourceSet) {
+    $toml = Join-Path $ProjectDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml"
+    if (-not (Test-Path -LiteralPath $toml -PathType Leaf)) { throw "Source set $SourceSet declares no mod: $toml" }
+    $ids = @([regex]::Split([IO.File]::ReadAllText($toml), '(?m)^\s*\[\[') | Where-Object { $_ -match '^mods\]\]' } |
+        ForEach-Object { [regex]::Match($_, '(?m)^\s*modId\s*=\s*"([^"]+)"').Groups[1].Value })
+    if ($ids.Count -ne 1 -or $ids[0] -notmatch '^[a-z][a-z0-9_]{1,63}$') { throw "Source set $SourceSet must declare exactly one literal mod: $($ids -join ', ')" }
+    return $ids[0]
+}
+
+function Get-RequiredRuntimeMods([string]$InputDirectory, [string]$ModId, [string]$SourceSet = 'main') {
+    $toml = Join-Path $InputDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml"
+    if (-not (Test-Path -LiteralPath $toml -PathType Leaf)) { throw "1.21.1 input has no neoforge.mods.toml: $toml" }
+    $required = [Collections.Generic.List[string]]::new()
+    $blocks = [regex]::Split([IO.File]::ReadAllText($toml), '(?m)^\s*\[\[')
+    foreach ($block in $blocks) {
+        if ($block -notmatch '^dependencies\.') { continue }
+        $id = [regex]::Match($block, '(?m)^\s*modId\s*=\s*"([^"]+)"').Groups[1].Value
+        $type = [regex]::Match($block, '(?m)^\s*type\s*=\s*"([^"]+)"').Groups[1].Value
+        $mandatory = [regex]::Match($block, '(?m)^\s*mandatory\s*=\s*(true|false)').Groups[1].Value
+        if ([string]::IsNullOrWhiteSpace($id)) { throw "Dependency without a literal modId in $toml" }
+        if ($id -in @('minecraft', 'neoforge', 'forge', $ModId)) { continue }
+        if ($type -eq 'required' -or ($type -eq '' -and $mandatory -eq 'true')) { $required.Add($id) }
+        elseif ($type -eq '' -and $mandatory -eq '') { throw "Dependency $id declares neither type nor mandatory in $toml" }
+    }
+    return @($required | Sort-Object -Unique)
+}
+
+
+# The candidate's mod project: the project root of a single-project mod, else the -SourceModule subproject (a plain
+# relative path that stays inside the project root).
+function Get-CandidateModuleRoot([string]$ProjectRoot, [string]$SourceModule) {
+    if ([string]::IsNullOrEmpty($SourceModule)) { return $ProjectRoot }
+    if ($SourceModule -notmatch '^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$' -or $SourceModule.Split('/') -contains '..') {
+        throw "Source module is not a plain project path: $SourceModule"
+    }
+    $module = Join-Path $ProjectRoot $SourceModule.Replace('/', '\')
+    if (-not (Test-Path -LiteralPath $module -PathType Container)) { throw "Candidate has no mod project $SourceModule" }
+    return (Resolve-Path -LiteralPath $module).Path
+}
+
+# The archive the mod project's build ships, from its route-archive.init.gradle record (modporter.route-archive.v1):
+# the record must name that Gradle project and an archive in its build/libs whose bytes are unchanged. It also returns
+# the source-format lint tasks the build disabled (path and type; the acceptance verifier re-checks both).
+function Get-CandidateArchive([string]$ExportPath, [string]$ModuleRoot, [string]$GradleProjectPath) {
+    if (-not (Test-Path -LiteralPath $ExportPath -PathType Leaf)) { throw "The candidate build wrote no archive record: $ExportPath" }
+    $record = Get-Content -Raw -LiteralPath $ExportPath | ConvertFrom-Json
+    if ([string]$record.schema -cne 'modporter.route-archive.v1' -or [string]$record.project -cne $GradleProjectPath) {
+        throw "Archive record schema or project differs: $($record.schema) $($record.project)"
+    }
+    if ([IO.Path]::GetFullPath([string]$record.projectDir) -ne [IO.Path]::GetFullPath($ModuleRoot)) {
+        throw "Archive record names another project directory: $($record.projectDir)"
+    }
+    $archive = [IO.Path]::GetFullPath([string]$record.archive.path)
+    $libs = [IO.Path]::GetFullPath((Join-Path $ModuleRoot 'build\libs'))
+    if ([IO.Path]::GetDirectoryName($archive) -ne $libs -or -not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+        throw "Recorded archive is not a file in the mod project's build/libs: $archive"
+    }
+    if ((Get-Sha256 $archive) -cne [string]$record.archive.sha256) { throw "Archive changed after the build recorded it: $archive" }
+    if ($null -eq $record.PSObject.Properties['excludedLintTasks']) { throw 'Archive record does not list the excluded lint tasks' }
+    return [ordered]@{ path = $archive; task = [string]$record.archiveTask
+        excludedLintTasks = @($record.excludedLintTasks | ForEach-Object { [ordered]@{ path = [string]$_.path; type = [string]$_.type } }) }
+}

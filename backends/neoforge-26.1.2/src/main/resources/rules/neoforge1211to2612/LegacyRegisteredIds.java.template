@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+
+/**
+ * Item ids the port derived from builder registrations (a Registrate `item(name, ...)...register()` chain on a registrate
+ * created for a constant namespace) and wrote into generated data, such as repair tags. The builder library is not
+ * project source; once registration is over, every such item must be registered under exactly the derived id, or the game
+ * stops instead of naming another item.
+ */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyRegisteredIds {
+    private LegacyRegisteredIds() {}
+
+    private static void check(Identifier actual, String expected) {
+        if (!expected.equals(String.valueOf(actual))) {
+            throw new IllegalStateException("Builder-registered item " + actual + " is not the derived " + expected);
+        }
+    }
+
+    @SubscribeEvent
+    public static void verify(FMLCommonSetupEvent event) {
+@CHECKS@
+    }
+}

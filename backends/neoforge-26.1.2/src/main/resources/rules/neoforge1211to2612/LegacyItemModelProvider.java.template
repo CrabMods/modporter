@@ -7,40 +7,144 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.data.CachedOutput;
 import net.minecraft.data.DataProvider;
 import net.minecraft.data.PackOutput;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.level.block.Block;
 
 public abstract class LegacyItemModelProvider implements DataProvider {
     private final PackOutput output;
     private final String modId;
     private final ResourceManager resources;
+    public final ResourceManager existingFileHelper;
     private final Map<Identifier, Builder> models = new LinkedHashMap<>();
     private static final Set<String> SOURCE_PROPERTIES = Set.of(@PROPERTIES@);
     private static final boolean COLORS = @COLORS@;
 
     protected LegacyItemModelProvider(PackOutput output, String modId, ResourceManager resources) {
-        this.output = output; this.modId = modId; this.resources = resources;
+        this.output = output; this.modId = modId; this.resources = resources; this.existingFileHelper = resources;
     }
     protected abstract void registerModels();
     public String getName() { return "Item models"; }
     public Identifier modLoc(String value) { return Identifier.fromNamespaceAndPath(modId, value); }
     public Identifier mcLoc(String value) { return Identifier.parse(value); }
+    private static Identifier extendWithFolder(Identifier id) {
+        return id.getPath().contains("/") ? id : id.withPrefix("item/");
+    }
     public Builder getBuilder(String name) {
-        Identifier id = name.contains(":") ? Identifier.parse(name) : modLoc(name);
-        if (!id.getPath().contains("/")) id = id.withPrefix("item/");
+        Objects.requireNonNull(name, "Path must not be null");
+        Identifier id = extendWithFolder(name.contains(":") ? Identifier.parse(name) : modLoc(name));
+        LegacyGeneratedResources.track(resources, id.withPrefix("models/").withSuffix(".json"));
         return models.computeIfAbsent(id, Builder::new);
     }
-    public ModelFile getExistingFile(Identifier id) { if (!models.containsKey(id)) requireResource(id.withPrefix("models/").withSuffix(".json")); return new ModelFile(id); }
+    public ModelFile.ExistingModelFile getExistingFile(Identifier id) {
+        ModelFile.ExistingModelFile file = new ModelFile.ExistingModelFile(extendWithFolder(id), resources);
+        file.assertExistence();
+        return file;
+    }
     public Builder withExistingParent(String name, String parent) { return withExistingParent(name, mcLoc(parent)); }
-    public Builder withExistingParent(String name, Identifier parent) { return getBuilder(name).parent(getExistingFile(parent)); }
+    public Builder withExistingParent(String name, Identifier parent) {
+        // 1.21.1 minecraft:item/template_spawn_egg was item/generated with layer0 item/spawn_egg and layer1 item/spawn_egg_overlay;
+        // 26.1.2 has neither, so the port copies both textures into this mod (vanilla-spawn-egg-textures.json).
+        if (parent.equals(Identifier.withDefaultNamespace("item/template_spawn_egg"))) {
+            return getBuilder(name).parent(new ModelFile.UncheckedModelFile("item/generated"))
+                    .texture("layer0", Identifier.fromNamespaceAndPath(modId, "item/modporter_spawn_egg"))
+                    .texture("layer1", Identifier.fromNamespaceAndPath(modId, "item/modporter_spawn_egg_overlay"));
+        }
+        return getBuilder(name).parent(getExistingFile(parent));
+    }
+    public Builder singleTexture(String name, Identifier parent, Identifier texture) { return singleTexture(name, parent, "texture", texture); }
+    public Builder singleTexture(String name, Identifier parent, String textureKey, Identifier texture) {
+        return withExistingParent(name, parent).texture(textureKey, texture);
+    }
+    // The shared 1.21.1 ModelProvider helpers; their vanilla block templates keep the same texture slots in the target.
+    private Builder template(String name, String parent, String key, Identifier texture) { return withExistingParent(name, "block/" + parent).texture(key, texture); }
+    private Builder sideBottomTop(String name, String parent, Identifier side, Identifier bottom, Identifier top) {
+        return withExistingParent(name, "block/" + parent).texture("side", side).texture("bottom", bottom).texture("top", top);
+    }
+    public Builder cube(String name, Identifier down, Identifier up, Identifier north, Identifier south, Identifier east, Identifier west) {
+        return withExistingParent(name, "cube").texture("down", down).texture("up", up).texture("north", north).texture("south", south).texture("east", east).texture("west", west);
+    }
+    public Builder cubeAll(String name, Identifier texture) { return template(name, "cube_all", "all", texture); }
+    public Builder cubeTop(String name, Identifier side, Identifier top) { return withExistingParent(name, "block/cube_top").texture("side", side).texture("top", top); }
+    public Builder cubeBottomTop(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "cube_bottom_top", side, bottom, top); }
+    public Builder cubeColumn(String name, Identifier side, Identifier end) { return withExistingParent(name, "block/cube_column").texture("side", side).texture("end", end); }
+    public Builder cubeColumnHorizontal(String name, Identifier side, Identifier end) { return withExistingParent(name, "block/cube_column_horizontal").texture("side", side).texture("end", end); }
+    public Builder orientableVertical(String name, Identifier side, Identifier front) { return withExistingParent(name, "block/orientable_vertical").texture("side", side).texture("front", front); }
+    public Builder orientableWithBottom(String name, Identifier side, Identifier front, Identifier bottom, Identifier top) {
+        return withExistingParent(name, "block/orientable_with_bottom").texture("side", side).texture("front", front).texture("bottom", bottom).texture("top", top);
+    }
+    public Builder orientable(String name, Identifier side, Identifier front, Identifier top) { return withExistingParent(name, "block/orientable").texture("side", side).texture("front", front).texture("top", top); }
+    public Builder crop(String name, Identifier crop) { return template(name, "crop", "crop", crop); }
+    public Builder cross(String name, Identifier cross) { return template(name, "cross", "cross", cross); }
+    public Builder stairs(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "stairs", side, bottom, top); }
+    public Builder stairsOuter(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "outer_stairs", side, bottom, top); }
+    public Builder stairsInner(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "inner_stairs", side, bottom, top); }
+    public Builder slab(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "slab", side, bottom, top); }
+    public Builder slabTop(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "slab_top", side, bottom, top); }
+    public Builder button(String name, Identifier texture) { return template(name, "button", "texture", texture); }
+    public Builder buttonPressed(String name, Identifier texture) { return template(name, "button_pressed", "texture", texture); }
+    public Builder buttonInventory(String name, Identifier texture) { return template(name, "button_inventory", "texture", texture); }
+    public Builder pressurePlate(String name, Identifier texture) { return template(name, "pressure_plate_up", "texture", texture); }
+    public Builder pressurePlateDown(String name, Identifier texture) { return template(name, "pressure_plate_down", "texture", texture); }
+    public Builder sign(String name, Identifier texture) { return getBuilder(name).texture("particle", texture); }
+    public Builder fencePost(String name, Identifier texture) { return template(name, "fence_post", "texture", texture); }
+    public Builder fenceSide(String name, Identifier texture) { return template(name, "fence_side", "texture", texture); }
+    public Builder fenceInventory(String name, Identifier texture) { return template(name, "fence_inventory", "texture", texture); }
+    public Builder fenceGate(String name, Identifier texture) { return template(name, "template_fence_gate", "texture", texture); }
+    public Builder fenceGateOpen(String name, Identifier texture) { return template(name, "template_fence_gate_open", "texture", texture); }
+    public Builder fenceGateWall(String name, Identifier texture) { return template(name, "template_fence_gate_wall", "texture", texture); }
+    public Builder fenceGateWallOpen(String name, Identifier texture) { return template(name, "template_fence_gate_wall_open", "texture", texture); }
+    public Builder wallPost(String name, Identifier wall) { return template(name, "template_wall_post", "wall", wall); }
+    public Builder wallSide(String name, Identifier wall) { return template(name, "template_wall_side", "wall", wall); }
+    public Builder wallSideTall(String name, Identifier wall) { return template(name, "template_wall_side_tall", "wall", wall); }
+    public Builder wallInventory(String name, Identifier wall) { return template(name, "wall_inventory", "wall", wall); }
+    public Builder panePost(String name, Identifier pane, Identifier edge) { return withExistingParent(name, "block/template_glass_pane_post").texture("pane", pane).texture("edge", edge); }
+    public Builder paneSide(String name, Identifier pane, Identifier edge) { return withExistingParent(name, "block/template_glass_pane_side").texture("pane", pane).texture("edge", edge); }
+    public Builder paneSideAlt(String name, Identifier pane, Identifier edge) { return withExistingParent(name, "block/template_glass_pane_side_alt").texture("pane", pane).texture("edge", edge); }
+    public Builder paneNoSide(String name, Identifier pane) { return template(name, "template_glass_pane_noside", "pane", pane); }
+    public Builder paneNoSideAlt(String name, Identifier pane) { return template(name, "template_glass_pane_noside_alt", "pane", pane); }
+    public Builder trapdoorBottom(String name, Identifier texture) { return template(name, "template_trapdoor_bottom", "texture", texture); }
+    public Builder trapdoorTop(String name, Identifier texture) { return template(name, "template_trapdoor_top", "texture", texture); }
+    public Builder trapdoorOpen(String name, Identifier texture) { return template(name, "template_trapdoor_open", "texture", texture); }
+    public Builder trapdoorOrientableBottom(String name, Identifier texture) { return template(name, "template_orientable_trapdoor_bottom", "texture", texture); }
+    public Builder trapdoorOrientableTop(String name, Identifier texture) { return template(name, "template_orientable_trapdoor_top", "texture", texture); }
+    public Builder trapdoorOrientableOpen(String name, Identifier texture) { return template(name, "template_orientable_trapdoor_open", "texture", texture); }
+    public Builder torch(String name, Identifier torch) { return template(name, "template_torch", "torch", torch); }
+    public Builder torchWall(String name, Identifier torch) { return template(name, "template_torch_wall", "torch", torch); }
+    public Builder carpet(String name, Identifier wool) { return template(name, "carpet", "wool", wool); }
+    public Builder leaves(String name, Identifier texture) { return template(name, "leaves", "all", texture); }    public Builder basicItem(Item item) { return basicItem(Objects.requireNonNull(BuiltInRegistries.ITEM.getKey(item))); }
+    public Builder basicItem(Identifier item) {
+        return getBuilder(item.toString()).parent(new ModelFile.UncheckedModelFile("item/generated"))
+                .texture("layer0", Identifier.fromNamespaceAndPath(item.getNamespace(), "item/" + item.getPath()));
+    }
+    public Builder handheldItem(Item item) { return handheldItem(Objects.requireNonNull(BuiltInRegistries.ITEM.getKey(item))); }
+    public Builder handheldItem(Identifier item) {
+        return getBuilder(item.toString()).parent(new ModelFile.UncheckedModelFile("item/handheld"))
+                .texture("layer0", Identifier.fromNamespaceAndPath(item.getNamespace(), "item/" + item.getPath()));
+    }
+    public Builder spawnEggItem(Item item) { return spawnEggItem(Objects.requireNonNull(BuiltInRegistries.ITEM.getKey(item))); }
+    public Builder spawnEggItem(Identifier item) {
+        return withExistingParent(item.toString(), Identifier.withDefaultNamespace("item/template_spawn_egg"));
+    }
+    public Builder simpleBlockItem(Block block) { return simpleBlockItem(Objects.requireNonNull(BuiltInRegistries.BLOCK.getKey(block))); }
+    public Builder simpleBlockItem(Identifier block) {
+        return withExistingParent(block.toString(), Identifier.fromNamespaceAndPath(block.getNamespace(), "block/" + block.getPath()));
+    }
 
+    void clearGenerated() { models.clear(); }
     @java.lang.Override public CompletableFuture<?> run(CachedOutput cache) {
         models.clear(); registerModels();
+        return generateAll(cache);
+    }
+    protected CompletableFuture<?> generateAll(CachedOutput cache) {
         int layers = models.values().stream().flatMap(builder -> builder.textures.keySet().stream())
                 .filter(key -> key.matches("layer[0-9]+"))
                 .mapToInt(key -> Integer.parseInt(key.substring(5)) + 1).max().orElse(1);
@@ -48,40 +152,115 @@ public abstract class LegacyItemModelProvider implements DataProvider {
         var modelPaths = output.createPathProvider(PackOutput.Target.RESOURCE_PACK, "models");
         var itemPaths = output.createPathProvider(PackOutput.Target.RESOURCE_PACK, "items");
         for (Builder builder : models.values()) {
-            if (builder.parent != null && !models.containsKey(builder.parent)) {
-                requireResource(builder.parent.withPrefix("models/").withSuffix(".json"));
-            }
-            for (String texture : builder.textures.values()) if (!texture.startsWith("#")) {
-                requireResource(Identifier.parse(texture).withPrefix("textures/").withSuffix(".png"));
-            }
             JsonObject geometry = new JsonObject();
-            if (builder.parent != null) geometry.addProperty("parent", builder.parent.toString());
+            if (builder.parent != null) geometry.addProperty("parent", builder.parent.getLocation().toString());
             JsonObject textures = new JsonObject(); builder.textures.forEach(textures::addProperty);
-            if (!builder.textures.isEmpty()) geometry.add("textures", textures);
+            if (builder.itemLayers != null) builder.itemLayers.write(textures, builder.getLocation());
+            // 1.21.1 BlockModel.findTextureEntry used the blocks missing sprite for an absent cube_all leaf.
+            if (builder.parent != null && builder.parent.getLocation().equals(Identifier.withDefaultNamespace("block/cube_all")) && !textures.has("all"))
+                textures.addProperty("all", "minecraft:missingno");
+            if (textures.size() != 0) geometry.add("textures", textures);
             tasks.add(DataProvider.saveStable(cache, geometry, modelPaths.json(builder.getLocation())));
             if (builder.getLocation().getPath().startsWith("item/")) {
                 JsonObject selected = model(builder.getLocation(), layers);
-                if (!builder.overrides.isEmpty()) {
-                    if (builder.overrides.size() != 1) throw new IllegalStateException("Item override order needs an explicit source contract: " + builder.getLocation());
-                    ModelOverride override = builder.overrides.getFirst();
-                    if (override.predicates.size() != 1 || override.model == null) throw new IllegalStateException("Unsupported item predicate shape: " + builder.getLocation());
-                    var predicate = override.predicates.entrySet().iterator().next();
-                    if (!SOURCE_PROPERTIES.contains(predicate.getKey().toString())) throw new IllegalStateException("Unbound item predicate: " + predicate.getKey());
-                    JsonObject dispatch = new JsonObject(); dispatch.addProperty("type", "minecraft:range_dispatch");
-                    dispatch.addProperty("property", modId + ":modporter_legacy_property"); dispatch.addProperty("id", predicate.getKey().toString());
+                JsonObject trimmed = builder.overrides.isEmpty() ? null : trimSelect(builder, selected, layers);
+                if (trimmed != null) {
+                    selected = trimmed;
+                } else if (!builder.overrides.isEmpty()) {
+                    JsonObject dispatch = new JsonObject(); dispatch.addProperty("type", modId + ":modporter_legacy_overrides");
                     dispatch.add("fallback", selected);
-                    JsonObject entry = new JsonObject(); entry.addProperty("threshold", predicate.getValue()); entry.add("model", model(override.model.getLocation(), layers));
-                    JsonArray entries = new JsonArray(); entries.add(entry); dispatch.add("entries", entries); selected = dispatch;
+                    JsonArray entries = new JsonArray();
+                    for (ModelOverride override : builder.overrides) {
+                        if (override.model == null) throw new IllegalStateException("Item override has no model: " + builder.getLocation());
+                        JsonArray predicates = new JsonArray();
+                        for (var predicate : override.predicates.entrySet()) {
+                            if (!SOURCE_PROPERTIES.contains(predicate.getKey().toString())) throw new IllegalStateException("Unbound item predicate: " + predicate.getKey());
+                            if (!Float.isFinite(predicate.getValue())) throw new IllegalStateException("Non-finite item predicate threshold: " + builder.getLocation());
+                            JsonObject value = new JsonObject();
+                            value.addProperty("property", modId + ":modporter_legacy_property"); value.addProperty("id", predicate.getKey().toString());
+                            value.addProperty("threshold", predicate.getValue()); predicates.add(value);
+                        }
+                        JsonObject entry = new JsonObject(); entry.add("predicates", predicates); entry.add("model", model(override.model.getLocation(), layers));
+                        entries.add(entry);
+                    }
+                    dispatch.add("overrides", entries); selected = dispatch;
                 }
-                JsonObject item = new JsonObject(); item.add("model", selected);
+                JsonObject root = new JsonObject();
+                root.addProperty("type", modId + ":modporter_legacy_registered_item");
+                root.addProperty("item", builder.getLocation().withPath(builder.getLocation().getPath().substring(5)).toString());
+                root.add("model", selected);
+                JsonObject item = new JsonObject(); item.add("model", root);
                 tasks.add(DataProvider.saveStable(cache, item, itemPaths.json(builder.getLocation().withPath(builder.getLocation().getPath().substring(5)))));
             }
         }
         return CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new));
     }
-    private void requireResource(Identifier path) {
-        if (resources.getResource(path).isEmpty()) throw new IllegalStateException("Missing model dependency: " + path);
+    /**
+     * The 1.21.1 vanilla trim materials (TrimMaterials#bootstrap, TrimMaterials.java:33-42) and this mod's (its 1.21.1 trim
+     * material JSON) with their item model index, in the order the resource pass's Neo2612TrimMaterials#select lists them.
+     */
+    private static final Map<String, Float> TRIM_MATERIALS = trimMaterials(new Object[] {@TRIM_MATERIALS@});
+
+    private static Map<String, Float> trimMaterials(Object[] own) {
+        Map<String, Float> known = new LinkedHashMap<>();
+        String[] vanilla = {"quartz", "iron", "netherite", "redstone", "copper", "gold", "emerald", "diamond", "lapis", "amethyst"};
+        float[] index = {0.1F, 0.2F, 0.3F, 0.4F, 0.5F, 0.6F, 0.7F, 0.8F, 0.9F, 1.0F};
+        for (int i = 0; i < vanilla.length; i++) known.put("minecraft:" + vanilla[i], index[i]);
+        for (int i = 0; i < own.length; i += 2) known.put((String) own[i], (Float) own[i + 1]);
+        return known;
     }
+
+    /**
+     * 1.21.1 trim_type overrides as the 26.1.2 select on trim_material, as the resource pass writes it (Neo2612TrimMaterials#select):
+     * each known material draws the model 1.21.1 picked for its index clamped to [0, 1] (the last override in order whose threshold
+     * it reaches; the base model when that override names the builder's own model, ItemOverrides.java:70-73), the fallback draws the
+     * model 1.21.1 drew at 0. Null when not every override is one minecraft:trim_type predicate.
+     */
+    private JsonObject trimSelect(Builder builder, JsonObject base, int layers) {
+        List<Float> thresholds = new ArrayList<>();
+        List<Identifier> targets = new ArrayList<>();
+        for (ModelOverride override : builder.overrides) {
+            if (override.predicates.size() != 1 || override.model == null) return null;
+            var predicate = override.predicates.entrySet().iterator().next();
+            if (!predicate.getKey().equals(Identifier.withDefaultNamespace("trim_type"))) return null;
+            thresholds.add(predicate.getValue());
+            targets.add(override.model.getLocation());
+        }
+        Map<Identifier, List<String>> cases = new LinkedHashMap<>();
+        for (Map.Entry<String, Float> material : TRIM_MATERIALS.entrySet()) {
+            Identifier picked = trimChoice(builder, thresholds, targets, Math.clamp(material.getValue(), 0.0F, 1.0F));
+            if (picked != null) cases.computeIfAbsent(picked, key -> new ArrayList<>()).add(material.getKey());
+        }
+        Identifier untrimmed = trimChoice(builder, thresholds, targets, 0.0F);
+        JsonObject select = new JsonObject();
+        select.addProperty("type", "minecraft:select");
+        select.addProperty("property", "minecraft:trim_material");
+        JsonArray entries = new JsonArray();
+        cases.forEach((target, whens) -> {
+            JsonObject entry = new JsonObject();
+            if (whens.size() == 1) {
+                entry.addProperty("when", whens.getFirst());
+            } else {
+                JsonArray values = new JsonArray();
+                whens.forEach(values::add);
+                entry.add("when", values);
+            }
+            entry.add("model", model(target, layers));
+            entries.add(entry);
+        });
+        select.add("cases", entries);
+        select.add("fallback", untrimmed == null ? base : model(untrimmed, layers));
+        return select;
+    }
+
+    private static Identifier trimChoice(Builder builder, List<Float> thresholds, List<Identifier> targets, float value) {
+        Identifier chosen = null;
+        for (int i = 0; i < thresholds.size(); i++) {
+            if (thresholds.get(i) <= value) chosen = targets.get(i);
+        }
+        return chosen == null || chosen.equals(builder.getLocation()) ? null : chosen;
+    }
+
     private JsonObject model(Identifier id, int layers) {
         JsonObject value = new JsonObject(); value.addProperty("type", "minecraft:model"); value.addProperty("model", id.toString());
         if (COLORS) {
@@ -91,18 +270,41 @@ public abstract class LegacyItemModelProvider implements DataProvider {
         }
         return value;
     }
-    public class Builder extends ModelFile {
-        private Identifier parent;
+    public class Builder extends ModelBuilder<Builder> {
+        private ModelFile parent;
         private final Map<String,String> textures = new LinkedHashMap<>();
         private final List<ModelOverride> overrides = new ArrayList<>();
         private Builder(Identifier id) { super(id); }
-        public Builder parent(ModelFile value) { this.parent = value.getLocation(); return this; }
-        public Builder texture(String key, Identifier texture) { textures.put(key, texture.toString()); return this; }
-        public Builder texture(String key, String texture) {
-            textures.put(key, texture.startsWith("#") ? texture : (texture.contains(":") ? Identifier.parse(texture) : Identifier.fromNamespaceAndPath(getLocation().getNamespace(), texture)).toString());
+        public Builder parent(ModelFile value) {
+            Objects.requireNonNull(value, "Parent must not be null");
+            value.assertExistence();
+            this.parent = value;
             return this;
         }
+        public Builder texture(String key, Identifier texture) {
+            Objects.requireNonNull(key, "Key must not be null");
+            Objects.requireNonNull(texture, "Texture must not be null");
+            if (!LegacyGeneratedResources.exists(resources, texture.withPrefix("textures/").withSuffix(".png"))) {
+                throw new IllegalArgumentException("Texture " + texture + " does not exist in any known resource pack");
+            }
+            textures.put(key, texture.toString());
+            return this;
+        }
+        public Builder texture(String key, String texture) {
+            Objects.requireNonNull(texture, "Texture must not be null");
+            if (texture.startsWith("#")) { textures.put(Objects.requireNonNull(key, "Key must not be null"), texture); return this; }
+            return texture(key, texture.contains(":") ? Identifier.parse(texture) : Identifier.fromNamespaceAndPath(getLocation().getNamespace(), texture));
+        }
         public ModelOverride override() { ModelOverride value = new ModelOverride(this); overrides.add(value); return value; }
+        private ItemLayerModelBuilder<Builder> itemLayers;
+        /** 1.21.1 ModelBuilder#customLoader: the item layer loader is the one custom loader item models carry here. */
+        public <L> L customLoader(java.util.function.BiFunction<Builder, ResourceManager, L> factory) {
+            L loader = factory.apply(this, resources);
+            if (!(loader instanceof ItemLayerModelBuilder<?>)) throw new IllegalStateException("Custom item model loader " + loader + " has no 26.1.2 model contract");
+            @SuppressWarnings("unchecked") ItemLayerModelBuilder<Builder> layers = (ItemLayerModelBuilder<Builder>) loader;
+            this.itemLayers = layers;
+            return loader;
+        }
     }
     public static class ModelOverride {
         private final Builder owner;
@@ -110,7 +312,7 @@ public abstract class LegacyItemModelProvider implements DataProvider {
         private ModelFile model;
         private ModelOverride(Builder owner) { this.owner = owner; }
         public ModelOverride predicate(Identifier id, float value) { if (!Float.isFinite(value)) throw new IllegalArgumentException("Non-finite item threshold"); predicates.put(id, value); return this; }
-        public ModelOverride model(ModelFile value) { this.model = value; return this; }
+        public ModelOverride model(ModelFile value) { value.assertExistence(); this.model = value; return this; }
         public Builder end() { return owner; }
     }
 }

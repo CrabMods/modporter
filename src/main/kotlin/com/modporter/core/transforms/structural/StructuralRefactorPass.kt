@@ -673,6 +673,16 @@ class StructuralRefactorPass : Pass {
         }
 
         try {
+            val records = LegacyRecordItems.migrate(this, projectDir, dryRun)
+            changes.addAll(records.changes)
+            errors.addAll(records.gates)
+            if (records.gates.isNotEmpty()) return PassResult(name, changes, errors, skipped)
+        } catch (e: Exception) {
+            errors.add("Legacy music disc registry data migration error: ${e.message}")
+            return PassResult(name, changes, errors, skipped)
+        }
+
+        try {
             val commonApiChanges = migrateCommonNeoForge121Apis(projectDir, dryRun)
             changes.addAll(commonApiChanges)
         } catch (e: Exception) {
@@ -1386,6 +1396,15 @@ class StructuralRefactorPass : Pass {
         } catch (e: Exception) {
             errors.add("Legacy Mixin member move error: ${e.message}")
             return PassResult(name, changes, errors, skipped)
+        }
+
+        // Registry-holder declarations/imports must be normalized before binding their get() return types.
+        try {
+            changes.addAll(LegacyItemStrings.migrate(this, projectDir, {
+                detectRequiredGeneratedCompatPackage(projectDir, "legacy Item registry-path string contexts")
+            }, dryRun))
+        } catch (e: Exception) {
+            errors.add("Legacy Item string migration error: ${e.message}")
         }
 
         return PassResult(name, changes, errors, skipped)

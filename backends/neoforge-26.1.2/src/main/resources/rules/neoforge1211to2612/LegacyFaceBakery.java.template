@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.math.Quadrant;
+import com.mojang.math.Transformation;
+import net.minecraft.client.renderer.block.dispatch.ModelState;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.cuboid.CuboidFace;
+import net.minecraft.client.resources.model.cuboid.FaceBakery;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.core.Direction;
+import net.neoforged.neoforge.client.model.ExtraFaceData;
+import org.joml.Vector3f;
+import org.joml.Vector3fc;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 FaceBakery (FaceBakery.bakeQuad :52-90): one face of a box baked into a quad of the given sprite, with
+ * the face's UV rectangle and rotation, its tint index and NeoForge 21.1 face data (colour, baked light, ambient
+ * occlusion), the shade flag, the element rotation and the model state. The quad is baked by the 26.1.2 FaceBakery
+ * from the same values (FaceBakery.bakeQuad with an interner that keeps every value, which the interning bakery
+ * returns equal values of) and read through its 1.21.1 view; the vertex math of the two bakeries is the platform's.
+ * Its 26.1.2 chunk layer and item render type are re-stated by the bridges from the legacy render types.
+ */
+public class LegacyFaceBakery {
+    /** ModelBaker.Interner (:24-28) without interning. */
+    private static final net.minecraft.client.resources.model.ModelBaker.Interner KEEP = new net.minecraft.client.resources.model.ModelBaker.Interner() {
+        @Override
+        public Vector3fc vector(Vector3fc vector) {
+            return vector;
+        }
+
+        @Override
+        public BakedQuad.MaterialInfo materialInfo(BakedQuad.MaterialInfo material) {
+            return material;
+        }
+    };
+
+    public LegacyBakedQuad bakeQuad(Vector3f from, Vector3f to, LegacyBlockElementFace face, TextureAtlasSprite sprite, Direction facing,
+                                    ModelBaker.ModelState modelState, @Nullable LegacyBlockElementRotation rotation, boolean shade) {
+        LegacyBlockFaceUV uv = face.uv();
+        if (uv.uvs == null) throw new NullPointerException("uvs");
+        CuboidFace.UVs uvs = new CuboidFace.UVs(uv.uvs[0], uv.uvs[1], uv.uvs[2], uv.uvs[3]);
+        ExtraFaceData data = face.faceData().target();
+        // FaceBakery.computeMaterialTransparency (:20-30): the transparency of the sprite region the face samples.
+        var transparency = sprite.contents().computeTransparency(Math.min(uvs.minU(), uvs.maxU()) / 16.0F, Math.min(uvs.minV(), uvs.maxV()) / 16.0F,
+            Math.max(uvs.minU(), uvs.maxU()) / 16.0F, Math.max(uvs.minV(), uvs.maxV()) / 16.0F);
+        BakedQuad.MaterialInfo info = BakedQuad.MaterialInfo.of(new Material.Baked(sprite, false), transparency, face.tintIndex(), shade,
+            data.lightEmission(), data.ambientOcclusion());
+        BakedQuad quad = FaceBakery.bakeQuad(KEEP, from, to, uvs, Quadrant.parseJson(uv.rotation), info, facing, target(modelState),
+            rotation == null ? null : rotation.target(), data);
+        return LegacyBakedQuad.of(quad);
+    }
+
+    /**
+     * The 26.1.2 model state of a 1.21.1 one: a block state rotation (UV-locked or not) is the 26.1.2 rotation of the
+     * same quadrants; any other state is its transformation, which 26.1.2 can only apply without UV lock.
+     */
+    static ModelState target(ModelBaker.ModelState state) {
+        if (state instanceof LegacyModelStates.Variant variant) return variant.state().asModelState();
+        if (state instanceof LegacyBlockModelRotation rotation) return rotation.target();
+        if (state.isUvLocked()) {
+            throw new IllegalStateException("1.21.1 UV-locked model state " + state.getClass().getName() + " with transformation " + state.getRotation()
+                + " has no 26.1.2 transport: 26.1.2 locks UVs for block state rotations only");
+        }
+        Transformation transformation = state.getRotation();
+        boolean arbitrary = state.mayApplyArbitraryRotation();
+        return new ModelState() {
+            @Override
+            public Transformation transformation() {
+                return transformation;
+            }
+
+            @Override
+            public boolean mayApplyArbitraryRotation() {
+                return arbitrary;
+            }
+        };
+    }
+}

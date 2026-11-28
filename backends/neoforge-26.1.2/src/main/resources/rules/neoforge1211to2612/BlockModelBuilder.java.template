@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.platform.Transparency;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.BiFunction;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
+
+/**
+ * Block model builder with the source provider API. Target block models no longer carry a render type hint:
+ * the chunk layer of a quad follows its texture transparency, and {@code force_translucent} on a texture
+ * forces the translucent layer. A source render type is therefore written as that texture contract, or the
+ * model is rejected when its textures would select a different layer.
+ */
+public class BlockModelBuilder extends ModelBuilder<BlockModelBuilder> {
+    private final ResourceManager resources;
+    private ModelFile parent;
+    private final Map<String, String> textures = new LinkedHashMap<>();
+    private String renderType;
+    private boolean ambientOcclusion = true;
+
+    public BlockModelBuilder(Identifier location, ResourceManager resources) {
+        super(location);
+        this.resources = Objects.requireNonNull(resources, "Block model builder needs the datagen resource manager");
+    }
+
+    public BlockModelBuilder parent(ModelFile parent) {
+        Objects.requireNonNull(parent, "Parent must not be null");
+        parent.assertExistence();
+        this.parent = parent;
+        return this;
+    }
+
+    public BlockModelBuilder texture(String key, String texture) {
+        Objects.requireNonNull(key, "Key must not be null");
+        Objects.requireNonNull(texture, "Texture must not be null");
+        if (texture.charAt(0) == '#') {
+            textures.put(key, texture);
+            return this;
+        }
+        return texture(key, texture.contains(":") ? Identifier.parse(texture) : Identifier.fromNamespaceAndPath(getLocation().getNamespace(), texture));
+    }
+
+    public BlockModelBuilder texture(String key, Identifier texture) {
+        Objects.requireNonNull(key, "Key must not be null");
+        Objects.requireNonNull(texture, "Texture must not be null");
+        if (!LegacyGeneratedResources.exists(resources, texture.withPrefix("textures/").withSuffix(".png"))) {
+            throw new IllegalArgumentException("Texture " + texture + " does not exist in any known resource pack");
+        }
+        textures.put(key, texture.toString());
+        return this;
+    }
+
+    public BlockModelBuilder renderType(String renderType) {
+        Objects.requireNonNull(renderType, "Render type must not be null");
+        return renderType(Identifier.parse(renderType));
+    }
+
+    public BlockModelBuilder renderType(Identifier renderType) {
+        Objects.requireNonNull(renderType, "Render type must not be null");
+        this.renderType = renderType.toString();
+        return this;
+    }
+
+    public BlockModelBuilder ao(boolean ambientOcclusion) {
+        this.ambientOcclusion = ambientOcclusion;
+        return this;
+    }
+    private final java.util.List<ElementBuilder<BlockModelBuilder>> elements = new java.util.ArrayList<>();
+
+    /** 1.21.1 ModelBuilder#element: a new element of this model ({@link ElementBuilder}). */
+    public ElementBuilder<BlockModelBuilder> element() {
+        if (composite != null) throw new IllegalStateException("Custom model loader neoforge:composite does not support inline elements");
+        ElementBuilder<BlockModelBuilder> element = new ElementBuilder<>(this);
+        elements.add(element);
+        return element;
+    }
+
+    private CompositeModelBuilder<BlockModelBuilder> composite;
+
+    /**
+     * 1.21.1 ModelBuilder#customLoader: the NeoForge composite (CompositeModelBuilder) is the one custom loader block models
+     * carry here; like 1.21.1 it takes no inline elements (CustomLoaderBuilder#allowInlineElements false).
+     */
+    public <L> L customLoader(java.util.function.BiFunction<BlockModelBuilder, ResourceManager, L> customLoaderFactory) {
+        Objects.requireNonNull(customLoaderFactory, "customLoaderFactory must not be null");
+        L loader = customLoaderFactory.apply(this, resources);
+        if (!(loader instanceof CompositeModelBuilder<?>)) throw new IllegalStateException("Custom block model loader " + loader + " has no 26.1.2 model contract");
+        if (!elements.isEmpty()) throw new IllegalStateException("Custom model loader neoforge:composite does not support inline elements");
+        @SuppressWarnings("unchecked") CompositeModelBuilder<BlockModelBuilder> composite = (CompositeModelBuilder<BlockModelBuilder>) loader;
+        this.composite = composite;
+        return loader;
+    }
+
+    /**
+     * 1.21.1 ModelBuilder#toJson of this model (parent, ambient occlusion, render type, textures), the JSON a composite and
+     * each of its children keep (the port's resource rewrite reads composites in their 1.21.1 form). Inline elements of a
+     * composite child and nested composites have no proven 1.21.1 form here.
+     */
+    JsonObject legacyJson() {
+        if (!elements.isEmpty()) throw new IllegalStateException("Composite model part " + getUncheckedLocation() + " has inline elements, which have no 1.21.1 element form here");
+        JsonObject root = new JsonObject();
+        if (parent != null) root.addProperty("parent", parent.getLocation().toString());
+        if (!ambientOcclusion) root.addProperty("ambientocclusion", false);
+        if (renderType != null) root.addProperty("render_type", renderType);
+        if (!textures.isEmpty()) {
+            JsonObject json = new JsonObject();
+            textures.forEach(json::addProperty);
+            root.add("textures", json);
+        }
+        return root;
+    }
+
+    private JsonObject compositeChild(BlockModelBuilder child) {
+        if (child.composite != null) throw new IllegalStateException("Composite model " + getUncheckedLocation() + " nests composite " + child.getUncheckedLocation());
+        return child.legacyJson();
+    }
+
+    JsonObject toJson(Function<Identifier, BlockModelBuilder> generated) {
+        return toJson(generated, (texture, cutoff) -> {
+            throw new IllegalStateException("Cutout texture " + texture + " requires the versioned cutout material runtime");
+        });
+    }
+
+    JsonObject toJson(Function<Identifier, BlockModelBuilder> generated, BiFunction<Identifier, Integer, Identifier> cutout) {
+        if (composite != null) {
+            return composite.toJson(legacyJson(), this::compositeChild, id -> {
+                BlockModelBuilder written = generated.apply(id);
+                return written == null ? null : compositeChild(written);
+            });
+        }
+        JsonObject root = new JsonObject();
+        if (parent != null) root.addProperty("parent", parent.getLocation().toString());
+        if (!ambientOcclusion) root.addProperty("ambientocclusion", false);
+        Map<String, JsonElement> written = new LinkedHashMap<>();
+        textures.forEach((key, value) -> written.put(key, new JsonPrimitive(value)));
+        String layer = effectiveRenderType(generated);
+        if (layer != null) {
+            Map<String, String> bound = boundTextures(generated);
+            switch (layer) {
+                case "minecraft:translucent" -> bound.forEach((key, value) -> {
+                    if (value.startsWith("#")) return;
+                    JsonObject material = new JsonObject();
+                    material.addProperty("sprite", value);
+                    material.addProperty("force_translucent", true);
+                    written.put(key, material);
+                });
+                case "minecraft:cutout", "minecraft:cutout_mipped", "minecraft:cutout_mipped_all" -> bound.forEach((key, value) -> {
+                    if (value.startsWith("#")) return;
+                    if (transparency(Identifier.parse(value)).hasTranslucent()) {
+                        // Target materials choose their layer from the image. A binary sprite preserves the
+                        // source shader's coverage for both block-state and standalone item model baking.
+                        int cutoff = layer.equals("minecraft:cutout") ? 26 : 128;
+                        written.put(key, new JsonPrimitive(cutout.apply(Identifier.parse(value), cutoff).toString()));
+                    }
+                });
+                case "minecraft:solid" -> bound.values().forEach(value -> {
+                    if (value.startsWith("#")) return;
+                    if (!transparency(Identifier.parse(value)).isOpaque()) {
+                        throw new IllegalStateException("Render type " + layer + " of model " + getUncheckedLocation() + " draws non-opaque texture " + value
+                                + " opaquely, which the target cannot express");
+                    }
+                });
+                default -> throw new IllegalStateException("Render type " + layer + " of model " + getUncheckedLocation() + " has no target model contract");
+            }
+        }
+        if (!written.isEmpty()) {
+            JsonObject json = new JsonObject();
+            written.forEach(json::add);
+            root.add("textures", json);
+        }
+        if (!elements.isEmpty()) {
+            com.google.gson.JsonArray array = new com.google.gson.JsonArray();
+            elements.forEach(element -> array.add(element.toJson(getUncheckedLocation())));
+            root.add("elements", array);
+        }
+        return root;
+    }
+
+    private String effectiveRenderType(Function<Identifier, BlockModelBuilder> generated) {
+        if (renderType != null) return renderType;
+        Set<Identifier> seen = new HashSet<>();
+        Identifier current = parent == null ? null : parent.getUncheckedLocation();
+        while (current != null && seen.add(current)) {
+            BlockModelBuilder builder = generated.apply(current);
+            if (builder != null) {
+                if (builder.renderType != null) return builder.renderType;
+                current = builder.parent == null ? null : builder.parent.getUncheckedLocation();
+                continue;
+            }
+            JsonObject json = staticModel(current);
+            if (json == null) return null;
+            if (json.has("render_type")) return Identifier.parse(json.get("render_type").getAsString()).toString();
+            current = staticParent(json);
+        }
+        return null;
+    }
+
+    /** Texture slots bound along the parent chain, nearest binding first. */
+    private Map<String, String> boundTextures(Function<Identifier, BlockModelBuilder> generated) {
+        Map<String, String> bound = new LinkedHashMap<>(textures);
+        Set<Identifier> seen = new HashSet<>();
+        Identifier current = parent == null ? null : parent.getUncheckedLocation();
+        while (current != null && seen.add(current)) {
+            BlockModelBuilder builder = generated.apply(current);
+            if (builder != null) {
+                builder.textures.forEach(bound::putIfAbsent);
+                current = builder.parent == null ? null : builder.parent.getUncheckedLocation();
+                continue;
+            }
+            JsonObject json = staticModel(current);
+            if (json == null) {
+                throw new IllegalStateException("Render type of model " + getUncheckedLocation() + " needs the textures of unknown parent " + current);
+            }
+            if (json.has("textures")) {
+                for (Map.Entry<String, JsonElement> entry : json.getAsJsonObject("textures").entrySet()) {
+                    JsonElement value = entry.getValue();
+                    String texture = value.isJsonObject() ? value.getAsJsonObject().get("sprite").getAsString() : value.getAsString();
+                    bound.putIfAbsent(entry.getKey(), texture.startsWith("#") ? texture : Identifier.parse(texture).toString());
+                }
+            }
+            current = staticParent(json);
+        }
+        return bound;
+    }
+
+    private Identifier staticParent(JsonObject json) {
+        if (!json.has("parent")) return null;
+        String value = json.get("parent").getAsString();
+        return value.startsWith("builtin/") ? null : Identifier.parse(value);
+    }
+
+    private JsonObject staticModel(Identifier id) {
+        Optional<Resource> resource = resources.getResource(id.withPrefix("models/").withSuffix(".json"));
+        if (resource.isEmpty()) return null;
+        try (Reader reader = new InputStreamReader(resource.get().open(), StandardCharsets.UTF_8)) {
+            return JsonParser.parseReader(reader).getAsJsonObject();
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot read parent model " + id, failure);
+        }
+    }
+
+    private Transparency transparency(Identifier texture) {
+        Identifier path = texture.withPrefix("textures/").withSuffix(".png");
+        Resource resource = resources.getResource(path).orElseThrow(() -> new IllegalStateException(
+                "Render type of model " + getUncheckedLocation() + " needs readable texture " + path));
+        try (InputStream input = resource.open(); NativeImage image = NativeImage.read(input)) {
+            return image.computeTransparency();
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot read texture " + path, failure);
+        }
+    }
+}

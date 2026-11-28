@@ -1,0 +1,36 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "constants": [
+    {
+      "owner": "net.minecraft.world.level.block.Block",
+      "name": "UPDATE_NONE",
+      "sourceValue": "4",
+      "sourceEvidence": "net/minecraft/world/level/block/Block.java:84 `UPDATE_NONE = 4` (1.21.1 neoform sources, sha256 fe57fd48e078ed5a72a3309ac63ac615aa4aed4d7e6cf0d52754b2c06fe27533)",
+      "targetValue": "260",
+      "targetEvidence": "net/minecraft/world/level/block/Block.java:102 `UPDATE_NONE = 260` (UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS 256 | UPDATE_INVISIBLE 4)",
+      "targetSource": "net/minecraft/world/level/block/Block.java",
+      "targetSourceSha256": "9c9b1055fc2f678d0913786fd9c371c1d284d31ed149a0b3ab5f4f1ecb4f41c0",
+      "replacement": "UPDATE_INVISIBLE",
+      "replacementEvidence": "1.21.1 Block.java:79 `UPDATE_INVISIBLE = 4`; 26.1.2 Block.java:93 `UPDATE_INVISIBLE = 4`"
+    }
+  ],
+  "unchanged": [
+    "net.minecraft.world.level.block.Block.UPDATE_NEIGHBORS = 1 (1.21.1 :77, 26.1.2 :91)",
+    "net.minecraft.world.level.block.Block.UPDATE_CLIENTS = 2 (1.21.1 :78, 26.1.2 :92)",
+    "net.minecraft.world.level.block.Block.UPDATE_INVISIBLE = 4 (1.21.1 :79, 26.1.2 :93)",
+    "net.minecraft.world.level.block.Block.UPDATE_IMMEDIATE = 8 (1.21.1 :80, 26.1.2 :94)",
+    "net.minecraft.world.level.block.Block.UPDATE_KNOWN_SHAPE = 16 (1.21.1 :81, 26.1.2 :95)",
+    "net.minecraft.world.level.block.Block.UPDATE_SUPPRESS_DROPS = 32 (1.21.1 :82, 26.1.2 :96)",
+    "net.minecraft.world.level.block.Block.UPDATE_MOVE_BY_PISTON = 64 (1.21.1 :83, 26.1.2 :97)",
+    "net.minecraft.world.level.block.Block.UPDATE_ALL = 3 (1.21.1 :85, 26.1.2 :104)",
+    "net.minecraft.world.level.block.Block.UPDATE_ALL_IMMEDIATE = 11 (1.21.1 :86, 26.1.2 :106)",
+    "net.minecraft.world.level.block.Block.UPDATE_LIMIT = 512 (1.21.1 :89, 26.1.2 :111)",
+    "net.minecraft.world.level.Level.MAX_LEVEL_SIZE = 30000000 (1.21.1 :84, 26.1.2 :98)",
+    "net.minecraft.world.level.Level.LONG_PARTICLE_CLIP_RANGE = 512 (1.21.1 :85, 26.1.2 :99)",
+    "net.minecraft.world.level.Level.SHORT_PARTICLE_CLIP_RANGE = 32 (1.21.1 :86, 26.1.2 :100)",
+    "net.minecraft.world.level.Level.MAX_BRIGHTNESS = 15 (1.21.1 :87, 26.1.2 :101)",
+    "net.minecraft.world.level.Level.MAX_ENTITY_SPAWN_Y = 20000000 (1.21.1 :89, 26.1.2 :102)",
+    "net.minecraft.world.level.Level.MIN_ENTITY_SPAWN_Y = -20000000 (1.21.1 :90, 26.1.2 :103)"
+  ]
+}

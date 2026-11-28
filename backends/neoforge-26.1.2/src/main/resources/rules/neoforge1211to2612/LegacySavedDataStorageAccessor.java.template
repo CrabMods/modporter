@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.nio.file.Path;
+import net.minecraft.world.level.storage.SavedDataStorage;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+/**
+ * The data folder of a level's SavedDataStorage (SavedDataStorage.java:46, private), where 1.21.1 kept an owning level's
+ * {@code random_sequences.dat}; the generated level random sequence holder reads it there when the 26.1.2 file is absent.
+ */
+@Mixin(SavedDataStorage.class)
+public interface LegacySavedDataStorageAccessor {
+    @Accessor("dataFolder")
+    Path modporter$dataFolder();
+}

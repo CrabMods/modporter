@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+package @ENTITY_PACKAGE@;
+
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.AABB;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 entity culling contract. 1.21.1 renderers skipped frustum culling for an entity whose
+ * public {@code noCulling} field was set and culled against its overridable
+ * {@code getBoundingBoxForCulling()}; 26.1.2 removed both from Entity and asks the renderer. A source
+ * entity that sets the field or overrides the box answers through this interface, and legacy
+ * renderers consult it.
+ */
+public interface LegacyCulling {
+    default boolean modporterNoCulling() {
+        return false;
+    }
+
+    default @Nullable AABB modporterCullingBox() {
+        return null;
+    }
+
+    /** 1.21.1 Entity.getBoundingBoxForCulling, with the LivingEntity dragon head inflation. */
+    static AABB vanillaCullingBox(Entity entity) {
+        if (entity instanceof LivingEntity living && living.getItemBySlot(EquipmentSlot.HEAD).is(Items.DRAGON_HEAD)) {
+            return entity.getBoundingBox().inflate(0.5, 0.5, 0.5);
+        }
+        return entity.getBoundingBox();
+    }
+
+    /** The box 1.21.1 culled an entity against: its own override, else the vanilla default. */
+    static AABB cullingBox(Entity entity) {
+        AABB box = entity instanceof LegacyCulling culling ? culling.modporterCullingBox() : null;
+        return box != null ? box : vanillaCullingBox(entity);
+    }
+}

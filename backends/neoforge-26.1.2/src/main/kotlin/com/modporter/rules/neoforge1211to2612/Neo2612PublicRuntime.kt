@@ -3,9 +3,11 @@ package com.modporter.rules.neoforge1211to2612
 import com.modporter.platforms.SourceMask
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.security.MessageDigest
 
 @Serializable private data class PublicRuntimeDelta(val from: String, val to: String, val file: String, val oldBlock: String, val newBlock: String,
-    val launcherOldBlock: String = "", val launcherNewBlock: String = "")
+    val launcherOldBlock: String = "", val launcherNewBlock: String = "",
+    val inventorySourceSha256: List<String> = emptyList(),val inventoryResource: String = "")
 
 /** Move the reviewed public ensure command to Gradle's supported process provider without weakening its gate. */
 internal object Neo2612PublicRuntime {
@@ -38,5 +40,15 @@ internal object Neo2612PublicRuntime {
         }
         require(source.indexOf(old, index + 1) == -1)
         return source.replaceRange(index until index + old.length, replacement)
+    }
+    /** Replace only reviewed tool-owned inventories, preserving user-edited runtime scripts. */
+    fun migrateInventory(source:String):String {
+        if(delta.inventoryResource.isEmpty())return source
+        val normalized=source.removePrefix("\uFEFF").replace("\r\n","\n")
+        val current=requireNotNull(javaClass.getResourceAsStream(delta.inventoryResource)).bufferedReader().use { it.readText() }.removePrefix("\uFEFF").replace("\r\n","\n")
+        if(normalized==current)return source
+        val hash=MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
+        if(hash !in delta.inventorySourceSha256)return source
+        return if(source.contains("\r\n"))current.replace("\n","\r\n") else current
     }
 }

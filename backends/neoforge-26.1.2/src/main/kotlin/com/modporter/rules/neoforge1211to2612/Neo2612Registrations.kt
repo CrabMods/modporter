@@ -22,9 +22,11 @@ import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
 
 /** Registration factories receive their real registry identifier before constructing properties. */
 internal object Neo2612Registrations {
-    fun plan(unit: CompilationUnit, constructors: Neo2612ConstructorIdentities, types: TypeSolver): List<() -> Unit> = Planner(unit, constructors, types).plan()
+    fun plan(unit: CompilationUnit, constructors: Neo2612ConstructorIdentities, types: TypeSolver, units: List<CompilationUnit> = listOf(unit)): List<() -> Unit> =
+        Planner(unit, constructors, types, units).plan()
 
-    private class Planner(private val unit: CompilationUnit, private val constructors: Neo2612ConstructorIdentities, private val types: TypeSolver) {
+    private class Planner(private val unit: CompilationUnit, private val constructors: Neo2612ConstructorIdentities, private val types: TypeSolver,
+                          private val units: List<CompilationUnit>) {
         val actions = mutableListOf<() -> Unit>()
         private val usedNames = (unit.findAll(NameExpr::class.java).map { it.nameAsString } +
             unit.findAll(Parameter::class.java).map { it.nameAsString }).toMutableSet()
@@ -123,6 +125,7 @@ internal object Neo2612Registrations {
                 expression is ObjectCreationExpr -> {
                     actions += constructors.creation(expression, registry, id)
                 }
+                expression is MethodCallExpr && constructors.platformFactory(expression) -> actions += constructors.factory(expression, registry, id)
                 expression is MethodCallExpr -> helper(expression, registry, id)
                 else -> throw IllegalArgumentException("Indirect registry factory needs source identity transport: $expression")
             }
@@ -168,7 +171,7 @@ internal object Neo2612Registrations {
             val method = expression.findAncestor(MethodDeclaration::class.java).orElseThrow {
                 IllegalArgumentException("Registry supplier is not a source helper parameter: $expression")
             }
-            require(method.isPrivate && method.isStatic && method.parameters.none { it.isVarArgs }) {
+            require(method.isStatic && method.parameters.none { it.isVarArgs } && (method.isPrivate || unitOwned(method))) {
                 "Registry supplier wrapper needs private static source ownership: $method"
             }
             val index = method.parameters.indexOfFirst { it.nameAsString == expression.nameAsString }
@@ -190,8 +193,36 @@ internal object Neo2612Registrations {
             val result = parameter.type.asClassOrInterfaceType().typeArguments.orElseThrow().single()
             actions += { parameter.setType(StaticJavaParser.parseType("java.util.function.Function<net.minecraft.resources.Identifier, $result>")) }
             val callers = callsTo(method)
-            require(callers.isNotEmpty()) { "Registry supplier wrapper has no source callers: $signature" }
+            // A wrapper nothing calls never ran in 1.21.1; its parameter changes with its (absent) callers. A method
+            // reference would call it unseen.
+            require(callers.isNotEmpty() || unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == method.nameAsString }) {
+                "Registry supplier wrapper has no source callers: $signature"
+            }
             for (caller in callers) factory(caller.getArgument(index), registry)
+        }
+
+        /**
+         * A non-private static wrapper all of whose project callers are in this unit: no other project unit calls it (qualified
+         * by its class, through a static import, or from a subclass) or names it in a method reference. Its parameter can then
+         * change with its callers. A caller outside the project could not keep its 1.21.1 Supplier either: a 26.1.2 block or
+         * item needs its registry id in the properties it is constructed with (BlockBehaviour.Properties#setId,
+         * Item.Properties#setId), so a factory that does not receive the id has no 26.1.2 form.
+         */
+        private fun unitOwned(method: MethodDeclaration): Boolean {
+            val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+            val qualified = owner.fullyQualifiedName.orElse(null) ?: return false
+            val signature = runCatching { method.resolve().qualifiedSignature }.getOrNull() ?: return false
+            return units.filter { it !== unit }.none { other ->
+                val imported = other.imports.any { it.isStatic && (it.isAsterisk && it.nameAsString == qualified || it.nameAsString == "$qualified.${method.nameAsString}") }
+                val extending = other.findAll(ClassOrInterfaceDeclaration::class.java).any { declaration -> declaration.extendedTypes.any { it.nameAsString == owner.nameAsString } }
+                other.findAll(MethodReferenceExpr::class.java).any { it.identifier == method.nameAsString && it.scope.toString().substringAfterLast('.') == owner.nameAsString } ||
+                    other.findAll(MethodCallExpr::class.java).any { call ->
+                        call.nameAsString == method.nameAsString && call.arguments.size == method.parameters.size && when (val scope = call.scope.orElse(null)) {
+                            null -> imported || extending
+                            else -> scope.toString().substringAfterLast('.') == owner.nameAsString
+                        } && runCatching { call.resolve().qualifiedSignature }.getOrNull().let { it == null || it == signature }
+                    }
+            }
         }
 
         private fun helper(call: MethodCallExpr, registry: String, callerId: String) {

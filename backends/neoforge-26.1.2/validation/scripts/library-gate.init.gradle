@@ -1,0 +1,70 @@
+// Library gate (Invoke-RouteCandidate.ps1 -LibraryGate): in the root project of a non-mod library port, builds the
+// library JAR (the ordinary `jar` task) and its test mod JAR (the test source set, which must carry
+// META-INF/neoforge.mods.toml, plus the data run's generated resources), and exports the exact 26.1.2 runtime
+// classpath of the main source set and the library's declared external dependencies. Nothing else of the build changes.
+allprojects { p ->
+    if (p != p.rootProject) {
+        return
+    }
+    p.plugins.withId('java') {
+        def directory = p.file(p.providers.gradleProperty('modporterLibraryGateDirectory').get())
+        def testMod = p.tasks.register('modporterLibraryTestModJar', Jar) {
+            archiveFileName = 'modporter-library-test-mod.jar'
+            destinationDirectory = directory
+            from(p.sourceSets.test.output)
+            def generated = p.file('src/generated/resources')
+            if (generated.isDirectory()) {
+                from(generated) { exclude('.cache', '.cache/**') }
+            }
+            duplicatesStrategy = DuplicatesStrategy.FAIL
+            preserveFileTimestamps = false
+            reproducibleFileOrder = true
+        }
+        p.tasks.register('modporterLibraryGate') {
+            dependsOn(p.tasks.named('jar'), testMod)
+            doLast {
+                def toml = p.file('src/test/resources/META-INF/neoforge.mods.toml')
+                if (!toml.isFile()) {
+                    throw new GradleException('The library has no test mod (src/test/resources/META-INF/neoforge.mods.toml)')
+                }
+                def library = p.tasks.named('jar').get().archiveFile.get().asFile.canonicalFile
+                def own = (p.sourceSets.main.output.files + p.sourceSets.test.output.files)*.canonicalFile as Set
+                def runtime = p.configurations.getByName('runtimeClasspath').resolve()*.canonicalFile.findAll { !own.contains(it) }
+                def platform = { String group, String name ->
+                    (group == 'net.neoforged' && name in ['neoforge', 'minecraft-dependencies']) || group == 'net.minecraft'
+                }
+                def dependencies = []
+                [api: 'compile', implementation: 'runtime', runtimeOnly: 'runtime'].each { configuration, scope ->
+                    def declared = p.configurations.findByName(configuration)
+                    if (declared == null) {
+                        return
+                    }
+                    declared.dependencies.each { dependency ->
+                        if (dependency instanceof ProjectDependency) {
+                            throw new GradleException("The library depends on project ${dependency.path}; publish it as its own candidate")
+                        }
+                        if (!(dependency instanceof ExternalModuleDependency) || platform(dependency.group, dependency.name)) {
+                            return
+                        }
+                        if (dependency.version == null || dependency.version ==~ /.*[\[\](),+].*|latest\..*/) {
+                            throw new GradleException("Library dependency ${dependency.group}:${dependency.name} has no exact version")
+                        }
+                        dependencies << [coordinate: "${dependency.group}:${dependency.name}:${dependency.version}".toString(),
+                                         scope: scope, configuration: configuration]
+                    }
+                }
+                directory.mkdirs()
+                new File(directory, 'runtime-classpath.txt').setText(runtime.collect { it.path }.join('\n') + '\n', 'UTF-8')
+                new File(directory, 'library-gate.json').setText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
+                    schema          : 'modporter.library-gate-build.v1',
+                    project         : p.projectDir.canonicalPath,
+                    libraryJar      : library.path,
+                    testModJar      : testMod.get().archiveFile.get().asFile.canonicalPath,
+                    testModToml     : toml.canonicalPath,
+                    runtimeClasspath: runtime.collect { it.path },
+                    dependencies    : dependencies
+                ])) + '\n', 'UTF-8')
+            }
+        }
+    }
+}

@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import net.minecraft.core.Direction;
+
+/**
+ * The 1.21.1 NeoForge model element builder (ModelBuilder.ElementBuilder: from/to, shade, faces with texture, cull face,
+ * tint index, uvs and emissivity), written as the element JSON both versions read. A 1.21.1 face emissivity was a block
+ * and a sky light the vertex light was raised to per component, on the sub-level smooth light
+ * (IVertexConsumerExtension#applyBakedLighting). 26.1.2 keeps one {@code light_emission} that raises both components to
+ * that level after truncating the smooth light to whole levels (LightCoordsUtil#lightCoordsWithEmission). Equal block and
+ * sky light 0..15 is that level (the truncation is platform behaviour, as for vanilla; 11-18 library decision); unequal
+ * levels have no 26.1.2 form and are rejected when the model is written, as are levels outside 0..15, which 1.21.1
+ * ExtraFaceData.CODEC (intRange 0..15) refused to encode.
+ */
+public final class ElementBuilder<T> {
+    private final T owner;
+    private float[] from = {0, 0, 0};
+    private float[] to = {16, 16, 16};
+    private boolean shade = true;
+    private final Map<Direction, FaceBuilder> faces = new LinkedHashMap<>();
+
+    ElementBuilder(T owner) {
+        this.owner = owner;
+    }
+
+    private static float[] position(float x, float y, float z) {
+        float[] position = {x, y, z};
+        char[] names = {'x', 'y', 'z'};
+        for (int i = 0; i < 3; i++) {
+            if (position[i] < -16.0F || position[i] > 32.0F) {
+                throw new IllegalArgumentException("Position " + names[i] + " out of range, must be within [-16, 32]. Found: " + position[i]);
+            }
+        }
+        return position;
+    }
+
+    public ElementBuilder<T> from(float x, float y, float z) {
+        this.from = position(x, y, z);
+        return this;
+    }
+
+    public ElementBuilder<T> to(float x, float y, float z) {
+        this.to = position(x, y, z);
+        return this;
+    }
+
+    public FaceBuilder face(Direction direction) {
+        Objects.requireNonNull(direction, "Direction must not be null");
+        return faces.computeIfAbsent(direction, ignored -> new FaceBuilder());
+    }
+
+    public ElementBuilder<T> shade(boolean shade) {
+        this.shade = shade;
+        return this;
+    }
+
+    public T end() {
+        return owner;
+    }
+
+    private static Number number(float value) {
+        return (int) value == value ? (Number) (int) value : (Number) value;
+    }
+
+    private static JsonArray vector(float[] value) {
+        JsonArray array = new JsonArray();
+        for (float component : value) array.add(number(component));
+        return array;
+    }
+
+    JsonObject toJson(Object model) {
+        JsonObject element = new JsonObject();
+        element.add("from", vector(from));
+        element.add("to", vector(to));
+        if (!shade) element.addProperty("shade", false);
+        JsonObject written = new JsonObject();
+        for (Direction direction : Direction.values()) {
+            FaceBuilder face = faces.get(direction);
+            if (face != null) written.add(direction.getSerializedName(), face.toJson(model, direction));
+        }
+        if (!faces.isEmpty()) element.add("faces", written);
+        return element;
+    }
+
+    public final class FaceBuilder {
+        private Direction cullface;
+        private int tintindex = -1;
+        private String texture;
+        private float[] uvs;
+        private int blockLight;
+        private int skyLight;
+
+        private FaceBuilder() {
+        }
+
+        public FaceBuilder cullface(Direction direction) {
+            this.cullface = direction;
+            return this;
+        }
+
+        public FaceBuilder tintindex(int index) {
+            this.tintindex = index;
+            return this;
+        }
+
+        public FaceBuilder texture(String texture) {
+            this.texture = Objects.requireNonNull(texture, "Texture must not be null");
+            return this;
+        }
+
+        public FaceBuilder uvs(float u1, float v1, float u2, float v2) {
+            this.uvs = new float[] {u1, v1, u2, v2};
+            return this;
+        }
+
+        public FaceBuilder emissivity(int blockLight, int skyLight) {
+            this.blockLight = blockLight;
+            this.skyLight = skyLight;
+            return this;
+        }
+
+        public ElementBuilder<T> end() {
+            return ElementBuilder.this;
+        }
+
+        private JsonObject toJson(Object model, Direction direction) {
+            if (texture == null || texture.isEmpty() || texture.charAt(0) != '#') {
+                throw new IllegalStateException("Face " + direction + " of model " + model + " needs a texture slot reference, not " + texture);
+            }
+            JsonObject face = new JsonObject();
+            face.addProperty("texture", texture);
+            if (uvs != null) {
+                JsonArray array = new JsonArray();
+                Arrays.asList(uvs[0], uvs[1], uvs[2], uvs[3]).forEach(array::add);
+                face.add("uv", array);
+            }
+            if (cullface != null) face.addProperty("cullface", cullface.getSerializedName());
+            if (tintindex != -1) face.addProperty("tintindex", tintindex);
+            if (blockLight != 0 || skyLight != 0) {
+                if (blockLight < 0 || blockLight > 15 || skyLight < 0 || skyLight > 15) {
+                    throw new IllegalStateException("Face " + direction + " of model " + model + " has emissivity " + blockLight + "/" + skyLight
+                            + " outside 0..15, which 1.21.1 ExtraFaceData.CODEC refused to encode");
+                }
+                if (blockLight != skyLight) {
+                    throw new IllegalStateException("Face " + direction + " of model " + model + " has emissivity " + blockLight + "/" + skyLight
+                            + ": only equal block and sky light has a 26.1.2 light_emission");
+                }
+                JsonObject data = new JsonObject();
+                data.addProperty("light_emission", blockLight);
+                face.add("neoforge_data", data);
+            }
+            return face;
+        }
+    }
+}

@@ -1,0 +1,432 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.*
+import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.resolution.TypeSolver
+import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
+import java.nio.file.Path
+
+/** Source FluidTank ownership, quantity-independent filters and transactional capability boundaries. */
+internal class Neo2612FluidStorage {
+    private val createSnapshot = Neo2612CreateSourceSnapshot()
+    private var used = false
+    private var tankUsed = false
+    private var itemPresenceUsed = false
+    private var itemHandlerUsed = false
+    private var mountedHandlerUsed = false
+    private var openPipeRecomputeUsed = false
+    private var hosePulleyUsed = false
+    private class SourceIndex(val units: List<CompilationUnit>) {
+        val types = units.flatMap { unit -> unit.findAll(ClassOrInterfaceDeclaration::class.java) }
+            .mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
+    }
+    private var sourceIndex: SourceIndex? = null
+    private val storage = "net.neoforged.neoforge.fluids.capability.templates.FluidTank"
+    private val stack = "net.neoforged.neoforge.fluids.FluidStack"
+    private val capability = "net.neoforged.neoforge.capabilities.Capabilities.FluidHandler"
+    private val openPipe = "com.simibubi.create.content.fluids.OpenEndedPipe"
+    private val openEndTank = "$openPipe.OpenEndFluidHandler"
+    private fun pkg(project: Path) = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.transfer"
+    private fun storageOwner(name: String, types: TypeSolver): Boolean = name == storage || runCatching {
+        types.solveType(name).allAncestors.any { it.qualifiedName == storage }
+    }.getOrDefault(false)
+
+    private fun predicate(parameter: Parameter, body: Node, types: TypeSolver) {
+        val allowed = mapOf(
+            stack to setOf("getFluid", "getFluidType", "getComponents", "getComponentsPatch", "get", "getOrDefault", "has", "is", "isSameFluid", "isSameFluidSameComponents"),
+            "net.neoforged.neoforge.fluids.FluidType" to setOf("isLighterThanAir"),
+            "net.minecraft.world.level.material.Fluid" to setOf("isSame", "getFluidType"),
+            "net.minecraft.core.component.DataComponentHolder" to setOf("get", "getOrDefault", "has"),
+            "net.minecraft.core.component.DataComponentMap" to setOf("get", "getOrDefault", "has")
+        )
+        require(body.findAll(AssignExpr::class.java).isEmpty() && body.findAll(ObjectCreationExpr::class.java).isEmpty() &&
+            body.findAll(UnaryExpr::class.java).none { it.operator in setOf(UnaryExpr.Operator.PREFIX_INCREMENT,UnaryExpr.Operator.POSTFIX_INCREMENT,UnaryExpr.Operator.PREFIX_DECREMENT,UnaryExpr.Operator.POSTFIX_DECREMENT) }) {
+            "Fluid filter needs a pure quantity-independent resource predicate: $body"
+        }
+        for (call in body.findAll(MethodCallExpr::class.java)) {
+            val method = Neo2612Resolution.method(call, types)
+            require(call.nameAsString in allowed[method.declaringType().qualifiedName].orEmpty()) {
+                "Fluid filter inspects an amount or calls a query without a proven resource-only contract: $call"
+            }
+        }
+        for (name in body.findAll(NameExpr::class.java).filter { it.nameAsString == parameter.nameAsString }) {
+            val parent = name.parentNode.orElse(null) as? MethodCallExpr
+            val receiver = parent?.scope?.orElse(null) === name
+            val sameFluidArgument = parent != null && parent.nameAsString in setOf("isSameFluid", "isSameFluidSameComponents") &&
+                Neo2612Resolution.method(parent, types).declaringType().qualifiedName == stack
+            require(receiver || sameFluidArgument) { "Fluid filter lets its stack escape the resource-only queries: $name" }
+        }
+    }
+    private fun filter(expression: Expression, types: TypeSolver) {
+        if (expression.isNullLiteralExpr) return
+        val lambda = expression as? LambdaExpr ?: throw IllegalArgumentException("Fluid validator needs an explicit quantity-independent source lambda: $expression")
+        require(lambda.parameters.size == 1) { "Fluid validator needs one stack parameter: $lambda" }
+        val value: Node = if (lambda.body is ExpressionStmt) (lambda.body as ExpressionStmt).expression else
+            ((lambda.body as? com.github.javaparser.ast.stmt.BlockStmt)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
+                ?: throw IllegalArgumentException("Fluid validator needs a single pure return: $lambda")
+        predicate(lambda.getParameter(0), value, types)
+    }
+
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, reprints: MutableList<Expression>, projectUnits: List<CompilationUnit>): List<() -> Unit> {
+        val actions = mutableListOf<() -> Unit>()
+        val helper = "${pkg(project)}.LegacyFluidTank"
+        val bridge = "${pkg(project)}.LegacyFluidHandler"
+        val itemBridge = "${pkg(project)}.LegacyFluidItemHandler"
+        val createOwner = unit.types.singleOrNull()?.fullyQualifiedName?.orElse(null)
+        if (createOwner in Neo2612CreateOpenPipeFluid.owners && createSnapshot.matches(project)) {
+            actions += Neo2612CreateOpenPipeFluid.plan(unit, createOwner!!, "${pkg(project)}.LegacyOpenPipeFluid")
+            openPipeRecomputeUsed = true
+        }
+        val createItems = createOwner?.takeIf { it in Neo2612FluidItemConsumers.createConsumers && createSnapshot.matches(project) }
+            ?.let { Neo2612FluidItemConsumers.createPlan(unit, it, itemBridge, types) }
+        if (createOwner in Neo2612CreateCompositeFluids.owners && createSnapshot.matches(project)) {
+            actions += Neo2612CreateCompositeFluids.plan(unit, createOwner!!, bridge)
+            used = true
+            if (createOwner in Neo2612CreateCompositeFluids.mountedOwners) mountedHandlerUsed = true
+        }
+        if (createOwner in Neo2612CreateHosePulleyFluids.owners && createSnapshot.matches(project)) {
+            actions += Neo2612CreateHosePulleyFluids.plan(unit, createOwner!!, bridge, "${pkg(project)}.LegacyHosePulleyJournal")
+            used = true
+            hosePulleyUsed = true
+        }
+        if (unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == storage }) { used = true;tankUsed = true }
+        // The parser snapshots are stable across planning for every unit in this source set.
+        val index = sourceIndex?.takeIf { it.units === projectUnits } ?: SourceIndex(projectUnits).also { sourceIndex = it }
+        fun projectNode(node: Node?): Boolean {
+            if (node == null) return false
+            val cu = node.findCompilationUnit().orElse(null) ?: return false
+            // The API pass parses text snapshots, whose nodes need not carry a CompilationUnit.Storage.
+            if (projectUnits.any { it === cu }) return true
+            val path = cu.storage.orElse(null)?.path
+            if (path != null) return path.toAbsolutePath().normalize().startsWith(project.toAbsolutePath().normalize())
+            val owner = (node as? ClassOrInterfaceDeclaration) ?: node.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+            return owner?.fullyQualifiedName?.orElse(null) in index.types
+        }
+        val ownershipFailures = mutableListOf<String>()
+        fun owned(value: Expression): Boolean {
+            fun deny(reason: String): Boolean { ownershipFailures += "$value: $reason";return false }
+            if (value.isNullLiteralExpr) return true
+            if (value is EnclosedExpr) return owned(value.inner)
+            if (value is ConditionalExpr) return owned(value.thenExpr) && owned(value.elseExpr)
+            val result = runCatching { Neo2612Resolution.type(value, types) }
+            val type = result.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: return deny("storage type is not bound (${result.exceptionOrNull()?.message ?: result.getOrNull()?.describe()})")
+            if (type.qualifiedName == openEndTank && createSnapshot.matches(project)) {
+                return deny("the open pipe's private source tank is used by the direct legacy pipe network")
+            }
+            if (!storageOwner(type.qualifiedName, types)) return deny("${type.describe()} is not a FluidTank")
+            if (type.qualifiedName != storage && !projectNode(type.typeDeclaration.orElse(null)?.toAst()?.orElse(null))) return deny("storage subclass ${type.qualifiedName} is external")
+            val declaration = when (value) {
+                is ObjectCreationExpr -> true
+                is MethodCallExpr -> runCatching { Neo2612Resolution.method(value, types).toAst().orElse(null) }.getOrNull()
+                is FieldAccessExpr -> runCatching { Neo2612Resolution.field(value, types).toAst().orElse(null) }.getOrNull()
+                is NameExpr -> runCatching { value.resolve().toAst().orElse(null) }.getOrNull()
+                else -> false
+            }
+            if (declaration == true) return true
+            if (declaration is Node && projectNode(declaration)) return true
+            return deny("provider declaration is not in the project (${(declaration as? Node)?.javaClass?.simpleName ?: "no source AST"})")
+        }
+        for (type in unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).filter { it.nameAsString == "FluidTank" }) {
+            if (runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull() == storage) { used = true;tankUsed = true }
+        }
+        val creativeContents = unit.findAll(ClassOrInterfaceDeclaration::class.java).firstOrNull {
+            it.fullyQualifiedName.orElse(null) == CREATE_CREATIVE_TANK && createSnapshot.matches(project)
+        }?.getMethodsByName("setContainedFluid")?.singleOrNull()
+        fun members(members: List<BodyDeclaration<*>>, owner: String, mountedObserver: Boolean = false, creative: Boolean = false) {
+            // A private constructor-bound observer is immutable even when the source omitted final.
+            // Keep arbitrary subclass state refused; only the explicit Consumer<FluidStack> shape is admitted.
+            val observers = members.filterIsInstance<FieldDeclaration>().filter { field ->
+                field.isPrivate && field.variables.size == 1 && field.getVariable(0).initializer.isEmpty &&
+                    runCatching { field.getVariable(0).type.resolve().describe() }.getOrNull() == "java.util.function.Consumer<$stack>"
+            }.filter { field ->
+                val variable = field.getVariable(0)
+                val constructors = members.filterIsInstance<ConstructorDeclaration>()
+                val fieldOwner = variable.resolve().asField().declaringType().qualifiedName
+                val writes = projectUnits.flatMap { it.findAll(AssignExpr::class.java) }.filter { assign ->
+                    val target = assign.target
+                    val declaration = runCatching { when (target) {
+                        is FieldAccessExpr -> Neo2612Resolution.field(target, types)
+                        is NameExpr -> target.resolve()
+                        else -> null
+                    } }.getOrNull()
+                    declaration?.isField == true && declaration.name == variable.nameAsString && declaration.asField().declaringType().qualifiedName == fieldOwner
+                }
+                constructors.isNotEmpty() && writes.size == constructors.size && constructors.all { constructor ->
+                    writes.count { write -> write.findAncestor(ConstructorDeclaration::class.java).orElse(null) === constructor &&
+                        write.parentNode.orElse(null) is ExpressionStmt && write.parentNode.orElse(null)?.parentNode?.orElse(null) === constructor.body &&
+                        write.operator == AssignExpr.Operator.ASSIGN && write.value is NameExpr && constructor.parameters.any { parameter ->
+                            parameter.nameAsString == (write.value as NameExpr).nameAsString && parameter.type.resolve().describe() == "java.util.function.Consumer<$stack>"
+                        }
+                    } == 1
+                } && members.none { member -> member.findAll(UnaryExpr::class.java).any { unary ->
+                    unary.expression.toString() in setOf(variable.nameAsString, "this.${variable.nameAsString}") && unary.operator in setOf(
+                        UnaryExpr.Operator.PREFIX_INCREMENT,UnaryExpr.Operator.POSTFIX_INCREMENT,UnaryExpr.Operator.PREFIX_DECREMENT,UnaryExpr.Operator.POSTFIX_DECREMENT)
+                } }
+            }.map { it.getVariable(0).nameAsString }.toSet()
+            for (member in members) when (member) {
+                is FieldDeclaration -> {
+                    // The audited mounted tank installs its dirty observer once, after constructing the wrapped tank.
+                    val configuredCallback = mountedObserver && member.isPrivate && member.variables.singleOrNull()?.nameAsString == "onChange"
+                    require(member.isFinal || configuredCallback || member.variables.all { it.nameAsString in observers }) {
+                        "Fluid storage $owner has state outside its journal: $member"
+                    }
+                }
+                is ConstructorDeclaration -> for (invoke in member.body.findAll(com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt::class.java)) {
+                    if (invoke.isThis || invoke.arguments.size != 2) continue
+                    val called = invoke.resolve()
+                    // A project tank can accept a callback. Only the platform FluidTank constructor takes a predicate.
+                    if (called.declaringType().qualifiedName == storage) filter(invoke.getArgument(1), types)
+                    else require(projectNode(called.toAst().orElse(null))) {
+                        "Fluid storage constructor delegates to an unowned tank: $invoke"
+                    }
+                }
+                is MethodDeclaration -> {
+                    if (member.isStatic) continue
+                    when {
+                        creative && member === creativeContents -> {
+                            val argument = member.parameters.single().nameAsString
+                            actions += {
+                                member.setBody(StaticJavaParser.parseBlock("""
+                                    {
+                                        FluidStack replacement = $argument.copy();
+                                        replaceFluidReference(replacement);
+                                        if (!$argument.isEmpty()) {
+                                            replacement.setAmount(getTankCapacity(0));
+                                        }
+                                        onContentsChanged();
+                                    }
+                                """.trimIndent()))
+                            }
+                        }
+                        creative && member.nameAsString in setOf("getFluidAmount", "fill", "drain") -> Unit
+                        member.nameAsString == "setFluid" && member.parameters.size == 1 && member.getParameter(0).type.resolve().describe() == stack && member.type.isVoidType -> {
+                            val statements = member.body.orElseThrow().statements
+                            val calls = statements.mapNotNull { (it as? ExpressionStmt)?.expression as? MethodCallExpr }
+                            val parameter = member.getParameter(0).nameAsString
+                            require(statements.size == 2 && calls.size == 2 && calls[0].scope.orElse(null) is SuperExpr &&
+                                calls[0].nameAsString == "setFluid" && calls[0].arguments.singleOrNull()?.toString() == parameter &&
+                                calls[1].nameAsString == "accept" && calls[1].arguments.singleOrNull()?.toString() == parameter &&
+                                calls[1].scope.orElse(null)?.toString()?.removePrefix("this.") in observers &&
+                                storageOwner(Neo2612Resolution.method(calls[0], types).declaringType().qualifiedName, types)) {
+                                "Fluid storage setFluid override needs a constructor-bound observer after its superclass write: $member"
+                            }
+                            val callback = calls[1]
+                            actions += {
+                                val replacement = StaticJavaParser.parseExpression<Expression>("afterCommit(() -> ${callback})")
+                                callback.replace(replacement)
+                            }
+                        }
+                        member.nameAsString == "onContentsChanged" && member.parameters.isEmpty() && member.type.isVoidType && member.body.isPresent -> {
+                            for (call in member.findAll(MethodCallExpr::class.java).filter { it.scope.orElse(null) is SuperExpr }) {
+                                require(call.nameAsString == "onContentsChanged" && call.arguments.isEmpty() && storageOwner(Neo2612Resolution.method(call, types).declaringType().qualifiedName, types)) {
+                                    "Fluid storage notification calls a superclass outside its journal: $call"
+                                }
+                                actions += { call.setName("onCommittedContentsChanged") }
+                            }
+                            actions += { member.setName("onCommittedContentsChanged") }
+                        }
+                        member.nameAsString == "isFluidValid" && member.parameters.size == 1 && member.getParameter(0).type.resolve().describe() == stack && member.type.isPrimitiveType && member.type.asString() == "boolean" -> {
+                            val result = (member.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
+                                ?: throw IllegalArgumentException("Fluid filter needs a single pure return: $member")
+                            predicate(member.getParameter(0), result, types)
+                        }
+                        else -> throw IllegalArgumentException("Fluid storage override needs explicit journal transport: $member")
+                    }
+                }
+                is InitializerDeclaration -> require(member.isStatic) { "Fluid storage initializer needs journal transport: $member" }
+                else -> throw IllegalArgumentException("Fluid storage member needs explicit journal transport: $member")
+            }
+        }
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (type.isInterface || type.resolve().allAncestors.none { it.qualifiedName == storage }) continue
+            if (type.fullyQualifiedName.orElse(null) == openEndTank && createSnapshot.matches(project)) {
+                val owner = type.parentNode.orElseThrow() as ClassOrInterfaceDeclaration
+                require(type.isPrivate && owner.fullyQualifiedName.orElse(null) == openPipe &&
+                    type.extendedTypes.single().resolve().describe() == storage &&
+                    owner.getFieldByName("fluidHandler").orElseThrow().isPrivate &&
+                    owner.getMethodsByName("provideHandler").single().body.orElseThrow()
+                        .statements.single().toString() == "return LazyOptional.of(() -> fluidHandler);") {
+                    "Create open-end handler no longer stays behind its legacy network boundary"
+                }
+                // FlowSource hands this endpoint only to Create's simulation/execution pipe flow.
+                // Do not expose a native resource handler for its immediate world writes.
+                actions += { type.extendedTypes[0] = StaticJavaParser.parseClassOrInterfaceType(storage) }
+                continue
+            }
+            val mountedObserver = type.fullyQualifiedName.orElse(null) ==
+                "com.simibubi.create.content.fluids.tank.storage.FluidTankMountedStorage.Handler" && createSnapshot.matches(project)
+            val creative = creativeContents != null && creativeContents.parentNode.orElse(null) === type
+            members(type.members.toList(), type.nameAsString, mountedObserver, creative);used = true;tankUsed = true
+        }
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            val resolved = runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
+            if (!storageOwner(resolved, types)) continue
+            if (resolved != storage && creation.anonymousClassBody.isPresent) throw IllegalArgumentException("Anonymous fluid subclass of a project storage needs an explicit journal contract: $creation")
+            if (resolved == storage && creation.arguments.size == 2) filter(creation.getArgument(1), types)
+            if (resolved == storage) creation.anonymousClassBody.ifPresent { members(it.toList(), creation.typeAsString) }
+            if (creation.anonymousClassBody.isPresent) reprints += creation
+            used = true
+            tankUsed = true
+        }
+        for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == "new" }) {
+            val type = (reference.scope as? TypeExpr)?.type ?: continue
+            require(runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull() != storage) {
+                "Fluid storage constructor reference needs a source-bound validator contract: $reference"
+            }
+        }
+        for (expression in unit.findAll(Expression::class.java)) {
+            val name = when(expression) { is NameExpr -> expression.nameAsString; is FieldAccessExpr -> expression.nameAsString; else -> continue }
+            if (name !in setOf("fluid", "capacity", "validator")) continue
+            if (creativeContents?.isAncestorOf(expression) == true) continue
+            val field = runCatching { if (expression is NameExpr) expression.resolve() else Neo2612Resolution.field(expression as FieldAccessExpr, types) }.getOrNull() ?: continue
+            require(!field.isField || field.asField().declaringType().qualifiedName != storage) { "Direct fluid storage field access bypasses its journal: $expression" }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in setOf("setValidator", "onContentsChanged") }) {
+            val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (!storageOwner(method.declaringType().qualifiedName, types)) continue
+            if (call.nameAsString == "setValidator" && call.arguments.size == 1) filter(call.getArgument(0), types)
+            if (call.nameAsString == "onContentsChanged" && call.arguments.isEmpty() && call.scope.orElse(null) !is SuperExpr &&
+                creativeContents?.isAncestorOf(call) != true) actions += {
+                val receiver = call.scope.orElseGet { ThisExpr() }
+                call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper), "contentsChanged").addArgument(receiver))
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "isFluidEqual" && it.arguments.size == 1 }) {
+            val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (method.declaringType().qualifiedName != stack || method.getParam(0).type.describe() != stack) continue
+            val receiver = call.scope.orElseGet { ThisExpr() }
+            require(receiver !is SuperExpr) { "A super FluidStack comparison has no direct static receiver: $call" }
+            actions += {
+                val replacement = MethodCallExpr(StaticJavaParser.parseExpression(stack), "isSameFluidSameComponents")
+                val argument = call.getArgument(0)
+                check(call.replace(replacement))
+                replacement.addArgument(receiver).addArgument(argument)
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString !in setOf("getCapability", "registerBlockEntity", "registerEntity", "registerItem") || call.arguments.isEmpty()) continue
+            val cap = call.getArgument(0)
+            val field = when(cap) { is FieldAccessExpr -> Neo2612Resolution.field(cap, types); is NameExpr -> runCatching { cap.resolve() }.getOrNull(); else -> null } ?: continue
+            if (!field.isField || field.asField().declaringType().qualifiedName != capability) continue
+            val owner = Neo2612Resolution.method(call, types).declaringType().qualifiedName
+            val evaluatedQualifier = if (cap is FieldAccessExpr) {
+                val scope = cap.scope
+                val text = scope.toString()
+                val context = JavaParserFactory.getContext(scope, types)
+                !((scope is NameExpr || scope is FieldAccessExpr) && !context.solveSymbol(text.substringBefore('.')).isSolved && context.solveType(text).isSolved)
+            } else false
+            if (field.name == "ITEM" || call.nameAsString == "registerItem") {
+                require(field.name == "ITEM" && !evaluatedQualifier && owner in ITEM_CAPABILITY_OWNERS &&
+                    call.nameAsString == "getCapability" && call.arguments.size == 1 &&
+                    call.scope.orElse(null).let { it != null && it !is SuperExpr }) {
+                    "Fluid item capability needs ItemAccess and container identity transport: $call"
+                }
+                val presence = itemPresence(project, call, types)
+                if (presence != null) {
+                    actions += presence
+                    itemPresenceUsed = true
+                } else {
+                    val entry = requireNotNull(createItems?.access?.get(call)
+                        ?: Neo2612FluidItemConsumers.entry(call, Neo2612Datagen().modId(project), types)) {
+                        "Fluid item capability needs ItemAccess and container identity transport: $call"
+                    }
+                    require(!JavaParserFactory.getContext(call, types).solveSymbol("com").isSolved) {
+                        "Fluid item capability helper package is shadowed: $call"
+                    }
+                    actions += {
+                        val result = MethodCallExpr(StaticJavaParser.parseExpression(itemBridge), entry)
+                            .addArgument(call.scope.orElseThrow().clone())
+                        check(call.replace(result)) { "Cannot replace the fluid item capability: $call" }
+                    }
+                    itemHandlerUsed = true
+                    used = true
+                }
+                continue
+            }
+            fun targetCap(): Expression = if (evaluatedQualifier) cap else StaticJavaParser.parseExpression("net.neoforged.neoforge.capabilities.Capabilities.Fluid.${field.name}")
+            if (call.nameAsString == "getCapability") {
+                require(owner in setOf("net.minecraft.world.level.Level", "net.minecraft.world.entity.Entity", "net.neoforged.neoforge.common.extensions.ILevelExtension", "net.neoforged.neoforge.common.extensions.IEntityExtension")) { "Fluid capability consumer owner is not bound: $call" }
+                actions += {
+                    call.setArgument(0,targetCap())
+                    val replacement=MethodCallExpr(StaticJavaParser.parseExpression(bridge),"wrap")
+                    call.replace(replacement);replacement.addArgument(call)
+                }
+            } else {
+                require(owner == "net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent" && call.arguments.size == 3) { "Fluid capability registration has an unbound overload: $call" }
+                val factory = call.arguments.last() as? LambdaExpr ?: throw IllegalArgumentException("Fluid provider needs its source factory lambda: $call")
+                val returns = if(factory.body is ExpressionStmt) listOf((factory.body as ExpressionStmt).expression) else factory.body.findAll(ReturnStmt::class.java).filter { returned ->
+                    generateSequence(returned.parentNode.orElse(null)) { it.parentNode.orElse(null) }.firstOrNull { it is LambdaExpr || it is CallableDeclaration<*> } === factory
+                }.map { it.expression.orElseThrow() }
+                require(returns.isNotEmpty()) { "Fluid capability provider has no explicit return: $factory" }
+                val boundCreateDispatch = createOwner == "com.modporter.generated.create.compat.LegacyBlockEntityCapabilities" &&
+                    call.nameAsString == "registerBlockEntity" && field.name == "BLOCK" &&
+                    cap.toString() == "Capabilities.FluidHandler.BLOCK" && call.getArgument(1).toString() == "type" &&
+                    factory.parameters.map { it.nameAsString } == listOf("be", "side") &&
+                    returns.singleOrNull()?.toString() ==
+                        "be instanceof LegacyCapabilityProvider provider ? provider.getCapability(LegacyCapabilities.FLUID_HANDLER, side).orElse(null) : null" &&
+                    createSnapshot.matches(project) && index.types.containsAll(Neo2612CreateHosePulleyFluids.owners + Neo2612CreateCompositeFluids.owners)
+                // This exact first-hop registrar forwards the six audited Create provider paths with their source sidedness.
+                require(boundCreateDispatch || returns.all(::owned)) {
+                    "Fluid capability provider needs project-owned journaled FluidTank values: $factory (${ownershipFailures.joinToString("; ")})"
+                }
+                actions += { call.setArgument(0,targetCap()) }
+                for(value in returns) actions += {
+                    val replacement=MethodCallExpr(StaticJavaParser.parseExpression(bridge),"nativeOf")
+                    value.replace(replacement);replacement.addArgument(value)
+                }
+            }
+            used = true
+        }
+        if (createItems != null) actions += createItems.edits
+        return actions
+    }
+
+    /** A discarded handler queried only for presence never opens a mutation or supplies a replacement container. */
+    private fun itemPresence(project: Path, call: MethodCallExpr, types: TypeSolver): (() -> Unit)? {
+        if (call.nameAsString != "getCapability" || call.arguments.size != 1) return null
+        val scope = call.scope.orElse(null) ?: return null
+        if (scope is SuperExpr) return null
+        val compared = generateSequence<Expression>(call) { expression ->
+            (expression.parentNode.orElse(null) as? EnclosedExpr)?.takeIf { it.inner === expression }
+        }.last()
+        val comparison = compared.parentNode.orElse(null) as? BinaryExpr ?: return null
+        val absent = comparison.operator == BinaryExpr.Operator.EQUALS
+        if (!absent && comparison.operator != BinaryExpr.Operator.NOT_EQUALS) return null
+        val other = if (comparison.left === compared) comparison.right else comparison.left
+        if (!other.isNullLiteralExpr) return null
+        require(!JavaParserFactory.getContext(call, types).solveSymbol("com").isSolved) {
+            "Fluid item capability helper package is shadowed: $call"
+        }
+        val helper = "${pkg(project)}.LegacyFluidItemPresence"
+        return {
+            val query = MethodCallExpr(StaticJavaParser.parseExpression(helper), "hasCapability")
+                .addArgument(call.scope.orElseThrow().clone())
+            val replacement = if (absent) UnaryExpr(query, UnaryExpr.Operator.LOGICAL_COMPLEMENT) else query
+            check(comparison.replace(replacement)) { "Cannot replace the fluid item capability comparison: $comparison" }
+        }
+    }
+
+    fun generated(project: Path): Map<Path, String> = buildList {
+        if (tankUsed) add("LegacyFluidTank")
+        if (used) add("LegacyFluidHandler")
+        if (mountedHandlerUsed) add("LegacyMountedFluidHandler")
+        if (openPipeRecomputeUsed) add("LegacyOpenPipeFluid")
+        if (hosePulleyUsed) add("LegacyHosePulleyJournal")
+        if (itemPresenceUsed) add("LegacyFluidItemPresence")
+        if (itemHandlerUsed) add("LegacyFluidItemHandler")
+    }.associate { name ->
+        val source=requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template")).bufferedReader().use { it.readText() }.replace("@PACKAGE@",pkg(project))
+        project.resolve("src/main/java/${pkg(project).replace('.', '/')}/$name.java") to source
+    }
+
+    private companion object {
+        const val CREATE_CREATIVE_TANK = "com.simibubi.create.content.fluids.tank.CreativeFluidTankBlockEntity.CreativeSmartFluidTank"
+        val ITEM_CAPABILITY_OWNERS = setOf("net.minecraft.world.item.ItemStack",
+            "net.neoforged.neoforge.common.extensions.IItemStackExtension")
+    }
+}

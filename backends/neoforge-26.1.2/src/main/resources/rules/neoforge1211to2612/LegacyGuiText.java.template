@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+/** 1.21.1 Font.adjustColor: a text color without alpha bits was drawn opaque. */
+public final class LegacyGuiText {
+    private LegacyGuiText() {
+    }
+
+    public static int textColor(int color) {
+        return (color & 0xFC000000) == 0 ? color | 0xFF000000 : color;
+    }
+}

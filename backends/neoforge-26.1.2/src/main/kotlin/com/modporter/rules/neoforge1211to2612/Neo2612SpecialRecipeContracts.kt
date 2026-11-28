@@ -3,14 +3,50 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.ReturnStmt
 import java.nio.file.Path
 import java.util.IdentityHashMap
 
 /** Preserve the SDK Recipe ABI and source helper methods for explicitly hidden recipes. */
-class Neo2612SpecialRecipeContracts(private val project: Path, units: List<CompilationUnit>) {
+class Neo2612SpecialRecipeContracts(private val project: Path, private val units: List<CompilationUnit>) {
     private val sdk = "net.minecraft.world.item.crafting.Recipe"
+    private val projectMethods by lazy { units.flatMap { it.findAll(MethodDeclaration::class.java) } }
+    private val sourceNames by lazy { units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet() }
+
+    /**
+     * Whether parameter [index] of [method] is never read: each use is a direct argument of a call binding a project method
+     * whose matching parameter is itself ignored by its body and by every project override, at most four calls deep, and no
+     * nested class could shadow the name. 1.21.1 assembly then answered the same for any registry context, so the 26.1.2
+     * one-argument assembly (Recipe#assemble(T), Recipe.java 27) passes none (Create's ProcessingRecipe#assemble returns
+     * getResultItem(registryAccess), which reads its rollable results only).
+     */
+    private fun ignored(method: MethodDeclaration, index: Int, depth: Int, visited: MutableSet<String>): Boolean {
+        val key = (method.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse("?")) + "#" +
+            method.nameAsString + "@" + method.range.map { it.begin.toString() }.orElse("?") + "/" + index
+        if (!visited.add(key)) return true
+        val body = method.body.orElse(null) ?: return true
+        if (body.findAll(ClassOrInterfaceDeclaration::class.java).isNotEmpty() ||
+            body.findAll(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return false
+        val name = method.getParameter(index).nameAsString
+        return body.findAll(NameExpr::class.java).filter { it.nameAsString == name }.all { use ->
+            val call = use.parentNode.orElse(null) as? com.github.javaparser.ast.expr.MethodCallExpr ?: return@all false
+            val position = call.arguments.indexOfFirst { it === use }.takeIf { it >= 0 } ?: return@all false
+            if (depth >= 4) return@all false
+            val target = runCatching { call.resolve() }.getOrNull() ?: return@all false
+            val owner = runCatching { target.declaringType().qualifiedName }.getOrNull()?.takeIf { it in sourceNames } ?: return@all false
+            val declared = runCatching { target.toAst().orElse(null) }.getOrNull() as? MethodDeclaration ?: return@all false
+            val overrides = projectMethods.filter { candidate ->
+                candidate.nameAsString == target.name && candidate.parameters.size == target.numberOfParams && !candidate.isStatic
+            }.mapNotNull { candidate ->
+                val type = candidate.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return@mapNotNull null
+                val ancestors = runCatching { type.resolve().allAncestors.map { it.qualifiedName } }.getOrNull() ?: return@all false
+                candidate.takeIf { owner in ancestors }
+            }
+            (listOf(declared) + overrides).all { ignored(it, position, depth + 1, visited) }
+        }
+    }
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private var used = false
     private val bridge by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.recipes.LegacySpecialRecipe" }
@@ -53,15 +89,20 @@ class Neo2612SpecialRecipeContracts(private val project: Path, units: List<Compi
                     method.getParameter(0).type.resolve().describe() == input &&
                     method.getParameter(1).type.resolve().describe() == "net.minecraft.core.HolderLookup.Provider" && method.body.isPresent) {
                     val registry = method.getParameter(1).nameAsString
-                    require(method.findAll(NameExpr::class.java).none { it.nameAsString == registry }) {
+                    require(method.findAll(NameExpr::class.java).none { it.nameAsString == registry } || ignored(method, 1, 0, mutableSetOf())) {
                         "Recipe assembly consumes a registry context that the target API no longer provides: $method"
                     }
                     require(type.getMethodsByName("assemble").none { it.parameters.size == 1 && it.getParameter(0).type.resolve().describe() == input }) {
                         "Special recipe target assembly collides with a source overload: ${type.nameAsString}"
                     }
                     plan += {
-                        val target = StaticJavaParser.parseMethodDeclaration(method.toString())
+                        val target = Neo2612PrintedSource.reparseMethod(method)
                         target.parameters.removeAt(1)
+                        // Each use only passes the context to a parameter no project body reads ([ignored]): any value answers alike.
+                        target.findAll(NameExpr::class.java).filter { it.nameAsString == registry }.forEach {
+                            it.replace(com.github.javaparser.ast.expr.CastExpr(StaticJavaParser.parseType("net.minecraft.core.HolderLookup.Provider"),
+                                com.github.javaparser.ast.expr.NullLiteralExpr()))
+                        }
                         if (target.annotations.none { it.nameAsString in setOf("Override", "java.lang.Override") }) target.addAnnotation("Override")
                         type.addMember(target)
                     }

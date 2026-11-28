@@ -12,7 +12,10 @@ param(
 
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
-    [string]$BaselineReceipt
+    [string]$BaselineReceipt,
+
+    [ValidatePattern('(?-i)^(?:[a-z0-9][a-z0-9._-]{0,38})?$')]
+    [string]$RuntimeGroup = ''
 )
 
 Set-StrictMode -Version Latest
@@ -279,8 +282,9 @@ if ($observedJarSha256 -ne $expectedJarSha256) {
 
 $runtimeParent = [IO.Path]::GetFullPath(
     (Join-Path $projectRoot 'build\validation-runtime'))
+$runtimeRoot = if ($RuntimeGroup) { Join-Path $runtimeParent "groups\$RuntimeGroup" } else { $runtimeParent }
 $runtimeDirectory = [IO.Path]::GetFullPath(
-    (Join-Path $runtimeParent $Lane))
+    (Join-Path $runtimeRoot $Lane))
 Assert-ChildPath $runtimeDirectory $runtimeParent 'Runtime directory'
 if ($targetJar.StartsWith(
         $runtimeParent.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar,

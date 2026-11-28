@@ -172,6 +172,26 @@ class Neo2612SpecialRecipeContractsTest {
         java.net.URLClassLoader(arrayOf(classes.toUri().toURL()), javaClass.classLoader).use { it.loadClass("example.Probe").getMethod("verify").invoke(null) }
     }
 
+    @Test fun `a registry context only passed to project parameters nothing reads becomes null in the one-argument assembly`() {
+        val passing = recipe.replace("calls++; return output.copy();", "calls++; return getResultItem(registries).copy();")
+        val (root, api) = fixture("passed-on", recipeText = passing)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/SampleRecipe.java").readText()
+        assertTrue("return getResultItem((net.minecraft.core.HolderLookup.Provider) null).copy();" in output, output)
+        assertTrue("return getResultItem(registries).copy();" in output, output)
+        // A project override reading the context it is passed refuses, as does a callee reading it.
+        val reading = passing.replace("public ItemStack getResultItem(HolderLookup.Provider registries) { return output; }",
+            "public ItemStack getResultItem(HolderLookup.Provider registries) { registries.toString(); return output; }")
+        val (refusedRoot, refusedApi) = fixture("passed-on-read", recipeText = reading)
+        val before = snapshot(refusedRoot)
+        assertTrue(run(refusedRoot, refusedApi).errors.any { "consumes a registry context" in it })
+        assertEquals(before, snapshot(refusedRoot))
+        val subclass = passing + "\nclass Reader extends SampleRecipe { @Override public ItemStack getResultItem(HolderLookup.Provider registries) { registries.hashCode(); return output; } }"
+        val (subRoot, subApi) = fixture("passed-on-override", recipeText = subclass)
+        assertTrue(run(subRoot, subApi).errors.any { "consumes a registry context" in it })
+    }
+
     @Test fun `registry consumption visibility overrides and target metadata collisions refuse all Java writes`() {
         val variants = listOf(
             recipe.replace("calls++;", "registries.toString(); calls++;"),

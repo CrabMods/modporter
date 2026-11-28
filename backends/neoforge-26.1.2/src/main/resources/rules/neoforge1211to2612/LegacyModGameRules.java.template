@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.tree.CommandNode;
+import com.mojang.serialization.Codec;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BiConsumer;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.ByteTag;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.Util;
+import net.minecraft.world.flag.FeatureFlagSet;
+import net.minecraft.world.level.gamerules.GameRule;
+import net.minecraft.world.level.gamerules.GameRuleCategory;
+import net.minecraft.world.level.gamerules.GameRuleType;
+import net.minecraft.world.level.gamerules.GameRuleTypeVisitor;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.level.GameRuleChangedEvent;
+import net.neoforged.neoforge.registries.RegisterEvent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * This mod's 1.21.1 game rules (GameRules#register, 1.21.1 GameRules.java:207-215) as registered 26.1.2 GameRule values.
+ * <p>
+ * Each rule is registered into the game rule registry (26.1.2 GameRules.java:203-219 registers the vanilla ones the same
+ * way) under {@code <mod id>:<1.21.1 name in snake case>}, the renaming 26.1.2 GameRuleRegistryFix applies to the vanilla
+ * rules (for example {@code commandBlockOutput} to {@code minecraft:command_block_output}). Its argument, codec, command
+ * result and visitor are those of 1.21.1 BooleanValue / IntegerValue (an unbounded integer, 1.21.1 GameRules.java:398-470).
+ * The rule objects are created when the mod class initialises, as 1.21.1 created its keys, and registered when the game
+ * rule registry is filled; a rule created later stops the game.
+ * <p>
+ * The 1.21.1 change callback (Value#onChanged, 1.21.1 GameRules.java:546-550: with a server, after every command, set or
+ * copy) runs from NeoForge GameRuleChangedEvent, which 26.1.2 posts from MinecraftServer#onGameRuleChanged after the same
+ * command, set and copy (GameRules.java:133-158, MinecraftServer.java:2186-2215) with the new value.
+ * <p>
+ * {@link #migrate} carries a world's 1.21.1 value: 1.21.1 saved each rule as the string {@code serialize()} under its
+ * name in level.dat (GameRules.java:241); 26.1.2 GameRuleRegistryFix keeps unknown names and LevelDatToSavedDataFileFix
+ * moves them to {@code data/minecraft/game_rules.dat}, whose codec would drop them. The value is parsed as 1.21.1 did
+ * (Boolean#parseBoolean; for integers Integer#parseInt, 0 when empty or invalid, :433-441; a non-string value kept
+ * the default) and stored under the registered id, unless a value under that id already exists.
+ * <p>
+ * {@link #aliasTranslations} gives the 26.1.2 description id ({@code gamerule.<namespace>.<path>}, GameRule.java:63-65)
+ * the text of the 1.21.1 one ({@code gamerule.<name>}, and {@code .description}), as 26.1.2's own deprecated.json renames
+ * do for the vanilla rules, unless a language file names the new key itself.
+ * <p>
+ * {@link #commandAliases} keeps the 1.21.1 {@code /gamerule <name> [value]} literal next to the 26.1.2 id (26.1.2
+ * GameRuleCommand.java:17-24 registers only the id). 1.21.1 GameRuleCommand (GameRuleCommand.java:30-42) read and wrote the
+ * server's rules ({@code getServer().getGameRules()}, 26.1.2 MinecraftServer.java:2233), answered with
+ * {@code commands.gamerule.query} / {@code commands.gamerule.set} (the same text in the 1.21.1 and 26.1.2 en_us.json)
+ * over the 1.21.1 name and {@code Value#toString()} (Boolean/Integer#toString, which 26.1.2 GameRule#serialize also
+ * returns, GameRule.java:67-69), broadcast only the set, and returned {@code getCommandResult()} (1 or 0 for a boolean, the
+ * value for an integer, the registered rule's command result here). Setting assigns, then runs
+ * MinecraftServer#onGameRuleChanged (26.1.2 GameRules.java:133-142), whose GameRuleChangedEvent runs the 1.21.1 callback.
+ */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyModGameRules {
+    private static final org.slf4j.Logger LOGGER = com.mojang.logging.LogUtils.getLogger();
+    private static final String NAMESPACE = "@MODID@";
+    private static final List<Rule<?>> RULES = new ArrayList<>();
+    private static boolean registered;
+
+    private record Rule<T>(String legacyId, Identifier id, GameRule<T> rule, boolean integer, @Nullable BiConsumer<MinecraftServer, T> callback) {}
+
+    private LegacyModGameRules() {}
+
+    /** 1.21.1 GameRules.register(legacyId, category, BooleanValue.create(defaultValue[, callback])). */
+    public static GameRule<Boolean> registerBoolean(String legacyId, String path, GameRuleCategory category, boolean defaultValue,
+                                                    @Nullable BiConsumer<MinecraftServer, Boolean> callback) {
+        GameRule<Boolean> rule = new GameRule<>(category, GameRuleType.BOOL, BoolArgumentType.bool(), GameRuleTypeVisitor::visitBoolean, Codec.BOOL,
+            value -> value ? 1 : 0, defaultValue, FeatureFlagSet.of());
+        add(new Rule<>(legacyId, Identifier.fromNamespaceAndPath(NAMESPACE, path), rule, false, callback));
+        return rule;
+    }
+
+    /** 1.21.1 GameRules.register(legacyId, category, IntegerValue.create(defaultValue[, callback])). */
+    public static GameRule<Integer> registerInteger(String legacyId, String path, GameRuleCategory category, int defaultValue,
+                                                    @Nullable BiConsumer<MinecraftServer, Integer> callback) {
+        GameRule<Integer> rule = new GameRule<>(category, GameRuleType.INT, IntegerArgumentType.integer(Integer.MIN_VALUE, Integer.MAX_VALUE),
+            GameRuleTypeVisitor::visitInteger, Codec.intRange(Integer.MIN_VALUE, Integer.MAX_VALUE), value -> value, defaultValue, FeatureFlagSet.of());
+        add(new Rule<>(legacyId, Identifier.fromNamespaceAndPath(NAMESPACE, path), rule, true, callback));
+        return rule;
+    }
+
+    private static synchronized void add(Rule<?> rule) {
+        if (registered) {
+            throw new IllegalStateException("1.21.1 game rule " + rule.legacyId() + " was created after the game rule registry was filled");
+        }
+        for (Rule<?> existing : RULES) {
+            if (existing.legacyId().equals(rule.legacyId())) {
+                throw new IllegalStateException("Duplicate game rule registration for " + rule.legacyId());
+            }
+        }
+        RULES.add(rule);
+    }
+
+    @SubscribeEvent
+    public static void register(RegisterEvent event) {
+        event.register(Registries.GAME_RULE, helper -> {
+            synchronized (LegacyModGameRules.class) {
+                for (Rule<?> rule : RULES) {
+                    helper.register(rule.id(), rule.rule());
+                }
+                registered = true;
+            }
+        });
+    }
+
+    @SubscribeEvent
+    public static void changed(GameRuleChangedEvent event) {
+        for (Rule<?> rule : RULES) {
+            run(rule, event);
+        }
+    }
+
+    private static <T> void run(Rule<T> rule, GameRuleChangedEvent event) {
+        BiConsumer<MinecraftServer, T> callback = rule.callback();
+        if (callback != null) {
+            event.runIfMatching(rule.rule(), value -> callback.accept(event.getServer(), value));
+        }
+    }
+
+    /** The 1.21.1 values in the {@code data} compound of {@code game_rules.dat}, moved to their registered ids. */
+    public static void migrate(CompoundTag rules) {
+        for (Rule<?> rule : RULES) {
+            Tag legacy = rules.remove(rule.legacyId());
+            String key = rule.id().toString();
+            if (legacy == null || rules.contains(key) || !(legacy instanceof StringTag(String value))) {
+                continue;
+            }
+            rules.put(key, rule.integer() ? IntTag.valueOf(parseInteger(value)) : ByteTag.valueOf(Boolean.parseBoolean(value)));
+        }
+    }
+
+    /** The {@code /gamerule} root with each rule's 1.21.1 name as a further literal (1.21.1 GameRuleCommand.java:12-28). */
+    public static LiteralArgumentBuilder<CommandSourceStack> commandAliases(LiteralArgumentBuilder<CommandSourceStack> base) {
+        for (Rule<?> rule : RULES) {
+            alias(base, rule);
+        }
+        return base;
+    }
+
+    private static <T> void alias(LiteralArgumentBuilder<CommandSourceStack> base, Rule<T> rule) {
+        for (CommandNode<CommandSourceStack> existing : base.getArguments()) {
+            // 1.21.1 GameRules#register refused a second rule of one name (GameRules.java:209-211).
+            if (existing.getName().equals(rule.legacyId())) {
+                throw new IllegalStateException("Duplicate game rule registration for " + rule.legacyId());
+            }
+        }
+        base.then(Commands.literal(rule.legacyId())
+            .executes(context -> query(context.getSource(), rule))
+            .then(Commands.argument("value", rule.rule().argument()).executes(context -> set(context, rule))));
+    }
+
+    /** 1.21.1 GameRuleCommand#queryRule (GameRuleCommand.java:38-42). */
+    private static <T> int query(CommandSourceStack source, Rule<T> rule) {
+        T value = source.getServer().getGameRules().get(rule.rule());
+        source.sendSuccess(() -> Component.translatable("commands.gamerule.query", rule.legacyId(), rule.rule().serialize(value)), false);
+        return rule.rule().getCommandResult(value);
+    }
+
+    /** 1.21.1 GameRuleCommand#setRule (GameRuleCommand.java:30-36). */
+    private static <T> int set(CommandContext<CommandSourceStack> context, Rule<T> rule) {
+        CommandSourceStack source = context.getSource();
+        T value = context.getArgument("value", rule.rule().valueClass());
+        source.getServer().getGameRules().set(rule.rule(), value, source.getServer());
+        source.sendSuccess(() -> Component.translatable("commands.gamerule.set", rule.legacyId(), rule.rule().serialize(value)), true);
+        return rule.rule().getCommandResult(value);
+    }
+
+    /** 1.21.1 GameRules.IntegerValue#safeParse (GameRules.java:433-441). */
+    private static int parseInteger(String value) {
+        if (!value.isEmpty()) {
+            try {
+                return Integer.parseInt(value);
+            } catch (NumberFormatException exception) {
+                LOGGER.warn("Failed to parse integer {}", value);
+            }
+        }
+        return 0;
+    }
+
+    /** The loaded client translations with the 26.1.2 rule names and descriptions given their 1.21.1 text. */
+    public static Map<String, String> aliasTranslations(Map<String, String> translations) {
+        for (Rule<?> rule : RULES) {
+            String legacy = "gamerule." + rule.legacyId();
+            String current = Util.makeDescriptionId("gamerule", rule.id());
+            // 1.21.1 showed Component.translatable(legacy): its text, or the key itself when no language names it.
+            translations.putIfAbsent(current, translations.getOrDefault(legacy, legacy));
+            String description = translations.get(legacy + ".description");
+            if (description != null) {
+                translations.putIfAbsent(current + ".description", description);
+            }
+        }
+        return translations;
+    }
+}

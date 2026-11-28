@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.world.entity.LivingEntity;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 26.1.2 model slot of a legacy living renderer. The legacy model draws itself into the legacy
+ * submission; this handle is what 26.1.2 code sees as the renderer's model (render layers added
+ * through EntityRenderersEvent.AddLayers, RenderLivingEvent listeners). Its render type function is
+ * the legacy model's. A single-root legacy model shares its root part, and its setupAnim replays the
+ * legacy pose for the state's entity; any other legacy model draws a set of parts its own code picks,
+ * so the handle has an empty root and a 26.1.2 layer that draws the parent model's geometry gets none.
+ */
+public final class LegacyModelHandle<T extends LivingEntity> extends EntityModel<LegacyLivingState<T>> {
+    private @Nullable Consumer<LegacyLivingState<T>> replay;
+
+    public LegacyModelHandle(LegacyEntityModel<T> model) {
+        super(rootOf(model), model.renderTypeFunction());
+    }
+
+    private static ModelPart rootOf(LegacyEntityModel<?> model) {
+        return model instanceof LegacyHierarchicalModel<?> hierarchical ? hierarchical.root() : new ModelPart(List.of(), Map.of());
+    }
+
+    void bind(Consumer<LegacyLivingState<T>> replay) {
+        this.replay = replay;
+    }
+
+    @Override
+    public void setupAnim(LegacyLivingState<T> state) {
+        Consumer<LegacyLivingState<T>> pose = this.replay;
+        if (pose != null && state.entity != null) {
+            pose.accept(state);
+        }
+    }
+}

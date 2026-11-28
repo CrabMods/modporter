@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.datafixers.util.Pair;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.WeakHashMap;
+import java.util.Map;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.component.PatchedDataComponentMap;
+import net.minecraft.core.component.TypedDataComponent;
+import net.minecraft.util.ExtraCodecs;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.resources.RegistryOps;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.DefaultDataComponentsBoundEvent;
+import net.neoforged.neoforge.event.AddServerReloadListenersEvent;
+
+/** Source recipe stacks retain their native holder and become ordinary native maps at the native binding fence. */
+public final class LegacyRecipeStacks {
+    private LegacyRecipeStacks() {}
+    private static final ConcurrentLinkedQueue<WeakReference<DeferredPrototype>> PENDING = new ConcurrentLinkedQueue<>();
+    private static final Map<HolderLookup.Provider, Boolean> LOADING = new WeakHashMap<>();
+    static {
+        NeoForge.EVENT_BUS.addListener(LegacyRecipeStacks::bound);
+        NeoForge.EVENT_BUS.addListener(LegacyRecipeStacks::begin);
+    }
+    /** The source serializer's static initializer installs listeners before its first resource reload. */
+    public static void install() {}
+    private static synchronized void begin(AddServerReloadListenersEvent event) {
+        LOADING.put(event.getServerResources().getRegistryLookup(), Boolean.TRUE);
+    }
+    private static synchronized boolean loading(DynamicOps<?> ops) {
+        return ops instanceof RegistryOps<?> registry && registry.lookupProvider instanceof RegistryOps.HolderLookupAdapter adapter
+            && LOADING.containsKey(adapter.lookupProvider);
+    }
+
+    // Keep ItemStack.MAP_CODEC's count/error/patch grammar; ItemStackTemplate's count fallback differs.
+    private record Raw(Holder<Item> item, int count, DataComponentPatch patch) {
+        private static final Codec<Raw> CODEC = RecordCodecBuilder.create(i -> i.group(
+            Item.CODEC.fieldOf("id").forGetter(Raw::item),
+            ExtraCodecs.intRange(1, 99).fieldOf("count").orElse(1).forGetter(Raw::count),
+            DataComponentPatch.CODEC.optionalFieldOf("components", DataComponentPatch.EMPTY).forGetter(Raw::patch)
+        ).apply(i, Raw::new));
+        ItemStack create(boolean loading) {
+            if (!loading && item.areComponentsBound()) return new ItemStack(item, count, patch);
+            DeferredPrototype prototype = new DeferredPrototype(item);
+            PatchedDataComponentMap map = new PatchedDataComponentMap(prototype);
+            map.restorePatch(patch);
+            ItemStack stack = @CONSTRUCTOR@.modporter$recipeStack(item, count, map);
+            prototype.track(map);
+            PENDING.add(new WeakReference<>(prototype));
+            return stack;
+        }
+    }
+
+    public static final Codec<ItemStack> CODEC = new Codec<>() {
+        @Override public <T> DataResult<Pair<ItemStack, T>> decode(DynamicOps<T> ops, T input) {
+            return Raw.CODEC.decode(ops, input).flatMap(pair -> {
+                try { return DataResult.success(Pair.of(pair.getFirst().create(loading(ops)), pair.getSecond())); }
+                catch (RuntimeException failure) { return DataResult.error(failure::toString); }
+            });
+        }
+        @Override public <T> DataResult<T> encode(ItemStack value, DynamicOps<T> ops, T prefix) {
+            return ItemStack.CODEC.encode(value, ops, prefix);
+        }
+    };
+
+    private static synchronized void bound(DefaultDataComponentsBoundEvent event) {
+        if (!event.shouldUpdateStaticData()) return;
+        for (var reference : PENDING) {
+            DeferredPrototype prototype = reference.get();
+            if (prototype == null || prototype.seal()) PENDING.remove(reference);
+        }
+        LOADING.clear();
+    }
+
+    /** Only maps created by this codec carry this marker. The copy hook never initializes the codec for vanilla maps. */
+    public static final class DeferredPrototype implements DataComponentMap {
+        private final Holder<Item> holder;
+        private final List<WeakReference<PatchedDataComponentMap>> maps = new ArrayList<>();
+        private DataComponentMap resolved;
+        private DeferredPrototype(Holder<Item> holder) { this.holder = holder; }
+        public synchronized void track(PatchedDataComponentMap map) {
+            if (resolved != null) canonicalize(map);
+            else maps.add(new WeakReference<>(map));
+        }
+        private synchronized boolean seal() {
+            if (!holder.areComponentsBound()) return false;
+            resolved = holder.components();
+            for (var reference : maps) {
+                PatchedDataComponentMap map = reference.get();
+                if (map != null) canonicalize(map);
+            }
+            maps.clear();
+            return true;
+        }
+        private void canonicalize(PatchedDataComponentMap map) {
+            var access = (@MAP_ACCESS@) (Object) map;
+            if (access.modporter$recipePrototype() != this) return;
+            DataComponentPatch patch = map.asPatch();
+            access.modporter$recipePrototype(resolved);
+            map.clearPatch();
+            map.applyPatch(patch);
+        }
+        private DataComponentMap ready() {
+            if (resolved == null) throw new IllegalStateException("Recipe stack components were observed before the native binding fence");
+            return resolved;
+        }
+        @Override public <T> T get(DataComponentType<? extends T> type) { return ready().get(type); }
+        @Override public Set<DataComponentType<?>> keySet() { return ready().keySet(); }
+        @Override public Iterator<TypedDataComponent<?>> iterator() { return ready().iterator(); }
+    }
+}

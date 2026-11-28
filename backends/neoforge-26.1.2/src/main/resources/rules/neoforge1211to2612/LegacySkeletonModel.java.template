@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.PartPose;
+import net.minecraft.client.model.geom.builders.CubeDeformation;
+import net.minecraft.client.model.geom.builders.CubeListBuilder;
+import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.model.geom.builders.MeshDefinition;
+import net.minecraft.client.model.geom.builders.PartDefinition;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.RangedAttackMob;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+
+/**
+ * The 1.21.1 skeleton model: the humanoid model with thin limbs on a 64x32 mesh, the bow arm pose of an aggressive
+ * archer, the raised arms of an aggressive melee skeleton and the hand offset of its thin arms.
+ */
+public class LegacySkeletonModel<T extends Mob & RangedAttackMob> extends LegacyHumanoidModel<T> {
+    public LegacySkeletonModel(ModelPart root) {
+        super(root);
+    }
+
+    public static LayerDefinition createBodyLayer() {
+        MeshDefinition mesh = LegacyHumanoidModel.createMesh(CubeDeformation.NONE, 0.0F);
+        PartDefinition root = mesh.getRoot();
+        createDefaultSkeletonMesh(root);
+        return LayerDefinition.create(mesh, 64, 32);
+    }
+
+    protected static void createDefaultSkeletonMesh(PartDefinition root) {
+        root.addOrReplaceChild("right_arm", CubeListBuilder.create().texOffs(40, 16).addBox(-1.0F, -2.0F, -1.0F, 2.0F, 12.0F, 2.0F),
+            PartPose.offset(-5.0F, 2.0F, 0.0F));
+        root.addOrReplaceChild("left_arm", CubeListBuilder.create().texOffs(40, 16).mirror().addBox(-1.0F, -2.0F, -1.0F, 2.0F, 12.0F, 2.0F),
+            PartPose.offset(5.0F, 2.0F, 0.0F));
+        root.addOrReplaceChild("right_leg", CubeListBuilder.create().texOffs(0, 16).addBox(-1.0F, 0.0F, -1.0F, 2.0F, 12.0F, 2.0F),
+            PartPose.offset(-2.0F, 12.0F, 0.0F));
+        root.addOrReplaceChild("left_leg", CubeListBuilder.create().texOffs(0, 16).mirror().addBox(-1.0F, 0.0F, -1.0F, 2.0F, 12.0F, 2.0F),
+            PartPose.offset(2.0F, 12.0F, 0.0F));
+    }
+
+    @Override
+    public void prepareMobModel(T entity, float limbSwing, float limbSwingAmount, float partialTick) {
+        this.rightArmPose = HumanoidModel.ArmPose.EMPTY;
+        this.leftArmPose = HumanoidModel.ArmPose.EMPTY;
+        ItemStack stack = entity.getItemInHand(InteractionHand.MAIN_HAND);
+        if (stack.is(Items.BOW) && entity.isAggressive()) {
+            if (entity.getMainArm() == HumanoidArm.RIGHT) {
+                this.rightArmPose = HumanoidModel.ArmPose.BOW_AND_ARROW;
+            } else {
+                this.leftArmPose = HumanoidModel.ArmPose.BOW_AND_ARROW;
+            }
+        }
+        super.prepareMobModel(entity, limbSwing, limbSwingAmount, partialTick);
+    }
+
+    @Override
+    public void setupAnim(T entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch) {
+        super.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+        ItemStack stack = entity.getMainHandItem();
+        if (entity.isAggressive() && (stack.isEmpty() || !stack.is(Items.BOW))) {
+            float swing = Mth.sin(this.attackTime * (float) Math.PI);
+            float lift = Mth.sin((1.0F - (1.0F - this.attackTime) * (1.0F - this.attackTime)) * (float) Math.PI);
+            this.rightArm.zRot = 0.0F;
+            this.leftArm.zRot = 0.0F;
+            this.rightArm.yRot = -(0.1F - swing * 0.6F);
+            this.leftArm.yRot = 0.1F - swing * 0.6F;
+            this.rightArm.xRot = (float) (-Math.PI / 2);
+            this.leftArm.xRot = (float) (-Math.PI / 2);
+            this.rightArm.xRot -= swing * 1.2F - lift * 0.4F;
+            this.leftArm.xRot -= swing * 1.2F - lift * 0.4F;
+            LegacyAnimationUtils.bobArms(this.rightArm, this.leftArm, ageInTicks);
+        }
+    }
+
+    @Override
+    public void translateToHand(HumanoidArm arm, PoseStack poseStack) {
+        float offset = arm == HumanoidArm.RIGHT ? 1.0F : -1.0F;
+        ModelPart part = this.getArm(arm);
+        part.x += offset;
+        part.translateAndRotate(poseStack);
+        part.x -= offset;
+    }
+}

@@ -1,0 +1,74 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+// Mixin refmap proof (Neo2612MixinRefmaps): what the migrated build configures that could emit a mixin reference
+// map. For every project of the build with Java support (java-base) and each of its source sets: the resource
+// directories and, for the source set's Java compilation, the annotation processor path (resolved by the build, with
+// the tasks that produce it) and every compiler argument, argument providers included; the same for any other Java
+// compilation; plus each project's extension names. No project's own sources are compiled. Each project resolves
+// its own configurations (Gradle 9 refuses cross-project resolution); the root task merges their records.
+def refmapOutput = new File(System.getProperty('modporter.refmapOutput'))
+def fragmentOf = { String path -> new File(refmapOutput.parentFile, 'projects/' + (path == ':' ? '_root' : path.replace(':', '_')) + '.json') }
+
+allprojects { project ->
+    plugins.withId('java-base') {
+        tasks.register('modporterMixinRefmapFacts') {
+            notCompatibleWithConfigurationCache('Reads the configured compile tasks')
+            def fragment = fragmentOf(project.path)
+            def path = project.path
+            def projectDir = project.projectDir.canonicalPath
+            def extensions = project.extensions.extensionsSchema.elements.collect { it.name }.sort()
+            def sets = project.sourceSets.collect { set ->
+                def compile = project.tasks.getByName(set.compileJavaTaskName)
+                [
+                    name: set.name,
+                    resources: set.resources.srcDirs.collect { it.canonicalPath },
+                    compileTask: compile.path,
+                    compile: compile,
+                    processors: compile.options.annotationProcessorPath
+                ]
+            }
+            // Java compilations outside the source sets count as well, without resources of their own.
+            def covered = sets.collect { it.compileTask } as Set
+            sets += project.tasks.withType(JavaCompile).findAll { !covered.contains(it.path) }.collect { compile ->
+                [name: 'task:' + compile.name, resources: [], compileTask: compile.path, compile: compile, processors: compile.options.annotationProcessorPath]
+            }
+            sets.each { set -> if (set.processors != null) dependsOn(set.processors) }
+            doLast {
+                fragment.parentFile.mkdirs()
+                fragment.text = JsonOutput.toJson([
+                    path: path,
+                    projectDir: projectDir,
+                    extensions: extensions,
+                    sourceSets: sets.collect { set ->
+                        [
+                            name: set.name,
+                            resources: set.resources,
+                            compileTask: set.compileTask,
+                            annotationProcessorPath: set.processors == null ? null : set.processors.files.collect { it.canonicalPath },
+                            compilerArgs: set.compile.options.allCompilerArgs.collect { it.toString() }
+                        ]
+                    }
+                ])
+            }
+        }
+    }
+}
+
+rootProject {
+    tasks.register('modporterMixinRefmapBuild') {
+        notCompatibleWithConfigurationCache('Merges the per-project records')
+        def rootDir = project.rootProject.projectDir.canonicalPath
+        def javaProjects = project.rootProject.allprojects.findAll { it.plugins.hasPlugin('java-base') }
+        def fragments = javaProjects.collect { fragmentOf(it.path) }
+        dependsOn(javaProjects.collect { it.tasks.named('modporterMixinRefmapFacts') })
+        doLast {
+            refmapOutput.parentFile.mkdirs()
+            refmapOutput.text = JsonOutput.prettyPrint(JsonOutput.toJson([
+                schema: 'modporter.mixin-refmap-build.v1',
+                rootDir: rootDir,
+                projects: fragments.collect { new JsonSlurper().parse(it) }
+            ]))
+        }
+    }
+}

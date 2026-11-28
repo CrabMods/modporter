@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.model.data.ModelData;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The NeoForge 21.1 IDynamicBakedModel (IDynamicBakedModel :20-30): the model-data-less quads are its quads with
+ * empty model data and no render type.
+ */
+public interface LegacyDynamicBakedModel extends LegacyBakedModel {
+    @Override
+    default List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random) {
+        return getQuads(state, side, random, ModelData.EMPTY, null);
+    }
+
+    @Override
+    List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random, ModelData extraData, @Nullable RenderType renderType);
+}

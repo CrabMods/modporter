@@ -31,6 +31,8 @@ class Neo2612ConstructorIdentitiesTest {
             package net.minecraft.world.item;
             public class Item { public Item(Properties p) {} public static class Properties {
                 public Properties marker(int value) { return this; }
+                public Properties stacksTo(int value) { return this; }
+                public Properties durability(int value) { return this; }
             } }
         """)
         put(api, "net/minecraft/world/level/block/state/BlockBehaviour.java", """
@@ -39,7 +41,10 @@ class Neo2612ConstructorIdentitiesTest {
                 public static <B extends net.minecraft.world.level.block.Block> java.util.function.Function<Properties,B> simpleCodec(java.util.function.Function<Properties,B> factory) { return factory; }
                 public static class Properties {
                 public static Properties of() { return new Properties(); }
+                public static Properties ofFullCopy(Object block) { return new Properties(); }
                 public Properties marker(int value) { return this; }
+                public Properties strength(float value) { return this; }
+                public Properties lightLevel(java.util.function.ToIntFunction<Object> level) { return this; }
             } }
         """)
         put(api, "net/minecraft/world/level/block/Block.java", """
@@ -68,7 +73,7 @@ class Neo2612ConstructorIdentitiesTest {
             }
         """)
     }
-    private fun run(): com.modporter.core.pipeline.PassResult {
+    private fun run(libraries: List<Pair<List<String>, Path>> = emptyList()): com.modporter.core.pipeline.PassResult {
         val solver = CombinedTypeSolver()
         val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
             .setSymbolResolver(JavaSymbolSolver(solver))
@@ -77,7 +82,9 @@ class Neo2612ConstructorIdentitiesTest {
         solver.add(ReflectionTypeSolver())
         val context = MigrationEngine.context(MigrationRoutes.planner.plan(
             PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
-        return Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+        if (libraries.isEmpty()) return Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+        val nbt = com.modporter.rules.neoforge1211to2612.Neo2612NbtContracts().apply { this.libraries = libraries }
+        return Neo2612ApiTypesPass(context, { config }, { solver }, nbt = nbt).apply(source)
     }
     private fun snapshot() = Files.walk(source).use { paths -> paths.filter { it.isRegularFile() }
         .toList().associate { source.relativize(it).toString() to it.readText() } }
@@ -103,6 +110,8 @@ class Neo2612ConstructorIdentitiesTest {
                 public static class Properties {
                     net.minecraft.resources.ResourceKey<Item> id; int marker;
                     public Properties marker(int value) { marker = value; return this; }
+                    public Properties stacksTo(int value) { marker += value; return this; }
+                    public Properties durability(int value) { marker += value * 100; return this; }
                     public Properties setId(net.minecraft.resources.ResourceKey<Item> id) { this.id = id; return this; }
                 }
             }
@@ -115,7 +124,10 @@ class Neo2612ConstructorIdentitiesTest {
                 public net.minecraft.resources.ResourceKey<net.minecraft.world.level.block.Block> id;
                 public int marker;
                 public static Properties of() { return new Properties(); }
+                public static Properties ofFullCopy(Object block) { return new Properties(); }
                 public Properties marker(int value) { marker = value; return this; }
+                public Properties strength(float value) { marker += (int) value; return this; }
+                public Properties lightLevel(java.util.function.ToIntFunction<Object> level) { marker += level.applyAsInt(null); return this; }
                 public Properties setId(net.minecraft.resources.ResourceKey<net.minecraft.world.level.block.Block> id) { this.id = id; return this; }
             } }
         """)
@@ -170,6 +182,14 @@ class Neo2612ConstructorIdentitiesTest {
             package example;
             class Arrays { Object[] values(java.util.stream.Stream<String> stream) { return stream.toArray(String[]::new); } }
         """)
+        // Constructor delegation inside an enum (nested in a class) or a record never constructs a registered Item.
+        input("Kinds", """
+            package example;
+            class Kinds {
+                enum Shade { DARK, LIGHT(2); final int level; Shade() { this(1); } Shade(int level) { this.level = level; } }
+                record Pair(int a, int b) { Pair(int a) { this(a, a); } }
+            }
+        """)
         val result = run()
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         execute("""
@@ -201,6 +221,211 @@ class Neo2612ConstructorIdentitiesTest {
         """)
     }
 
+    @Test fun `a property codec constructor named through an inherited member type over an on-demand import binds as javac binds it`() {
+        // javac binds `Properties` to the inherited BlockBehaviour.Properties (JLS 6.4.1); JavaParser binds java.util.Properties.
+        prepare("static Block LOG = BLOCKS.register(\"log\", () -> new Log());")
+        input("Log", """
+            package example;
+            import java.util.*;
+            class Log extends net.minecraft.world.level.block.Block {
+                static final java.util.function.Function<net.minecraft.world.level.block.state.BlockBehaviour.Properties,Log> CODEC = simpleCodec(Log::new);
+                Log(Properties properties) { super(properties); }
+                Log() { super(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().marker(31)); }
+            }
+        """)
+        val result = run()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        execute("""
+            if (!Registrations.LOG.key.equals("log") || Registrations.LOG.marker != 31) throw new AssertionError("registration");
+        """)
+        // The registered constructor is the codec's own and takes the inherited Properties: the id goes on the Properties at the
+        // registration site, as vanilla Blocks#register does, and the constructor keeps its signature for the codec.
+        prepare("static Block LOG = BLOCKS.register(\"log\", () -> new Log(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().marker(31)));")
+        input("Log", """
+            package example;
+            import java.util.*;
+            class Log extends net.minecraft.world.level.block.Block {
+                static final java.util.function.Function<net.minecraft.world.level.block.state.BlockBehaviour.Properties,Log> CODEC = simpleCodec(Log::new);
+                Log(Properties properties) { super(properties); }
+            }
+        """)
+        val shared = run()
+        assertTrue(shared.errors.isEmpty(), shared.errors.joinToString())
+        assertTrue(source.resolve("src/main/java/example/Log.java").readText().contains("Log(Properties properties) { super(properties); }"))
+        execute("""
+            if (!Registrations.LOG.key.equals("log") || Registrations.LOG.marker != 31) throw new AssertionError("registration");
+        """)
+    }
+
+    @Test fun `a registered codec constructor keeps its signature when its properties reach the platform constructor as the same object`() {
+        // TwilightForest's shape: a Properties object shared by two registrations, a codec constructor that is also registered,
+        // and a superclass that passes the Properties on through builder calls that return `this`.
+        prepare("static final net.minecraft.world.level.block.state.BlockBehaviour.Properties PROPS = net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().marker(5);",
+            "static Block PLAIN = BLOCKS.register(\"plain\", () -> new Plain(PROPS));",
+            "static Block CORE = BLOCKS.register(\"core\", () -> new Core(PROPS));",
+            "static Item WAND = ITEMS.register(\"wand\", () -> new Wand(new Item.Properties().marker(2)));")
+        input("Plain", """
+            package example;
+            import net.minecraft.world.level.block.state.BlockBehaviour;
+            class Plain extends net.minecraft.world.level.block.Block {
+                static final java.util.function.Function<BlockBehaviour.Properties,Plain> CODEC = simpleCodec(Plain::new);
+                Plain(BlockBehaviour.Properties properties) { super(properties); }
+            }
+        """)
+        input("Magic", """
+            package example;
+            import net.minecraft.world.level.block.state.BlockBehaviour;
+            abstract class Magic extends net.minecraft.world.level.block.Block {
+                protected Magic(BlockBehaviour.Properties properties) { super(properties.strength(2.0F).lightLevel((state) -> 15)); }
+            }
+        """)
+        val core = """
+            package example;
+            import java.util.*;
+            class Core extends Magic {
+                static final java.util.function.Function<net.minecraft.world.level.block.state.BlockBehaviour.Properties,Core> CODEC = simpleCodec(Core::new);
+                Core(Properties properties) { super(properties); }
+            }
+        """
+        input("Core", core)
+        input("Wand", """
+            package example;
+            class Wand extends net.minecraft.world.item.Item { Wand(Properties properties) { super(properties.stacksTo(1)); } }
+        """)
+        val result = run()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(source.resolve("src/main/java/example/Core.java").readText().contains("Core(Properties properties) { super(properties); }"))
+        assertTrue(result.notes.any { it.section == "26.1.2 registry constructor identities" && "`Core.java:4` `simpleCodec(Core::new)`" in it.text &&
+            "platform-wide" in it.text && "This constructor is also the registered one" in it.text &&
+            "Core(Properties) passes `properties` to Magic(BlockBehaviour.Properties), which passes `properties` through strength(...), lightLevel(...)" in it.text &&
+            "to the platform constructor Block (as the 1.21.1 source names it)" in it.text }, result.notes.joinToString())
+        assertTrue(result.notes.any { "`Plain.java:4` `simpleCodec(Plain::new)`" in it.text && "platform-wide" in it.text }, result.notes.joinToString())
+        execute("""
+            if (!Registrations.PLAIN.key.equals("plain") || !Registrations.CORE.key.equals("core")) throw new AssertionError("shared properties lost an ID");
+            if (Registrations.PLAIN.marker != 5 || Registrations.CORE.marker != 22) throw new AssertionError("builder mutations changed");
+            if (!Registrations.WAND.key.equals("wand") || Registrations.WAND.marker != 3) throw new AssertionError("item");
+            var p = net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().setId(
+                net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.BLOCK, new net.minecraft.resources.Identifier("codec")));
+            if (!Core.CODEC.apply(p).key.equals("codec")) throw new AssertionError("codec constructor changed");
+        """)
+        // A chain that copies the Properties, or calls a builder the 26.1.2 bytecode does not prove returns `this`, fails closed.
+        for ((body, reason) in listOf(
+            "super(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(null));" to "does not pass `properties` to",
+            "super(properties.marker(3));" to "`marker` with 1 argument(s) is not a BlockBehaviour.Properties method the 26.1.2 bytecode proves returns the same object")) {
+            prepare("static Block CORE = BLOCKS.register(\"core\", () -> new Core(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));")
+            input("Core", core.replace("super(properties);", body).replace("extends Magic", "extends net.minecraft.world.level.block.Block"))
+            val before = snapshot()
+            val refused = run()
+            assertTrue(refused.errors.any { "Registered constructor properties are not proven to reach the 26.1.2 platform constructor as the same object" in it &&
+                "Core(Properties)" in it && reason in it }, refused.errors.joinToString())
+            assertEquals(before, snapshot())
+        }
+    }
+
+    @Test fun `every registered constructor proves its properties reach the platform constructor through static helpers and Optional choices`() {
+        // Aether AetherArmorMaterials / Create AllArmorMaterials#withDurability shape: `lookup(m).map(l -> p.durability(..)).orElse(p)`.
+        val tables = """
+            package example;
+            import net.minecraft.world.item.Item;
+            import java.util.Optional;
+            final class Tables {
+                enum Kind { HEAVY, LIGHT }
+                private static Optional<Integer> durability(Kind kind) { return kind == Kind.HEAVY ? Optional.of(7) : Optional.empty(); }
+                static Item.Properties withDurability(Item.Properties properties, Kind kind) {
+                    return durability(kind).map(value -> properties.durability(value)).orElse(properties);
+                }
+                static Item.Properties single(Item.Properties properties, boolean stack) {
+                    if (!stack) return properties;
+                    return stack ? properties.stacksTo(1) : (properties);
+                }
+            }
+        """
+        val plate = """
+            package example;
+            import net.minecraft.world.item.Item;
+            class Plate extends Item {
+                Plate(Tables.Kind kind, Item.Properties properties) { super(Tables.single(Tables.withDurability(properties, kind), true)); }
+            }
+        """
+        fun registrations() = prepare("static Item PLATE = ITEMS.register(\"plate\", () -> new Plate(Tables.Kind.HEAVY, new Item.Properties().marker(1)));",
+            "static Item CLOTH = ITEMS.register(\"cloth\", () -> new Plate(Tables.Kind.LIGHT, new Item.Properties().marker(2)));")
+        registrations()
+        input("Tables", tables)
+        input("Plate", plate)
+        val result = run()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(source.resolve("src/main/java/example/Plate.java").readText().contains(
+            "Plate(Tables.Kind kind, Item.Properties properties) { super(Tables.single(Tables.withDurability(properties, kind), true)); }"))
+        execute("""
+            if (!Registrations.PLATE.key.equals("plate") || Registrations.PLATE.marker != 702) throw new AssertionError("helper chain");
+            if (!Registrations.CLOTH.key.equals("cloth") || Registrations.CLOTH.marker != 3) throw new AssertionError("empty optional");
+        """)
+        // A helper that may return another object, a mapper result the 26.1.2 bytecode does not prove, or a reassigned parameter fails closed.
+        for ((edited, reason) in listOf(
+            tables.replace(".orElse(properties)", ".orElse(new Item.Properties())") to "and `new Item.Properties()` is not `properties`",
+            tables.replace("properties.durability(value)", "properties.marker(value)") to
+                "and `marker` with 1 argument(s) is not a Item.Properties method the 26.1.2 bytecode proves returns the same object",
+            tables.replace("if (!stack) return properties;", "if (!stack) properties = new Item.Properties();") to
+                "and the project helper Tables.single(Item.Properties, boolean) assigns its parameter `properties`")) {
+            registrations()
+            input("Tables", edited)
+            input("Plate", plate)
+            val before = snapshot()
+            val refused = run()
+            assertTrue(refused.errors.any { "Registered constructor properties are not proven to reach the 26.1.2 platform constructor as the same object" in it &&
+                "Plate(Tables.Kind, Item.Properties)" in it && reason in it }, refused.errors.joinToString())
+            assertEquals(before, snapshot())
+        }
+    }
+
+    @Test fun `a linked library superclass constructor passes the registered properties on only in its exact bytecode shape`() {
+        val props = "Lnet/minecraft/world/level/block/state/BlockBehaviour\$Properties;"
+        // A ported library class as javac compiles `BaseHorizon(Properties p) { super(p); ... }` (MMLib 1.3.16 BaseHorizonBlock),
+        // or one that builds its own Properties.
+        fun library(name: String, exact: Boolean): Path {
+            val file = javassist.bytecode.ClassFile(false, "example.lib.BaseHorizon", "net.minecraft.world.level.block.Block")
+            file.addMethod(javassist.bytecode.MethodInfo(file.constPool, "<init>", "($props)V").also { info ->
+                info.accessFlags = javassist.bytecode.AccessFlag.PUBLIC
+                info.codeAttribute = javassist.bytecode.Bytecode(file.constPool, 2, 2).apply {
+                    addAload(0)
+                    if (exact) addAload(1) else addInvokestatic("net.minecraft.world.level.block.state.BlockBehaviour\$Properties", "of", "()$props")
+                    addInvokespecial("net.minecraft.world.level.block.Block", "<init>", "($props)V")
+                    addOpcode(javassist.bytecode.Opcode.RETURN)
+                }.toCodeAttribute()
+            })
+            val bytes = java.io.ByteArrayOutputStream().also { file.write(java.io.DataOutputStream(it)) }.toByteArray()
+            val jar = temp.resolve("$name-lib.jar")
+            java.util.zip.ZipOutputStream(jar.outputStream()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("example/lib/BaseHorizon.class")); zip.write(bytes); zip.closeEntry()
+            }
+            return jar
+        }
+        for ((name, exact) in listOf("exact" to true, "own" to false)) {
+            prepare("static Block TATAMI = BLOCKS.register(\"tatami\", () -> new Tatami(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));")
+            put(api, "example/lib/BaseHorizon.java", """
+                package example.lib;
+                public class BaseHorizon extends net.minecraft.world.level.block.Block {
+                    public BaseHorizon(net.minecraft.world.level.block.state.BlockBehaviour.Properties properties) { super(properties); }
+                }
+            """)
+            input("Tatami", """
+                package example;
+                class Tatami extends example.lib.BaseHorizon {
+                    static final java.util.function.Function<Properties,Tatami> CODEC = simpleCodec(Tatami::new);
+                    Tatami(Properties prop) { super(prop.strength(1.0F)); }
+                }
+            """)
+            val result = run(listOf(listOf("example.lib.") to library(name, exact)))
+            if (exact) {
+                assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+                assertTrue(result.notes.any { "Tatami(Properties) passes `prop` through strength(...)" in it.text &&
+                    "to the linked library constructors example.lib.BaseHorizon (exact-lib.jar: aload_0, aload 1, invokespecial net.minecraft.world.level.block.Block.<init>($props)V)" in it.text &&
+                    "which pass it unchanged to the 26.1.2 platform constructor Block" in it.text }, result.notes.joinToString())
+            } else assertTrue(result.errors.any { "Registered constructor properties are not proven to reach the 26.1.2 platform constructor as the same object" in it &&
+                "does not begin by passing its Properties parameter unchanged to its superclass constructor taking only it" in it }, result.errors.joinToString())
+        }
+    }
+
     @Test fun `unregistered constructor callers and references refuse the entire project before writes`() {
         for (outside in listOf("static Object OUTSIDE = new Trinket();", "static java.util.function.Supplier<Trinket> OUTSIDE = Trinket::new;")) {
             prepare("static Item FIRST = ITEMS.register(\"first\", Trinket::new);")
@@ -230,5 +455,37 @@ class Neo2612ConstructorIdentitiesTest {
         val result = run()
         assertTrue(result.errors.any { "collide" in it }, result.errors.joinToString())
         assertEquals(before, snapshot())
+    }
+
+    @Test fun `a public supplier wrapper whose callers are all in its unit takes the registry id with them`() {
+        prepare(
+            "public static <T extends Block> T register(String name, java.util.function.Supplier<T> block) { return BLOCKS.register(name, block); }",
+            "static Block STONE = register(\"stone\", () -> new Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));")
+        val result = run()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = source.resolve("src/main/java/example/Registrations.java").readText()
+        assertTrue(output.contains("java.util.function.Function<net.minecraft.resources.Identifier, T> block"), output)
+    }
+
+    @Test fun `a supplier wrapper nothing calls keeps no 1_21_1 effect and takes the registry id`() {
+        prepare("private static <T extends Block> T unused(String name, java.util.function.Supplier<T> block) { return BLOCKS.register(name, block); }")
+        val result = run()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = source.resolve("src/main/java/example/Registrations.java").readText()
+        assertTrue(output.contains("java.util.function.Function<net.minecraft.resources.Identifier, T> block"), output)
+    }
+
+    @Test fun `a public supplier wrapper with a caller in another unit fails closed`() {
+        prepare(
+            "public static <T extends Block> T register(String name, java.util.function.Supplier<T> block) { return BLOCKS.register(name, block); }",
+            "static Block STONE = register(\"stone\", () -> new Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));")
+        input("Other", """
+            package example;
+            import net.minecraft.world.level.block.Block;
+            class Other { static Block DIRT = Registrations.register("dirt", () -> new Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of())); }
+        """)
+        val failed = run()
+        assertTrue(failed.errors.any { "Registry supplier wrapper needs private static source ownership" in it }, failed.errors.joinToString() +
+            source.resolve("src/main/java/example/Registrations.java").readText() + source.resolve("src/main/java/example/Other.java").readText())
     }
 }

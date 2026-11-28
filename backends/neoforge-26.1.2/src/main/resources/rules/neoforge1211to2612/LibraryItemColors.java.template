@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ItemLike;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 item colour registrations of this library. 1.21.1 RegisterColorHandlersEvent.Item.register
+ * put one colour per item into ItemColors, the last registration winning; 26.1.2 has no item colour
+ * registry (item tints are data driven). This table keeps the same item -> colour mapping, registered
+ * at the same point on the same owner's mod bus. A consuming mod's port links the table into its
+ * generated item tint source, which reads it where 1.21.1 ItemColors.getColor did.
+ */
+public final class LegacyItemColors {
+    /** 1.21.1 net.minecraft.client.color.item.ItemColor. */
+    @FunctionalInterface
+    public interface ItemColor {
+        int getColor(ItemStack stack, int tintIndex);
+    }
+
+    private static final Map<Item, ItemColor> COLORS = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    private LegacyItemColors() {}
+
+    /** 1.21.1 RegisterColorHandlersEvent.Item.register(color, items). */
+    public static void register(ItemColor color, ItemLike... items) {
+        for (ItemLike item : items) COLORS.put(item.asItem(), color);
+    }
+
+    /** The registered colour of the item, or null where 1.21.1 ItemColors.getColor returned -1. */
+    public static @Nullable ItemColor get(Item item) {
+        return COLORS.get(item);
+    }
+}

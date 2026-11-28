@@ -1,0 +1,105 @@
+package com.modporter.rules
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.*
+import com.modporter.rules.neoforge1211to2612.Neo2612AirLoot
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.io.path.*
+import kotlin.test.*
+
+class Neo2612AirLootTest {
+    @TempDir lateinit var temp: Path
+    private val helper = "com.modporter.generated.example.v2612.loot.LegacyAirLootItem"
+    private fun put(root: Path, path: String, text: String) = root.resolve(path).also { it.parent.createDirectories(); it.writeText(text.trimIndent()) }
+    private fun run(vararg source: String): Pair<String, Map<Path, String>> {
+        val project = temp.resolve("project").createDirectories()
+        put(project, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("api")
+        put(api, "net/minecraft/world/level/ItemLike.java", "package net.minecraft.world.level; public interface ItemLike {}")
+        put(api, "net/minecraft/world/level/storage/loot/LootTable.java", "package net.minecraft.world.level.storage.loot; public class LootTable { public static class Builder {} }")
+        put(api, "net/minecraft/world/level/storage/loot/entries/LootItem.java", """
+            package net.minecraft.world.level.storage.loot.entries;
+            public class LootItem { public static Object lootTableItem(net.minecraft.world.level.ItemLike item) { return null; } }
+        """)
+        put(api, "net/minecraft/data/loot/BlockLootSubProvider.java", """
+            package net.minecraft.data.loot;
+            public abstract class BlockLootSubProvider {
+                public net.minecraft.world.level.storage.loot.LootTable.Builder createSingleItemTable(net.minecraft.world.level.ItemLike drop) { return null; }
+            }
+        """)
+        source.forEachIndexed { index, text -> put(project, "src/main/java/example/Source$index.java", text) }
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(project.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val units = source.map { LexicalPreservingPrinter.setup(JavaParser(config).parse(it).result.orElseThrow()) }
+        val rule = Neo2612AirLoot(project, units, solver)
+        val actions = units.flatMap { rule.plan(it) }; actions.forEach { it() }
+        val output = units.joinToString("\n") {
+            val printed = LexicalPreservingPrinter.print(it)
+            assertEquals(JavaParser().parse(it.toString()).result.orElseThrow(), JavaParser().parse(printed).result.orElseThrow(), printed)
+            printed
+        }
+        return output to rule.generated()
+    }
+    @Test fun `inherited block loot single item tables get one virtual override at the top source provider`() {
+        val (output, files) = run("""
+            package example;
+            import net.minecraft.data.loot.BlockLootSubProvider;
+            abstract class Source0 extends BlockLootSubProvider {}
+        """.trimIndent(), "package example; class Source1 extends Source0 {}")
+        assertEquals(1, Regex("createSingleItemTable\\(").findAll(output).count(), output)
+        assertTrue(output.contains("$helper.lootTableItem(drop)"), output)
+        assertTrue(output.contains("this.applyExplosionCondition(drop,"), output)
+        assertEquals(1, files.size)
+        assertTrue(files.values.single().contains("modid = \"example\""))
+    }
+    @Test fun `authored override is retained and its direct factories and method references are transported`() {
+        val (output, _) = run("""
+            package example;
+            import net.minecraft.data.loot.BlockLootSubProvider;
+            import net.minecraft.world.level.ItemLike;
+            import net.minecraft.world.level.storage.loot.LootTable;
+            import net.minecraft.world.level.storage.loot.entries.LootItem;
+            import static net.minecraft.world.level.storage.loot.entries.LootItem.lootTableItem;
+            class Source0 extends BlockLootSubProvider {
+                public LootTable.Builder createSingleItemTable(ItemLike drop) { return null; }
+                Object direct(ItemLike item) { return lootTableItem(item); }
+                Object qualified(ItemLike item) { return LootItem.lootTableItem(item); }
+                java.util.function.Function<ItemLike,Object> factory = LootItem::lootTableItem;
+            }
+        """.trimIndent())
+        assertEquals(1, Regex("createSingleItemTable\\(").findAll(output).count(), output)
+        assertEquals(2, Regex(Regex.escape("$helper.lootTableItem(item)")).findAll(output).count(), output)
+        assertTrue(output.contains("$helper::lootTableItem"), output)
+        assertFalse(output.contains("applyExplosionCondition"), output)
+    }
+    @Test fun `unrelated factories are unchanged and add no support`() {
+        val text = "package example; class Source0 { static Object lootTableItem(Object v) { return v; } Object v = lootTableItem(null); }"
+        val (output, files) = run(text)
+        assertEquals(text, output); assertTrue(files.isEmpty())
+    }
+    @Test fun `effectful static qualifier refuses before applying any source edit`() {
+        val error = assertFailsWith<IllegalArgumentException> { run("""
+            package example;
+            import net.minecraft.world.level.storage.loot.entries.LootItem;
+            class Source0 { LootItem receiver() { return null; } Object test() { return receiver().lootTableItem(null); } }
+        """.trimIndent()) }
+        assertTrue(error.message!!.contains("evaluation-preserving"), error.message)
+    }
+    @Test fun `authored ancestor override is retained by descendants`() {
+        val (output, files) = run("""
+            package example;
+            import net.minecraft.data.loot.BlockLootSubProvider;
+            class Source0 extends BlockLootSubProvider {
+                public net.minecraft.world.level.storage.loot.LootTable.Builder createSingleItemTable(net.minecraft.world.level.ItemLike drop) { return null; }
+            }
+        """.trimIndent(), "package example; class Source1 extends Source0 {}")
+        assertEquals(1, Regex("createSingleItemTable\\(").findAll(output).count(), output)
+        assertTrue(files.isEmpty())
+    }
+}

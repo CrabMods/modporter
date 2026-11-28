@@ -1,0 +1,193 @@
+// Route archive: names the candidate's distributable archive and records what it was built from. In the project at
+// path `modporterArchiveProject` (':' for a single-project mod, ':<module>' for a mod subproject) the archive is the
+// shadowJar output when the Shadow plugin builds one (the fat JAR that ships), else the jar task's output, with the
+// archive's effective manifest. For a Shadow archive it also records, after the archive was built, every file its
+// copy specs consumed (relative path, file and hash), the exact dependency files it shadowed (includedDependencies)
+// with their hashes and where the resolved graph took each from, the declared relocators, transformers and whether
+// minimization is on, so the acceptance verifier can account for every entry of the exact artifact and compare it
+// with the accepted 1.21.1 build's archive. It reads Shadow 8 and 9. Nested builds (buildSrc, included builds) are left alone: the
+// archive belongs to the candidate's own build.
+//
+// The one other change: source-format lint tasks are disabled and listed in the record (excludedLintTasks). The
+// acceptance build keeps the accepted 1.21.1 baseline's standard (compile, jar/assemble, unit tests and the runtime
+// lanes), which never ran source-format lint. Lint tasks are recognized only by task type (the class or a superclass,
+// so Gradle's decorated subclasses match): Checkstyle, PMD, CodeNarc, SpotBugs, the licenser plugins' LicenseCheck and
+// Spotless's SpotlessCheck. Every other task, `test` included, runs as the build declares it.
+if (gradle.parent != null) {
+    return
+}
+def lintTypes = ['org.gradle.api.plugins.quality.Checkstyle', 'org.gradle.api.plugins.quality.Pmd',
+                 'org.gradle.api.plugins.quality.CodeNarc', 'com.github.spotbugs.snom.SpotBugsTask',
+                 'net.minecraftforge.licenser.tasks.LicenseCheck', 'org.cadixdev.gradle.licenser.tasks.LicenseCheck',
+                 'net.minecrell.gradle.licenser.tasks.LicenseCheck', 'com.diffplug.gradle.spotless.SpotlessCheck'] as Set
+def lintType = { task ->
+    for (def type = task.class; type != null; type = type.superclass) {
+        if (lintTypes.contains(type.name)) {
+            return type.name
+        }
+    }
+    null
+}
+def excludedLint = []
+gradle.taskGraph.whenReady { graph ->
+    graph.allTasks.each { task ->
+        def type = lintType(task)
+        if (type != null) {
+            excludedLint << [path: task.path, type: type]
+        }
+    }
+    excludedLint.sort { it.path }
+}
+gradle.projectsEvaluated { g ->
+    g.rootProject.allprojects { project ->
+        project.tasks.configureEach { task ->
+            if (lintType(task) != null) {
+                task.enabled = false
+            }
+        }
+    }
+    def path = g.rootProject.providers.gradleProperty('modporterArchiveProject').getOrElse(':')
+    def output = new File(g.rootProject.providers.gradleProperty('modporterArchiveExport').get())
+    def p = g.rootProject.findProject(path)
+    if (p == null) {
+        throw new GradleException("Route archive project ${path} is not part of the candidate build")
+    }
+    p.tasks.register('modporterRouteArchive') { task ->
+        // The archive task itself as well: not every Shadow version wires shadowJar into assemble.
+        dependsOn(p.tasks.named('assemble'), p.tasks.named(p.tasks.findByName('shadowJar') != null ? 'shadowJar' : 'jar'))
+        doLast {
+            def digest = { File file ->
+                def md = java.security.MessageDigest.getInstance('SHA-256')
+                file.withInputStream { stream ->
+                    byte[] buffer = new byte[65536]
+                    int read
+                    while ((read = stream.read(buffer)) > 0) {
+                        md.update(buffer, 0, read)
+                    }
+                }
+                md.digest().collect { String.format('%02x', it & 0xff) }.join()
+            }
+            def value = { object, String name ->
+                // Shadow keeps its configuration in fields (8) or Gradle properties (9), its relocators' settings in
+                // fields; a setting an older Shadow does not have reads as null.
+                def field = null
+                for (def type = object.class; type != null && field == null; type = type.superclass) {
+                    field = type.declaredFields.find { it.name == name }
+                }
+                def found = field != null ? field.with { it.accessible = true; it.get(object) }
+                        : (object.hasProperty(name) ? object."$name" : null)
+                found instanceof org.gradle.api.provider.Provider ? found.getOrNull() : found
+            }
+            // Where each shadowed dependency file comes from in the resolved graph of the shadowJar configurations:
+            // a project, a module (its selected version, Gradle's selection reasons and every request for it, each
+            // with the declarations it is reached from) or a file dependency (the configurations declaring it).
+            // A declaration is "<configuration>:<requested>" of a first-level dependency of the configuration.
+            def resolution = { configurations ->
+                def origins = [:]
+                configurations.findAll { it instanceof org.gradle.api.artifacts.Configuration }.each { configuration ->
+                    def declaredIn = { selector ->
+                        configuration.hierarchy.findAll { declaring ->
+                            declaring.dependencies.any { dependency ->
+                                if (selector instanceof org.gradle.api.artifacts.component.ModuleComponentSelector) {
+                                    dependency instanceof org.gradle.api.artifacts.ModuleDependency && !(dependency instanceof org.gradle.api.artifacts.ProjectDependency) &&
+                                            dependency.group == selector.group && dependency.name == selector.module
+                                } else if (selector instanceof org.gradle.api.artifacts.component.ProjectComponentSelector) {
+                                    dependency instanceof org.gradle.api.artifacts.ProjectDependency &&
+                                            (dependency.hasProperty('path') ? dependency.path : dependency.dependencyProject.path) == selector.projectPath
+                                } else {
+                                    false
+                                }
+                            }
+                        }.collect { "${it.name}:${selector.displayName}".toString() }.sort()
+                    }
+                    def graph = configuration.incoming.resolutionResult
+                    def roots = [:].withDefault { new TreeSet<String>() }
+                    def work = []
+                    graph.root.dependencies.findAll { it instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult }.each { edge ->
+                        roots[edge.selected.id.displayName].addAll(declaredIn(edge.requested))
+                        work << edge.selected
+                    }
+                    while (!work.isEmpty()) {
+                        def component = work.remove(0)
+                        component.dependencies.findAll { it instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult }.each { edge ->
+                            if (roots[edge.selected.id.displayName].addAll(roots[component.id.displayName])) {
+                                work << edge.selected
+                            }
+                        }
+                    }
+                    def components = graph.allComponents.collectEntries { [(it.id.displayName): it] }
+                    configuration.incoming.artifacts.artifacts.each { artifact ->
+                        def file = artifact.file.canonicalPath
+                        def id = artifact.id.componentIdentifier
+                        def origin
+                        if (id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier) {
+                            origin = [kind: 'project', project: id.projectPath, reachedFrom: roots[id.displayName].toList()]
+                        } else if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
+                            def component = components[id.displayName]
+                            origin = [kind: 'module', module: "${id.group}:${id.module}".toString(), version: id.version,
+                                      selectionReasons: component.selectionReason.descriptions.collect { "${it.cause}: ${it.description}".toString() },
+                                      requests: component.dependents.collect { edge ->
+                                          def from = edge.from.id.displayName
+                                          [requested: edge.requested.displayName, from: from,
+                                           reachedFrom: edge.from == graph.root ? declaredIn(edge.requested) : roots[from].toList()]
+                                      }.sort { it.requested + ' ' + it.from },
+                                      reachedFrom: roots[id.displayName].toList()]
+                        } else {
+                            origin = [kind: 'file', declaredIn: configuration.hierarchy.findAll { declaring ->
+                                declaring.dependencies.withType(org.gradle.api.artifacts.FileCollectionDependency).any { dependency ->
+                                    dependency.files.files.any { it.canonicalPath == file }
+                                }
+                            }.collect { it.name }.sort()]
+                        }
+                        origins[file] = (origins[file] ?: []) + [origin + [configuration: configuration.name]]
+                    }
+                }
+                origins
+            }
+            def shadow = p.tasks.findByName('shadowJar')
+            def archiveTask = shadow != null ? shadow : p.tasks.getByName('jar')
+            def archive = archiveTask.archiveFile.get().asFile.canonicalFile
+            def record = [schema: 'modporter.route-archive.v1', project: p.path, projectDir: p.projectDir.canonicalPath,
+                          archiveTask: archiveTask.path, archive: [path: archive.path, sha256: digest(archive)],
+                          manifest: archiveTask.manifest.effectiveManifest.attributes.collectEntries { k, v ->
+                              // Gradle serializes a Provider's value, not Provider.toString()'s task/property description.
+                              def resolved = v instanceof org.gradle.api.provider.Provider ? v.getOrNull() : v
+                              resolved == null ? [:] : [(k.toString()): resolved.toString()]
+                          },
+                          excludedLintTasks: excludedLint, shadow: null]
+            if (shadow != null) {
+                def sources = []
+                shadow.source.visit { details ->
+                    if (!details.directory) {
+                        sources << [relativePath: details.relativePath.pathString, path: details.file.canonicalPath,
+                                    sha256: digest(details.file)]
+                    }
+                }
+                def origins = resolution(value(shadow, 'configurations') ?: [])
+                def dependencies = shadow.includedDependencies.files.collect { it.canonicalFile }.unique().sort { it.path }.collect { file ->
+                    if (!file.isFile()) {
+                        throw new GradleException("Shadowed dependency is not a file: ${file}")
+                    }
+                    [path: file.path, sha256: digest(file), origins: origins[file.path] ?: []]
+                }
+                def relocations = []
+                (value(shadow, 'relocators') ?: []).each { relocator ->
+                    if (relocator.class.name != 'com.github.jengelman.gradle.plugins.shadow.relocation.SimpleRelocator') {
+                        throw new GradleException("Unrecorded Shadow relocator type ${relocator.class.name}")
+                    }
+                    relocations << [type: relocator.class.name, pattern: value(relocator, 'pattern'),
+                                    shadedPattern: value(relocator, 'shadedPattern'),
+                                    includes: (value(relocator, 'includes') ?: []).sort(),
+                                    excludes: (value(relocator, 'excludes') ?: []).sort(),
+                                    rawString: value(relocator, 'rawString'),
+                                    skipStringConstants: value(relocator, 'skipStringConstants')]
+                }
+                def transformers = (value(shadow, 'transformers') ?: []).collect { it.class.name }.sort()
+                record.shadow = [sources: sources, includedDependencies: dependencies, relocations: relocations,
+                                 transformers: transformers, minimize: value(shadow, 'minimizeJar')]
+            }
+            output.parentFile.mkdirs()
+            output.setText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(record)) + '\n', 'UTF-8')
+        }
+    }
+}

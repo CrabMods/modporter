@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Collection;
+import java.util.Iterator;
+import java.util.List;
+import java.util.NoSuchElementException;
+import net.minecraft.client.renderer.rendertype.RenderType;
+
+/** NeoForge 21.1 ChunkRenderTypeSet: a set of 1.21.1 chunk render types iterated in chunkBufferLayers order. */
+public final class LegacyChunkRenderTypeSet implements Iterable<RenderType> {
+    private static final int LAYERS = LegacyRenderTypes.CHUNK.size();
+    private static final LegacyChunkRenderTypeSet NONE = new LegacyChunkRenderTypeSet(new BitSet());
+    private static final LegacyChunkRenderTypeSet ALL;
+    static {
+        BitSet all = new BitSet();
+        all.set(0, LAYERS);
+        ALL = new LegacyChunkRenderTypeSet(all);
+    }
+
+    private final BitSet bits;
+
+    private LegacyChunkRenderTypeSet(BitSet bits) {
+        this.bits = bits;
+    }
+
+    public static LegacyChunkRenderTypeSet none() {
+        return NONE;
+    }
+
+    public static LegacyChunkRenderTypeSet all() {
+        return ALL;
+    }
+
+    public static LegacyChunkRenderTypeSet of(RenderType... renderTypes) {
+        return of(List.of(renderTypes));
+    }
+
+    public static LegacyChunkRenderTypeSet of(Collection<RenderType> renderTypes) {
+        if (renderTypes.isEmpty()) return NONE;
+        BitSet bits = new BitSet();
+        for (RenderType type : renderTypes) {
+            int index = LegacyRenderTypes.chunkIndex(type);
+            if (index < 0) throw new IllegalArgumentException("Attempted to create chunk render type set with a non-chunk render type: " + type);
+            bits.set(index);
+        }
+        return new LegacyChunkRenderTypeSet(bits);
+    }
+
+    public static LegacyChunkRenderTypeSet union(LegacyChunkRenderTypeSet... sets) {
+        return union(List.of(sets));
+    }
+
+    public static LegacyChunkRenderTypeSet union(Collection<LegacyChunkRenderTypeSet> sets) {
+        if (sets.isEmpty()) return NONE;
+        BitSet bits = new BitSet();
+        for (LegacyChunkRenderTypeSet set : sets) bits.or(set.bits);
+        return new LegacyChunkRenderTypeSet(bits);
+    }
+
+    public static LegacyChunkRenderTypeSet union(Iterable<LegacyChunkRenderTypeSet> sets) {
+        BitSet bits = new BitSet();
+        for (LegacyChunkRenderTypeSet set : sets) bits.or(set.bits);
+        return bits.isEmpty() ? NONE : new LegacyChunkRenderTypeSet(bits);
+    }
+
+    public static LegacyChunkRenderTypeSet intersection(LegacyChunkRenderTypeSet... sets) {
+        return intersection(List.of(sets));
+    }
+
+    public static LegacyChunkRenderTypeSet intersection(Collection<LegacyChunkRenderTypeSet> sets) {
+        if (sets.isEmpty()) return ALL;
+        BitSet bits = new BitSet();
+        bits.set(0, LAYERS);
+        for (LegacyChunkRenderTypeSet set : sets) bits.and(set.bits);
+        return new LegacyChunkRenderTypeSet(bits);
+    }
+
+    public boolean isEmpty() {
+        return this.bits.isEmpty();
+    }
+
+    public boolean contains(RenderType renderType) {
+        int index = LegacyRenderTypes.chunkIndex(renderType);
+        return index >= 0 && this.bits.get(index);
+    }
+
+    @Override
+    public Iterator<RenderType> iterator() {
+        return new Iterator<>() {
+            private int index = LegacyChunkRenderTypeSet.this.bits.nextSetBit(0);
+
+            @Override
+            public boolean hasNext() {
+                return this.index >= 0;
+            }
+
+            @Override
+            public RenderType next() {
+                if (this.index < 0) throw new NoSuchElementException();
+                RenderType type = LegacyRenderTypes.CHUNK.get(this.index);
+                this.index = LegacyChunkRenderTypeSet.this.bits.nextSetBit(this.index + 1);
+                return type;
+            }
+        };
+    }
+
+    public List<RenderType> asList() {
+        List<RenderType> result = new ArrayList<>();
+        for (RenderType type : this) result.add(type);
+        return List.copyOf(result);
+    }
+}

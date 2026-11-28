@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.resources.Identifier;
+
+/** Common source supertype of the generated block and item model builders. */
+public abstract class ModelBuilder<T extends ModelBuilder<T>> extends ModelFile {
+    protected ModelBuilder(Identifier location) {
+        super(location);
+    }
+
+    public abstract T parent(ModelFile parent);
+
+    public abstract T texture(String key, String texture);
+
+    public abstract T texture(String key, Identifier texture);
+}

@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.portal.TeleportTransition;
+
+/**
+ * NeoForge 1.21.1 {@code Entity#changeDimension(DimensionTransition)}: a virtual call that this project's entities could
+ * override. 26.1.2 has no such method; the overrides stay plain methods of their classes and this dispatch reaches them,
+ * and every other entity changes dimension through {@code teleport} with the transition marked for the 1.21.1 semantics
+ * (generated {@code LegacyDimensionEntityMixin}, and {@code LegacyTeleportPlayerMixin} for players).
+ */
+public final class LegacyDimensions {
+    private LegacyDimensions() {
+    }
+
+    /** 1.21.1 {@code entity.changeDimension(transition)}. */
+    public static Entity changeDimension(Entity entity, TeleportTransition transition) {
+        if (overrides(entity)) {
+            return override(entity, transition);
+        }
+        return entity.teleport(LegacyServerPlayers.mark(transition));
+    }
+
+    /** A transition this project's 1.21.1 code produced for the platform's dimension change (null stays null). */
+    public static TeleportTransition mark(TeleportTransition transition) {
+        return LegacyServerPlayers.mark(transition);
+    }
+
+    /** Whether {@code entity}'s class overrode 1.21.1 {@code changeDimension} in this project. */
+    public static boolean overrides(Entity entity) {
+@PROJECT_OVERRIDES@
+        return false;
+    }
+
+    /** The project's 1.21.1 {@code changeDimension} override of {@code entity}. */
+    public static Entity override(Entity entity, TeleportTransition transition) {
+@PROJECT_DISPATCH@
+        throw new IllegalStateException("No 1.21.1 changeDimension override for " + entity.getClass().getName());
+    }
+}

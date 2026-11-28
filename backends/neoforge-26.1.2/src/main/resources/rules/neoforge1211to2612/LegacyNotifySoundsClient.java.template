@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.player.Player;
+
+/** Client-only body of NeoForge 1.21.1 LocalPlayer#playNotifySound. */
+public final class LegacyNotifySoundsClient {
+    private LegacyNotifySoundsClient() {
+    }
+
+    public static void playNotifySound(Player player, SoundEvent sound, SoundSource source, float volume, float pitch) {
+        LocalPlayer localPlayer = (LocalPlayer) player;
+        localPlayer.level().playLocalSound(
+            localPlayer.getX(),
+            localPlayer.getY(),
+            localPlayer.getZ(),
+            sound,
+            source,
+            volume,
+            pitch,
+            false
+        );
+    }
+}

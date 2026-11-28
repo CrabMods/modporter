@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.ai.navigation.FlyingPathNavigation;
+import @ACCESSOR@;
+
+public final class LegacyFlyingNavigation {
+    private LegacyFlyingNavigation() {}
+
+    public static void setCanPassDoors(FlyingPathNavigation navigation, boolean canPassDoors) {
+        ((LegacyPathNavigationNodeEvaluatorAccessor)(Object)navigation)
+            .modporter$ai$nodeEvaluator()
+            .setCanPassDoors(canPassDoors);
+    }
+}

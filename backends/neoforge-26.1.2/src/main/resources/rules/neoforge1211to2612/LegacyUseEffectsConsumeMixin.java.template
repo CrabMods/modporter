@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.Consumable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 26.1.2 Consumable#onConsume (first step) plays the component's use effects when the item is consumed. 1.21.1 played no
+ * use effects when food was eaten (LivingEntity#eat 3466-3482); the completed use played them before the stack was
+ * finished (LivingEntity#completeUsingItem 3201), which LegacyUseEffectsMixin keeps for a project item with 1.21.1 use
+ * effects. The other consume steps are unchanged.
+ */
+@Mixin(Consumable.class)
+public abstract class LegacyUseEffectsConsumeMixin {
+    @WrapOperation(method = "onConsume(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/world/item/ItemStack;",
+        at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/item/component/Consumable;emitParticlesAndSounds(Lnet/minecraft/util/RandomSource;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;I)V"))
+    private void modporter$legacyConsumeEffects(Consumable consumable, RandomSource random, LivingEntity user, ItemStack stack, int count,
+        Operation<Void> original) {
+        if (!@EFFECTS@.owns(stack)) {
+            original.call(consumable, random, user, stack, count);
+        }
+    }
+}

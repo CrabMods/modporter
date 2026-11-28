@@ -1,0 +1,61 @@
+{
+  "textureOwner": "net.minecraft.client.particle.TextureSheetParticle",
+  "renderOwner": "net.minecraft.client.particle.ParticleRenderType",
+  "providerOwner": "net.minecraft.client.particle.ParticleProvider",
+  "targetQuad": "net.minecraft.client.particle.SingleQuadParticle",
+  "sourceRenderFields": ["TERRAIN_SHEET", "PARTICLE_SHEET_OPAQUE", "PARTICLE_SHEET_TRANSLUCENT", "PARTICLE_SHEET_LIT", "CUSTOM", "NO_RENDER"],
+  "layers": {
+    "PARTICLE_SHEET_OPAQUE": "OPAQUE",
+    "PARTICLE_SHEET_TRANSLUCENT": "TRANSLUCENT"
+  },
+  "spriteAtlasLayers": {
+    "TERRAIN_SHEET": "legacyTranslucentSpriteLayer"
+  },
+  "stateOwner": "com.mojang.blaze3d.systems.RenderSystem",
+  "atlasOwner": "net.minecraft.client.renderer.texture.TextureAtlas",
+  "atlases": ["LOCATION_PARTICLES", "LOCATION_BLOCKS"],
+  "particleShader": "net.minecraft.client.renderer.GameRenderer#getParticleShader",
+  "vertexBegin": ["com.mojang.blaze3d.vertex.VertexFormat.Mode.QUADS", "com.mojang.blaze3d.vertex.DefaultVertexFormat.PARTICLE"],
+  "defaultTranslucent": true,
+  "blendFactors": {
+    "com.mojang.blaze3d.platform.GlStateManager.SourceFactor": {
+      "target": "com.mojang.blaze3d.platform.SourceFactor",
+      "names": ["CONSTANT_ALPHA", "CONSTANT_COLOR", "DST_ALPHA", "DST_COLOR", "ONE", "ONE_MINUS_CONSTANT_ALPHA", "ONE_MINUS_CONSTANT_COLOR", "ONE_MINUS_DST_ALPHA", "ONE_MINUS_DST_COLOR", "ONE_MINUS_SRC_ALPHA", "ONE_MINUS_SRC_COLOR", "SRC_ALPHA", "SRC_ALPHA_SATURATE", "SRC_COLOR", "ZERO"]
+    },
+    "com.mojang.blaze3d.platform.GlStateManager.DestFactor": {
+      "target": "com.mojang.blaze3d.platform.DestFactor",
+      "names": ["CONSTANT_ALPHA", "CONSTANT_COLOR", "DST_ALPHA", "DST_COLOR", "ONE", "ONE_MINUS_CONSTANT_ALPHA", "ONE_MINUS_CONSTANT_COLOR", "ONE_MINUS_DST_ALPHA", "ONE_MINUS_DST_COLOR", "ONE_MINUS_SRC_ALPHA", "ONE_MINUS_SRC_COLOR", "SRC_ALPHA", "SRC_COLOR", "ZERO"]
+    }
+  },
+  "libraryTextures": [
+    {
+      "module": "net.createmod.ponder:ponder-neoforge",
+      "sourceVersion": "1.0.87+mc1.21.1",
+      "owner": "net.createmod.ponder.enums.PonderSpecialTextures",
+      "classSha256": "a5f72189adca7711505339f2e4dfff989bdb84316c69dfb4ae8e1d4414d33e11",
+      "constant": "BLANK",
+      "method": "bind",
+      "resource": "assets/ponder/textures/special/blank.png",
+      "resourceSha256": "8c6b0e152f49cb2d3ac29028fd752d869f6fad2585c2364534525c8cb612e9e7",
+      "width": 16,
+      "height": 16,
+      "argb": "FFFFFFFF",
+      "license": "Ponder, MIT (Copyright (c) 2022 The Create Team, LICENSE_Ponder); only the texel colour of the resource is reproduced",
+      "evidence": "javap ponder-neoforge-1.0.87+mc1.21.1.jar: bind() = RenderSystem.setShaderTexture(0, location); <clinit> BLANK = new PonderSpecialTextures(\"BLANK\", 0, \"blank.png\"); <init> location = Ponder.asResource(\"textures/special/\" + path); Ponder.asResource(path) = ResourceLocation.fromNamespaceAndPath(\"ponder\", path), i.e. ponder:textures/special/blank.png in the same jar: a 16x16 PNG, colour type 3 (indexed), bit depth 1, PLTE [ffffff], no tRNS, so every texel is opaque white. The pinned ponder-neoforge 1.0.52+mc26.1.2 ships neither the class nor the texture."
+    }
+  ],
+  "sceneRenderers": [
+    {
+      "module": "net.createmod.ponder:ponder-neoforge",
+      "sourceVersion": "1.0.87+mc1.21.1",
+      "sourceClass": "net.createmod.ponder.foundation.PonderWorldParticles",
+      "sourceClassSha256": "37ef2885a47bee08f2be6aaca15bfcb5903258b9e7fcd3ab3c03ef4aa3b11f08",
+      "targetCoordinate": "net.createmod.ponder:ponder-neoforge:1.0.52+mc26.1.2",
+      "targetClass": "net.createmod.ponder.impl.client.scene.PonderWorldParticles",
+      "targetClassSha256": "cc99400a96a2fd80abeb232ae60b720eedd76bcad90b8cbf5825239c806f9c86",
+      "mixin": "LegacyPonderParticlesMixin",
+      "license": "Ponder, MIT (Copyright (c) 2022 The Create Team); the generated mixin names the target class, two of its fields and one call it makes",
+      "evidence": "javap ponder-neoforge-1.0.87+mc1.21.1.jar PonderWorldParticles: byType = Maps.newIdentityHashMap(); renderParticles iterates byType.keySet(), skips ParticleRenderType.NO_RENDER, and for every other type runs type.begin(tesselator, textures) and particle.render(buffer, camera, partialTicks) for each particle of the type, with no frustum test. javap ponder-neoforge-1.0.52+mc26.1.2.jar PonderWorldParticles: fields particleState (ParticlesRenderState) and particles (Map<ParticleRenderType, ParticleGroup<?>>); tick() files every queued particle with particles.computeIfAbsent(particle.getGroup(), ParticleEngineAccessor::callCreateParticleGroup), which for a registered group is the factory of RegisterParticleGroupsEvent (ParticleEngine.createParticleGroup :112-121); renderParticles(PoseStack, SubmitNodeStorage, Camera, CameraRenderState, float) adds particles.get(type).extractRenderState(ParticlesFrustum.INSTANCE, camera, partialTicks) only for type in ParticleEngineAccessor.getRENDER_ORDER() (the vanilla SINGLE_QUADS, ITEM_PICKUP, ELDER_GUARDIANS), then calls particleState.submit(storage, cameraState) once and renders every submitted particle group renderer of the opaque and the translucent pass."
+    }
+  ]
+}

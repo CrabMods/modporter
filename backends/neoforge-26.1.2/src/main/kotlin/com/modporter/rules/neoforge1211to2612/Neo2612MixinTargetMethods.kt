@@ -1,0 +1,182 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.expr.SimpleName
+import com.modporter.core.pipeline.ReportNote
+
+/**
+ * Project mixin injectors into vanilla methods whose descriptors or invocation targets changed. Mixin binds an `@Inject`
+ * handler by the target's parameter list (the handler repeats it, then takes the callback info), so a handler written
+ * for the 1.21.1 descriptor no longer applies (`InvalidInjectionException: Invalid descriptor`) and the mod fails to load.
+ *
+ * Each method in [CHANGES] is the same method in both versions: same owner, same name, one declaration of that name, and
+ * the 26.1.2 parameter list is the 1.21.1 one with parameters inserted (cited from both sources). A name-only `@Inject`
+ * into it keeps its injection point and body and only takes the inserted parameters, unused, at their positions; what
+ * the vanilla body itself does differently in 26.1.2 is platform behaviour and is reported per handler. A target with an
+ * explicit descriptor, any other injector, an invoker, accessor or shadow of such a method fails closed.
+ */
+class Neo2612MixinTargetMethods {
+    class Change(val owner: String, val name: String, val from: List<String>, val to: List<String>, val evidence: String)
+    private class CreativeRedirect(val owner: String, val selector: String, val descriptor: String,
+                                   val originalReceiver: String, val targetReceiver: String,
+                                   val originalValue: (String) -> String, val evidence: String) {
+        fun invokes(name: String) = name == selector || name.startsWith("$selector(")
+        val sourceCheck get() = "L${originalReceiver.replace('.', '/')};isCreative()Z"
+        val targetCheck get() = "L${targetReceiver.replace('.', '/')};hasInfiniteMaterials()Z"
+    }
+
+    companion object {
+        private const val MIXIN = "org.spongepowered.asm.mixin.Mixin"
+        private const val INJECT = "org.spongepowered.asm.mixin.injection.Inject"
+        private const val REDIRECT = "org.spongepowered.asm.mixin.injection.Redirect"
+        private const val AT = "org.spongepowered.asm.mixin.injection.At"
+        private val CREATIVE_REDIRECTS = listOf(
+            CreativeRedirect("net.minecraft.server.network.ServerGamePacketListenerImpl", "handleSetCreativeModeSlot",
+                "(Lnet/minecraft/network/protocol/game/ServerboundSetCreativeModeSlotPacket;)V",
+                "net.minecraft.server.level.ServerPlayerGameMode", "net.minecraft.server.level.ServerPlayer",
+                { player -> "$player.gameMode" },
+                "1.21.1 ServerGamePacketListenerImpl.java:1782 (sha256 92f36789407af5aa6aeef459bd52423d41f965ef9561c8a72df925249395f3f1). " +
+                    "26.1.2 same file:2040 (sha256 0c89a1084080739cee7c53b4d03fbf30bb5439c5febd500e4c1833c2cd430ced). " +
+                    "The original receiver is the server player's public gameMode"),
+            CreativeRedirect("net.minecraft.client.multiplayer.MultiPlayerGameMode", "handleCreativeModeItemAdd",
+                "(Lnet/minecraft/world/item/ItemStack;I)V", "net.minecraft.world.level.GameType", "net.minecraft.client.player.LocalPlayer",
+                { "((net.minecraft.client.multiplayer.MultiPlayerGameMode)(Object)this).getPlayerMode()" },
+                "1.21.1 MultiPlayerGameMode.java:509 (sha256 6e7a584dcc0632d36f4896bb8bf46f98290b2e7737bf307677cb1e30404cfc0e). " +
+                    "26.1.2 same file:527 (sha256 012e0c6368940bb52ccd2d2170c1c707bb3b41819a5f6a3f77fc00cdc2cb7abf). " +
+                    "getPlayerMode() returns the original localPlayerMode field"))
+        private val CALLBACKS = setOf("org.spongepowered.asm.mixin.injection.callback.CallbackInfo",
+            "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable")
+        private val CHANGES = listOf(
+            Change("net.minecraft.world.entity.npc.Villager", "wantsToPickUp", listOf("net.minecraft.world.item.ItemStack"),
+                listOf("net.minecraft.server.level.ServerLevel", "net.minecraft.world.item.ItemStack"),
+                "1.21.1 net/minecraft/world/entity/npc/Villager.java:834 wantsToPickUp(ItemStack) (sha256 ce495932860572aa22555108cb83895cca2fad926659434c22f85b3c74e5f02a); " +
+                    "26.1.2 net/minecraft/world/entity/npc/villager/Villager.java:784 wantsToPickUp(ServerLevel, ItemStack) " +
+                    "(sha256 ca25ad43659e4e967e1c3b93e0afcae828f8e1f22468d0d0675793b6acd2dd0e); its 26.1.2 body reads the #villager_picks_up " +
+                    "item tag where 1.21.1 read WANTED_ITEMS and no longer names #villager_plantable_seeds"),
+            Change("net.minecraft.world.level.block.SweetBerryBushBlock", "entityInside",
+                listOf("net.minecraft.world.level.block.state.BlockState", "net.minecraft.world.level.Level", "net.minecraft.core.BlockPos", "net.minecraft.world.entity.Entity"),
+                listOf("net.minecraft.world.level.block.state.BlockState", "net.minecraft.world.level.Level", "net.minecraft.core.BlockPos", "net.minecraft.world.entity.Entity",
+                    "net.minecraft.world.entity.InsideBlockEffectApplier", "boolean"),
+                "1.21.1 net/minecraft/world/level/block/SweetBerryBushBlock.java:79 entityInside(BlockState, Level, BlockPos, Entity) " +
+                    "(sha256 1edd6f2c2229c3eaccb4c2d193fdbc0ce82af8006b81c44313747d50bdd1735d); 26.1.2 same source:83 adds " +
+                    "InsideBlockEffectApplier and boolean after Entity (sha256 981402b0c9b1ea9a9ab224cbf2c41d951445acd89cc14eecdf516c7f89af1102)"))
+        /** Source APIs this family migrates, for the per-file symbol gate. */
+        val names = listOf(MIXIN)
+    }
+
+    /** One note per handler, however often the pass binds the project. */
+    private val notes = linkedSetOf<ReportNote>()
+
+    fun notes(): List<ReportNote> = notes.toList()
+
+    private fun qualified(annotation: AnnotationExpr): String? = runCatching { annotation.resolve().qualifiedName }.getOrNull()
+
+    private fun member(annotation: AnnotationExpr, name: String): Expression? = when (annotation) {
+        is SingleMemberAnnotationExpr -> if (name == "value") annotation.memberValue else null
+        is NormalAnnotationExpr -> annotation.pairs.firstOrNull { it.nameAsString == name }?.value
+        else -> null
+    }
+
+    private fun values(expression: Expression?): List<Expression> = when (expression) {
+        null -> emptyList()
+        is ArrayInitializerExpr -> expression.values.toList()
+        else -> listOf(expression)
+    }
+
+    /** Keep the original redirect body and adapt the receiver of the creative check's single invocation. */
+    private fun creativeRedirect(method: MethodDeclaration, annotation: AnnotationExpr, targets: List<String>): (() -> Unit)? {
+        val selectors = values(member(annotation, "method")).mapNotNull { (it as? StringLiteralExpr)?.asString() }
+        val at = member(annotation, "at") as? NormalAnnotationExpr ?: return null
+        val target = member(at, "target") as? StringLiteralExpr ?: return null
+        val change = CREATIVE_REDIRECTS.singleOrNull { it.owner in targets && it.sourceCheck == target.asString() && selectors.any(it::invokes) }
+            ?: return null
+        val parameter = method.parameters.singleOrNull()
+        val body = method.body.orElse(null)
+        val where = "${method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow().nameAsString}#${method.nameAsString}"
+        require(targets == listOf(change.owner) && selectors.singleOrNull() in setOf(change.selector, change.selector + change.descriptor) &&
+            qualified(annotation) == REDIRECT && qualified(at) == AT && at.pairs.map { it.nameAsString }.toSet() == setOf("value", "target") &&
+            (member(at, "value") as? StringLiteralExpr)?.asString() == "INVOKE" &&
+            parameter != null && !parameter.isVarArgs && parameter.annotations.isEmpty() &&
+            runCatching { parameter.type.resolve().describe() }.getOrNull() == change.originalReceiver &&
+            !method.isStatic && method.type.asString() == "boolean" && body != null) {
+            "Creative-slot redirect $where needs a single boolean handler of the source game-mode invocation"
+        }
+        val oldName = parameter.nameAsString
+        val used = method.findAll(SimpleName::class.java).mapTo(mutableSetOf()) { it.identifier }
+        var playerName = "modporter${change.targetReceiver.substringAfterLast('.')}"
+        while (playerName in used) playerName += "_"
+        val modifier = if (parameter.isFinal) "final " else ""
+        notes += ReportNote("Mixin handler retargeted", "$where: ${change.selector} invokes ${change.targetCheck} in 26.1.2. " +
+            "The source redirect retains its original receiver and logic. Evidence: ${change.evidence}.")
+        return {
+            target.setValue(change.targetCheck)
+            parameter.setType(StaticJavaParser.parseType(change.targetReceiver))
+            parameter.setName(playerName)
+            body.addStatement(0, StaticJavaParser.parseStatement("$modifier${change.originalReceiver} $oldName = ${change.originalValue(playerName)};"))
+        }
+    }
+
+    fun plan(unit: CompilationUnit): List<() -> Unit> {
+        val actions = mutableListOf<() -> Unit>()
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val mixin = type.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Mixin" && qualified(it) == MIXIN } ?: continue
+            val targets = values(member(mixin, "value")).mapNotNull { (it as? ClassExpr)?.type?.let { t -> runCatching { t.resolve().describe() }.getOrNull() } } +
+                values(member(mixin, "targets")).mapNotNull { (it as? StringLiteralExpr)?.asString()?.replace('/', '.')?.replace('$', '.') }
+            val changes = CHANGES.filter { it.owner in targets }
+            val creative = CREATIVE_REDIRECTS.any { it.owner in targets }
+            if (changes.isEmpty() && !creative) continue
+            for (method in type.methods) {
+                for (annotation in method.annotations) {
+                    if (creative && annotation.nameAsString.substringAfterLast('.') == "Redirect") {
+                        creativeRedirect(method, annotation, targets)?.let(actions::add)
+                    }
+                    val references = values(member(annotation, "method")) + values(member(annotation, "value"))
+                    val names = references.mapNotNull { (it as? StringLiteralExpr)?.asString() }
+                    val hits = changes.filter { change -> names.any { it == change.name || it.startsWith(change.name + "(") } } +
+                        changes.filter { change -> annotation.nameAsString == "Shadow" && method.nameAsString == change.name }
+                    if (hits.isEmpty()) continue
+                    val change = hits.single()
+                    val where = "${type.nameAsString}#${method.nameAsString}"
+                    require(qualified(annotation) == INJECT && names.size == 1 && names.single() == change.name) {
+                        "@${annotation.nameAsString} $where names ${change.owner.substringAfterLast('.')}#${change.name}, whose 26.1.2 descriptor " +
+                            "${change.to} differs from 1.21.1 ${change.from}; only a name-only @Inject has a proven transport"
+                    }
+                    val parameters = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() }
+                    val sourceShape = parameters.size > change.from.size && parameters.take(change.from.size) == change.from &&
+                        parameters[change.from.size]?.substringBefore('<') in CALLBACKS
+                    val targetShape = parameters.size > change.to.size && parameters.take(change.to.size) == change.to &&
+                        parameters[change.to.size]?.substringBefore('<') in CALLBACKS
+                    require(sourceShape || targetShape) {
+                        "@Inject $where takes neither the 1.21.1 parameters ${change.from} nor the 26.1.2 parameters ${change.to} followed by its callback info"
+                    }
+                    if (targetShape) continue
+                    // The 1.21.1 parameters keep their order inside the 26.1.2 list; the others are inserted, unused.
+                    var cursor = 0
+                    val inserted = mutableListOf<Pair<Int, String>>()
+                    for ((index, target) in change.to.withIndex()) {
+                        if (cursor < change.from.size && change.from[cursor] == target) cursor++ else inserted += index to target
+                    }
+                    check(cursor == change.from.size) { "Mixin target change ${change.owner}#${change.name} is not an insertion" }
+                    val used = method.findAll(SimpleName::class.java).mapTo(mutableSetOf()) { it.identifier }
+                    val insertedNames = inserted.associate { (index, _) ->
+                        var candidate = "modporterArg$index"
+                        while (candidate in used) candidate += "_"
+                        used += candidate
+                        index to candidate
+                    }
+                    notes += ReportNote("Mixin handler retargeted", "$where: @Inject into ${change.owner}#${change.name} takes the inserted 26.1.2 " +
+                        "parameters ${inserted.map { it.second }} unused; injection point and body unchanged. Evidence: ${change.evidence}")
+                    actions += {
+                        for ((index, target) in inserted) method.parameters.add(index, Parameter(StaticJavaParser.parseType(target), insertedNames.getValue(index)))
+                    }
+                }
+            }
+        }
+        return actions
+    }
+}

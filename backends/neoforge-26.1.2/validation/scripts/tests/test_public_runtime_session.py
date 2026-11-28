@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -16,8 +17,44 @@ import unittest
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 RUNNER = REPOSITORY_ROOT / "scripts" / "Invoke-ModporterRuntimeSession.ps1"
+INVENTORY = REPOSITORY_ROOT / "scripts" / "runtime_process_inventory.ps1"
 PWSH = shutil.which("pwsh")
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# Upper bound for an event a test waits on (readiness, release): only a hang guard, never a timing assumption.
+HANG_GUARD_SECONDS = 600
+SLEEPER_SOURCE = """public class Sleeper {
+    public static void main(String[] arguments) throws Exception {
+        System.out.println("ready");
+        System.out.flush();
+        System.in.read();
+    }
+}
+"""
+
+
+def _source_launcher_java() -> Path | None:
+    """A java launcher that runs single-file source programs (JDK 11 or newer)."""
+    executable = "java.exe" if os.name == "nt" else "java"
+    candidates = [
+        Path(home) / "bin" / executable
+        for home in (os.environ.get("MODPORTER_JDK25", ""), os.environ.get("JAVA_HOME", ""))
+        if home
+    ]
+    found = shutil.which("java")
+    if found:
+        candidates.append(Path(found))
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        result = subprocess.run([str(candidate), "-version"], capture_output=True, text=True,
+                                timeout=60, creationflags=CREATE_NO_WINDOW, check=False)
+        version = re.search(r'version "(\d+)', result.stderr)
+        if result.returncode == 0 and version and int(version.group(1)) >= 11:
+            return candidate
+    return None
+
+
+JAVA = _source_launcher_java()
 
 
 @unittest.skipUnless(os.name == "nt" and PWSH, "Windows PowerShell 7 is required")
@@ -100,6 +137,13 @@ if (-not [string]::IsNullOrWhiteSpace(
 if ($milliseconds -gt 0) {
     Start-Sleep -Milliseconds $milliseconds
 }
+# Hold (the runner's lease stays taken) until the test creates the release file.
+if (-not [string]::IsNullOrWhiteSpace(
+        $env:PUBLIC_RUNTIME_RELEASE_PATH)) {
+    while (-not (Test-Path -LiteralPath $env:PUBLIC_RUNTIME_RELEASE_PATH)) {
+        Start-Sleep -Milliseconds 50
+    }
+}
 ''',
         )
 
@@ -135,6 +179,172 @@ $rows = @(Get-ModporterRuntimeProcesses -Processes @($process) -IncludePathMarke
         self.assertEqual(observed["count"], 1)
         self.assertEqual(observed["marker"], "fml-runtime-entrypoint")
         self.assertEqual(Path(observed["path"]), runtime)
+
+    def test_unscoped_inventory_counts_every_minecraft_runtime(self) -> None:
+        arguments = self.root / "unscoped-arguments.txt"
+        arguments.write_text("net.neoforged.fml.startup.Server\n", encoding="utf-8")
+        observed = self._inventory_script("inspect-unscoped.ps1", r'''
+$runtime = [pscustomobject]@{ProcessId=123457;Name='java.exe';CommandLine=('java @"'+$env:PUBLIC_ARGUMENT_FILE+'"')}
+$tool = [pscustomobject]@{ProcessId=123458;Name='java.exe';CommandLine='java -jar tool.jar'}
+$omitted = @(Get-ModporterRuntimeProcesses -Processes @($runtime, $tool))
+$empty = @(Get-ModporterRuntimeProcesses -Processes @($runtime, $tool) -IncludePathMarkers @())
+[ordered]@{
+    omitted = @($omitted | ForEach-Object { "$($_.processId):$($_.marker):$($_.matchedPath)" })
+    empty = @($empty | ForEach-Object { "$($_.processId):$($_.marker):$($_.matchedPath)" })
+    noMarkers = Test-ModporterPathMarker -CommandLine 'anything' -PathMarkers @()
+} | ConvertTo-Json -Compress
+''', PUBLIC_ARGUMENT_FILE=str(arguments))
+        self.assertEqual(observed["omitted"], ["123457:fml-runtime-entrypoint:"])
+        self.assertEqual(observed["empty"], ["123457:fml-runtime-entrypoint:"])
+        self.assertTrue(observed["noMarkers"])
+
+    def _inventory_script(self, name: str, body: str, *, cwd: Path | None = None,
+                          **variables: str) -> dict[str, object]:
+        script = self._write_script(name, ". $env:PUBLIC_INVENTORY_SCRIPT\n" + body)
+        environment = self.environment.copy()
+        environment.update(PUBLIC_INVENTORY_SCRIPT=str(INVENTORY), **variables)
+        result = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(script)],
+                                cwd=self.root if cwd is None else cwd, env=environment,
+                                capture_output=True, text=True, encoding="utf-8", timeout=90,
+                                creationflags=CREATE_NO_WINDOW, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def _start_relative_java(self, launch: Path, *extra_arguments: str) -> subprocess.Popen[str]:
+        """Starts a hidden java child whose only argument file is relative to its own working directory."""
+        if JAVA is None:
+            self.skipTest("a JDK 11+ java launcher is required")
+        (launch / "Sleeper.java").write_text(SLEEPER_SOURCE, encoding="utf-8")
+        child = subprocess.Popen([str(JAVA), "@java-arguments.txt", *extra_arguments], cwd=launch,
+                                 env=self.environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, creationflags=CREATE_NO_WINDOW)
+        first_line: list[str] = []
+        reader = threading.Thread(target=lambda: first_line.append(child.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(timeout=90)
+        if not first_line or first_line[0].strip() != "ready":
+            _, stderr = self._stop_java(child)
+            self.fail(f"java child with a relative argument file never became ready: {stderr!r}")
+        return child
+
+    @staticmethod
+    def _stop_java(child: subprocess.Popen[str]) -> tuple[str, str]:
+        if child.poll() is None:
+            try:
+                return child.communicate(input="", timeout=30)
+            except subprocess.TimeoutExpired:
+                child.kill()
+        return child.communicate(timeout=30)
+
+    def test_relative_java_argument_file_resolves_against_its_process_launch_directory(self) -> None:
+        launch = self.root / "relative-launch"
+        launch.mkdir()
+        runtime = self.root / "relative-runtime"
+        (launch / "java-arguments.txt").write_text(
+            '-Dmodporter.runtimeDirectory="' + str(runtime).replace("\\", "\\\\") + '"\n'
+            "Sleeper.java\nnet.neoforged.fml.startup.Server\n", encoding="utf-8")
+        # The same relative name in the inspector's own working directory must never be read.
+        (self.root / "java-arguments.txt").write_text("decoy-argument-file\n", encoding="utf-8")
+        child = self._start_relative_java(launch)
+        try:
+            observed = self._inventory_script("inspect-relative-arguments.ps1", r'''
+$process = Get-CimInstance Win32_Process -Filter "ProcessId=$env:PUBLIC_CHILD_PROCESS_ID"
+$rows = @(Get-ModporterRuntimeProcesses -Processes @($process) -IncludePathMarkers @($env:PUBLIC_RUNTIME_DIRECTORY))
+$text = Get-ModporterJavaInspectionText -CommandLine $process.CommandLine -ProcessId $process.ProcessId
+[ordered]@{
+    launchDirectory = Get-ModporterProcessCurrentDirectory -ProcessId $process.ProcessId -CommandLine $process.CommandLine
+    count = $rows.Count
+    marker = if ($rows.Count) { $rows[0].marker } else { '' }
+    path = if ($rows.Count) { $rows[0].matchedPath } else { '' }
+    decoyRead = $text.Contains('decoy-argument-file')
+} | ConvertTo-Json -Compress
+''', PUBLIC_CHILD_PROCESS_ID=str(child.pid), PUBLIC_RUNTIME_DIRECTORY=str(runtime))
+            self.assertIsNone(child.poll(), "inspection must leave the inspected process running")
+        finally:
+            self._stop_java(child)
+        self.assertEqual(os.path.normcase(os.path.normpath(observed["launchDirectory"])),
+                         os.path.normcase(os.path.normpath(launch)))
+        self.assertEqual(observed["count"], 1)
+        self.assertEqual(observed["marker"], "fml-runtime-entrypoint")
+        self.assertEqual(Path(observed["path"]), runtime)
+        self.assertFalse(observed["decoyRead"])
+
+    def test_relative_java_argument_file_fails_closed_when_its_process_is_not_proved(self) -> None:
+        launch = self.root / "unproved-launch"
+        launch.mkdir()
+        (launch / "java-arguments.txt").write_text("Sleeper.java\n", encoding="utf-8")
+        other_drive = "R:" if launch.drive.upper() == "Q:" else "Q:"
+        # An @ argument after the main source is an application argument the launcher does not expand;
+        # the inventory still inspects it and must refuse the foreign per-drive directory it names.
+        child = self._start_relative_java(launch, f"@{other_drive}argument-file.txt")
+        cases = r'''
+$process = Get-CimInstance Win32_Process -Filter "ProcessId=$env:PUBLIC_CHILD_PROCESS_ID"
+$rewritten = [pscustomobject]@{ProcessId=$process.ProcessId;Name='java.exe';CommandLine=($process.CommandLine + ' rewritten')}
+$checks = [ordered]@{
+    live = { Get-ModporterJavaInspectionText -CommandLine $process.CommandLine -ProcessId $process.ProcessId }
+    rewritten = { Get-ModporterRuntimeProcesses -Processes @($rewritten) }
+    withoutProcess = { Get-ModporterJavaInspectionText -CommandLine 'java @java-arguments.txt' }
+}
+$result = [ordered]@{ commandLine = $process.CommandLine }
+foreach ($check in $checks.GetEnumerator()) {
+    try { $null = & $check.Value; $result[$check.Key] = '' } catch { $result[$check.Key] = $_.Exception.Message }
+}
+$result | ConvertTo-Json -Compress
+'''
+        try:
+            live = self._inventory_script("inspect-unproved.ps1", cases, PUBLIC_CHILD_PROCESS_ID=str(child.pid))
+            self.assertIsNone(child.poll(), "inspection must leave the inspected process running")
+        finally:
+            self._stop_java(child)
+        self.assertIn("drive-relative Java argument file", live["live"])
+        self.assertIn(f"{other_drive}argument-file.txt", live["live"])
+        self.assertIn(f"Java process {child.pid} uses the relative argument file", live["rewritten"])
+        self.assertIn("does not match the inventoried command line", live["rewritten"])
+        self.assertIn("cannot be resolved without the process", live["withoutProcess"])
+
+        exited = self._inventory_script("inspect-exited.ps1", r'''
+$process = [pscustomobject]@{ProcessId=[int]$env:PUBLIC_CHILD_PROCESS_ID;Name='java.exe';CommandLine=$env:PUBLIC_CHILD_COMMAND_LINE}
+try { $null = Get-ModporterRuntimeProcesses -Processes @($process); @{error=''} | ConvertTo-Json -Compress }
+catch { @{error=$_.Exception.Message} | ConvertTo-Json -Compress }
+''', PUBLIC_CHILD_PROCESS_ID=str(child.pid), PUBLIC_CHILD_COMMAND_LINE=live["commandLine"])
+        self.assertIn(f"Java process {child.pid} uses the relative argument file 'java-arguments.txt' "
+                      "but its current directory cannot be read", exited["error"])
+        self.assertRegex(exited["error"], "has exited|no longer exists|does not match the inventoried")
+
+    def test_java_argument_file_paths_follow_win32_resolution_rules(self) -> None:
+        observed = self._inventory_script("resolve-argument-paths.ps1", r'''
+$launch = 'S:\work\launch\'
+$cases = [ordered]@{
+    relative = @('java-arguments.txt', $launch)
+    parent = @('..\shared\args.txt', $launch)
+    rootRelative = @('\top\args.txt', $launch)
+    sameDrive = @('s:sub\args.txt', $launch)
+    otherDrive = @('Q:args.txt', $launch)
+    uncLaunch = @('args.txt', '\\server\share\launch\')
+    forwardSlashUnc = @('//server/share/args.txt', '')
+    absolute = @('C:\abs\args.txt', '')
+    relativeWithoutDirectory = @('args.txt', '')
+}
+$result = [ordered]@{}
+foreach ($case in $cases.GetEnumerator()) {
+    try {
+        $result[$case.Key] = Resolve-ModporterJavaArgumentFilePath -ReportedPath $case.Value[0] -LaunchDirectory $case.Value[1]
+    } catch {
+        $result[$case.Key] = 'error: ' + $_.Exception.Message
+    }
+}
+$result | ConvertTo-Json -Compress
+''')
+        self.assertEqual(observed["relative"], r"S:\work\launch\java-arguments.txt")
+        self.assertEqual(observed["parent"], r"S:\work\shared\args.txt")
+        self.assertEqual(observed["rootRelative"], r"S:\top\args.txt")
+        self.assertEqual(observed["sameDrive"], r"S:\work\launch\sub\args.txt")
+        self.assertEqual(observed["absolute"], r"C:\abs\args.txt")
+        self.assertIn("error: A drive-relative Java argument file names a drive other than", observed["otherDrive"])
+        self.assertIn("error: A Java argument file is not a local path", observed["uncLaunch"])
+        self.assertIn("error: A Java argument file is not a local path", observed["forwardSlashUnc"])
+        self.assertIn("error: A relative Java argument file cannot be resolved without the launch directory",
+                      observed["relativeWithoutDirectory"])
 
     def _command(
         self,
@@ -591,15 +801,18 @@ $receipt | ConvertTo-Json -Depth 20 |
         case = self.root / "leases"
         case.mkdir()
         first_ready = case / "first-ready.txt"
+        first_release = case / "first-release.txt"
         first_receipt = case / "first-session.json"
         first_environment = self.environment.copy()
         first_environment["PUBLIC_RUNTIME_READY_PATH"] = str(first_ready)
-        first_environment["PUBLIC_RUNTIME_SLEEP_MILLISECONDS"] = "3000"
+        # The first child holds its lease until released, so no check below races its exit.
+        first_environment["PUBLIC_RUNTIME_RELEASE_PATH"] = str(first_release)
         first = subprocess.Popen(
             self._command(
                 runtime_directory=case / "runtime-a",
                 executable=self.marker_child,
                 receipt_path=first_receipt,
+                timeout_seconds=HANG_GUARD_SECONDS,
             ),
             cwd=self.root,
             env=first_environment,
@@ -609,16 +822,17 @@ $receipt | ConvertTo-Json -Depth 20 |
             creationflags=CREATE_NO_WINDOW,
         )
         try:
-            deadline = time.monotonic() + 15
-            while not first_ready.exists() and time.monotonic() < deadline:
+            # Readiness is an event (the ready marker, or the runner's exit); the bound only guards against a hang.
+            hang_guard = time.monotonic() + HANG_GUARD_SECONDS
+            while not first_ready.exists():
                 if first.poll() is not None:
                     stdout, stderr = first.communicate()
                     self.fail(
                         "first lease exited before readiness: "
                         f"stdout={stdout!r}, stderr={stderr!r}"
                     )
+                self.assertLess(time.monotonic(), hang_guard, "first child neither became ready nor exited")
                 time.sleep(0.05)
-            self.assertTrue(first_ready.exists(), "first child never became ready")
 
             same_marker = case / "same-child-started.txt"
             same_receipt = case / "same-session.json"
@@ -651,16 +865,19 @@ $receipt | ConvertTo-Json -Depth 20 |
             self.assertTrue(distinct_marker.exists())
             self.assertTrue(self._read_json(distinct_receipt)["passed"])
 
-            stdout, stderr = first.communicate(timeout=15)
+            first_release.write_text("release\n", encoding="utf-8")
+            stdout, stderr = first.communicate(timeout=HANG_GUARD_SECONDS)
             self.assertEqual(first.returncode, 0, f"{stdout}\n{stderr}")
             self.assertTrue(self._read_json(first_receipt)["passed"])
         finally:
+            if not first_release.exists():
+                first_release.write_text("release\n", encoding="utf-8")
             if first.poll() is None:
                 try:
-                    first.communicate(timeout=10)
+                    first.communicate(timeout=HANG_GUARD_SECONDS)
                 except subprocess.TimeoutExpired:
                     first.kill()
-                    first.communicate(timeout=5)
+                    first.communicate(timeout=30)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.neoforged.neoforge.registries.callback.AddCallback;
+
+/**
+ * 1.21.1 EntityType.Builder#build(String) of a builder library on 26.1.2 EntityType.Builder#build(ResourceKey).
+ * <p>
+ * 1.21.1 derived an entity type's description id and default loot table from the id it was registered under
+ * (EntityType.java:1047-1053, :1073-1080); 26.1.2 derives both from the key passed to build (EntityType.java:1687-1690,
+ * :1834-1860). The migration proved from the builder's registration flow that the type is registered under {@code key};
+ * because a callback outside the project could still register it elsewhere, each type built here is checked when it
+ * enters the entity type registry (NeoForge AddCallback, BaseMappedRegistry.java:126): any other key stops the game
+ * instead of giving the type another description id or loot table than 1.21.1.
+ */
+public final class LegacyEntityTypeKeys {
+    private static final Map<EntityType<?>, ResourceKey<EntityType<?>>> EXPECTED = Collections.synchronizedMap(new IdentityHashMap<>());
+    private static boolean installed;
+
+    private LegacyEntityTypeKeys() {}
+
+    public static synchronized <T extends Entity> EntityType<T> build(EntityType.Builder<T> builder, ResourceKey<EntityType<?>> key) {
+        if (!installed) {
+            BuiltInRegistries.ENTITY_TYPE.addCallback((AddCallback<EntityType<?>>) LegacyEntityTypeKeys::registered);
+            installed = true;
+        }
+        EntityType<T> type = builder.build(key);
+        EXPECTED.put(type, key);
+        return type;
+    }
+
+    private static void registered(Registry<EntityType<?>> registry, int id, ResourceKey<EntityType<?>> key, EntityType<?> value) {
+        ResourceKey<EntityType<?>> expected = EXPECTED.remove(value);
+        if (expected != null && !expected.equals(key)) {
+            throw new IllegalStateException("Entity type built for " + expected.identifier() + " was registered as " + key.identifier()
+                + ": its 26.1.2 description id and loot table would differ from the 1.21.1 ones derived from the registered id");
+        }
+    }
+}

@@ -4,12 +4,47 @@ import com.modporter.core.pipeline.*
 import com.modporter.platforms.SourceMask
 import com.modporter.routes.MigrationContext
 import com.modporter.dependencies.PortCandidateCatalog
+import com.modporter.platforms.neoforge.ResolvedSourceModule
 import java.nio.file.Path
 import kotlin.io.path.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** NeoGradle userdev builds keep their plugin; the data names the version and DSL changes that build 26.1.2. */
+@Serializable
+internal data class NeoGradleProfile(
+    val target: String,
+    val plugin: String,
+    val version: String,
+    val evidence: List<String>,
+    val runRenames: Map<String, String>,
+    val removedPropertyPrefixes: List<String>,
+    val runtimeDuplicate: NeoGradleRuntimeDuplicate
+)
+
+@Serializable
+internal data class NeoGradleRuntimeDuplicate(val file: String, val container: String, val entry: String, val sha256: String)
 
 /** Build changes belong to this exact platform edge, not to the Forge migration implementation. */
-class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY) : ProjectScopedPass {
+class Neo2612BuildPass(
+    private val context: MigrationContext,
+    candidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY,
+    /** The NeoForge version the source build resolved, when the source classpath pass ran. */
+    private val sourceLoaderVersion: () -> String? = { null },
+    /** Module identities of the resolved 1.21.1 artifacts: the evidence for dependencies without a 26.1.2 build. */
+    private val sourceModules: () -> List<ResolvedSourceModule> = { emptyList() },
+    /** Receives the carried data generator outputs for the provenance record. */
+    private val carriedOutputs: Neo2612CarriedOutputs = Neo2612CarriedOutputs()
+) : ProjectScopedPass {
     private val dependencies = Neo2612Dependencies(context.target.coordinate, candidates)
+    private val neoGradle = Json { ignoreUnknownKeys = false }.decodeFromString<NeoGradleProfile>(
+        requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/neogradle.json")).bufferedReader().use { it.readText() }
+    ).also {
+        require(it.target == context.target.platform && it.evidence.all { url -> url.startsWith("https://") })
+        val copy = it.runtimeDuplicate
+        require(listOf(copy.file, copy.container).all { name -> name.matches(Regex("[a-zA-Z0-9_.-]+\\.jar")) } &&
+            copy.entry == "META-INF/jarjar/${copy.file}" && copy.sha256.matches(Regex("[0-9a-f]{64}")))
+    }
     override val name = "NeoForge 26.1.2 build"
     override val order = 0
     override val migratesBuildRoot = true
@@ -26,33 +61,59 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
         val changes = mutableListOf<Change>()
         val edits = linkedMapOf<Path, String>()
         val errors = mutableListOf<String>()
+        val deletions = linkedSetOf<Path>()
+        val notes = mutableListOf<ReportNote>()
+        var dependencyPlanCarried = emptyList<Neo2612CarriedOutputs.Output>()
         fun edit(file: Path, transform: (String) -> String) {
             if (!file.isRegularFile()) return
-            val before = file.readText()
+            val before = edits[file] ?: file.readText()
             val after = transform(before)
             if (before == after) return
             edits[file] = after
             changes += Change(file, 1, "Migrate build settings to ${profile.platform}", before, after,
                 Confidence.HIGH, "neo2612-build-profile")
         }
+        fun wireNeoGradleRuntime(dir: Path, script: String, kotlinDsl: Boolean): String {
+            if (!usesNeoGradle(script)) return script
+            val scriptPath = "gradle/modporter-neogradle-runtime.gradle"
+            val file = dir.resolve(scriptPath)
+            val text = neoGradleRuntimeScript()
+            require(!file.exists() || file.readText() == text) { "NeoGradle runtime support conflicts with input: $file" }
+            if (!file.exists() && file !in edits) {
+                edits[file] = text
+                changes += Change(file, 1, "Use NeoForge's pinned nested runtime library once", "", text,
+                    Confidence.HIGH, "neo2612-neogradle-runtime")
+            }
+            val apply = if (kotlinDsl) "apply(from = file(\"$scriptPath\"))" else "apply from: file('$scriptPath')"
+            return if (script.lineSequence().any { it.trim() == apply }) script else script.trimEnd() + "\n\n$apply\n"
+        }
         try {
             val modules = listOf(root, GradleModLayout.modModule(root)).distinct()
             require(modules.any { dir -> listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).exists() } }) {
                 "No supported Gradle build script found"
             }
+            // Dependency decisions read the original scripts, properties and sources before anything is rewritten.
+            val dependencyPlan = dependencies.plan(root, modules, GradleModLayout.modModule(root), { blocks(it, listOf("dependencies")) },
+                sourceModules(), managedProperties(modules))
+            errors += dependencyPlan.errors
             modules.forEach { dir ->
                 listOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts").forEach { name ->
                     edit(dir.resolve(name)) { script ->
-                        val migrated = migrateScript(script, name.endsWith(".kts"))
-                        if (name.startsWith("build.")) Neo2612Packaging.migrate(migrated, name.endsWith(".kts")) else migrated
+                        val migrated = migrateScript(script, name.endsWith(".kts"), dependencyPlan)
+                        if (!name.startsWith("build.")) migrated else {
+                            val kotlinDsl = name.endsWith(".kts")
+                            wireNeoGradleRuntime(dir, Neo2612Packaging.migrate(migrated, kotlinDsl), kotlinDsl)
+                        }
                     }
                 }
                 edit(dir.resolve("gradle/modporter-testing.gradle"), Neo2612PublicRuntime::migrate)
                 edit(dir.resolve("scripts/modporter_build.py"), Neo2612PublicRuntime::migrateLauncher)
+                edit(dir.resolve("scripts/runtime_process_inventory.ps1"), Neo2612PublicRuntime::migrateInventory)
                 edit(dir.resolve("gradle.properties")) { properties ->
                     properties.lineSequence().mapNotNull { line ->
                         val match = Regex("""^\s*([A-Za-z0-9_.]+)\s*=\s*(.*?)\s*$""").matchEntire(line) ?: return@mapNotNull line
                         val (key, value) = match.destructured
+                        if (neoGradle.removedPropertyPrefixes.any { key.startsWith(it) }) return@mapNotNull null
                         when (key) {
                             "org.gradle.java.home" -> null // A source-host pin cannot select the target toolchain.
                             "minecraft_version", "minecraftVersion", "mc_version", "mcVersion" -> {
@@ -65,11 +126,95 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
                             "minecraft_version_range" -> "$key=${profile.minecraftRange}"
                             "neoforge_version_range" -> "$key=${profile.loaderRange}"
                             "mod_version" -> "$key=${value.replace(Regex("^1\\.21\\.1(?=-)"), profile.coordinate.minecraft)}"
-                            else -> line
+                            else -> dependencyPlan.propertyUpdates[key]?.let { "$key=$it" } ?: line
                         }
                     }.joinToString("\n")
                 }
             }
+            // Optional integrations whose dependency has no 26.1.2 build, excluded with their proof.
+            dependencyPlan.sourceEdits.forEach { (file, after) ->
+                val before = file.readText()
+                edits[file] = after
+                changes += Change(file, 1, "Exclude guarded entries into an optional integration without a 26.1.2 build", before, after,
+                    Confidence.HIGH, "neo2612-optional-integrations")
+            }
+            dependencyPlan.deletions.forEach { file ->
+                deletions.add(file)
+                changes += Change(file, 1, "Remove an optional integration class whose dependency has no 26.1.2 build", file.readText(), "",
+                    Confidence.HIGH, "neo2612-optional-integrations")
+            }
+            // Accepted 1.21.1 outputs of the skipped data generator statements move to the carried resource root, outside
+            // the data generator's output directory, whose cache purges every file the 26.1.2 run does not produce.
+            if (dependencyPlan.carried.isNotEmpty()) {
+                val mod = GradleModLayout.modModule(root)
+                val carriedRoot = mod.resolve(Neo2612CarriedOutputs.ROOT)
+                for (output in dependencyPlan.carried) {
+                    val target = carriedRoot.resolve(output.path)
+                    require(!target.exists()) { "Carried data generator output already exists: ${root.relativize(target)}" }
+                    val text = output.source.readText()
+                    edits[target] = text
+                    changes += Change(target, 1, "Carry the accepted 1.21.1 output of a data generator statement that needs an optional integration without a 26.1.2 build (${output.statement})",
+                        "", text, Confidence.HIGH, Neo2612CarriedOutputs.RULE)
+                    deletions.add(output.source)
+                    changes += Change(output.source, 1, "Move the carried output out of the data generator output directory", text, "", Confidence.HIGH, Neo2612CarriedOutputs.RULE)
+                }
+                val script = listOf("build.gradle", "build.gradle.kts").map { mod.resolve(it) }.firstOrNull { it.isRegularFile() }
+                    ?: throw IllegalArgumentException("Carried data generator outputs need the mod module's build script to add ${Neo2612CarriedOutputs.ROOT}")
+                val before = edits[script] ?: script.readText()
+                val after = Neo2612CarriedOutputs.wire(before, script.name.endsWith(".kts"))
+                if (after != before) {
+                    edits[script] = after
+                    changes += Change(script, 1, "Add the carried resource root ${Neo2612CarriedOutputs.ROOT} to the main source set's resources", before, after,
+                        Confidence.HIGH, Neo2612CarriedOutputs.RULE)
+                }
+                dependencyPlanCarried = dependencyPlan.carried
+            }
+            notes += dependencyPlan.notes
+            // Gradle 9 build logic, exact source platform literals and Java release parameters in every build file.
+            val logic = Neo2612BuildLogic(requireNotNull(profile.buildPlugin), requireNotNull(profile.buildPluginVersion))
+            val buildFiles = logic.files(root)
+            val releaseParameters = logic.releaseParameters(buildFiles)
+            val versions = buildMap {
+                put(context.source.coordinate.minecraft, profile.coordinate.minecraft)
+                sourceLoaderVersion()?.let { put(it, requireNotNull(profile.loaderVersion)) }
+            }
+            buildFiles.forEach { file ->
+                edit(file) { text ->
+                    val migrated = logic.migratePlatformLiterals(logic.migrate(text), versions, context.source.javaRelease to profile.javaRelease, releaseParameters)
+                    // Every Gradle script of the build (applied scripts and subproject scripts included) takes the target Java
+                    // level; a script kept among sources (showercore's src/references copy of another project) is not built.
+                    val script = file.name.endsWith(".gradle") || file.name.endsWith(".gradle.kts")
+                    if (script && root.relativize(file).none { it.toString() == "src" }) migrateJavaLevel(migrated) else migrated
+                }
+            }
+            // Build-wide Gradle 9 rules over the migrated build logic: the shaded jar leaves out the game ModDevGradle
+            // declares, and JUnit Platform tests declare the launcher Gradle 9 no longer provides.
+            fun rewrite(rewrite: Neo2612BuildLogic.Rewrite, description: String, rule: String) {
+                rewrite.texts.forEach { (file, after) ->
+                    val before = edits[file] ?: file.readText()
+                    if (before == after) return@forEach
+                    edits[file] = after
+                    changes += Change(file, 1, description, before, after, Confidence.HIGH, rule)
+                }
+                notes += rewrite.notes.map { ReportNote("Gradle 9 build logic", it) }
+            }
+            rewrite(logic.shadowPlatformFiles(root, buildFiles.associateWith { edits[it] ?: it.readText() }),
+                "Keep ModDevGradle's game files out of ShadowJar tasks", Neo2612BuildLogic.SHADOW_PLATFORM_RULE)
+            rewrite(logic.junitPlatformLauncher(root, buildFiles.associateWith { edits[it] ?: it.readText() }),
+                "Declare the JUnit Platform launcher Gradle 9 no longer provides", Neo2612BuildLogic.JUNIT_LAUNCHER_RULE)
+            // ModPorter's own legacy plant runtime subproject is replaced by its NeoForge 26.1.2 edition (Neo2612LegacyPlantCompat).
+            val modModule = GradleModLayout.modModule(root)
+            val owningBuild = listOf("build.gradle", "build.gradle.kts").map { modModule.resolve(it) }.firstOrNull { it.isRegularFile() }
+            val runtime = Neo2612LegacyPlantCompat.plan(root, modModule, owningBuild?.let { it to (edits[it] ?: it.readText()) },
+                requireNotNull(profile.buildPluginVersion), requireNotNull(profile.loaderVersion), profile.javaRelease)
+            runtime.writes.forEach { (file, after) ->
+                val before = edits[file] ?: if (file.isRegularFile()) file.readText() else ""
+                if (before == after) return@forEach
+                edits[file] = after
+                changes += Change(file, 1, "Install the NeoForge 26.1.2 edition of ModPorter's legacy plant runtime", before, after,
+                    Confidence.HIGH, Neo2612LegacyPlantCompat.RULE_ID)
+            }
+            notes += runtime.notes.map { ReportNote("ModPorter runtime libraries", it) }
             edit(root.resolve("gradle/wrapper/gradle-wrapper.properties")) { wrapper ->
                 val url = Regex("""(?m)^distributionUrl=.*$""")
                 require(url.containsMatchIn(wrapper)) { "Gradle wrapper distribution URL is missing" }
@@ -95,11 +240,31 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
         } catch (error: IllegalArgumentException) {
             errors += error.message ?: "Unsupported build shape"
         }
-        if (write && errors.isEmpty()) edits.forEach { (file, after) -> file.writeText(after) }
-        return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors)
+        carriedOutputs.record(root, if (errors.isEmpty()) dependencyPlanCarried else emptyList())
+        if (write && errors.isEmpty()) {
+            edits.forEach { (file, after) -> file.parent?.createDirectories(); file.writeText(after) }
+            deletions.forEach { it.deleteIfExists() }
+        }
+        // Dependency decisions stay visible when only another family failed; nothing was applied then.
+        val reported = if (errors.isEmpty()) notes else notes.map { ReportNote(it.section, "(not applied: this pass failed) " + it.text) }
+        return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors, notes = reported)
     }
 
-    private fun migrateScript(source: String, kotlinDsl: Boolean): String {
+    /** Gradle properties this build profile rewrites, with their target values (null: removed). */
+    private fun managedProperties(modules: List<Path>): Map<String, String?> {
+        val profile = context.target
+        val source = dependencies.properties(modules)
+        val managed = linkedMapOf<String, String?>("org.gradle.java.home" to null)
+        listOf("minecraft_version", "minecraftVersion", "mc_version", "mcVersion").forEach { managed[it] = profile.coordinate.minecraft }
+        listOf("neo_forge_version", "neoforge_version", "neo_version").forEach { managed[it] = profile.loaderVersion }
+        managed["minecraft_version_range"] = profile.minecraftRange
+        managed["neoforge_version_range"] = profile.loaderRange
+        source["mod_version"]?.let { managed["mod_version"] = it.replace(Regex("^1\\.21\\.1(?=-)"), profile.coordinate.minecraft) }
+        source.keys.filter { key -> neoGradle.removedPropertyPrefixes.any { key.startsWith(it) } }.forEach { managed[it] = null }
+        return managed
+    }
+
+    private fun migrateScript(source: String, kotlinDsl: Boolean, dependencyPlan: Neo2612Dependencies.Plan): String {
         var result = source
         fun replaceActive(pattern: Regex, replacement: (MatchResult) -> String) {
             val active = SourceMask.mask(result)
@@ -117,12 +282,15 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
             }
         }
         plugin(requireNotNull(context.target.buildPlugin), requireNotNull(context.target.buildPluginVersion))
+        plugin(neoGradle.plugin, neoGradle.version)
         plugin("org.gradle.toolchains.foojay-resolver-convention", "1.0.0")
-        replaceActive(Regex("""JavaLanguageVersion\.of\(\s*(?:17|21|25)\s*\)""")) {
-            "JavaLanguageVersion.of(${context.target.javaRelease})"
+        // A NeoGradle build names its runs at the top level; on 26.1 a run named `data` is a `clientData` run.
+        if (usesNeoGradle(result)) neoGradle.runRenames.forEach { (from, to) ->
+            blocks(result, listOf("runs", from)).filter { result.startsWith(from, it.first) }.asReversed().forEach { range ->
+                result = result.replaceRange(range.first, range.first + from.length, to)
+            }
         }
-        replaceActive(Regex("""\bJavaVersion\.VERSION_(?:17|21)\b""")) { "JavaVersion.VERSION_${context.target.javaRelease}" }
-        result = migrateCompilerRelease(result)
+        result = migrateJavaLevel(result)
         replaceActive(Regex("""(?m)^(\s*)archivesBaseName(\s*=)""")) { "${it.groupValues[1]}base.archivesName${it.groupValues[2]}" }
         replaceActive(Regex("""\barchivesBaseName\b""")) { "base.archivesName.get()" }
         // Remove only the named configuration block. Strings/comments do not contribute braces.
@@ -136,7 +304,39 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
         }.toList().asReversed().forEach {
             result = result.replaceRange(it.range, "clientData()")
         }
-        return dependencies.migrate(result, blocks(result, listOf("dependencies")), kotlinDsl)
+        return dependencies.migrate(result, blocks(result, listOf("dependencies")), kotlinDsl, dependencyPlan)
+    }
+
+    private fun usesNeoGradle(script: String): Boolean {
+        val active = SourceMask.mask(script)
+        return Regex("""\bid\s*\(?\s*(['"])${Regex.escape(neoGradle.plugin)}\1""")
+            .findAll(SourceMask.mask(script, literals = false)).any { active.startsWith("id", it.range.first) }
+    }
+
+    private fun neoGradleRuntimeScript(): String {
+        val copy = neoGradle.runtimeDuplicate
+        return requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/neogradle-runtime.gradle.template"))
+            .bufferedReader().use { it.readText() }.replace("@PLUGIN@", neoGradle.plugin).replace("@FILE@", copy.file)
+            .replace("@CONTAINER@", copy.container).replace("@ENTRY@", copy.entry).replace("@SHA256@", copy.sha256)
+    }
+
+    /**
+     * The source Java level a build script sets for the game's compile and its configurations' JVM attribute: the toolchain
+     * (`JavaLanguageVersion.of(n)`), `JavaVersion.VERSION_n` and the JavaCompile release. Every Gradle script of the build gets
+     * it, not only the root and mod module scripts: a script they apply (Create's `gradle/java.gradle`, `apply(from:
+     * "./gradle/java.gradle")`, sets `java.toolchain.languageVersion = JavaLanguageVersion.of(21)` and `it.options.release = 21`)
+     * otherwise leaves the project at Java 21, whose runtimeClasspath then asks for libraries compatible with JVM 21 and
+     * cannot take 26.1.2 libraries published for Java 25 (Ponder, catnip, Flywheel, NeoForge itself).
+     */
+    private fun migrateJavaLevel(source: String): String {
+        var result = source
+        fun replaceActive(pattern: Regex, replacement: (MatchResult) -> String) {
+            val active = SourceMask.mask(result)
+            for (match in pattern.findAll(active).toList().asReversed()) result = result.replaceRange(match.range, replacement(match))
+        }
+        replaceActive(Regex("""JavaLanguageVersion\.of\(\s*(?:17|21|25)\s*\)""")) { "JavaLanguageVersion.of(${context.target.javaRelease})" }
+        replaceActive(Regex("""\bJavaVersion\.VERSION_(?:17|21)\b""")) { "JavaVersion.VERSION_${context.target.javaRelease}" }
+        return migrateCompilerRelease(result)
     }
 
     private fun migrateCompilerRelease(source: String): String {
@@ -154,7 +354,8 @@ class Neo2612BuildPass(private val context: MigrationContext, candidates: PortCa
             match.range.last until end
         }.toList()
         var result = source
-        val forms = listOf(Regex("""(?m)^[ \t]*options\.release\s*=\s*(17|21)\b"""), Regex("""(?m)^[ \t]*options\.release\.set\(\s*(17|21)\s*\)"""))
+        // `options` or the block's implicit `it` parameter (`tasks.withType(JavaCompile).configureEach { it.options.release = 21 }`).
+        val forms = listOf(Regex("""(?m)^[ \t]*(?:it\.)?options\.release\s*=\s*(17|21)\b"""), Regex("""(?m)^[ \t]*(?:it\.)?options\.release\.set\(\s*(17|21)\s*\)"""))
         for (form in forms) for (match in form.findAll(code).toList().asReversed()) {
             if (scopes.none { match.range.first in it }) continue
             result = result.replaceRange(requireNotNull(match.groups[1]).range, context.target.javaRelease.toString())

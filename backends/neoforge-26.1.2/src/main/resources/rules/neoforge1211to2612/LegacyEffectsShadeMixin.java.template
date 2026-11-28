@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @EFFECTS_CLASS@;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.level.CardinalLighting;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * 1.21.1 {@code ClientLevel#getShade} read {@code effects().constantAmbientLight()} on every call; 26.1.2 block and fluid shading reads
+ * {@code ClientLevel#cardinalLighting()} (ClientLevel.java:827). While the override names a type, that type's cardinal light applies.
+ */
+@Mixin(ClientLevel.class)
+public abstract class LegacyEffectsShadeMixin {
+    @Inject(method = "cardinalLighting", at = @At("HEAD"), cancellable = true)
+    private void modporter$cardinalLighting(CallbackInfoReturnable<CardinalLighting> cir) {
+        ClientLevel level = (ClientLevel) (Object) this;
+        if (LegacyDimensionSpecialEffects.of(level) != null) {
+            cir.setReturnValue(LegacyDimensionSpecialEffects.cardinalLightType(level, level.dimensionType()).get());
+        }
+    }
+}

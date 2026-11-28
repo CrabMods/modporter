@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import com.llamalad7.mixinextras.sugar.Local;
+import net.minecraft.client.renderer.block.FluidRenderer;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.world.level.material.FluidState;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 LiquidBlockRenderer drew a fluid into ItemBlockRenderTypes.getRenderLayer(fluidState), a table read at every
+ * tesselation (translucent water, the layers mods set, solid otherwise). 26.1.2 FluidRenderer#tesselate draws into
+ * FluidModel#layer, chosen once from the textures' transparency; this mod's table decides instead, for its own fluids
+ * and for the fluids it set a layer for.
+ */
+@Mixin(FluidRenderer.class)
+public abstract class LegacyFluidLayersMixin {
+    @ModifyExpressionValue(method = "tesselate", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/block/FluidModel;layer()Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;"))
+    private ChunkSectionLayer modporter$legacyFluidLayer(ChunkSectionLayer original, @Local(argsOnly = true) FluidState fluidState) {
+        return @LAYERS@.fluidLayer(fluidState.getType(), original);
+    }
+}

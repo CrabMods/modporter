@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.portal.TeleportTransition;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * Where 1.21.1 changed an entity's dimension through the virtual {@code changeDimension}, 26.1.2 calls {@code teleport}:
+ * a portal ({@code handlePortal}, 1.21.1 Entity.java:2188) and the passengers of a moving vehicle (1.21.1 :2584). This
+ * project's entities that overrode {@code changeDimension} answer those calls through their override again.
+ */
+@Mixin(Entity.class)
+public abstract class LegacyDimensionOverrideMixin {
+    @WrapOperation(method = {"handlePortal()V",
+        "teleportSameDimension(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/world/entity/Entity;",
+        "teleportCrossDimension(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/world/entity/Entity;"},
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;teleport(Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/world/entity/Entity;"))
+    private Entity modporter$changeDimensionOverride(Entity entity, TeleportTransition transition, Operation<Entity> original) {
+        return @SERVER@.LegacyDimensions.overrides(entity)
+            ? @SERVER@.LegacyDimensions.override(entity, transition)
+            : original.call(entity, transition);
+    }
+}

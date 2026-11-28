@@ -9,6 +9,7 @@ import net.neoforged.neoforge.transfer.item.ItemResource;
 import net.neoforged.neoforge.transfer.item.ItemUtil;
 import net.neoforged.neoforge.transfer.transaction.Transaction;
 import net.neoforged.neoforge.transfer.transaction.TransactionContext;
+import net.neoforged.neoforge.transfer.transaction.SnapshotJournal;
 
 /** Legacy operations backed by native resources; provider delegates are statically verified by the rule. */
 @SuppressWarnings("removal")
@@ -28,6 +29,20 @@ public interface LegacyItemHandler extends net.neoforged.neoforge.items.IItemHan
 
     static LegacyItemHandler wrap(ResourceHandler<ItemResource> resources) {
         return resources == null ? null : resources instanceof LegacyItemHandler legacy ? legacy : new Native(resources);
+    }
+
+    /** Keep source callbacks synchronous for direct calls and keep canceled transfers silent. */
+    static void afterCommit(Runnable observer) {
+        TransactionContext transaction = currentTransaction();
+        if (transaction == null) {
+            observer.run();
+            return;
+        }
+        new SnapshotJournal<Boolean>() {
+            @Override protected Boolean createSnapshot() { return Boolean.TRUE; }
+            @Override protected void revertToSnapshot(Boolean unused) {}
+            @Override protected void onRootCommit(Boolean unused) { observer.run(); }
+        }.updateSnapshots(transaction);
     }
 
     @SuppressWarnings("unchecked")

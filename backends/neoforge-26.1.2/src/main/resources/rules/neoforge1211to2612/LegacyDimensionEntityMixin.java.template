@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.profiling.Profiler;
+import net.minecraft.util.profiling.ProfilerFiller;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.level.portal.TeleportTransition;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * NeoForge 1.21.1 {@code Entity#changeDimension(DimensionTransition)} (Entity.java:2575) for the transitions this project's
+ * 1.21.1 code hands to the platform ({@code @SERVER@.LegacyServerPlayers#isLegacy}): 26.1.2 {@code Entity#teleport} moves
+ * passengers along by offset, positions through {@code teleportSetPosition} and moves spectators; 1.21.1 unmounted every
+ * rider, changed each passenger's dimension with the same transition and remounted it, and snapped the entity keeping
+ * its own pitch. Vanilla overrides (FallingBlockEntity, ItemEntity, PrimedTnt, AbstractVillager) wrap this method in
+ * both versions with the same code and reach it through {@code super}.
+ */
+@Mixin(Entity.class)
+public abstract class LegacyDimensionEntityMixin {
+    @Shadow
+    protected abstract void removeAfterChangingDimensions();
+
+    @Inject(method = "teleport(Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/world/entity/Entity;", at = @At("HEAD"), cancellable = true)
+    private void modporter$legacyChangeDimension(TeleportTransition transition, CallbackInfoReturnable<Entity> callback) {
+        if (@SERVER@.LegacyServerPlayers.isLegacy(transition)) {
+            callback.setReturnValue(this.modporter$changeDimension(transition));
+        }
+    }
+
+    @Unique
+    private Entity modporter$changeDimension(TeleportTransition transition) {
+        Entity self = (Entity) (Object) this;
+        if (!net.neoforged.neoforge.common.CommonHooks.onTravelToDimension(self, transition.newLevel().dimension())) {
+            return null;
+        }
+        if (self.level() instanceof ServerLevel oldLevel && !self.isRemoved()) {
+            ServerLevel newLevel = transition.newLevel();
+            List<Entity> passengers = self.getPassengers();
+            self.unRide();
+            List<Entity> moved = new ArrayList<>();
+
+            for (Entity passenger : passengers) {
+                Entity next = @SERVER@.LegacyDimensions.changeDimension(passenger, transition);
+                if (next != null) {
+                    moved.add(next);
+                }
+            }
+
+            ProfilerFiller profiler = Profiler.get();
+            profiler.push("changeDimension");
+            Entity target = newLevel.dimension() == oldLevel.dimension() ? self : self.getType().create(newLevel, EntitySpawnReason.DIMENSION_TRAVEL);
+            if (target != null) {
+                if (self != target) {
+                    target.restoreFrom(self);
+                    this.removeAfterChangingDimensions();
+                }
+
+                target.snapTo(transition.position().x, transition.position().y, transition.position().z, transition.yRot(), target.getXRot());
+                target.setDeltaMovement(transition.deltaMovement());
+                if (self != target) {
+                    newLevel.addDuringTeleport(target);
+                }
+
+                for (Entity passenger : moved) {
+                    passenger.startRiding(target, true, true);
+                }
+
+                oldLevel.resetEmptyTime();
+                newLevel.resetEmptyTime();
+                transition.postTeleportTransition().onTransition(target);
+            }
+
+            profiler.pop();
+            return target;
+        }
+
+        return null;
+    }
+}

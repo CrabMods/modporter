@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Share;
+import com.llamalad7.mixinextras.sugar.ref.LocalBooleanRef;
+import com.llamalad7.mixinextras.sugar.ref.LocalRef;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 MultiPlayerGameMode#useItem (387-394) continued with the object of the holder ItemStack#use returned. 26.1.2
+ * (427-432, the prediction lambda `lambda$useItem$0`) reads `player.getItemInHand(hand)` for a result that is not a
+ * Success (the lambda's second getItemInHand call; the first reads the used stack, the Success fallback is
+ * `lambda$useItem$1`) and then runs the 1.21.1 steps on that stack. For a converted project use, that read returns the
+ * holder object the use recorded during this call's ItemStack#use.
+ */
+@Mixin(MultiPlayerGameMode.class)
+public abstract class LegacyItemUseClientMixin {
+    @WrapOperation(method = "lambda$useItem$0(Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/entity/player/Player;Lorg/apache/commons/lang3/mutable/MutableObject;I)Lnet/minecraft/network/protocol/Packet;",
+        at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/item/ItemStack;use(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;"))
+    private InteractionResult modporter$legacyItemUse(ItemStack stack, Level level, Player player, InteractionHand hand, Operation<InteractionResult> original,
+        @Share("modporter$legacyHeldPresent") LocalBooleanRef present, @Share("modporter$legacyHeldObject") LocalRef<ItemStack> object) {
+        Item item = stack.getItem();
+        @RESULTS@.Frame frame = @RESULTS@.open();
+        InteractionResult result;
+        try {
+            result = original.call(stack, level, player, hand);
+        } finally {
+            @RESULTS@.close(frame);
+        }
+        if (@RESULTS@.recorded(frame, item, result)) {
+            present.set(true);
+            object.set(@RESULTS@.object(frame));
+        }
+        return result;
+    }
+
+    @WrapOperation(method = "lambda$useItem$0(Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/entity/player/Player;Lorg/apache/commons/lang3/mutable/MutableObject;I)Lnet/minecraft/network/protocol/Packet;",
+        at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/entity/player/Player;getItemInHand(Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/item/ItemStack;",
+            ordinal = 1))
+    private ItemStack modporter$legacyHeldObject(Player player, InteractionHand hand, Operation<ItemStack> original,
+        @Share("modporter$legacyHeldPresent") LocalBooleanRef present, @Share("modporter$legacyHeldObject") LocalRef<ItemStack> object) {
+        if (!present.get()) {
+            return original.call(player, hand);
+        }
+        ItemStack held = object.get();
+        present.set(false);
+        object.set(null);
+        return held;
+    }
+}

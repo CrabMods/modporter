@@ -1,0 +1,114 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
+import java.nio.file.Path
+
+/** A Create builder belongs to its data run or to the game, while its fluent method signatures serve both. */
+internal class Neo2612CreateDatagenBuilders(private val project: Path) {
+    private val source = Neo2612CreateSourceSnapshot()
+    private val defaults by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.datagen.LegacyDatagenDefaults" }
+    var used = false
+        private set
+
+    private companion object {
+        const val CREATE = "com.simibubi.create."
+        const val PROCESSING_BUILDER = CREATE + "content.processing.recipe.ProcessingRecipeBuilder"
+        const val ASSEMBLY_BUILDER = CREATE + "content.processing.sequenced.SequencedAssemblyRecipeBuilder"
+        const val PROCESSING_PROVIDER = CREATE + "api.data.recipe.ProcessingRecipeGen"
+        const val ASSEMBLY_PROVIDER = CREATE + "api.data.recipe.SequencedAssemblyRecipeGen"
+        const val FAKE_STRIPPING = CREATE + "foundation.data.recipe.LogStrippingFakeRecipes"
+        const val PROVIDER = "net.minecraft.core.HolderLookup.Provider"
+        const val CONTEXT = "modporterOutputRegistries"
+    }
+
+    private fun allocationKind(creation: ObjectCreationExpr): String? {
+        if (creation.type.nameAsString !in setOf("ItemStack", "FluidStack")) return null
+        val method = creation.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse(null)
+        val label = method.nameAsString to creation.toString()
+        return when (owner) {
+            PROCESSING_BUILDER -> when (label) {
+                "output" to "new ItemStack(item, amount)" -> "stack"
+                "output" to "new FluidStack(fluid, amount)" -> "fluid"
+                else -> null
+            }
+            ASSEMBLY_BUILDER -> if (label in setOf("transitionTo" to "new ItemStack(item)", "addOutput" to "new ItemStack(item)")) "stack" else null
+            else -> null
+        }
+    }
+
+    /** The exact fake recipe factory is a JEI recipe supplier. It runs after item components are bound. */
+    fun handlesAllocation(creation: ObjectCreationExpr): Boolean {
+        if (creation.type.nameAsString !in setOf("ItemStack", "FluidStack")) return false
+        if (allocationKind(creation) != null) return source.matches(project)
+        if (creation.toString() != "new ItemStack(Items.IRON_AXE)") return false
+        val method = creation.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        return method.nameAsString == "createRecipes" && method.findAncestor(ClassOrInterfaceDeclaration::class.java)
+            .flatMap { it.fullyQualifiedName }.orElse(null) == FAKE_STRIPPING && source.matches(project)
+    }
+
+    fun plan(unit: CompilationUnit): List<() -> Unit> {
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return emptyList()
+        val type = owner.fullyQualifiedName.orElse(null)
+        if (type !in setOf(PROCESSING_BUILDER, ASSEMBLY_BUILDER, PROCESSING_PROVIDER, ASSEMBLY_PROVIDER) ||
+            !source.matches(project)) return emptyList()
+
+        used = true
+        return when (type) {
+            PROCESSING_PROVIDER -> providerBuilders(owner, "ProcessingRecipeBuilder", 2)
+            ASSEMBLY_PROVIDER -> providerBuilders(owner, "SequencedAssemblyRecipeBuilder", 1)
+            else -> recipeBuilder(owner, type == ASSEMBLY_BUILDER)
+        }
+    }
+
+    private fun providerBuilders(owner: ClassOrInterfaceDeclaration, builderName: String, expected: Int): List<() -> Unit> {
+        val builders = owner.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == builderName }
+        require(builders.size == expected && builders.all { it.findAncestor(com.github.javaparser.ast.expr.LambdaExpr::class.java).isPresent }) {
+            "The Create recipe provider no longer captures the data run at each $builderName factory"
+        }
+        val context = if (Neo2612LibraryDatagen.dataProviderIdentity(owner.resolve(), project))
+            "this.modporterCurrentRegistries()" else "this.registries"
+        return builders.map { builder -> { builder.addArgument(StaticJavaParser.parseExpression(context)); Unit } }
+    }
+
+    private fun recipeBuilder(owner: ClassOrInterfaceDeclaration, assembly: Boolean): List<() -> Unit> {
+        val constructor = owner.constructors.single()
+        require(constructor.parameters.size == if (assembly) 1 else 2)
+        val allocations = owner.findAll(ObjectCreationExpr::class.java).mapNotNull { creation ->
+            allocationKind(creation)?.let { creation to it }
+        }
+        require(allocations.size == 2) { "The Create builder's two context-owned allocations changed" }
+        val nested = if (assembly) owner.getMethodsByName("addStep").single().findAll(ObjectCreationExpr::class.java)
+            .single { it.type.nameAsString == "ProcessingRecipeBuilder" } else null
+        return listOf({
+            val gameConstructor = constructor.clone()
+            val arguments = NodeList<Expression>(constructor.parameters.map { NameExpr(it.nameAsString) } + NullLiteralExpr())
+            val delegate = ExplicitConstructorInvocationStmt().setThis(true).setArguments(arguments)
+            gameConstructor.setBody(BlockStmt().addStatement(delegate))
+            // Give the second constructor independent tokens before changing the original constructor.
+            val gameDeclaration = StaticJavaParser.parseBodyDeclaration(gameConstructor.toString()).asConstructorDeclaration()
+            constructor.addParameter(PROVIDER, CONTEXT)
+            constructor.body.addStatement("this.$CONTEXT = $CONTEXT;")
+            owner.members.addFirst(StaticJavaParser.parseBodyDeclaration("private final $PROVIDER $CONTEXT;"))
+            owner.addMember(LexicalPreservingPrinter.setup(gameDeclaration))
+            nested?.addArgument(StaticJavaParser.parseExpression("this.$CONTEXT"))
+            for ((creation, kind) in allocations) {
+                val args = creation.arguments.joinToString(", ") + if (creation.arguments.size == 1) ", 1" else ""
+                check(creation.replace(StaticJavaParser.parseExpression(
+                    "this.$CONTEXT == null ? $creation : $defaults.$kind(this.$CONTEXT, $args)"
+                )))
+            }
+        })
+    }
+}

@@ -6,6 +6,7 @@ import com.modporter.platforms.PlatformProfile
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.core.transforms.structural.FinalCapabilityCompatMigration
 import com.modporter.core.transforms.shared.HolderLookupProviderPropagationMigration
+import com.modporter.core.transforms.shared.LegacyArmorTextureOverrides
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonArray
@@ -6412,12 +6413,18 @@ $insertion}
                 val imports = importPattern.findAll(raw).associate { it.groupValues[2] to "${it.groupValues[1]}.${it.groupValues[2]}" }
                 val wildcardImports = wildcardImportPattern.findAll(raw).map { it.groupValues[1] }.toList()
                 val packageName = packagePattern.find(raw)?.groupValues?.get(1)
+                val reviewedItemStringLookup = com.modporter.core.transforms.structural.LegacyItemStrings
+                    .reviewedOwnerInspectionOffset(projectDir, javaFile, raw)
                 var offset = 0
                 code.lines().forEachIndexed { index, line ->
                     val lineNumber = index + 1
                     val lineStart = code.indexOf(line, offset).coerceAtLeast(offset)
                     val lineEnd = raw.indexOf('\n', lineStart).let { if (it < 0) raw.length else it }
                     val permittedLegacyRanges = mutableMapOf<String, MutableList<IntRange>>()
+                    if (reviewedItemStringLookup != null && reviewedItemStringLookup in lineStart until lineEnd) {
+                        val local = reviewedItemStringLookup - lineStart
+                        permittedLegacyRanges.getOrPut("getMethod") { mutableListOf() }.add(local..local)
+                    }
                     for ((pattern, kind) in memberCalls) {
                         for (match in pattern.findAll(line)) {
                             val literalStart = raw.indexOf('"', lineStart + match.range.last)
@@ -10143,12 +10150,8 @@ public abstract class ModPorterAbstractTreeGrower extends TreeGrower {
     }
 
     private fun rewriteLegacyArmorTextureOverride(content: String): String {
-        var modified = content.replace(
-            Regex("""public\s+(@Nullable\s+)?String\s+getArmorTexture\s*\(\s*ItemStack\s+([A-Za-z_$][\w$]*)\s*,\s*Entity\s+([A-Za-z_$][\w$]*)\s*,\s*(?:net\.minecraft\.world\.entity\.)?EquipmentSlot\s+([A-Za-z_$][\w$]*)\s*,\s*String\s+[A-Za-z_$][\w$]*\s*\)""")
-        ) { match ->
-            val nullable = match.groupValues[1].ifBlank { "" }
-            "public ${nullable}ResourceLocation getArmorTexture(ItemStack ${match.groupValues[2]}, Entity ${match.groupValues[3]}, EquipmentSlot ${match.groupValues[4]}, ArmorMaterial.Layer layer, boolean innerModel)"
-        }
+        // the legacy `type` keeps its exact 1.20.1 value in the body (LegacyArmorTextureOverrides)
+        var modified = LegacyArmorTextureOverrides.rewrite(content, unusedLayerName = "layer").source
         modified = modified.replace(
             Regex("""return\s+([A-Za-z_$][\w$.]*\.MODID)\s*\+\s*":textures/models/armor/"\s*\+\s*([^;]+?)\s*\+\s*"\.png";"""),
             """return ResourceLocation.fromNamespaceAndPath($1, "textures/models/armor/" + $2 + ".png");"""

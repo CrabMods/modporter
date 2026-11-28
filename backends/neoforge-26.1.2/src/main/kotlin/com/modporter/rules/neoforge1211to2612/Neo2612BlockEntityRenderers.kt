@@ -1,0 +1,524 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import java.nio.file.Path
+import java.util.Collections
+import java.util.IdentityHashMap
+
+/**
+ * 1.21.1 immediate block entity renderers become 26.1.2 extract/submit renderers through a
+ * generated interface that runs the unchanged source render body at submission time. Legacy
+ * item rendering inside such a renderer is bound to the same submission; item rendering
+ * anywhere else keeps its source shape, which cannot link against 26.1.2.
+ */
+/** The target item model type the resources pass binds legacy `builtin/entity` item models to. */
+class Neo2612LegacyItemModels {
+    @Volatile var type: String? = null
+    /**
+     * Item registration names (of the project namespace) whose item a library replica supplies a custom renderer
+     * (Neo2612LibraryReplicas#customRendererHolderNames): their item models may reach the 1.21.1 `builtin/entity` renderer
+     * through a vanilla parent.
+     */
+    @Volatile var customRendererItems: Set<String> = emptySet()
+}
+
+class Neo2612BlockEntityRenderers(private val project: Path, units: List<CompilationUnit>) {
+    private var renderers = false
+    private var items = false
+    private var itemModels = false
+    private val dispatch = linkedSetOf<String>()
+    /** Set when legacy item renderers are bound to a generated target item model type. */
+    val legacyItemModelType: String? get() = if (itemModels) "${Neo2612Datagen().modId(project)}:modporter_legacy_item_renderer" else null
+    /** Set when LegacyBlockEntityRenderer (and its submission Buffers) is generated. */
+    val submissionBuffers: Boolean get() = renderers || items || itemModels
+    private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
+    private val reprints = IdentityHashMap<CompilationUnit, MutableList<Expression>>()
+    internal val cameraOrientations: Set<MethodCallExpr> get() = boundCameraOrientations
+    private val boundCameraOrientations = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+    internal val transportedStaticItemCalls = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+    /** Units whose renderer value types or renderer member uses have no transport, with the reason. */
+    private val failures = IdentityHashMap<CompilationUnit, String>()
+    private val pkg by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.client.render" }
+    private val createVirtual = Neo2612CreateVirtualBlockEntities(project)
+    private var virtualBlockEntities = false
+
+    private companion object {
+        const val RENDERER = "net.minecraft.client.renderer.blockentity.BlockEntityRenderer"
+        const val ITEM_RENDERER = "net.minecraft.client.renderer.entity.ItemRenderer"
+        const val BUFFERS = "net.minecraft.client.renderer.MultiBufferSource"
+        const val ITEM_STACK_RENDERER = "net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer"
+        const val CLIENT_ITEM_EXTENSIONS = "net.neoforged.neoforge.client.extensions.common.IClientItemExtensions"
+        const val ITEM = "net.minecraft.world.item.Item"
+        const val DISPATCHER = "net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher"
+        const val CREATE_SMART_RENDERER = "com.simibubi.create.foundation.blockEntity.renderer.SmartBlockEntityRenderer"
+        const val CREATE_CUSTOM_ITEM_RENDERER = "com.simibubi.create.foundation.item.render.CustomRenderedItemModelRenderer"
+        const val CREATE_SANDPAPER = "com.simibubi.create.content.equipment.sandPaper.SandPaperItemRenderer"
+        val ITEM_RENDERER_OWNERS = setOf("net.minecraft.client.Minecraft", "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider.Context")
+        val RENDER = listOf("float", "com.mojang.blaze3d.vertex.PoseStack", BUFFERS, "int", "int")
+        val RENDER_STATIC = listOf("net.minecraft.world.item.ItemStack", "net.minecraft.world.item.ItemDisplayContext", "int", "int",
+            "com.mojang.blaze3d.vertex.PoseStack", BUFFERS, "net.minecraft.world.level.Level", "int")
+        val GET_MODEL = listOf("net.minecraft.world.item.ItemStack", "net.minecraft.world.level.Level", "net.minecraft.world.entity.LivingEntity", "int")
+    }
+
+    /** A source class that implements the 1.21.1 renderer interface itself. */
+    private fun legacyRenderer(type: ClassOrInterfaceDeclaration): Int = type.implementedTypes.indexOfFirst {
+        it.nameAsString == RENDERER.substringAfterLast('.') && it.resolve().asReferenceType().qualifiedName == RENDERER
+    }
+
+    private fun isLegacyRender(method: MethodDeclaration): Boolean {
+        if (method.nameAsString != "render" || method.parameters.size != 6 || method.isStatic) return false
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (legacyRenderer(owner) < 0) return false
+        return method.parameters.drop(1).map { it.type.resolve().describe() } == RENDER
+    }
+
+    private fun parameterOf(expression: Expression): Parameter? = (expression as? NameExpr)?.let { name ->
+        runCatching { name.resolve().toAst().orElse(null) }.getOrNull() as? Parameter
+    }
+
+    private fun reassigned(method: MethodDeclaration, parameter: Parameter) =
+        method.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.let(::parameterOf) === parameter } ||
+            method.findAll(UnaryExpr::class.java).any { (it.expression as? NameExpr)?.let(::parameterOf) === parameter }
+
+    init {
+        val legacyTypes = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
+        for (unit in units) for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (type.isInterface) continue
+            val index = legacyRenderer(type)
+            // 26.1.2 asks the renderer without a block entity (vanilla BeaconRenderer dropped the same
+            // parameter); a source answer that never reads its block entity keeps its value.
+            for (offScreen in type.methods.filter { it.nameAsString == "shouldRenderOffScreen" && it.parameters.size == 1 }) {
+                val parameter = offScreen.getParameter(0)
+                if (index < 0) {
+                    if (offScreen.annotations.none { it.nameAsString in setOf("Override", "java.lang.Override") }) continue
+                    val rendererArgument = runCatching {
+                        type.resolve().allAncestors.firstOrNull { it.qualifiedName == RENDERER }
+                            ?.typeParametersValues()?.singleOrNull()?.describe()
+                    }.getOrNull() ?: continue
+                    if (runCatching { parameter.type.resolve().describe() }.getOrNull() != rendererArgument) continue
+                }
+                val independent = offScreen.body.isPresent && offScreen.findAll(NameExpr::class.java).none { name ->
+                        name.nameAsString == parameter.nameAsString && runCatching { name.resolve().toAst().orElse(null) }.getOrNull().let { it == null || it === parameter }
+                    }
+                if (!independent && index < 0) continue
+                require(independent) {
+                    "Block entity off-screen rendering query needs a target render-state contract: ${type.nameAsString}"
+                }
+                actions.getOrPut(unit) { mutableListOf() } += { offScreen.setParameters(com.github.javaparser.ast.NodeList()) }
+            }
+            if (index < 0) continue
+            val implemented = type.implementedTypes[index]
+            val argument = implemented.typeArguments.orElse(null)?.singleOrNull()
+                ?: throw IllegalArgumentException("Raw block entity renderer needs a source block entity type: ${type.nameAsString}")
+            require(type.isAbstract || type.methods.any(::isLegacyRender)) { "Block entity renderer has no source render body: ${type.nameAsString}" }
+            legacyTypes += type
+            renderers = true
+            actions.getOrPut(unit) { mutableListOf() } += {
+                val replacement = StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyBlockEntityRenderer")
+                replacement.setTypeArguments(com.github.javaparser.ast.NodeList(argument.clone()))
+                type.implementedTypes[index] = replacement
+            }
+        }
+        bindRendererValues(units, legacyTypes)
+        units.firstOrNull { unit -> unit.getClassByName("SmartBlockEntityRenderer").flatMap { it.fullyQualifiedName }
+            .orElse(null) == CREATE_SMART_RENDERER }?.let(::bindCreateNameplateCamera)
+        // 1.21.1 item stack renderers (BlockEntityWithoutLevelRenderer subclasses, named or anonymous).
+        val itemBodies = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
+        fun extendsItemRenderer(type: ClassOrInterfaceType) = type.nameAsString == ITEM_STACK_RENDERER.substringAfterLast('.') &&
+            runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull() == ITEM_STACK_RENDERER
+        for (unit in units) {
+            unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { type -> type.extendedTypes.any(::extendsItemRenderer) }.forEach { itemBodies += it }
+            unit.findAll(ObjectCreationExpr::class.java).filter { it.anonymousClassBody.isPresent && extendsItemRenderer(it.type) }.forEach { itemBodies += it }
+            if (unit.findAll(ClassOrInterfaceType::class.java).any(::extendsItemRenderer)) itemModels = true
+        }
+        fun renderByItem(method: MethodDeclaration) = method.nameAsString == "renderByItem" && method.parameters.size == 6 && !method.isStatic &&
+            method.parentNode.orElse(null).let { it is Node && it in itemBodies } &&
+            runCatching { method.parameters.map { it.type.resolve().describe() } }.getOrNull() == listOf("net.minecraft.world.item.ItemStack",
+                "net.minecraft.world.item.ItemDisplayContext", "com.mojang.blaze3d.vertex.PoseStack", BUFFERS, "int", "int")
+        // Items that supplied client extensions through the removed Item.initializeClient.
+        for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
+            if (method.nameAsString != "initializeClient" || method.parameters.size != 1 || method.isStatic) continue
+            val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
+            if (owner.resolve().allAncestors.none { it.qualifiedName == ITEM }) continue
+            require(method.getParameter(0).type.resolve().describe() == "java.util.function.Consumer<$CLIENT_ITEM_EXTENSIONS>") {
+                "Item client extension hook needs a target registration contract: ${owner.nameAsString}.${method.declarationAsString}"
+            }
+            val chain = generateSequence(owner) { it.parentNode.orElse(null) as? ClassOrInterfaceDeclaration }.toList()
+            require(method.isPublic && chain.all { it.isPublic } && chain.dropLast(1).all { it.isStatic } &&
+                    chain.last().parentNode.orElse(null) is CompilationUnit) {
+                "Item client extension hook is not reachable from the target registration event: ${owner.nameAsString}"
+            }
+            itemModels = true
+            dispatch += owner.resolve().qualifiedName
+            val unitActions = actions.getOrPut(unit) { mutableListOf() }
+            method.annotations.filter { it.nameAsString in setOf("Override", "java.lang.Override") }.forEach { annotation -> unitActions += { annotation.remove() } }
+            for (statement in method.body.map { it.statements.toList() }.orElse(emptyList())) {
+                val call = ((statement as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression as? MethodCallExpr) ?: continue
+                if (call.nameAsString != "initializeClient" || call.scope.map { !it.isSuperExpr }.orElse(true)) continue
+                // 1.21.1 Item.initializeClient was empty; a source parent's override stays a plain call.
+                if (call.resolve().declaringType().qualifiedName == ITEM) unitActions += { statement.remove() }
+            }
+        }
+        // Item extensions answering the removed custom-renderer query keep it on a target-side interface.
+        for (unit in units) {
+            val unitActions = actions.getOrPut(unit) { mutableListOf() }
+            for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+                val body = creation.anonymousClassBody.orElse(null) ?: continue
+                if (creation.type.nameAsString != CLIENT_ITEM_EXTENSIONS.substringAfterLast('.') ||
+                    runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() != CLIENT_ITEM_EXTENSIONS) continue
+                if (body.none { it is MethodDeclaration && it.nameAsString == "getCustomRenderer" && it.parameters.isEmpty() }) continue
+                itemModels = true
+                unitActions += { creation.setType(StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyClientItemExtensions")) }
+                // The lexical printer does not observe a creation's type token; reprint it last.
+                reprints.getOrPut(unit) { mutableListOf() } += creation
+            }
+            for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val index = type.implementedTypes.indexOfFirst { it.nameAsString == CLIENT_ITEM_EXTENSIONS.substringAfterLast('.') &&
+                    runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == CLIENT_ITEM_EXTENSIONS }
+                if (index < 0 || type.methods.none { it.nameAsString == "getCustomRenderer" && it.parameters.isEmpty() }) continue
+                itemModels = true
+                unitActions += { type.implementedTypes[index] = StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyClientItemExtensions") }
+            }
+        }
+        fun inLegacy(node: Node): Boolean {
+            var current: Node? = node.parentNode.orElse(null)
+            while (current != null) {
+                if (current in legacyTypes || current in itemBodies) return true
+                current = current.parentNode.orElse(null)
+            }
+            return false
+        }
+        val calls = units.flatMap { unit -> unit.findAll(MethodCallExpr::class.java) }
+        // Submission buffers: the migrated render parameters, and the parameters of static or
+        // private helpers of a migrated renderer that every project call fills with such buffers.
+        val proven = Collections.newSetFromMap(IdentityHashMap<Parameter, Boolean>())
+        val helpers = (legacyTypes + itemBodies.filterIsInstance<ClassOrInterfaceDeclaration>()).flatMap { type ->
+            type.methods.filter { method -> !isLegacyRender(method) && !renderByItem(method) && (method.isStatic || method.isPrivate) } }
+        legacyTypes.flatMap { it.methods.filter(::isLegacyRender) }.forEach { method -> if (!reassigned(method, method.getParameter(3))) proven += method.getParameter(3) }
+        itemBodies.flatMap { body -> body.findAll(MethodDeclaration::class.java).filter(::renderByItem) }
+            .forEach { method -> if (!reassigned(method, method.getParameter(3))) proven += method.getParameter(3) }
+        val helperNames = helpers.map { it.nameAsString }.toSet()
+        // Bind by qualified signature: a call in another file may resolve to the solver's own parse.
+        val helperCalls = calls.filter { it.nameAsString in helperNames }.groupBy { call -> runCatching { call.resolve().qualifiedSignature }.getOrNull() }
+        val referenced = units.flatMap { unit -> unit.findAll(MethodReferenceExpr::class.java) }.map { it.identifier }.toSet()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (helper in helpers) {
+                if (helper.nameAsString in referenced) continue
+                val signature = runCatching { helper.resolve().qualifiedSignature }.getOrNull() ?: continue
+                // An unresolvable call of the same name may be a hidden site; the helper then stays unproven.
+                if (null in helperCalls.keys && helperCalls[null].orEmpty().any { it.nameAsString == helper.nameAsString }) continue
+                val sites = helperCalls[signature].orEmpty()
+                if (sites.isEmpty()) continue
+                for ((index, parameter) in helper.parameters.withIndex()) {
+                    if (parameter in proven || runCatching { parameter.type.resolve().describe() }.getOrNull() != BUFFERS || reassigned(helper, parameter)) continue
+                    if (sites.all { site -> site.arguments.size == helper.parameters.size && parameterOf(site.getArgument(index)) in proven }) {
+                        proven += parameter; changed = true
+                    }
+                }
+            }
+        }
+        for (unit in units) {
+            val unitActions = actions.getOrPut(unit) { mutableListOf() }
+            var retainedItemRenderer = false
+            var rewrittenItemRenderer = false
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                when (call.nameAsString) {
+                    "getItemRenderer" -> {
+                        if (call.arguments.isNonEmpty || !inLegacy(call) || call.resolve().declaringType().qualifiedName !in ITEM_RENDERER_OWNERS) continue
+                        val scope = call.scope.orElse(null)
+                        require(scope == null || scope.toString() in setOf("Minecraft.getInstance()", "net.minecraft.client.Minecraft.getInstance()") ||
+                            scope is NameExpr || scope is ThisExpr) { "Item renderer receiver has evaluation effects that need a separate rule: $call" }
+                        items = true
+                        unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyItemRenderer.instance()")) }
+                    }
+                    "renderStatic" -> {
+                        if (!inLegacy(call)) continue
+                        val resolved = call.resolve()
+                        if (resolved.declaringType().qualifiedName != ITEM_RENDERER) continue
+                        // Other overloads have no LegacyItemRenderer counterpart and cannot link on 26.1.2.
+                        if ((0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() } != RENDER_STATIC) continue
+                        require(parameterOf(call.getArgument(5)) in proven) {
+                            "Legacy item rendering needs the migrated block entity submission buffers: $call"
+                        }
+                        items = true
+                    }
+                    "getModel" -> {
+                        if (call.arguments.size != 4 || !inLegacy(call)) continue
+                        val resolved = runCatching { call.resolve() }.getOrNull() ?: continue
+                        if (resolved.declaringType().qualifiedName != ITEM_RENDERER) continue
+                        // Only `getModel(...).isGui3d()` links against LegacyItemRenderer.Model; any other use
+                        // of the 1.21.1 BakedModel result keeps a type 26.1.2 no longer has.
+                        items = true
+                    }
+                    "renderItem" -> {
+                        if (call.arguments.size != 5 || !inLegacy(call)) continue
+                        val resolved = call.resolve()
+                        if (resolved.declaringType().qualifiedName != DISPATCHER) continue
+                        val scope = call.scope.orElse(null)
+                        require(scope != null && (scope.toString() in setOf("Minecraft.getInstance().getBlockEntityRenderDispatcher()",
+                                "net.minecraft.client.Minecraft.getInstance().getBlockEntityRenderDispatcher()") || scope is NameExpr ||
+                                scope is FieldAccessExpr && scope.scope.isThisExpr)) {
+                            "Block entity item renderer receiver has evaluation effects that need a separate rule: $call"
+                        }
+                        require(parameterOf(call.getArgument(2)) in proven) {
+                            "Legacy block entity item rendering needs the migrated item submission buffers: $call"
+                        }
+                        itemModels = true
+                        unitActions += {
+                            val target = MethodCallExpr(StaticJavaParser.parseExpression("$pkg.LegacyItemStackRenderer"), "renderBlockEntity")
+                            call.replace(target)
+                            call.arguments.toList().forEach { target.addArgument(it) }
+                        }
+                    }
+                    "render" -> {
+                        if (call.arguments.size != 6) continue
+                        val declaration = runCatching { call.resolve().toAst().orElse(null) }.getOrNull() as? MethodDeclaration ?: continue
+                        require(!isLegacyRender(declaration)) { "Direct legacy block entity rendering needs a target submission contract: $call" }
+                    }
+                }
+            }
+            for (reference in unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == ITEM_RENDERER.substringAfterLast('.') }) {
+                if (runCatching { reference.resolve().asReferenceType().qualifiedName }.getOrNull() != ITEM_RENDERER) continue
+                if (!inLegacy(reference)) { retainedItemRenderer = true; continue }
+                rewrittenItemRenderer = true; items = true
+                val target = "$pkg.LegacyItemRenderer"
+                // Variable and parameter types may be lexical phantoms; replace through their owner.
+                val variable = reference.findAncestor(com.github.javaparser.ast.body.VariableDeclarator::class.java).orElse(null)?.takeIf { it.type === reference }
+                val parameter = reference.parentNode.orElse(null) as? Parameter
+                val method = (reference.parentNode.orElse(null) as? MethodDeclaration)?.takeIf { it.type === reference }
+                unitActions += {
+                    when {
+                        variable != null -> variable.setType(StaticJavaParser.parseClassOrInterfaceType(target))
+                        parameter != null && parameter.type === reference -> parameter.setType(StaticJavaParser.parseClassOrInterfaceType(target))
+                        method != null -> method.setType(StaticJavaParser.parseClassOrInterfaceType(target))
+                        else -> reference.replace(StaticJavaParser.parseClassOrInterfaceType(target))
+                    }
+                }
+            }
+            if (rewrittenItemRenderer && !retainedItemRenderer) unit.imports.filter { it.nameAsString == ITEM_RENDERER }.forEach { imported -> unitActions += { imported.remove() } }
+        }
+        bindCreateSandpaperSubmission(units)
+    }
+
+    /**
+     * The source custom item entry passes its submission buffer unchanged to its virtual render method. In SandPaper
+     * the same Minecraft renderer local serves a native item submission and a legacy baked-model draw.
+     */
+    private fun bindCreateSandpaperSubmission(units: List<CompilationUnit>) {
+        val sandpaper = units.asSequence()
+            .mapNotNull { unit -> unit.getClassByName("SandPaperItemRenderer").orElse(null) }
+            .singleOrNull { it.fullyQualifiedName.orElse(null) == CREATE_SANDPAPER } ?: return
+        if (!Neo2612CreateSourceSnapshot().matches(project)) return
+        val base = units.asSequence()
+            .mapNotNull { unit -> unit.getClassByName("CustomRenderedItemModelRenderer").orElse(null) }
+            .single { it.fullyQualifiedName.orElse(null) == CREATE_CUSTOM_ITEM_RENDERER }
+        val entry = base.getMethodsByName("renderByItem").single()
+        val dispatch = entry.findAll(MethodCallExpr::class.java).single { it.nameAsString == "render" && it.arguments.size == 8 }
+        val child = sandpaper.getMethodsByName("render").single()
+        require(sandpaper.extendedTypes.single().resolve().describe() == CREATE_CUSTOM_ITEM_RENDERER &&
+            parameterOf(dispatch.getArgument(5)) === entry.getParameter(3) &&
+            dispatch.resolve().declaringType().qualifiedName == CREATE_CUSTOM_ITEM_RENDERER &&
+            child.parameters.map { it.type.resolve().describe() } == base.getMethodsByName("render").single().parameters.map { it.type.resolve().describe() }) {
+            "Create sandpaper's source render submission changed"
+        }
+        val call = child.findAll(MethodCallExpr::class.java).single { it.nameAsString == "renderStatic" }
+        val resolved = call.resolve()
+        val receiver = call.scope.orElseThrow().asNameExpr().resolve().toAst().orElseThrow()
+        val variable = when (receiver) {
+            is com.github.javaparser.ast.body.VariableDeclarator -> receiver
+            is VariableDeclarationExpr -> receiver.variables.single()
+            else -> throw IllegalArgumentException("Create sandpaper renderer is no longer local: $call")
+        }
+        val initialize = variable.initializer.orElseThrow().asMethodCallExpr()
+        require(initialize.nameAsString == "getItemRenderer" && initialize.arguments.isEmpty() &&
+            initialize.resolve().declaringType().qualifiedName == "net.minecraft.client.Minecraft" &&
+            initialize.scope.orElseThrow().toString() == "Minecraft.getInstance()" &&
+            resolved.declaringType().qualifiedName == ITEM_RENDERER &&
+            (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() } == RENDER_STATIC &&
+            parameterOf(call.getArgument(5)) === child.getParameter(5)) {
+            "Create sandpaper native item call no longer receives the migrated submission: $call"
+        }
+        transportedStaticItemCalls += call
+        items = true
+        actions.getOrPut(sandpaper.findCompilationUnit().orElseThrow()) { mutableListOf() } += {
+            call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyItemRenderer.instance()"))
+        }
+    }
+
+    /**
+     * 1.21.1 `BlockEntityRenderer<A>` as the type of a renderer value (a field, parameter, local, return or type argument, e.g. a
+     * library builder's renderer factory) is 26.1.2 `BlockEntityRenderer<A, ?>`: a 26.1.2 renderer of A with any render state, which
+     * every renderer a 1.21.1 `BlockEntityRenderer<A>` held is in 26.1.2 (a migrated source renderer is a LegacyBlockEntityRenderer<A>,
+     * a BlockEntityRenderer<A, LegacyBlockEntityRenderer.State<A>>; another renderer is its own 26.1.2 class). That keeps the value's
+     * meaning only while the code calls no 1.21.1 renderer member on such a value, which is proven over every unit (members called on
+     * a migrated renderer itself, inside its class, keep their own transport); a project interface extending the 1.21.1 renderer has none.
+     * A refusal is the reason of its own unit (reported when the unit is planned), so other units keep their own reasons.
+     */
+    private fun bindRendererValues(units: List<CompilationUnit>, legacyTypes: Set<ClassOrInterfaceDeclaration>) {
+        for (unit in units) {
+            if (Neo2612EntityRendering.isMixinUnit(unit)) continue
+            try {
+                bindRendererValues(unit, legacyTypes)
+            } catch (failure: IllegalArgumentException) {
+                failures[unit] = failure.message ?: failure.toString()
+            }
+        }
+    }
+
+    private fun bindRendererValues(unit: CompilationUnit, legacyTypes: Set<ClassOrInterfaceDeclaration>) {
+        fun inside(node: Node) = generateSequence(node.parentNode.orElse(null)) { it.parentNode.orElse(null) }.any { it in legacyTypes }
+        val virtual = createVirtual.bind(unit) { pkg }
+        run {
+            val values = mutableListOf<ClassOrInterfaceType>()
+            for (type in unit.findAll(ClassOrInterfaceType::class.java)) {
+                if (type.nameAsString != RENDERER.substringAfterLast('.')) continue
+                if (runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull() != RENDERER) continue
+                val owner = type.parentNode.orElse(null)
+                if (owner is ClassOrInterfaceDeclaration) {
+                    require(!owner.isInterface) { "A project interface extending the 1.21.1 BlockEntityRenderer has no 26.1.2 transport: ${owner.nameAsString}" }
+                    // A migrated renderer's implemented type is the generated LegacyBlockEntityRenderer (bound above).
+                    continue
+                }
+                require(!(owner is ObjectCreationExpr && owner.type === type)) {
+                    "An anonymous 1.21.1 BlockEntityRenderer has no 26.1.2 transport: ${owner}"
+                }
+                val arguments = type.typeArguments.orElse(null)
+                require(arguments != null && arguments.size == 1) { "A raw 1.21.1 BlockEntityRenderer type has no 26.1.2 render-state argument: $type" }
+                values += type
+            }
+            for (type in values) {
+                val root = declaredType(type)
+                val declarator = root.parentNode.orElse(null) as? com.github.javaparser.ast.body.VariableDeclarator
+                // Setting one variable's type of a multi-variable declaration changes the declaration's common type, which the
+                // lexical printer cannot print (UnsupportedOperationException in 3.28.2).
+                require(declarator == null || declarator.type !== root ||
+                    ((declarator.parentNode.orElse(null) as? com.github.javaparser.ast.nodeTypes.NodeWithVariables<*>)?.variables?.size ?: 1) == 1) {
+                    "A 1.21.1 BlockEntityRenderer value type shared by several variables of one declaration has no printable 26.1.2 form: ${declarator?.parentNode?.orElse(null)}"
+                }
+                // Nor does it observe a replaced type inside a creation type: the creation is reprinted whole after every edit.
+                type.findAncestor(ObjectCreationExpr::class.java).orElse(null)
+                    ?.takeIf { creation -> creation.type.findAll(ClassOrInterfaceType::class.java).any { it === type } }
+                    ?.let { creation -> reprints.getOrPut(unit) { mutableListOf() }.let { list -> if (list.none { it === creation }) list += creation } }
+            }
+            if (values.isNotEmpty()) actions.getOrPut(unit) { mutableListOf() } += {
+                // The lexical printer drops an edit nested in a field's (phantom) variable type, and a clone keeps the printer's text of
+                // the original tokens: each enclosing declared type is edited on a clone and replaced by a fresh parse of that clone.
+                val clones = IdentityHashMap<com.github.javaparser.ast.type.Type, com.github.javaparser.ast.type.Type>()
+                val counterparts = IdentityHashMap<ClassOrInterfaceType, ClassOrInterfaceType>()
+                for (type in values) {
+                    check(type.findCompilationUnit().isPresent) { "Block entity renderer value type left its unit: $type" }
+                    val root = declaredType(type)
+                    clones.getOrPut(root) {
+                        root.clone().also { clone ->
+                            root.findAll(ClassOrInterfaceType::class.java).zip(clone.findAll(ClassOrInterfaceType::class.java))
+                                .forEach { (original, copy) -> counterparts[original] = copy }
+                        }
+                    }
+                    val target = requireNotNull(counterparts[type]) { "Block entity renderer value type has no planned counterpart: $type" }
+                    target.setTypeArguments(com.github.javaparser.ast.NodeList(target.typeArguments.get().first(), com.github.javaparser.ast.type.WildcardType()))
+                }
+                for ((root, clone) in clones) {
+                    val fresh = StaticJavaParser.parseType(clone.toString())
+                    when (val owner = root.parentNode.orElse(null)) {
+                        is com.github.javaparser.ast.body.VariableDeclarator -> if (owner.type === root) owner.setType(fresh) else check(root.replace(fresh))
+                        is Parameter -> if (owner.type === root) owner.setType(fresh) else check(root.replace(fresh))
+                        is MethodDeclaration -> if (owner.type === root) owner.setType(fresh) else check(root.replace(fresh))
+                        else -> check(root.replace(fresh)) { "Block entity renderer value type cannot be replaced: $root" }
+                    }
+                }
+            }
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                val declaring = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
+                if (declaring != RENDERER || call === virtual?.immediateCall) continue
+                val scope = call.scope.orElse(null)
+                require((scope == null || scope is ThisExpr || scope is SuperExpr) && inside(call)) {
+                    "A 1.21.1 BlockEntityRenderer member called on a renderer value has no 26.1.2 counterpart: $call"
+                }
+            }
+            for (reference in unit.findAll(MethodReferenceExpr::class.java)) {
+                val declaring = runCatching { reference.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
+                require(declaring != RENDERER) { "A 1.21.1 BlockEntityRenderer member reference has no 26.1.2 counterpart: $reference" }
+            }
+        }
+        if (virtual != null) {
+            virtualBlockEntities = true
+            actions.getOrPut(unit) { mutableListOf() } += virtual.rewrite
+        }
+    }
+
+    /** The outermost type enclosing [type] (a type parameter's bound stops at the bound: a type parameter is not a parsable type). */
+    private fun declaredType(type: ClassOrInterfaceType): com.github.javaparser.ast.type.Type {
+        var current: com.github.javaparser.ast.type.Type = type
+        while (true) {
+            val parent = current.parentNode.orElse(null)
+            if (parent !is com.github.javaparser.ast.type.Type || parent is com.github.javaparser.ast.type.TypeParameter) return current
+            current = parent
+        }
+    }
+
+    /** A generated item class (Neo2612LibraryReplicas) whose 1.21.1 initializeClient the client extension event calls. */
+    fun requireItemExtensions(owner: String) {
+        itemModels = true
+        dispatch += owner
+    }
+
+    /** The pinned Frogport and Postbox draw the nameplate with the buffer from their own submission. */
+    private fun bindCreateNameplateCamera(unit: CompilationUnit) {
+        val owner = unit.getClassByName("SmartBlockEntityRenderer").orElseThrow()
+        if (!Neo2612CreateSourceSnapshot().matches(project)) return
+        require(owner.resolve().allAncestors.any { it.qualifiedName == RENDERER })
+        val method = owner.getMethodsByName("renderNameplateOnHover").single()
+        val buffer = method.parameters.single { it.type.resolve().describe() == BUFFERS }
+        val orientation = method.findAll(MethodCallExpr::class.java).single { it.nameAsString == "cameraOrientation" && it.arguments.isEmpty() }
+        val dispatcher = orientation.scope.orElseThrow().asMethodCallExpr()
+        require(dispatcher.nameAsString == "getEntityRenderDispatcher" && dispatcher.arguments.isEmpty() &&
+            dispatcher.resolve().declaringType().qualifiedName == "net.minecraft.client.Minecraft" &&
+            orientation.resolve().declaringType().qualifiedName == Neo2612EntityRendering.DISPATCHER)
+        val receiver = dispatcher.scope.orElseThrow().asNameExpr()
+        val minecraft = method.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+            .single { it.nameAsString == receiver.nameAsString }
+        val singleton = minecraft.initializer.orElseThrow().asMethodCallExpr().resolve()
+        require(singleton.isStatic && singleton.declaringType().qualifiedName == "net.minecraft.client.Minecraft" &&
+            singleton.name == "getInstance" && singleton.numberOfParams == 0)
+        boundCameraOrientations.add(orientation)
+        actions.getOrPut(unit) { mutableListOf() } += {
+            orientation.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBlockEntityRenderer"))
+            orientation.addArgument(NameExpr(buffer.nameAsString))
+        }
+    }
+
+    fun plan(unit: CompilationUnit): List<() -> Unit> {
+        failures[unit]?.let { throw IllegalArgumentException(it) }
+        return actions[unit].orEmpty()
+    }
+    fun reprints(unit: CompilationUnit): List<Expression> = reprints[unit].orEmpty()
+
+    fun generated(): Map<Path, String> {
+        val names = (if (renderers || items || itemModels) listOf("LegacyBlockEntityRenderer") else emptyList()) +
+            (if (virtualBlockEntities) listOf("LegacyVirtualBlockEntities") else emptyList()) +
+            (if (items) listOf("LegacyItemRenderer") else emptyList()) +
+            if (itemModels) listOf("LegacyItemStackRenderer", "LegacyClientItemExtensions", "LegacyItemRendererModel") else emptyList()
+        val calls = dispatch.joinToString("\n") { owner ->
+            "            if (item instanceof $owner source) {\n" +
+                "                source.initializeClient(extensions -> event.registerItem(extensions, item));\n" +
+                "                continue;\n" +
+                "            }"
+        }
+        return names.associate { name ->
+            val text = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
+                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
+                .replace("@ENTITY_PACKAGE@", "${pkg.substringBeforeLast('.')}.entity")
+                .replace("@MODID@", Neo2612Datagen().modId(project)).replace("@DISPATCH@", calls)
+            project.resolve("src/main/java/${pkg.replace('.', '/')}/$name.java") to text
+        }
+    }
+}

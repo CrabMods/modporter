@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.Model;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.ArmorModelSet;
+import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
+import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
+
+/**
+ * A 1.21.1 project drawing of armour layers through HumanoidArmorLayer's own inner and outer armour models (a "layered"
+ * armour item: each layer texture drawn on one of the two models with the item slot's parts, armorCutoutNoCull, no
+ * overlay, a fixed colour, no glint and no trim).
+ *
+ * <p>1.21.1 HumanoidArmorLayer held one inner armour model (the renderer's inner deformation, drawn for LEGS) and one
+ * outer armour model (outer deformation, drawn for HEAD, CHEST and FEET) and showed the parts of the drawn slot
+ * (setPartVisibility). 26.1.2 holds one model per slot (ArmorModelSet, HumanoidModel#createArmorMeshSet): the slot's
+ * parts only, LEGS built at the inner deformation and HEAD, CHEST and FEET at the outer one, posed from the render state
+ * as 1.21.1 copied the parent model's pose. A pass whose 1.21.1 model is the one 26.1.2 builds for the slot draws that
+ * model; the other pass draws the same slot model with every cube re-grown from the set's deformation of that model to
+ * the set's other deformation (both read from the set's own LEGS and CHEST body cubes), which is the slot's model the
+ * same mesh factory builds at that deformation: vertex positions are those of ModelPart.Cube for that growth, texture
+ * coordinates and normals do not depend on growth.
+ *
+ * <p>Young wearers other than armour stands draw the adult models with the 1.21.1 young transform
+ * ({@link LegacyBabyArmor#young}); armour stands draw the 26.1.2 small armour stand set, whose meshes bake the same
+ * young transform (HumanoidModel.BABY_TRANSFORMER, the 1.21.1 HumanoidModel young parameters).
+ */
+public final class LegacyLayeredArmor {
+    private record Key(Model<?> base, boolean young) {
+    }
+
+    private static final Map<Key, Model<?>> REGROWN = Collections.synchronizedMap(new HashMap<>());
+    /** Float rounding of a growth read back from vertex positions (pixels). */
+    private static final float TOLERANCE = 1.0E-4F;
+
+    private LegacyLayeredArmor() {
+    }
+
+    /** The 1.21.1 inner ({@code inner}) or outer armour model of {@code layer} showing {@code slot}'s parts, for {@code state}. */
+    public static Model<?> model(HumanoidArmorLayer<?, ?, ?> layer, HumanoidRenderState state, EquipmentSlot slot, boolean inner) {
+        @MIXIN@ models = (@MIXIN@) (Object) layer;
+        boolean young = state.isBaby && state.entityType != EntityType.ARMOR_STAND;
+        ArmorModelSet<?> set = state.isBaby && !young ? models.modporter$babyModelSet() : models.modporter$modelSet();
+        HumanoidModel<?> base = (HumanoidModel<?>) set.get(slot);
+        Model<?> posed = young ? LegacyBabyArmor.young(base) : base;
+        // 26.1.2 builds the LEGS model at the inner deformation and the HEAD, CHEST and FEET models at the outer one.
+        if (inner == (slot == EquipmentSlot.LEGS)) {
+            return posed;
+        }
+        return REGROWN.computeIfAbsent(new Key(base, young), key -> regrown(set, base, posed, slot == EquipmentSlot.LEGS));
+    }
+
+    /** One 1.21.1 renderModel call: the model in armorCutoutNoCull(texture), no overlay, the given ARGB colour. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void submit(SubmitNodeCollector collector, int order, Model<?> model, HumanoidRenderState state, PoseStack poseStack, int light, int color,
+                              Identifier texture) {
+        collector.order(order).submitModel((Model) model, state, poseStack, RenderTypes.armorCutoutNoCull(texture), light, OverlayTexture.NO_OVERLAY,
+            color, null, state.outlineColor, null);
+    }
+
+    private static Model<?> regrown(ArmorModelSet<?> set, HumanoidModel<?> base, Model<?> posed, boolean baseInner) {
+        float innerGrowth = growth(((HumanoidModel<?>) set.legs()).body, "LEGS");
+        float outerGrowth = growth(((HumanoidModel<?>) set.chest()).body, "CHEST");
+        float from = baseInner ? innerGrowth : outerGrowth;
+        float to = baseInner ? outerGrowth : innerGrowth;
+        Map<String, List<ModelPart.Cube>> cubes = new LinkedHashMap<>();
+        base.root().visit(new PoseStack(), (pose, path, index, cube) -> cubes.computeIfAbsent(path, ignored -> new ArrayList<>()).add(cube));
+        List<ModelPart[]> pairs = new ArrayList<>();
+        ModelPart root = copy(base.root(), "", cubes, from, to, pairs);
+        return new Regrown(root, base, posed, pairs);
+    }
+
+    /** The copy of {@code source} (at {@code path}) holding its re-grown cubes and the copies of the children that hold cubes. */
+    private static ModelPart copy(ModelPart source, String path, Map<String, List<ModelPart.Cube>> cubes, float from, float to, List<ModelPart[]> pairs) {
+        Map<String, ModelPart> children = new LinkedHashMap<>();
+        String prefix = path + "/";
+        List<String> names = new ArrayList<>();
+        for (String other : cubes.keySet()) {
+            if (other.startsWith(prefix)) {
+                String name = other.substring(prefix.length()).split("/", 2)[0];
+                if (!names.contains(name)) {
+                    names.add(name);
+                }
+            }
+        }
+        for (String name : names) {
+            children.put(name, copy(source.getChild(name), prefix + name, cubes, from, to, pairs));
+        }
+        List<ModelPart.Cube> own = new ArrayList<>();
+        for (ModelPart.Cube cube : cubes.getOrDefault(path, List.of())) {
+            own.add(regrow(cube, from, to));
+        }
+        ModelPart copy = new ModelPart(own, children);
+        pairs.add(new ModelPart[] {copy, source});
+        return copy;
+    }
+
+    /** The growth of the single uniformly grown box of a set's body part. */
+    private static float growth(ModelPart body, String model) {
+        List<ModelPart.Cube> own = new ArrayList<>();
+        body.visit(new PoseStack(), (pose, path, index, cube) -> {
+            if (path.isEmpty()) {
+                own.add(cube);
+            }
+        });
+        if (own.isEmpty()) {
+            throw new IllegalStateException("The " + model + " armour model of this layer has no body box to read its deformation from");
+        }
+        float[] growth = growths(own.get(0));
+        for (ModelPart.Cube cube : own) {
+            float[] other = growths(cube);
+            for (int axis = 0; axis < 3; axis++) {
+                if (Math.abs(other[axis] - growth[0]) > TOLERANCE) {
+                    throw new IllegalStateException("The " + model + " armour model body is not grown uniformly: " + other[0] + ", " + other[1] + ", " + other[2]);
+                }
+            }
+        }
+        return growth[0];
+    }
+
+    private static float[] growths(ModelPart.Cube cube) {
+        float[][] range = range(cube);
+        float[] min = {cube.minX, cube.minY, cube.minZ};
+        float[] max = {cube.maxX, cube.maxY, cube.maxZ};
+        float[] growth = new float[3];
+        for (int axis = 0; axis < 3; axis++) {
+            growth[axis] = min[axis] - range[0][axis];
+            if (!(range[0][axis] < range[1][axis]) || Math.abs((range[1][axis] - max[axis]) - growth[axis]) > TOLERANCE) {
+                throw new IllegalStateException("An armour model cube is no box grown from its bounds on axis " + axis);
+            }
+        }
+        return growth;
+    }
+
+    /** Lowest and highest vertex position per axis. */
+    private static float[][] range(ModelPart.Cube cube) {
+        float[] low = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
+        float[] high = {Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
+        for (ModelPart.Polygon polygon : cube.polygons) {
+            for (ModelPart.Vertex vertex : polygon.vertices()) {
+                float[] position = {vertex.x(), vertex.y(), vertex.z()};
+                for (int axis = 0; axis < 3; axis++) {
+                    low[axis] = Math.min(low[axis], position[axis]);
+                    high[axis] = Math.max(high[axis], position[axis]);
+                }
+            }
+        }
+        return new float[][] {low, high};
+    }
+
+    /**
+     * The cube with growth {@code to + (g - from)} per axis, g its own growth: a box grown by the set's deformation plus a
+     * constant (the hat's 0.5, the legs' -0.1) keeps that constant. Vertices move to the new box corners as the
+     * ModelPart.Cube constructor places them; texture coordinates and normals are kept.
+     */
+    private static ModelPart.Cube regrow(ModelPart.Cube cube, float from, float to) {
+        float[] growth = growths(cube);
+        float[][] range = range(cube);
+        float[] min = {cube.minX, cube.minY, cube.minZ};
+        float[] max = {cube.maxX, cube.maxY, cube.maxZ};
+        float[] low = new float[3];
+        float[] high = new float[3];
+        for (int axis = 0; axis < 3; axis++) {
+            // A box grown by exactly the set's deformation gets exactly the other one (the vanilla body and arm boxes).
+            float offset = growth[axis] - from;
+            float regrown = Math.abs(offset) <= TOLERANCE ? to : to + offset;
+            low[axis] = min[axis] - regrown;
+            high[axis] = max[axis] + regrown;
+        }
+        EnumSet<Direction> faces = EnumSet.noneOf(Direction.class);
+        for (int index = 0; index < cube.polygons.length; index++) {
+            faces.add(Direction.values()[index]);
+        }
+        ModelPart.Cube copy = new ModelPart.Cube(0, 0, cube.minX, cube.minY, cube.minZ, cube.maxX - cube.minX, cube.maxY - cube.minY,
+            cube.maxZ - cube.minZ, 0.0F, 0.0F, 0.0F, false, 1.0F, 1.0F, faces);
+        for (int index = 0; index < cube.polygons.length; index++) {
+            ModelPart.Polygon polygon = cube.polygons[index];
+            ModelPart.Vertex[] vertices = new ModelPart.Vertex[polygon.vertices().length];
+            for (int corner = 0; corner < vertices.length; corner++) {
+                ModelPart.Vertex vertex = polygon.vertices()[corner];
+                vertices[corner] = new ModelPart.Vertex(
+                    vertex.x() == range[0][0] ? low[0] : high[0],
+                    vertex.y() == range[0][1] ? low[1] : high[1],
+                    vertex.z() == range[0][2] ? low[2] : high[2],
+                    vertex.u(), vertex.v());
+            }
+            copy.polygons[index] = new ModelPart.Polygon(vertices, polygon.normal());
+        }
+        return copy;
+    }
+
+    /** The re-grown model: posed each draw exactly as the slot model it was made from ({@code posed}, the adult or young form). */
+    private static final class Regrown extends Model<HumanoidRenderState> {
+        private final Model<?> posed;
+        private final List<ModelPart[]> pairs;
+
+        Regrown(ModelPart root, HumanoidModel<?> base, Model<?> posed, List<ModelPart[]> pairs) {
+            super(root, base.renderType());
+            this.posed = posed;
+            this.pairs = pairs;
+        }
+
+        @Override
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public void setupAnim(HumanoidRenderState state) {
+            ((Model) this.posed).setupAnim(state);
+            for (ModelPart[] pair : this.pairs) {
+                ModelPart copy = pair[0];
+                ModelPart source = pair[1];
+                copy.x = source.x;
+                copy.y = source.y;
+                copy.z = source.z;
+                copy.xRot = source.xRot;
+                copy.yRot = source.yRot;
+                copy.zRot = source.zRot;
+                copy.xScale = source.xScale;
+                copy.yScale = source.yScale;
+                copy.zScale = source.zScale;
+                copy.visible = source.visible;
+                copy.skipDraw = source.skipDraw;
+            }
+        }
+    }
+}

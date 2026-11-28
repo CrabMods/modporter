@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+package @ENTITY_PACKAGE@;
+
+import java.util.function.Consumer;
+import net.minecraft.util.Mth;
+
+/**
+ * The 1.21.1 AnimationState: a start time and an accumulated, speed-scaled animation time that each
+ * update advances by the elapsed whole milliseconds times the speed. 26.1.2 AnimationState only keeps
+ * a start tick and derives the time from the age, so a speed that changes over time, and the
+ * per-update truncation, are only reproduced by keeping the 1.21.1 state.
+ */
+public class LegacyAnimationState {
+    private static final long STOPPED = Long.MAX_VALUE;
+    private long lastTime = STOPPED;
+    private long accumulatedTime;
+
+    public void start(int tickCount) {
+        this.lastTime = (long) tickCount * 1000L / 20L;
+        this.accumulatedTime = 0L;
+    }
+
+    public void startIfStopped(int tickCount) {
+        if (!this.isStarted()) {
+            this.start(tickCount);
+        }
+    }
+
+    public void animateWhen(boolean condition, int tickCount) {
+        if (condition) {
+            this.startIfStopped(tickCount);
+        } else {
+            this.stop();
+        }
+    }
+
+    public void stop() {
+        this.lastTime = STOPPED;
+    }
+
+    public void ifStarted(Consumer<LegacyAnimationState> action) {
+        if (this.isStarted()) {
+            action.accept(this);
+        }
+    }
+
+    public void updateTime(float ageInTicks, float speed) {
+        if (this.isStarted()) {
+            long now = Mth.lfloor((double) (ageInTicks * 1000.0F / 20.0F));
+            this.accumulatedTime = this.accumulatedTime + (long) ((float) (now - this.lastTime) * speed);
+            this.lastTime = now;
+        }
+    }
+
+    public void fastForward(int ticks, float speed) {
+        if (this.isStarted()) {
+            this.accumulatedTime += (long) ((float) (ticks * 1000) * speed) / 20L;
+        }
+    }
+
+    public long getAccumulatedTime() {
+        return this.accumulatedTime;
+    }
+
+    public boolean isStarted() {
+        return this.lastTime != STOPPED;
+    }
+}

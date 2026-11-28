@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.animal.sheep.Sheep;
+
+/**
+ * The 1.21.1 sheep renderer: the 1.21.1 sheep model (its 1.21.1 vanilla definition) with a 0.7 shadow, the 1.21.1
+ * fur layer and the sheep texture (pixel-identical in 26.1.2).
+ */
+public class LegacySheepRenderer extends LegacyMobRenderer<Sheep, LegacySheepModel<Sheep>> {
+    private static final Identifier SHEEP_LOCATION = Identifier.withDefaultNamespace("textures/entity/sheep/sheep.png");
+
+    public LegacySheepRenderer(EntityRendererProvider.Context context) {
+        super(context, new LegacySheepModel<>(LegacySheepModel.createBodyLayer().bakeRoot()), 0.7F);
+        this.addLayer(new LegacySheepFurLayer(this, context.getModelSet()));
+    }
+
+    @Override
+    public Identifier getTextureLocation(Sheep entity) {
+        return SHEEP_LOCATION;
+    }
+}

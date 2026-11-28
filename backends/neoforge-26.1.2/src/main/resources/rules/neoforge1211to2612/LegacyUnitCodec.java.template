@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.Encoder;
+import com.mojang.serialization.MapCodec;
+import java.util.List;
+import java.util.function.Supplier;
+
+/** DFU 8's zero-field record codec used a list builder under compressed ops. */
+public final class LegacyUnitCodec {
+    private LegacyUnitCodec() {}
+
+    public static <A> Codec<A> unit(A value) {
+        return unit(() -> value);
+    }
+
+    public static <A> Codec<A> unit(Supplier<A> supplier) {
+        return Codec.of(new Encoder<A>() {
+            @Override public <T> DataResult<T> encode(A input, DynamicOps<T> ops, T prefix) {
+                return ops.compressMaps() ? ops.mergeToList(prefix, List.of()) : ops.mapBuilder().build(prefix);
+            }
+        }, MapCodec.unit(supplier).codec(), "Unit");
+    }
+}

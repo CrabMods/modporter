@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import java.util.Set;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.world.entity.PositionMoveRotation;
+import net.minecraft.world.entity.Relative;
+import net.minecraft.world.level.portal.TeleportTransition;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * NeoForge 1.21.1 {@code ServerPlayer#changeDimension(DimensionTransition)} for the dimension changes
+ * {@code @SERVER@.LegacyServerPlayers} starts. 26.1.2 {@code ServerPlayer#teleport(TeleportTransition)} has the same steps
+ * plus {@code removeVehicle()} (not passenger), {@code stopUsingItem()} and {@code teleportSpectators(...)}, which these
+ * teleports skip, and positions the player through the connection's teleport, which serves the 1.21.1 body.
+ */
+@Mixin(ServerPlayer.class)
+public abstract class LegacyTeleportPlayerMixin {
+    @WrapWithCondition(method = "teleport(Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/server/level/ServerPlayer;",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerPlayer;removeVehicle()V"))
+    private boolean modporter$legacyKeepsVehicleRemoval(ServerPlayer player, @Local(argsOnly = true) TeleportTransition transition) {
+        return !@SERVER@.LegacyServerPlayers.isLegacy(transition);
+    }
+
+    @WrapWithCondition(method = "teleport(Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/server/level/ServerPlayer;",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerPlayer;stopUsingItem()V"))
+    private boolean modporter$legacyKeepsItemUse(ServerPlayer player, @Local(argsOnly = true) TeleportTransition transition) {
+        return !@SERVER@.LegacyServerPlayers.isLegacy(transition);
+    }
+
+    @WrapWithCondition(method = "teleport(Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/server/level/ServerPlayer;",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerPlayer;teleportSpectators(Lnet/minecraft/world/level/portal/TeleportTransition;Lnet/minecraft/server/level/ServerLevel;)V"))
+    private boolean modporter$legacyKeepsSpectators(ServerPlayer player, TeleportTransition moved, ServerLevel oldLevel,
+                                                    @Local(argsOnly = true) TeleportTransition transition) {
+        return !@SERVER@.LegacyServerPlayers.isLegacy(transition);
+    }
+
+    @WrapOperation(method = "teleport(Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/server/level/ServerPlayer;",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/server/network/ServerGamePacketListenerImpl;teleport(Lnet/minecraft/world/entity/PositionMoveRotation;Ljava/util/Set;)V"))
+    private void modporter$legacyPosition(ServerGamePacketListenerImpl connection, PositionMoveRotation destination, Set<Relative> relatives,
+                                          Operation<Void> original, @Local(argsOnly = true) TeleportTransition transition) {
+        if (@SERVER@.LegacyServerPlayers.isLegacy(transition)) {
+            @SERVER@.LegacyServerPlayers.connectionTeleport(connection, () -> original.call(connection, destination, relatives));
+        } else {
+            original.call(connection, destination, relatives);
+        }
+    }
+}

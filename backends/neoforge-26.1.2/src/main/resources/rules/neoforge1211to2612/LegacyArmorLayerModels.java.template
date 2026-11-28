@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.renderer.entity.ArmorModelSet;
+import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+/**
+ * The per-slot armour models of a 26.1.2 HumanoidArmorLayer (adult and baby sets), which the 1.21.1 layered armour
+ * drawing of this mod ({@code @HELPER@.LegacyLayeredArmor}) draws its inner and outer passes with.
+ */
+@Mixin(HumanoidArmorLayer.class)
+public interface @CLASS@ {
+    @Accessor("modelSet")
+    ArmorModelSet<?> modporter$modelSet();
+
+    @Accessor("babyModelSet")
+    ArmorModelSet<?> modporter$babyModelSet();
+}

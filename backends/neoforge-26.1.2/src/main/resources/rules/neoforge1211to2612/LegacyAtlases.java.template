@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Set;
+import java.util.function.Function;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.data.AtlasIds;
+import net.minecraft.resources.Identifier;
+
+/**
+ * Sprite lookups of the 1.21.1 blocks atlas (InventoryMenu.BLOCK_ATLAS = TextureAtlas.LOCATION_BLOCKS,
+ * textures/atlas/blocks.png) on 26.1.2. The 1.21.1 client jar (sha256 @SOURCE_SHA256@) assets/minecraft/atlases/blocks.json
+ * stitched the directories block/, item/ and entity/conduit/, the singles entity/bell/bell_body,
+ * entity/decorated_pot/decorated_pot_side and entity/enchanting_table_book, and the item trim palettes. The 26.1.2 client
+ * jar (sha256 @TARGET_SHA256@) stitches block/, entity/conduit/, entity/bell/bell_body and
+ * entity/enchantment/enchanting_table_book into it and moved item/ and the item trims into the items atlas. NeoForge adds
+ * neoforge:white on both sides and mod atlas sources are the same resources on both sides. A lookup answers the 26.1.2
+ * sprite only when the 1.21.1 blocks atlas answered the same texture (a missing texture is missing on both sides);
+ * a texture that only one of the two atlases stitches fails instead of drawing another sprite.
+ */
+public final class LegacyAtlases {
+    private static final Identifier MISSING = MissingTextureAtlasSprite.getLocation();
+    /** 1.21.1 blocks atlas singles that 26.1.2 stitches into neither its blocks nor its items atlas. */
+    private static final Set<Identifier> SOURCE_ONLY = Set.of(Identifier.withDefaultNamespace("entity/decorated_pot/decorated_pot_side"),
+        Identifier.withDefaultNamespace("entity/enchanting_table_book"));
+    /** 26.1.2 blocks atlas singles the 1.21.1 blocks atlas did not stitch. */
+    private static final Set<Identifier> TARGET_ONLY = Set.of(Identifier.withDefaultNamespace("entity/enchantment/enchanting_table_book"));
+    private static final Function<Identifier, TextureAtlasSprite> BLOCKS = LegacyAtlases::block;
+
+    private LegacyAtlases() {}
+
+    /** 1.21.1 Minecraft.getTextureAtlas(InventoryMenu.BLOCK_ATLAS): a lookup in the current blocks atlas. */
+    public static Function<Identifier, TextureAtlasSprite> blocks() {
+        return BLOCKS;
+    }
+
+    private static boolean missing(Identifier texture, TextureAtlasSprite sprite) {
+        return sprite.contents().name().equals(MISSING) && !texture.equals(MISSING);
+    }
+
+    /** 1.21.1 getTextureAtlas(BLOCK_ATLAS).apply(texture): the stitched sprite, else the atlas' missing sprite. */
+    public static TextureAtlasSprite block(Identifier texture) {
+        TextureAtlasSprite sprite = Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS).getSprite(texture);
+        if (missing(texture, sprite) && !missing(texture, Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.ITEMS).getSprite(texture))) {
+            throw new IllegalStateException("1.21.1 stitched " + texture + " into the blocks atlas; 26.1.2 stitches it into the items atlas");
+        }
+        check(texture, sprite);
+        return sprite;
+    }
+
+    /**
+     * Fails unless [sprite], the 26.1.2 answer for [texture] from the blocks atlas or (ModelManager's material baker)
+     * the blocks then the items atlas, is the sprite the 1.21.1 blocks atlas answered.
+     */
+    public static void check(Identifier texture, TextureAtlasSprite sprite) {
+        if (!sprite.atlasLocation().equals(TextureAtlas.LOCATION_BLOCKS)) {
+            throw new IllegalStateException("1.21.1 drew " + texture + " from the blocks atlas; 26.1.2 stitches it into " + sprite.atlasLocation());
+        }
+        if (missing(texture, sprite) ? SOURCE_ONLY.contains(texture) : TARGET_ONLY.contains(texture)) {
+            throw new IllegalStateException("Only one of the 1.21.1 and 26.1.2 blocks atlases stitches " + texture);
+        }
+    }
+}

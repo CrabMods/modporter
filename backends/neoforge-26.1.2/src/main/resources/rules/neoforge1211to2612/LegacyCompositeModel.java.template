@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonDeserializationContext;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.mojang.math.Transformation;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.ResolvedModel;
+import net.minecraft.client.resources.model.UnbakedModel;
+import net.minecraft.client.resources.model.cuboid.ItemModelGenerator;
+import net.minecraft.client.resources.model.cuboid.ItemTransforms;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.GsonHelper;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ModelEvent;
+import net.neoforged.neoforge.model.data.ModelData;
+import net.neoforged.neoforge.model.data.ModelProperty;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The NeoForge 21.1 composite model ({@code neoforge:composite}, CompositeModel) of this mod's models whose children reach
+ * 1.21.1 custom geometry, read under the loader id {@code @MODID@:modporter_legacy_composite} the resource rewrite gives
+ * them (every other key of the 1.21.1 JSON kept) and baked by the legacy geometry block state and item model types as
+ * 1.21.1 baked it. 26.1.2's own composite is static; the 1.21.1 one is a dynamic model:
+ * <ul>
+ * <li>{@link Loader#read}: CompositeModel.Loader (:338-368): {@code children} is an ordered object of full BlockModel JSON
+ * (each with its own render_type, neoforge_data and loader) read in GSON order, which is also the item pass order; an
+ * empty or missing one is rejected; {@code item_render_order} replaces the passes and may name children only.</li>
+ * <li>{@link #bake}: CompositeModel#bake (:69-97): the composite's particle, its root transform composed into the model
+ * state, every child visible by the nearest {@code visibility} entry of the composite's chain (default visible) baked as
+ * 1.21.1 BlockModel#bake did (its custom geometry with its own context, else a SimpleBakedModel of its elements with the
+ * render type its own chain resolved), and the item passes, an invisible one being an error.</li>
+ * <li>{@link Baked}: CompositeModel.Baked (:107-187): quads of every child whose render types for the block state (read with
+ * the composite's data) contain the asked render type (all children for a null render type), each read with its own part
+ * data; model data collected per child; render types the union of the children's; the item passes; the composite's
+ * ambient occlusion, gui3d, block light, particle, transforms and overrides.</li>
+ * </ul>
+ * The composite's own render_type is not applied to its children, as in 1.21.1.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyCompositeModel implements LegacyUnbakedGeometry<LegacyCompositeModel> {
+    /** The loader id the resource rewrite gives this mod's legacy composites. */
+    public static final Identifier LOADER = Identifier.fromNamespaceAndPath("@MODID@", "modporter_legacy_composite");
+
+    /** One child: its 26.1.2 inline model and the 1.21.1 JSON it was read from. */
+    record Child(UnbakedModel model, JsonObject json) {}
+
+    private final Map<String, Child> children;
+    private final List<String> itemPasses;
+
+    LegacyCompositeModel(Map<String, Child> children, List<String> itemPasses) {
+        this.children = children;
+        this.itemPasses = itemPasses;
+    }
+
+    @SubscribeEvent
+    static void registerLoaders(ModelEvent.RegisterLoaders event) {
+        LegacyGeometries.register(event, LOADER, Loader.INSTANCE);
+    }
+
+    /**
+     * 1.21.1 BlockModel#resolveParents of every child (:197-199 through CompositeModel#resolveParents): 26.1.2 discovers each
+     * inline child's dependencies (its parent chain, and for custom geometry the models it bakes) with the composite's.
+     */
+    @Override
+    public void resolveParents(Function<Identifier, ModelBaker.UnbakedModel> modelGetter, LegacyGeometryBakingContext context) {
+        if (!(modelGetter instanceof LegacyGeometries.Discovery discovery)) {
+            throw new IllegalStateException("1.21.1 CompositeModel#resolveParents with a model getter other than the one ModelBakery handed resolveParents");
+        }
+        for (Child child : this.children.values()) child.model().resolveDependencies(discovery.resolver());
+    }
+
+    @Override
+    public Set<String> getConfigurableComponentNames() {
+        return this.children.keySet();
+    }
+
+    @Override
+    public LegacyBakedModel bake(LegacyGeometryBakingContext context, ModelBaker baker, Function<@RENDER_PACKAGE@.LegacyMaterials.Material, TextureAtlasSprite> spriteGetter,
+                                 ModelBaker.ModelState modelState, LegacyItemOverrides overrides) {
+        TextureAtlasSprite particle = spriteGetter.apply(context.getMaterial("particle"));
+        Transformation rootTransform = context.getRootTransform();
+        if (!rootTransform.isIdentity()) {
+            throw new IllegalStateException("1.21.1 composite " + context.getModelName() + " composed its root transform into the children's model state "
+                + "(UnbakedGeometryHelper#composeRootTransformIntoModelState); an arbitrary child model state has no 26.1.2 transport");
+        }
+        if (!(baker instanceof LegacyGeometries.Baker legacy) || !(modelState instanceof LegacyModelStates.Variant variant)) {
+            throw new IllegalStateException("1.21.1 composite " + context.getModelName() + " baked outside the legacy geometry block state and item model types");
+        }
+        Map<String, LegacyBakedModel> parts = new LinkedHashMap<>();
+        for (Map.Entry<String, Child> entry : this.children.entrySet()) {
+            String name = entry.getKey();
+            if (!context.isComponentVisible(name, true)) continue;
+            parts.put(name, bakeChild(context.getModelName(), name, entry.getValue(), legacy, spriteGetter, variant));
+        }
+        List<LegacyBakedModel> passes = new ArrayList<>();
+        for (String name : this.itemPasses) {
+            LegacyBakedModel model = parts.get(name);
+            if (model == null) throw new IllegalStateException("Specified \"" + name + "\" in \"item_render_order\", but that is not a child of this model.");
+            passes.add(model);
+        }
+        return new Baked(context.isGui3d(), context.useBlockLight(), context.useAmbientOcclusion(), particle, context.getTransforms(), overrides,
+            java.util.Collections.unmodifiableMap(parts), List.copyOf(passes));
+    }
+
+    /**
+     * 1.21.1 BlockModel#bake(baker, model, sprites, state, true) of an inline child (BlockModel :248-276): the custom
+     * geometry of the nearest model of its chain naming a loader, baked with the child's own context and the composite's
+     * baker and sprite getter; else a SimpleBakedModel of its elements with the render type its chain resolved.
+     */
+    private static LegacyBakedModel bakeChild(String composite, String name, Child child, LegacyGeometries.Baker baker,
+                                              Function<@RENDER_PACKAGE@.LegacyMaterials.Material, TextureAtlasSprite> sprites, LegacyModelStates.Variant state) {
+        if (child.json().has("overrides") && !child.json().getAsJsonArray("overrides").isEmpty()) {
+            throw new IllegalStateException("1.21.1 composite " + composite + " child \"" + name + "\" has JSON overrides, which its bake received as item overrides; they have no transport");
+        }
+        net.minecraft.client.resources.model.ModelBaker models = baker.models();
+        ResolvedModel resolved = models.resolveInlineModel(child.model(), () -> composite + "_" + name);
+        String renderType = child.json().has("render_type") ? GsonHelper.getAsString(child.json(), "render_type")
+            : child.json().has("parent") ? LegacyBakedModels.chainRenderType(Identifier.parse(GsonHelper.getAsString(child.json(), "parent"))) : null;
+        LegacyGeometries.Model owner = null;
+        boolean generated = false;
+        for (ResolvedModel current = resolved; current != null; current = current.parent()) {
+            if (owner == null && current.wrapped() instanceof LegacyGeometries.Model model) owner = model;
+            if (current.wrapped() instanceof ItemModelGenerator) generated = true;
+        }
+        if (generated) {
+            throw new IllegalStateException("1.21.1 composite " + composite + " child \"" + name + "\" has an item/generated root, which 1.21.1 baked through ItemModelGenerator; it has no transport");
+        }
+        if (owner == null) {
+            String loader = child.json().has("loader") ? GsonHelper.getAsString(child.json(), "loader")
+                : child.json().has("parent") ? LegacyBakedModels.chainLoader(Identifier.parse(GsonHelper.getAsString(child.json(), "parent"))) : null;
+            if (loader != null) {
+                throw new IllegalStateException("1.21.1 composite " + composite + " child \"" + name + "\" names the geometry loader " + loader + ", which this mod does not register; it has no transport");
+            }
+            return LegacyBakedModels.bakeInline(resolved, models, LOADER, renderType, state.state().asModelState());
+        }
+        LegacyGeometries.Context context = new LegacyGeometries.Context(Identifier.parse(composite), resolved, models, null, "", renderType);
+        return owner.geometry.bake(context, new LegacyGeometries.Baker(sprites, owner, models), sprites, state, LegacyItemOverrides.EMPTY);
+    }
+
+    /** NeoForge 21.1 CompositeModel.Loader. */
+    public static final class Loader implements LegacyGeometryLoader<LegacyCompositeModel> {
+        public static final Loader INSTANCE = new Loader();
+
+        private Loader() {}
+
+        @Override
+        public LegacyCompositeModel read(JsonObject jsonObject, JsonDeserializationContext deserializationContext) {
+            List<String> itemPasses = new ArrayList<>();
+            Map<String, Child> children = new LinkedHashMap<>();
+            if (jsonObject.has("children")) {
+                for (Map.Entry<String, JsonElement> entry : jsonObject.getAsJsonObject("children").entrySet()) {
+                    JsonObject json = GsonHelper.convertToJsonObject(entry.getValue(), entry.getKey());
+                    children.put(entry.getKey(), new Child(deserializationContext.deserialize(json, UnbakedModel.class), json));
+                    itemPasses.add(entry.getKey());
+                }
+            }
+            if (children.isEmpty()) throw new JsonParseException("Composite model requires a \"children\" element with at least one element.");
+            if (jsonObject.has("item_render_order")) {
+                itemPasses.clear();
+                for (JsonElement element : jsonObject.getAsJsonArray("item_render_order")) {
+                    String name = element.getAsString();
+                    if (!children.containsKey(name)) {
+                        throw new JsonParseException("Specified \"" + name + "\" in \"item_render_order\", but that is not a child of this model.");
+                    }
+                    itemPasses.add(name);
+                }
+            }
+            return new LegacyCompositeModel(java.util.Collections.unmodifiableMap(children), List.copyOf(itemPasses));
+        }
+    }
+
+    /** NeoForge 21.1 CompositeModel.Baked. */
+    public static final class Baked implements LegacyDynamicBakedModel {
+        private final boolean isAmbientOcclusion;
+        private final boolean isGui3d;
+        private final boolean isSideLit;
+        private final TextureAtlasSprite particle;
+        private final LegacyItemOverrides overrides;
+        private final ItemTransforms transforms;
+        private final Map<String, LegacyBakedModel> children;
+        private final List<LegacyBakedModel> itemPasses;
+
+        Baked(boolean isGui3d, boolean isSideLit, boolean isAmbientOcclusion, TextureAtlasSprite particle, ItemTransforms transforms, LegacyItemOverrides overrides,
+              Map<String, LegacyBakedModel> children, List<LegacyBakedModel> itemPasses) {
+            this.children = children;
+            this.isAmbientOcclusion = isAmbientOcclusion;
+            this.isGui3d = isGui3d;
+            this.isSideLit = isSideLit;
+            this.particle = particle;
+            this.overrides = overrides;
+            this.transforms = transforms;
+            this.itemPasses = itemPasses;
+        }
+
+        @Override
+        public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource rand, ModelData data, @Nullable RenderType renderType) {
+            List<LegacyBakedQuad> quads = new ArrayList<>();
+            for (Map.Entry<String, LegacyBakedModel> entry : this.children.entrySet()) {
+                if (renderType == null || (state != null && entry.getValue().getRenderTypes(state, rand, data).contains(renderType))) {
+                    quads.addAll(entry.getValue().getQuads(state, side, rand, Data.resolve(data, entry.getKey()), renderType));
+                }
+            }
+            return java.util.Collections.unmodifiableList(quads);
+        }
+
+        @Override
+        public ModelData getModelData(BlockAndTintGetter level, BlockPos pos, BlockState state, ModelData modelData) {
+            Data.Builder builder = Data.builder();
+            for (Map.Entry<String, LegacyBakedModel> entry : this.children.entrySet()) {
+                builder.with(entry.getKey(), entry.getValue().getModelData(level, pos, state, Data.resolve(modelData, entry.getKey())));
+            }
+            return modelData.derive().with(Data.PROPERTY, builder.build()).build();
+        }
+
+        @Override
+        public boolean useAmbientOcclusion() {
+            return this.isAmbientOcclusion;
+        }
+
+        @Override
+        public boolean isGui3d() {
+            return this.isGui3d;
+        }
+
+        @Override
+        public boolean usesBlockLight() {
+            return this.isSideLit;
+        }
+
+        @Override
+        public boolean isCustomRenderer() {
+            return false;
+        }
+
+        @Override
+        public TextureAtlasSprite getParticleIcon() {
+            return this.particle;
+        }
+
+        @Override
+        public LegacyItemOverrides getOverrides() {
+            return this.overrides;
+        }
+
+        @Override
+        public ItemTransforms getTransforms() {
+            return this.transforms;
+        }
+
+        @Override
+        public LegacyChunkRenderTypeSet getRenderTypes(BlockState state, RandomSource rand, ModelData data) {
+            List<LegacyChunkRenderTypeSet> sets = new ArrayList<>();
+            for (Map.Entry<String, LegacyBakedModel> entry : this.children.entrySet()) {
+                sets.add(entry.getValue().getRenderTypes(state, rand, Data.resolve(data, entry.getKey())));
+            }
+            return LegacyChunkRenderTypeSet.union(sets);
+        }
+
+        @Override
+        public List<LegacyBakedModel> getRenderPasses(ItemStack itemStack, boolean fabulous) {
+            return this.itemPasses;
+        }
+
+        public @Nullable LegacyBakedModel getPart(String name) {
+            return this.children.get(name);
+        }
+    }
+
+    /** NeoForge 21.1 CompositeModel.Data: the model data of each part, by name. */
+    public static final class Data {
+        public static final ModelProperty<Data> PROPERTY = new ModelProperty<>();
+
+        private final Map<String, ModelData> partData;
+
+        private Data(Map<String, ModelData> partData) {
+            this.partData = partData;
+        }
+
+        public @Nullable ModelData get(String name) {
+            return this.partData.get(name);
+        }
+
+        public static ModelData resolve(ModelData modelData, String name) {
+            Data compositeData = modelData.get(PROPERTY);
+            if (compositeData == null) return modelData;
+            ModelData partData = compositeData.get(name);
+            return partData != null ? partData : modelData;
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        public static final class Builder {
+            private final Map<String, ModelData> partData = new IdentityHashMap<>();
+
+            public Builder with(String name, ModelData data) {
+                this.partData.put(name, data);
+                return this;
+            }
+
+            public Data build() {
+                return new Data(this.partData);
+            }
+        }
+    }
+}

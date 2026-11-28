@@ -1,0 +1,65 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "comment": "Third-party library classes the pinned 26.1.2 version of their library no longer ships, each replicated by a generated class reproducing its complete 1.21.1 behaviour on 26.1.2 APIs. Keyed by the library module, its exact 1.21.1 version and the sha256 of every replicated 1.21.1 class file (derived from both versions' jars with javap); member paths a replica does not reproduce are guarded by per-class use rules.",
+  "libraries": [
+    {
+      "module": "com.aetherteam.nitrogen:nitrogen_internals",
+      "sourceVersion": "1.21.1-1.1.25-neoforge",
+      "sourceJarSha256": "00cf0e032076f1220c4a8c760a392e12aacb52e4d8e779b9aaf63cd561b40341",
+      "targetCoordinate": "com.aetherteam.nitrogen:nitrogen_internals:26.1.2-1.3.5-neoforge",
+      "targetJarSha256": "2627303c102e6728607c670db8a568c0e9fe59c6310e3178865295177a039c0e",
+      "targetEvidence": "nitrogen_internals-26.1.2-1.3.5-neoforge.jar has no com/aetherteam/nitrogen/item/block/ package and no NitrogenRenderers or NitrogenBlockEntityWithoutLevelRenderer class",
+      "license": "Nitrogen code LGPL-3.0 (The Aether Team)",
+      "licenseEvidence": "META-INF/neoforge.mods.toml of both jars: license = \"Assets: All Rights Reserved; Code: LGPL-3.0\"; the replicas are written from bytecode behaviour and carry this port's Apache-2.0 SPDX header with attribution",
+      "classes": [
+        {
+          "name": "com.aetherteam.nitrogen.item.block.EntityBlockItem",
+          "classSha256": "49ced3c86674d9accee576dbc5dcbc5af509ff155c2ccf0ad5dad7798c4f49f0",
+          "replica": "LegacyEntityBlockItem",
+          "side": "common",
+          "template": "LegacyEntityBlockItem.java.template",
+          "templateSha256": "a51368c1ca1963094094a6febce521785ff490a77e74989a80dcddcfae10238c",
+          "projectReferences": true,
+          "nonNullConstructorArguments": [1],
+          "sealedMembers": ["getBlockEntity"],
+          "clientExtensionsOwner": true,
+          "customItemRenderer": true,
+          "evidence": "javap: BlockItem(block, properties); blockEntity = Optional.ofNullable(supplier); getBlockEntity returns it; initializeClient accepts NitrogenRenderers.entityBlockItemRenderProperties. A null supplier sends its stacks to the vanilla BlockEntityWithoutLevelRenderer branch of the renderer, which is not reproduced: constructor argument 2 must be non-null and getBlockEntity not overridden."
+        },
+        {
+          "name": "com.aetherteam.nitrogen.client.renderer.NitrogenRenderers",
+          "classSha256": "a44e06bc166864ade3a7401625cbbd00762c5d74e215729c924e074907e201fe",
+          "replica": "LegacyNitrogenRenderers",
+          "side": "client",
+          "template": "LegacyNitrogenRenderers.java.template",
+          "templateSha256": "b689709e1aa29d264a7de9c1ff0e712aa4a91137ef66e9556e52df53b50949a1",
+          "projectReferences": false,
+          "evidence": "javap: static Lazy.of(() -> new NitrogenBlockEntityWithoutLevelRenderer(Minecraft.getBlockEntityRenderDispatcher(), Minecraft.getEntityModels())); static entityBlockItemRenderProperties = new NitrogenRenderers$1(). A project use could install the renderer on items whose stacks reach its unreproduced vanilla branch."
+        },
+        {
+          "name": "com.aetherteam.nitrogen.client.renderer.NitrogenRenderers$1",
+          "classSha256": "7d0a146dbd93aa29ddd324a328365240e68a8734f88637affe5126fa767fc754",
+          "replica": null,
+          "projectReferences": false,
+          "evidence": "javap: IClientItemExtensions whose getCustomRenderer returns NitrogenRenderers.blockEntityWithoutLevelRenderer.get(); folded into LegacyNitrogenRenderers"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.client.renderer.blockentity.NitrogenBlockEntityWithoutLevelRenderer",
+          "classSha256": "1dc70e95411869f4c3a2a4a076e153efa3143d1f12cc86d36eb4ca5c84820e67",
+          "replica": "LegacyNitrogenBlockEntityWithoutLevelRenderer",
+          "side": "client",
+          "template": "LegacyNitrogenBlockEntityWithoutLevelRenderer.java.template",
+          "templateSha256": "ab7aaf38333e022f080492b4a7a4027f0a14ce4005e025a2a1e6f381ffac104a",
+          "projectReferences": false,
+          "evidence": "javap: renderByItem draws stack.getItem() instanceof EntityBlockItem with a present supplier through BlockEntityRenderDispatcher.renderItem(supplier.get(), pose, buffers, light, overlay); every other stack goes to super.renderByItem (vanilla BlockEntityWithoutLevelRenderer)"
+        }
+      ],
+      "placeholders": {
+        "@RENDERERS@": "LegacyNitrogenRenderers",
+        "@RENDERER@": "LegacyNitrogenBlockEntityWithoutLevelRenderer",
+        "@ITEM@": "LegacyEntityBlockItem"
+      }
+    }
+  ]
+}

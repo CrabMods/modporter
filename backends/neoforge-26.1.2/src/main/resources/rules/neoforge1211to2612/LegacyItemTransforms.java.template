@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.resources.model.cuboid.ItemTransform;
+import net.neoforged.neoforge.common.util.TransformationHelper;
+import org.joml.Quaternionf;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * 1.21.1 ItemTransform.apply(leftHand, poseStack) (ItemTransform :37-53): the 26.1.2 ItemTransform fields applied
+ * without the trailing translate(-0.5) that 1.21.1 ItemRenderer.render performed itself (:124) and 26.1.2
+ * ItemTransform.apply performs (:27-52). While LegacyItemModelBridge records an applyTransform call, the transform
+ * applied to the recorded PoseStack is recorded instead, so the bridge can hand 26.1.2 the same ItemTransform.
+ */
+public final class LegacyItemTransforms {
+    private static final ThreadLocal<@Nullable Recording> RECORDING = new ThreadLocal<>();
+
+    private LegacyItemTransforms() {}
+
+    public static void apply(ItemTransform transform, boolean leftHand, PoseStack poseStack) {
+        Recording recording = RECORDING.get();
+        if (recording != null && recording.poseStack == poseStack) {
+            recording.applied.add(transform);
+            return;
+        }
+        if (transform == ItemTransform.NO_TRANSFORM) return;
+        float x = transform.rotation().x();
+        float y = transform.rotation().y();
+        float z = transform.rotation().z();
+        if (leftHand) {
+            y = -y;
+            z = -z;
+        }
+        int side = leftHand ? -1 : 1;
+        poseStack.translate(side * transform.translation().x(), transform.translation().y(), transform.translation().z());
+        poseStack.mulPose(new Quaternionf().rotationXYZ(x * (float) (Math.PI / 180.0), y * (float) (Math.PI / 180.0), z * (float) (Math.PI / 180.0)));
+        poseStack.scale(transform.scale().x(), transform.scale().y(), transform.scale().z());
+        poseStack.mulPose(TransformationHelper.quatFromXYZ(transform.rightRotation().x(), transform.rightRotation().y() * side, transform.rightRotation().z() * side, true));
+    }
+
+    /** Starts recording the transforms applied to [poseStack] on this thread. */
+    static Recording record(PoseStack poseStack) {
+        Recording recording = new Recording(poseStack);
+        RECORDING.set(recording);
+        return recording;
+    }
+
+    static final class Recording implements AutoCloseable {
+        final PoseStack poseStack;
+        final List<ItemTransform> applied = new ArrayList<>();
+
+        private Recording(PoseStack poseStack) {
+            this.poseStack = poseStack;
+        }
+
+        @Override
+        public void close() {
+            RECORDING.remove();
+        }
+    }
+}

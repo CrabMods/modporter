@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.neoforged.neoforge.items.IItemHandlerModifiable;
+import net.neoforged.neoforge.items.wrapper.CombinedInvWrapper;
+import net.neoforged.neoforge.transfer.item.ItemResource;
+import net.neoforged.neoforge.transfer.transaction.TransactionContext;
+
+/** Keeps the combined slot mapping while delegating native writes to the child that owns each slot. */
+@SuppressWarnings("removal")
+public class LegacyCombinedItemHandler extends CombinedInvWrapper implements LegacyItemHandler {
+    public LegacyCombinedItemHandler(IItemHandlerModifiable... children) {
+        super(children);
+    }
+
+    private int childIndex(int slot) {
+        int child = getIndexForSlot(slot);
+        if (child < 0) throw new IndexOutOfBoundsException(slot);
+        return child;
+    }
+
+    private LegacyItemHandler child(int child) {
+        if (getHandlerFromIndex(child) instanceof LegacyItemHandler handler) return handler;
+        throw new IllegalArgumentException("Combined item handler child has no verified native transfer implementation");
+    }
+
+    @Override public ItemResource getResource(int slot) {
+        int index = childIndex(slot);
+        return child(index).getResource(getSlotFromIndex(slot, index));
+    }
+
+    @Override public long getAmountAsLong(int slot) {
+        int index = childIndex(slot);
+        return child(index).getAmountAsLong(getSlotFromIndex(slot, index));
+    }
+
+    @Override public long getCapacityAsLong(int slot, ItemResource resource) {
+        int index = childIndex(slot);
+        return child(index).getCapacityAsLong(getSlotFromIndex(slot, index), resource);
+    }
+
+    @Override public boolean isValid(int slot, ItemResource resource) {
+        int index = childIndex(slot);
+        return child(index).isValid(getSlotFromIndex(slot, index), resource);
+    }
+
+    @Override public int insert(int slot, ItemResource resource, int amount, TransactionContext transaction) {
+        int index = childIndex(slot);
+        return child(index).insert(getSlotFromIndex(slot, index), resource, amount, transaction);
+    }
+
+    @Override public int extract(int slot, ItemResource resource, int amount, TransactionContext transaction) {
+        int index = childIndex(slot);
+        return child(index).extract(getSlotFromIndex(slot, index), resource, amount, transaction);
+    }
+}

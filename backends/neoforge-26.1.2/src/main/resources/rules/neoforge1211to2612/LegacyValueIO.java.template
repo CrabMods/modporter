@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.MapLike;
+import com.mojang.serialization.RecordBuilder;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.util.ExtraCodecs;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.util.Unit;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.TagValueOutput;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+import net.neoforged.neoforge.common.util.ValueIOSerializable;
+
+/**
+ * The 1.21.1 CompoundTag and registry views of 26.1.2 value input and output. Block entity data written through
+ * these views is stored with the same keys and tags as the 1.21.1 compound.
+ */
+public final class LegacyValueIO {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(LegacyValueIO.class);
+    private static final ProblemReporter LOGGING = new ProblemReporter() {
+        @Override
+        public ProblemReporter forChild(ProblemReporter.PathElement path) {
+            return this;
+        }
+
+        @Override
+        public void report(ProblemReporter.Problem problem) {
+            LOGGER.warn("Problem while converting legacy NBT data: {}", problem.description());
+        }
+    };
+
+    private LegacyValueIO() {}
+
+    /** The complete compound a 1.21.1 reader received. */
+    public static CompoundTag tag(ValueInput input) {
+        CompoundTag tag = new CompoundTag();
+        for (String key : input.keySet()) {
+            input.read(key, ExtraCodecs.NBT).ifPresent(value -> tag.put(key, value));
+        }
+        return tag;
+    }
+
+    /** The registries a 1.21.1 reader received. */
+    public static HolderLookup.Provider registries(ValueInput input) {
+        return input.lookup();
+    }
+
+    /** The registries a 1.21.1 writer received; block entity output always carries its serialization context. */
+    public static HolderLookup.Provider registries(ValueOutput output) {
+        RegistryCapture capture = new RegistryCapture();
+        output.store(capture, Unit.INSTANCE);
+        if (capture.registries == null) {
+            throw new IllegalStateException("Legacy NBT writer needs a registry serialization context");
+        }
+        return capture.registries;
+    }
+
+    /** Write a value-output writer into the legacy compound at the position the 1.21.1 writer ran. */
+    public static void save(CompoundTag tag, HolderLookup.Provider registries, Consumer<ValueOutput> writer) {
+        TagValueOutput output = TagValueOutput.createWithContext(LOGGING, registries);
+        writer.accept(output);
+        CompoundTag written = output.buildResult();
+        for (String key : written.keySet()) {
+            tag.put(key, written.get(key));
+        }
+    }
+
+    public static void load(CompoundTag tag, HolderLookup.Provider registries, Consumer<ValueInput> reader) {
+        reader.accept(TagValueInput.create(LOGGING, registries, tag));
+    }
+
+    public static <T extends ValueIOSerializable> T read(T value, HolderLookup.Provider registries, CompoundTag tag) {
+        load(tag, registries, value::deserialize);
+        return value;
+    }
+
+    public static CompoundTag write(ValueIOSerializable value, HolderLookup.Provider registries, CompoundTag tag) {
+        save(tag, registries, value::serialize);
+        return tag;
+    }
+
+    private static final class RegistryCapture extends MapCodec<Unit> {
+        private HolderLookup.Provider registries;
+
+        private void capture(DynamicOps<?> ops) {
+            if (ops instanceof RegistryOps<?> registryOps && registryOps.lookupProvider instanceof RegistryOps.HolderLookupAdapter adapter) {
+                registries = adapter.lookupProvider;
+            }
+        }
+
+        @Override
+        public <T> Stream<T> keys(DynamicOps<T> ops) {
+            return Stream.empty();
+        }
+
+        @Override
+        public <T> DataResult<Unit> decode(DynamicOps<T> ops, MapLike<T> input) {
+            capture(ops);
+            return DataResult.success(Unit.INSTANCE);
+        }
+
+        @Override
+        public <T> RecordBuilder<T> encode(Unit input, DynamicOps<T> ops, RecordBuilder<T> prefix) {
+            capture(ops);
+            return prefix;
+        }
+    }
+}

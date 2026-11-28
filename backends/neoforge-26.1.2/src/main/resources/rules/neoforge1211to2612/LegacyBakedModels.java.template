@@ -1,0 +1,765 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.UncheckedIOException;
+import java.util.AbstractMap;
+import java.util.AbstractSet;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.dispatch.BlockModelRotation;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.block.dispatch.multipart.MultiPartModel;
+import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.ModelBaker;
+import net.minecraft.client.resources.model.ModelBakery;
+import net.minecraft.client.resources.model.ModelManager;
+import net.minecraft.client.resources.model.ResolvedModel;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.client.resources.model.sprite.TextureSlots;
+import net.minecraft.client.resources.model.cuboid.ItemModelGenerator;
+import net.minecraft.client.resources.model.cuboid.MissingCuboidModel;
+import net.minecraft.client.resources.model.cuboid.ItemTransforms;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.geometry.QuadCollection;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.util.GsonHelper;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.TriState;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ModelEvent;
+import net.neoforged.neoforge.client.model.standalone.SimpleUnbakedStandaloneModel;
+import net.neoforged.neoforge.client.model.standalone.StandaloneModelKey;
+import net.neoforged.neoforge.model.data.ModelData;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 baked model registry of this mod on 26.1.2.
+ * <ul>
+ * <li>{@link #models} is 1.21.1 ModelEvent.ModifyBakingResult#getModels: every block state (by
+ * BlockModelShaper.stateToModelLocation), every item (`inventory`) of the 26.1.2 baking result as a live map.
+ * Reading a key gives the 1.21.1 view of its model; writing a model other than that view installs it, as a
+ * LegacyBlockModelBridge for a block state or a LegacyItemModelBridge for an item.</li>
+ * <li>{@link #block} is 1.21.1 BlockRenderDispatcher#getBlockModel.</li>
+ * <li>This mod's 1.21.1 item models (models/item, with the render_type each resolved through its parents in
+ * 1.21.1) are baked once more as standalone models, so an item key reads the 1.21.1 SimpleBakedModel of its
+ * JSON: quads by face, ambient occlusion, gui3d (false for item/generated), block light, particle, transforms.</li>
+ * </ul>
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyBakedModels {
+    /** This mod's 1.21.1 item models: the render_type 1.21.1 resolved through parents (or empty), `;overrides` when the JSON had overrides. */
+    private static final Map<String, String> ITEM_MODELS = mapOf(
+        @ITEM_MODELS@
+    );
+    private static final Map<Identifier, StandaloneModelKey<JsonModel>> ITEM_KEYS = new HashMap<>();
+    private static final Map<BlockState, LegacyBakedModel> BLOCK_VIEWS = new ConcurrentHashMap<>();
+    /** The 1.21.1 standalone models this mod registered (RegisterAdditional), by their model resource location. */
+    private static final Map<LegacyModelResourceLocation, StandaloneModelKey<LegacyBakedModel>> STANDALONE = new ConcurrentHashMap<>();
+    /** 1.21.1 ModelManager#getMissingModel: the baked missing model. */
+    private static final StandaloneModelKey<LegacyBakedModel> MISSING = new StandaloneModelKey<>(() -> "modporter legacy missing model");
+    private static final Map<Identifier, LegacyBakedModel> ITEM_VIEWS = new ConcurrentHashMap<>();
+    /** NeoForge 21.1 NamedRenderTypeManager names of the vanilla chunk render types. */
+    private static final Map<String, String> NAMED = Map.of("minecraft:solid", "SOLID", "minecraft:cutout_mipped", "CUTOUT_MIPPED",
+        "minecraft:cutout_mipped_all", "CUTOUT_MIPPED_ALL", "minecraft:cutout", "CUTOUT", "minecraft:translucent", "TRANSLUCENT", "minecraft:tripwire", "TRIPWIRE");
+
+    private LegacyBakedModels() {}
+
+    private static Map<String, String> mapOf(String... entries) {
+        Map<String, String> result = new HashMap<>();
+        for (int index = 0; index < entries.length; index += 2) result.put(entries[index], entries[index + 1]);
+        return Map.copyOf(result);
+    }
+
+    @SubscribeEvent
+    static void registerStandalone(ModelEvent.RegisterStandalone event) {
+        ITEM_KEYS.clear();
+        for (Map.Entry<String, String> entry : ITEM_MODELS.entrySet()) {
+            Identifier model = Identifier.parse(entry.getKey());
+            boolean overrides = entry.getValue().endsWith(";overrides");
+            String value = overrides ? entry.getValue().substring(0, entry.getValue().length() - ";overrides".length()) : entry.getValue();
+            String hint = value.isEmpty() ? null : value;
+            StandaloneModelKey<JsonModel> key = new StandaloneModelKey<>(() -> "modporter legacy item model " + model);
+            event.register(key, new SimpleUnbakedStandaloneModel<>(model, (resolved, baker, name) -> JsonModel.bake(resolved, baker, model, hint, overrides)));
+            ITEM_KEYS.put(model, key);
+        }
+        event.register(MISSING, new SimpleUnbakedStandaloneModel<>(MissingCuboidModel.LOCATION,
+            (resolved, baker, name) -> JsonModel.bake(resolved, baker, MissingCuboidModel.LOCATION, null, false)));
+    }
+
+    /**
+     * 1.21.1 ModelEvent.RegisterAdditional#register(model) on the 26.1.2 standalone registration: the model (the JSON
+     * model named by its id) is baked as 1.21.1 baked a JSON model, with the render_type and loader its JSON resolves
+     * through its parents and its own overrides, read from the resources being loaded as 1.21.1 read them.
+     */
+    public static void registerStandalone(ModelEvent.RegisterStandalone event, LegacyModelResourceLocation model) {
+        if (!model.isStandalone()) {
+            throw new IllegalArgumentException("Side-loaded models must use the '" + LegacyModelResourceLocation.STANDALONE_VARIANT + "' variant");
+        }
+        Identifier id = model.id();
+        StandaloneModelKey<LegacyBakedModel> key = STANDALONE.computeIfAbsent(model, ignored -> new StandaloneModelKey<>(() -> "modporter legacy standalone model " + model));
+        event.register(key, new SimpleUnbakedStandaloneModel<>(id, (resolved, baker, name) -> {
+            Json json = json(id);
+            if (json.loader() != null) {
+                return new Unavailable(model, "its JSON names the geometry loader " + json.loader() + ", which a 1.21.1 standalone model baked as custom geometry");
+            }
+            String hint = json.renderType() == null ? null : NAMED.get(json.renderType().contains(":") ? json.renderType() : "minecraft:" + json.renderType());
+            if (json.renderType() != null && hint == null) {
+                return new Unavailable(model, "its render_type " + json.renderType() + " is not a vanilla chunk render type");
+            }
+            return JsonModel.bake(resolved, baker, id, hint, json.overrides());
+        }));
+    }
+
+    /** The 1.21.1 JSON facts of a model: render_type and loader through its parents, overrides and whether it names a parent of its own. */
+    private record Json(@Nullable String renderType, @Nullable String loader, boolean overrides, boolean parent) {}
+
+    private static Json json(Identifier model) {
+        ResourceManager resources = Minecraft.getInstance().getResourceManager();
+        String renderType = null;
+        String loader = null;
+        boolean overrides = false;
+        boolean parent = false;
+        Identifier current = model;
+        for (int depth = 0; current != null && depth < 64; depth++) {
+            Optional<Resource> resource = resources.getResource(current.withPath(path -> "models/" + path + ".json"));
+            if (resource.isEmpty()) break;
+            JsonObject json;
+            try (Reader reader = resource.get().openAsReader()) {
+                json = GsonHelper.parse(reader);
+            } catch (IOException failure) {
+                throw new UncheckedIOException("1.21.1 model " + current + " could not be read", failure);
+            }
+            if (depth == 0 && json.has("overrides") && !json.getAsJsonArray("overrides").isEmpty()) overrides = true;
+            if (depth == 0 && json.has("parent")) parent = true;
+            if (renderType == null && json.has("render_type")) renderType = GsonHelper.getAsString(json, "render_type");
+            if (loader == null && json.has("loader")) loader = GsonHelper.getAsString(json, "loader");
+            current = json.has("parent") ? Identifier.parse(GsonHelper.getAsString(json, "parent")) : null;
+        }
+        return new Json(renderType, loader, overrides, parent);
+    }
+
+    /** The `render_type` 1.21.1 resolved through the parent chain of a model (its own JSON first), or null. */
+    static @Nullable String chainRenderType(Identifier model) {
+        return json(model).renderType();
+    }
+
+    /** The `loader` 1.21.1 resolved through the parent chain of a model (its own JSON first), or null. */
+    static @Nullable String chainLoader(Identifier model) {
+        return json(model).loader();
+    }
+
+    /**
+     * 1.21.1 BlockModel#bake of a legacy composite's inline child without custom geometry (BlockModel :256-276): a
+     * SimpleBakedModel of its elements with the variant's rotation and UV lock and the render type its chain resolved.
+     */
+    static LegacyBakedModel bakeInline(ResolvedModel resolved, ModelBaker baker, Identifier id, @Nullable String renderType,
+                                       net.minecraft.client.renderer.block.dispatch.ModelState state) {
+        String hint = renderType == null ? null : NAMED.get(renderType.contains(":") ? renderType : "minecraft:" + renderType);
+        if (renderType != null && hint == null) {
+            throw new IllegalStateException("1.21.1 composite child of " + id + " has the render_type " + renderType + ", which is not a vanilla chunk render type");
+        }
+        return JsonModel.bake(resolved, baker, id, hint, false, state);
+    }
+
+    /** The `render_type` of a model's own JSON (not its parents'), or null. */
+    static @Nullable String ownRenderType(Identifier model) {
+        Optional<Resource> resource = Minecraft.getInstance().getResourceManager().getResource(model.withPath(path -> "models/" + path + ".json"));
+        if (resource.isEmpty()) return null;
+        try (Reader reader = resource.get().openAsReader()) {
+            JsonObject json = GsonHelper.parse(reader);
+            return json.has("render_type") ? GsonHelper.getAsString(json, "render_type") : null;
+        } catch (IOException failure) {
+            throw new UncheckedIOException("1.21.1 model " + model + " could not be read", failure);
+        }
+    }
+
+    /**
+     * 1.21.1 ModelBaker#bake(id, state, sprites) of custom geometry (ModelBakery :271-299) for a JSON model: the model
+     * ModelBakery had loaded, baked with the variant's rotation and UV lock as a SimpleBakedModel (an item/generated
+     * one through ItemModelGenerator), with the render_type and overrides of its JSON. 1.21.1 linked a model's
+     * parents only through resolveParents (BlockModel :165-207); a model naming a parent bakes here only when
+     * [parentsResolved] proves 1.21.1 resolved them, since 26.1.2 always bakes the whole parent chain.
+     */
+    static LegacyBakedModel bakeJson(ResolvedModel resolved, ModelBaker baker, Identifier id, net.minecraft.client.renderer.block.dispatch.ModelState state, boolean parentsResolved) {
+        Json json = json(id);
+        if (json.parent() && !parentsResolved) {
+            throw new IllegalStateException("1.21.1 custom geometry baked model " + id + ", which names a parent, without a resolveParents of its own reaching it; "
+                + "whether 1.21.1 had linked its parents is not proven, and 26.1.2 bakes the whole parent chain");
+        }
+        if (json.loader() != null) {
+            throw new IllegalStateException("1.21.1 custom geometry baked model " + id + ", whose JSON names the geometry loader " + json.loader() + "; a nested custom geometry bake has no transport");
+        }
+        String hint = json.renderType() == null ? null : NAMED.get(json.renderType().contains(":") ? json.renderType() : "minecraft:" + json.renderType());
+        if (json.renderType() != null && hint == null) {
+            throw new IllegalStateException("1.21.1 custom geometry baked model " + id + ", whose render_type " + json.renderType() + " is not a vanilla chunk render type");
+        }
+        return JsonModel.bake(resolved, baker, id, hint, json.overrides(), state);
+    }
+
+    @SubscribeEvent
+    static void bakingCompleted(ModelEvent.BakingCompleted event) {
+        BLOCK_VIEWS.clear();
+        ITEM_VIEWS.clear();
+    }
+
+    /** 1.21.1 ModelManager#getModel(location): the baked model of the location, or the missing model. */
+    public static LegacyBakedModel model(LegacyModelResourceLocation location) {
+        ModelManager manager = Minecraft.getInstance().getModelManager();
+        if (location.isStandalone()) {
+            StandaloneModelKey<LegacyBakedModel> key = STANDALONE.get(location);
+            LegacyBakedModel model = key == null ? null : manager.getStandaloneModel(key);
+            return model != null ? model : missing();
+        }
+        if (location.isInventory()) {
+            LegacyBakedModel model = BuiltInRegistries.ITEM.getOptional(location.id()).isPresent() ? itemView(location.id()) : null;
+            return model != null ? model : missing();
+        }
+        Block block = BuiltInRegistries.BLOCK.getOptional(location.id()).orElse(null);
+        if (block != null) {
+            for (BlockState state : block.getStateDefinition().getPossibleStates()) {
+                if (LegacyModelResourceLocation.statePropertiesToString(state).equals(location.variant())) return block(state);
+            }
+        }
+        return missing();
+    }
+
+    /** 1.21.1 ModelManager#getMissingModel. */
+    public static LegacyBakedModel missing() {
+        LegacyBakedModel model = Minecraft.getInstance().getModelManager().getStandaloneModel(MISSING);
+        if (model == null) throw new IllegalStateException("The 1.21.1 missing model is read before the models were baked");
+        return model;
+    }
+
+    /** 1.21.1 ItemModelShaper#getItemModel(item): the item's `inventory` model. */
+    public static LegacyBakedModel item(Item item) {
+        return model(LegacyModelResourceLocation.inventory(BuiltInRegistries.ITEM.getKey(item)));
+    }
+
+    /** 1.21.1 ItemModelShaper#getItemModel(stack). */
+    public static LegacyBakedModel item(ItemStack stack) {
+        return item(stack.getItem());
+    }
+
+    /**
+     * 1.21.1 ItemRenderer#getModel(stack, level, entity, seed) (:213-226): the item's model, its overrides resolved for the
+     * stack, the client level (a level that is no ClientLevel resolves without one), the entity and the seed; a null
+     * resolution is the missing model. The vanilla trident and spyglass read 1.21.1's in-hand models, which this port does
+     * not hold.
+     */
+    public static LegacyBakedModel itemModel(ItemStack stack, @Nullable Level level, @Nullable LivingEntity entity, int seed) {
+        if (stack.is(Items.TRIDENT) || stack.is(Items.SPYGLASS)) {
+            throw new IllegalStateException("1.21.1 ItemRenderer#getModel read the vanilla in-hand model of " + stack + ", which has no 1.21.1 view in this port");
+        }
+        LegacyBakedModel model = item(stack);
+        ClientLevel client = level instanceof ClientLevel clientLevel ? clientLevel : null;
+        LegacyBakedModel resolved = model.getOverrides().resolve(model, stack, client, entity, seed);
+        return resolved == null ? missing() : resolved;
+    }
+
+    /**
+     * {@link #itemModel} for a model the port proved is only handed to ItemRenderer#render (or read for usesBlockLight):
+     * an item of this project keeps its 1.21.1 model; an item of vanilla or another mod is a {@link NativeItemModel},
+     * which LegacyBlockRenderer.render draws through 26.1.2 item rendering with the same arguments.
+     */
+    public static LegacyBakedModel itemModelForRender(ItemStack stack, @Nullable Level level, @Nullable LivingEntity entity, int seed) {
+        if ("@MODID@".equals(BuiltInRegistries.ITEM.getKey(stack.getItem()).getNamespace())) return itemModel(stack, level, entity, seed);
+        return new NativeItemModel(stack, level instanceof ClientLevel clientLevel ? clientLevel : null, entity, seed);
+    }
+
+    /** The resolution arguments of an item this project does not own, drawn by its owner's 26.1.2 item model. */
+    public static final class NativeItemModel implements LegacyBakedModel {
+        final ItemStack stack;
+        final @Nullable ClientLevel level;
+        final @Nullable LivingEntity entity;
+        final int seed;
+
+        NativeItemModel(ItemStack stack, @Nullable ClientLevel level, @Nullable LivingEntity entity, int seed) {
+            this.stack = stack;
+            this.level = level;
+            this.entity = entity;
+            this.seed = seed;
+        }
+
+        /** The 26.1.2 item render state of the stack for a display context. */
+        ItemStackRenderState state(ItemDisplayContext context) {
+            ItemStackRenderState state = new ItemStackRenderState();
+            Minecraft.getInstance().getItemModelResolver().updateForTopItem(state, this.stack, context, this.level, this.entity, this.seed);
+            return state;
+        }
+
+        private IllegalStateException failure(String what) {
+            return new IllegalStateException("1.21.1 model of " + this.stack + " (not an item of this project): " + what + " has no 26.1.2 counterpart");
+        }
+
+        /** 26.1.2 ItemStackRenderState#usesBlockLight of the stack, as 26.1.2 GUI lighting reads it. */
+        @Override public boolean usesBlockLight() { return state(ItemDisplayContext.GUI).usesBlockLight(); }
+        @Override public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random) { throw failure("quads"); }
+        @Override public boolean useAmbientOcclusion() { throw failure("ambient occlusion"); }
+        /**
+         * 1.21.1 BakedModel#isGui3d was false exactly for flat generated item models; 26.1.2 replaced the query with the
+         * model depth (ItemEntityRenderer: deeper than FLAT_ITEM_DEPTH_THRESHOLD, 1/16, is three-dimensional), the same
+         * platform change the block entity renderer family's LegacyItemRenderer#getModel reads.
+         */
+        @Override public boolean isGui3d() { return state(ItemDisplayContext.NONE).getModelBoundingBox().getZsize() > 0.0625F; }
+        @Override public boolean isCustomRenderer() { throw failure("the custom renderer flag"); }
+        @Override public TextureAtlasSprite getParticleIcon() { throw failure("the particle"); }
+        @Override public LegacyItemOverrides getOverrides() { throw failure("overrides"); }
+        @Override public ItemTransforms getTransforms() { throw failure("display transforms"); }
+    }
+
+    /**
+     * The 1.21.1 item model of an item: an installed bridge's model, this mod's 1.21.1 JSON model, or for other items
+     * the view of their 26.1.2 model.
+     */
+    private static @Nullable LegacyBakedModel itemView(Identifier item) {
+        if (Minecraft.getInstance().getModelManager().getItemModel(item) instanceof LegacyItemModelBridge bridge) return bridge.legacy();
+        StandaloneModelKey<JsonModel> key = ITEM_KEYS.get(item.withPrefix("item/"));
+        if (key != null) return Minecraft.getInstance().getModelManager().getStandaloneModel(key);
+        return ITEM_VIEWS.computeIfAbsent(item, ItemView::new);
+    }
+
+    /**
+     * The 1.21.1 view of another mod's or a vanilla item model, whose 1.21.1 JSON this port does not hold. Only the
+     * particle is read, as 26.1.2 reads an item's particle (BreakingItemParticle.ItemParticleProvider#getSprite: the
+     * model updated for the stack on the ground); a model whose layers name different particles has no single 1.21.1
+     * particle and fails. Every other read fails with the item.
+     */
+    static final class ItemView implements LegacyBakedModel {
+        private final Identifier item;
+
+        ItemView(Identifier item) {
+            this.item = item;
+        }
+
+        private IllegalStateException failure(String what) {
+            return new IllegalStateException("1.21.1 item model " + this.item + "#inventory: " + what + " has no 1.21.1 view in this port, "
+                + "which holds the 1.21.1 JSON models of this mod's items only");
+        }
+
+        @Override
+        public TextureAtlasSprite getParticleIcon() {
+            Minecraft minecraft = Minecraft.getInstance();
+            ItemStackRenderState state = new ItemStackRenderState();
+            minecraft.getItemModelResolver().updateForTopItem(state, new ItemStack(BuiltInRegistries.ITEM.getValue(this.item)), ItemDisplayContext.GROUND,
+                minecraft.level, null, 0);
+            Pick probe = new Pick(0);
+            state.pickParticleMaterial(probe);
+            Material.Baked particle = null;
+            for (int index = 0; index < probe.bound; index++) {
+                Material.Baked layer = state.pickParticleMaterial(new Pick(index));
+                if (index > 0 && !java.util.Objects.equals(layer, particle)) throw failure("a particle of layers with different particles");
+                particle = layer;
+            }
+            if (particle == null) throw failure("a particle of a model without layers");
+            return particle.sprite();
+        }
+
+        @Override public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random) { throw failure("quads"); }
+        @Override public boolean useAmbientOcclusion() { throw failure("ambient occlusion"); }
+        @Override public boolean isGui3d() { throw failure("gui3d"); }
+        @Override public boolean usesBlockLight() { throw failure("block light"); }
+        @Override public boolean isCustomRenderer() { throw failure("the custom renderer flag"); }
+        @Override public LegacyItemOverrides getOverrides() { throw failure("overrides"); }
+        @Override public ItemTransforms getTransforms() { throw failure("display transforms"); }
+    }
+
+    /** A random that answers one layer index, recording the layer count it was asked for (ItemStackRenderState#pickParticleMaterial). */
+    private static final class Pick implements RandomSource {
+        private final int index;
+        int bound;
+
+        Pick(int index) {
+            this.index = index;
+        }
+
+        @Override
+        public int nextInt(int bound) {
+            this.bound = bound;
+            return this.index;
+        }
+
+        private static UnsupportedOperationException unused() {
+            return new UnsupportedOperationException("Only the layer index is drawn");
+        }
+
+        @Override public RandomSource fork() { throw unused(); }
+        @Override public net.minecraft.world.level.levelgen.PositionalRandomFactory forkPositional() { throw unused(); }
+        @Override public void setSeed(long seed) { throw unused(); }
+        @Override public int nextInt() { throw unused(); }
+        @Override public long nextLong() { throw unused(); }
+        @Override public boolean nextBoolean() { throw unused(); }
+        @Override public float nextFloat() { throw unused(); }
+        @Override public double nextDouble() { throw unused(); }
+        @Override public double nextGaussian() { throw unused(); }
+    }
+
+    /** 1.21.1 ModelEvent.ModifyBakingResult#getModels. */
+    public static Map<LegacyModelResourceLocation, LegacyBakedModel> models(ModelEvent.ModifyBakingResult event) {
+        return new ModelsView(event.getBakingResult());
+    }
+
+    /** 1.21.1 BlockRenderDispatcher#getBlockModel / BlockModelShaper#getBlockModel. */
+    public static LegacyBakedModel block(BlockState state) {
+        BlockStateModel model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
+        if (model instanceof LegacyBlockModelBridge bridge) return bridge.legacy();
+        return BLOCK_VIEWS.computeIfAbsent(state, ignored -> new BlockView(model, state));
+    }
+
+    /** 1.21.1 BlockModelShaper#getParticleIcon(state). */
+    public static TextureAtlasSprite particleIcon(BlockState state) {
+        return block(state).getParticleIcon(ModelData.EMPTY);
+    }
+
+    /** The 1.21.1 view of a 26.1.2 block state model. */
+    static final class BlockView implements LegacyBakedModel {
+        private final BlockStateModel model;
+        private final BlockState state;
+        private final Map<BakedQuad, LegacyBakedQuad> views = new ConcurrentHashMap<>();
+
+        BlockView(BlockStateModel model, BlockState state) {
+            this.model = model;
+            this.state = state;
+        }
+
+        private List<BlockStateModelPart> parts(RandomSource random) {
+            List<BlockStateModelPart> parts = new ArrayList<>();
+            this.model.collectParts(BlockAndTintGetter.EMPTY, BlockPos.ZERO, this.state, random, parts);
+            return parts;
+        }
+
+        @Override
+        public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random) {
+            List<LegacyBakedQuad> result = new ArrayList<>();
+            for (BlockStateModelPart part : parts(random)) {
+                for (BakedQuad quad : part.getQuads(side)) result.add(this.views.computeIfAbsent(quad, LegacyBakedQuad::of));
+            }
+            return result;
+        }
+
+        /** 1.21.1 MultiPartBakedModel served a render type only to the parts rendering it (:76); single models ignored it. */
+        @Override
+        public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random, ModelData data, @Nullable RenderType renderType) {
+            if (renderType != null && LegacyBlockModelBridge.unwrap(this.model) instanceof MultiPartModel && !getRenderTypes(this.state, random, data).contains(renderType)) return List.of();
+            return getQuads(state, side, random);
+        }
+
+        @Override
+        public boolean useAmbientOcclusion() {
+            List<BlockStateModelPart> parts = parts(RandomSource.create(42));
+            return parts.isEmpty() || parts.getFirst().ambientOcclusion() != TriState.FALSE;
+        }
+
+        @Override
+        public boolean isGui3d() {
+            return true;
+        }
+
+        @Override
+        public boolean usesBlockLight() {
+            return true;
+        }
+
+        @Override
+        public boolean isCustomRenderer() {
+            return false;
+        }
+
+        @Override
+        public TextureAtlasSprite getParticleIcon() {
+            return this.model.particleMaterial().sprite();
+        }
+
+        @Override
+        public LegacyItemOverrides getOverrides() {
+            return LegacyItemOverrides.EMPTY;
+        }
+    }
+
+    /** The 1.21.1 SimpleBakedModel of a JSON model. */
+    static final class JsonModel implements LegacyBakedModel {
+        private final Map<Direction, List<LegacyBakedQuad>> culled = new IdentityHashMap<>();
+        private final List<LegacyBakedQuad> unculled;
+        private final boolean ambientOcclusion;
+        private final boolean gui3d;
+        private final boolean blockLight;
+        private final TextureAtlasSprite particle;
+        private final ItemTransforms transforms;
+        private final @Nullable String hint;
+        private final Identifier id;
+        private final boolean overrides;
+
+        private JsonModel(QuadCollection quads, boolean ambientOcclusion, boolean gui3d, boolean blockLight, TextureAtlasSprite particle,
+                          ItemTransforms transforms, Identifier id, @Nullable String hint, boolean overrides) {
+            for (Direction direction : Direction.values()) this.culled.put(direction, quads.getQuads(direction).stream().map(LegacyBakedQuad::of).toList());
+            this.unculled = quads.getQuads(null).stream().map(LegacyBakedQuad::of).toList();
+            this.ambientOcclusion = ambientOcclusion;
+            this.gui3d = gui3d;
+            this.blockLight = blockLight;
+            this.particle = particle;
+            this.transforms = transforms;
+            this.hint = hint;
+            this.id = id;
+            this.overrides = overrides;
+        }
+
+        static JsonModel bake(ResolvedModel resolved, ModelBaker baker, Identifier id, @Nullable String hint, boolean overrides) {
+            return bake(resolved, baker, id, hint, overrides, BlockModelRotation.IDENTITY);
+        }
+
+        static JsonModel bake(ResolvedModel resolved, ModelBaker baker, Identifier id, @Nullable String hint, boolean overrides,
+                              net.minecraft.client.renderer.block.dispatch.ModelState state) {
+            TextureSlots slots = resolved.getTopTextureSlots();
+            QuadCollection quads = resolved.bakeTopGeometry(slots, baker, state);
+            // 1.21.1 baked an item/generated model with gui3d false and every other model with gui3d true.
+            boolean generated = false;
+            for (ResolvedModel current = resolved; current != null; current = current.parent()) {
+                if (current.wrapped() instanceof ItemModelGenerator) generated = true;
+            }
+            return new JsonModel(quads, resolved.getTopAmbientOcclusion(), !generated, resolved.getTopGuiLight().lightLikeBlock(),
+                resolved.resolveParticleMaterial(slots, baker).sprite(), resolved.getTopTransforms(), id, hint, overrides);
+        }
+
+        @Override
+        public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random) {
+            return side == null ? this.unculled : this.culled.get(side);
+        }
+
+        @Override
+        public boolean useAmbientOcclusion() {
+            return this.ambientOcclusion;
+        }
+
+        @Override
+        public boolean isGui3d() {
+            return this.gui3d;
+        }
+
+        @Override
+        public boolean usesBlockLight() {
+            return this.blockLight;
+        }
+
+        @Override
+        public boolean isCustomRenderer() {
+            return false;
+        }
+
+        @Override
+        public TextureAtlasSprite getParticleIcon() {
+            return this.particle;
+        }
+
+        @Override
+        public ItemTransforms getTransforms() {
+            return this.transforms;
+        }
+
+        /** 1.21.1 baked a JSON model's overrides into ItemOverrides; a legacy model reading them has no transport yet. */
+        @Override
+        public LegacyItemOverrides getOverrides() {
+            if (this.overrides) {
+                throw new IllegalStateException("1.21.1 item model " + this.id + " has JSON overrides; a legacy baked model reading them has no 1.21.1 item override transport");
+            }
+            return LegacyItemOverrides.EMPTY;
+        }
+
+        /** NeoForge 21.1 SimpleBakedModel: a render_type hint names the block render type (:67, :113-115). */
+        @Override
+        public LegacyChunkRenderTypeSet getRenderTypes(BlockState state, RandomSource random, ModelData data) {
+            return this.hint != null ? LegacyChunkRenderTypeSet.of(LegacyLayers.type(this.hint)) : LegacyBakedModel.super.getRenderTypes(state, random, data);
+        }
+
+        /** NeoForge 21.1 SimpleBakedModel: a render_type hint names the item render types of its group (:68-69, :120-129). */
+        @Override
+        public List<RenderType> getRenderTypes(ItemStack stack, boolean fabulous) {
+            if (this.hint == null) return LegacyBakedModel.super.getRenderTypes(stack, fabulous);
+            return List.of(LegacyRenderTypes.itemLayered(this.hint));
+        }
+    }
+
+    /** A model key this port has no 1.21.1 view of: any use fails with the key. */
+    static final class Unavailable implements LegacyBakedModel {
+        private final LegacyModelResourceLocation key;
+        private final String reason;
+
+        Unavailable(LegacyModelResourceLocation key) {
+            this(key, "only block states and this mod's own item models are readable");
+        }
+
+        Unavailable(LegacyModelResourceLocation key, String reason) {
+            this.key = key;
+            this.reason = reason;
+        }
+
+        private IllegalStateException failure() {
+            return new IllegalStateException("1.21.1 model " + this.key + " has no 1.21.1 baked view in this port: " + this.reason);
+        }
+
+        @Override public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random) { throw failure(); }
+        @Override public boolean useAmbientOcclusion() { throw failure(); }
+        @Override public boolean isGui3d() { throw failure(); }
+        @Override public boolean usesBlockLight() { throw failure(); }
+        @Override public boolean isCustomRenderer() { throw failure(); }
+        @Override public TextureAtlasSprite getParticleIcon() { throw failure(); }
+        @Override public LegacyItemOverrides getOverrides() { throw failure(); }
+    }
+
+    /** The live 1.21.1 model map of a 26.1.2 baking result. */
+    static final class ModelsView extends AbstractMap<LegacyModelResourceLocation, LegacyBakedModel> {
+        private final ModelBakery.BakingResult result;
+        private final Map<LegacyModelResourceLocation, LegacyBakedModel> views = new HashMap<>();
+        private final Map<Block, Map<String, BlockState>> states = new IdentityHashMap<>();
+        private @Nullable List<LegacyModelResourceLocation> keys;
+
+        ModelsView(ModelBakery.BakingResult result) {
+            this.result = result;
+        }
+
+        private List<LegacyModelResourceLocation> keys() {
+            List<LegacyModelResourceLocation> keys = this.keys;
+            if (keys == null) {
+                keys = new ArrayList<>();
+                for (Block block : BuiltInRegistries.BLOCK) {
+                    Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+                    for (BlockState state : block.getStateDefinition().getPossibleStates()) keys.add(LegacyModelResourceLocation.stateToModelLocation(id, state));
+                }
+                for (Identifier item : this.result.itemStackModels().keySet()) keys.add(LegacyModelResourceLocation.inventory(item));
+                this.keys = keys;
+            }
+            return keys;
+        }
+
+        private @Nullable BlockState state(LegacyModelResourceLocation key) {
+            Block block = BuiltInRegistries.BLOCK.getOptional(key.id()).orElse(null);
+            if (block == null) return null;
+            return this.states.computeIfAbsent(block, owner -> {
+                Map<String, BlockState> byVariant = new HashMap<>();
+                for (BlockState state : owner.getStateDefinition().getPossibleStates()) byVariant.put(LegacyModelResourceLocation.statePropertiesToString(state), state);
+                return byVariant;
+            }).get(key.variant());
+        }
+
+        @Override
+        public @Nullable LegacyBakedModel get(Object raw) {
+            if (!(raw instanceof LegacyModelResourceLocation key)) return null;
+            LegacyBakedModel cached = this.views.get(key);
+            if (cached != null) return cached;
+            LegacyBakedModel view;
+            if (key.isInventory()) {
+                if (!this.result.itemStackModels().containsKey(key.id())) return null;
+                if (this.result.itemStackModels().get(key.id()) instanceof LegacyItemModelBridge bridge) {
+                    view = bridge.legacy();
+                } else {
+                    StandaloneModelKey<JsonModel> standalone = ITEM_KEYS.get(key.id().withPrefix("item/"));
+                    JsonModel json = standalone == null ? null : this.result.standaloneModels().get(standalone);
+                    view = json != null ? json : new Unavailable(key);
+                }
+            } else {
+                BlockState state = state(key);
+                if (state == null) return null;
+                BlockStateModel model = this.result.getBlockStateModel(state);
+                view = model instanceof LegacyBlockModelBridge bridge ? bridge.legacy() : new BlockView(model, state);
+            }
+            this.views.put(key, view);
+            return view;
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return get(key) != null;
+        }
+
+        @Override
+        public @Nullable LegacyBakedModel put(LegacyModelResourceLocation key, LegacyBakedModel model) {
+            LegacyBakedModel previous = get(key);
+            if (model == previous) return previous;
+            if (model == null) throw new NullPointerException("1.21.1 model " + key + " replaced with null");
+            if (key.isInventory()) {
+                this.result.itemStackModels().put(key.id(), new LegacyItemModelBridge(model));
+            } else if (key.isStandalone()) {
+                throw new IllegalStateException("1.21.1 standalone model " + key + " has no 26.1.2 slot in this port");
+            } else {
+                BlockState state = state(key);
+                if (state == null) throw new IllegalStateException("1.21.1 model " + key + " names no block state");
+                this.result.blockStateModels().put(state, new LegacyBlockModelBridge(model, state));
+            }
+            this.views.put(key, model);
+            return previous;
+        }
+
+        @Override
+        public void replaceAll(BiFunction<? super LegacyModelResourceLocation, ? super LegacyBakedModel, ? extends LegacyBakedModel> function) {
+            for (LegacyModelResourceLocation key : keys()) {
+                LegacyBakedModel current = get(key);
+                if (current == null) continue;
+                LegacyBakedModel replaced = function.apply(key, current);
+                if (replaced != current) put(key, replaced);
+            }
+        }
+
+        @Override
+        public Set<Map.Entry<LegacyModelResourceLocation, LegacyBakedModel>> entrySet() {
+            return new AbstractSet<>() {
+                @Override
+                public Iterator<Map.Entry<LegacyModelResourceLocation, LegacyBakedModel>> iterator() {
+                    Iterator<LegacyModelResourceLocation> keys = keys().iterator();
+                    return new Iterator<>() {
+                        @Override
+                        public boolean hasNext() {
+                            return keys.hasNext();
+                        }
+
+                        @Override
+                        public Map.Entry<LegacyModelResourceLocation, LegacyBakedModel> next() {
+                            LegacyModelResourceLocation key = keys.next();
+                            return new AbstractMap.SimpleEntry<>(key, get(key)) {
+                                @Override
+                                public LegacyBakedModel setValue(LegacyBakedModel value) {
+                                    super.setValue(value);
+                                    return put(key, value);
+                                }
+                            };
+                        }
+                    };
+                }
+
+                @Override
+                public int size() {
+                    return keys().size();
+                }
+            };
+        }
+    }
+}

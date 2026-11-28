@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+/**
+ * The 1.21.1 net.minecraft.util.FastColor packed-colour arithmetic, which 26.1.2 replaced with net.minecraft.util.ARGB.
+ * Channel reads are the same in both, but 26.1.2 ARGB.color masks every channel to 0..255 (ARGB.java:68-70) where
+ * 1.21.1 shifted unmasked channels (FastColor.java:33-34, 63-64), so colours built from out-of-range channels
+ * (colorFromFloat of a value above 1, multiply, lerp) differ. Each method keeps its 1.21.1 expression, with
+ * 1.21.1 Mth.floor/lerpInt (Mth.java:60-62, 498-500) for the float channels.
+ */
+public final class LegacyFastColor {
+    private LegacyFastColor() {}
+
+    private static int floor(float value) {
+        int truncated = (int) value;
+        return value < (float) truncated ? truncated - 1 : truncated;
+    }
+
+    private static int lerpInt(float delta, int start, int end) {
+        return start + floor(delta * (float) (end - start));
+    }
+
+    public static int as8BitChannel(float value) {
+        return floor(value * 255.0F);
+    }
+
+    public static final class ABGR32 {
+        private ABGR32() {}
+
+        public static int alpha(int color) {
+            return color >>> 24;
+        }
+
+        public static int red(int color) {
+            return color & 0xFF;
+        }
+
+        public static int green(int color) {
+            return color >> 8 & 0xFF;
+        }
+
+        public static int blue(int color) {
+            return color >> 16 & 0xFF;
+        }
+
+        public static int transparent(int color) {
+            return color & 16777215;
+        }
+
+        public static int opaque(int color) {
+            return color | 0xFF000000;
+        }
+
+        public static int color(int alpha, int blue, int green, int red) {
+            return alpha << 24 | blue << 16 | green << 8 | red;
+        }
+
+        public static int color(int alpha, int rgb) {
+            return alpha << 24 | rgb & 16777215;
+        }
+
+        public static int fromArgb32(int color) {
+            return color & -16711936 | (color & 0xFF0000) >> 16 | (color & 0xFF) << 16;
+        }
+    }
+
+    public static final class ARGB32 {
+        private ARGB32() {}
+
+        public static int alpha(int color) {
+            return color >>> 24;
+        }
+
+        public static int red(int color) {
+            return color >> 16 & 0xFF;
+        }
+
+        public static int green(int color) {
+            return color >> 8 & 0xFF;
+        }
+
+        public static int blue(int color) {
+            return color & 0xFF;
+        }
+
+        public static int color(int alpha, int red, int green, int blue) {
+            return alpha << 24 | red << 16 | green << 8 | blue;
+        }
+
+        public static int color(int red, int green, int blue) {
+            return color(255, red, green, blue);
+        }
+
+        public static int multiply(int first, int second) {
+            return color(alpha(first) * alpha(second) / 255, red(first) * red(second) / 255, green(first) * green(second) / 255,
+                blue(first) * blue(second) / 255);
+        }
+
+        public static int lerp(float delta, int from, int to) {
+            return color(lerpInt(delta, alpha(from), alpha(to)), lerpInt(delta, red(from), red(to)), lerpInt(delta, green(from), green(to)),
+                lerpInt(delta, blue(from), blue(to)));
+        }
+
+        public static int opaque(int color) {
+            return color | 0xFF000000;
+        }
+
+        public static int color(int alpha, int rgb) {
+            return alpha << 24 | rgb & 16777215;
+        }
+
+        public static int colorFromFloat(float alpha, float red, float green, float blue) {
+            return color(as8BitChannel(alpha), as8BitChannel(red), as8BitChannel(green), as8BitChannel(blue));
+        }
+
+        public static int average(int first, int second) {
+            return color((alpha(first) + alpha(second)) / 2, (red(first) + red(second)) / 2, (green(first) + green(second)) / 2,
+                (blue(first) + blue(second)) / 2);
+        }
+    }
+}

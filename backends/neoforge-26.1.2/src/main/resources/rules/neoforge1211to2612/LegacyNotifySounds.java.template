@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.protocol.game.ClientboundSoundPacket;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+
+/**
+ * NeoForge 1.21.1 {@code Player#playNotifySound(SoundEvent, SoundSource, float, float)} virtual dispatch.
+ *
+ * <p>The client class is named only by a string and its bridge holder initializes only for an object whose old vanilla
+ * ancestry contains LocalPlayer. A dedicated server can load and execute this class without resolving any client type.
+ * Runtime subclass declarations of the removed signature retain precedence over the vanilla family. Inherited dispatch
+ * is limited to audited vanilla classes and exact source subclasses, so an unknown changed dependency cannot silently use
+ * a different target hierarchy. The migration rejects source overrides because they need a separate virtual transport.
+ */
+public final class LegacyNotifySounds {
+    private static final String PLAYER = "@PLAYER_CLASS@";
+    private static final String SERVER_PLAYER = "@SERVER_PLAYER_CLASS@";
+    private static final String LOCAL_PLAYER = "@LOCAL_PLAYER_CLASS@";
+    private static final String FAKE_PLAYER = "@FAKE_PLAYER_CLASS@";
+    private static final String CLIENT_BRIDGE = "@CLIENT_CLASS@";
+    private static final String[] SOURCE_PLAYER_SUBCLASSES = {@SOURCE_PLAYER_SUBCLASSES@};
+    private static final Class<?>[] PARAMETERS = {SoundEvent.class, SoundSource.class, float.class, float.class};
+
+    private LegacyNotifySounds() {
+    }
+
+    public static void playNotifySound(Player player, SoundEvent sound, SoundSource source, float volume, float pitch) {
+        Class<?> runtime = player.getClass();
+        Method override = sourceOverride(runtime);
+        if (override != null) {
+            invoke(override, player, sound, source, volume, pitch);
+            return;
+        }
+        if (!knownInheritedDispatch(runtime)) {
+            throw new IllegalStateException(
+                "Unproved Player subclass has no retained playNotifySound override: " + runtime.getName());
+        }
+        if (inherits(runtime, SERVER_PLAYER)) {
+            ServerPlayer serverPlayer = (ServerPlayer) player;
+            serverPlayer.connection.send(new ClientboundSoundPacket(
+                BuiltInRegistries.SOUND_EVENT.wrapAsHolder(sound),
+                source,
+                serverPlayer.getX(),
+                serverPlayer.getY(),
+                serverPlayer.getZ(),
+                volume,
+                pitch,
+                sourceSeed(serverPlayer)
+            ));
+            return;
+        }
+        if (inherits(runtime, LOCAL_PLAYER)) {
+            playLocal(player, sound, source, volume, pitch);
+        }
+        // The old base Player body was empty.
+    }
+
+    /** Finds the first target-side declaration that old invokevirtual dispatch would have selected. */
+    private static Method sourceOverride(Class<?> runtime) {
+        for (Class<?> current = runtime; current != null; current = current.getSuperclass()) {
+            String name = current.getName();
+            if (name.equals(PLAYER) || name.equals(SERVER_PLAYER) || name.equals(LOCAL_PLAYER)) {
+                return null;
+            }
+            try {
+                Method method = current.getDeclaredMethod("playNotifySound", PARAMETERS);
+                int modifiers = method.getModifiers();
+                if (!Modifier.isStatic(modifiers) && Modifier.isPublic(modifiers) && method.getReturnType() == void.class) {
+                    return method;
+                }
+            } catch (NoSuchMethodException ignored) {
+                // Continue to the source superclass, exactly as virtual lookup does.
+            }
+        }
+        return null;
+    }
+
+    private static boolean knownInheritedDispatch(Class<?> runtime) {
+        String name = runtime.getName();
+        if (name.equals(PLAYER) || name.equals(SERVER_PLAYER) || name.equals(LOCAL_PLAYER) || name.equals(FAKE_PLAYER)) {
+            return true;
+        }
+        String canonicalName = runtime.getCanonicalName();
+        if (canonicalName != null) {
+            for (String sourceClass : SOURCE_PLAYER_SUBCLASSES) {
+                if (canonicalName.equals(sourceClass)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The old ServerPlayer body read Entity.random directly; reject a target subclass that changes getRandom dispatch. */
+    private static long sourceSeed(ServerPlayer player) {
+        try {
+            Method accessor = player.getClass().getMethod("getRandom");
+            if (accessor.getDeclaringClass() != Entity.class) {
+                throw new IllegalStateException(
+                    "A ServerPlayer subclass overrides getRandom; legacy playNotifySound requires the Entity.random field");
+            }
+        } catch (NoSuchMethodException failure) {
+            throw new IllegalStateException("Target Entity#getRandom is unavailable", failure);
+        }
+        return player.getRandom().nextLong();
+    }
+
+    private static boolean inherits(Class<?> runtime, String oldClassName) {
+        for (Class<?> current = runtime; current != null; current = current.getSuperclass()) {
+            if (current.getName().equals(oldClassName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void invoke(Method method, Player player, SoundEvent sound, SoundSource source, float volume, float pitch) {
+        try {
+            if (!method.canAccess(player)) {
+                method.setAccessible(true);
+            }
+            method.invoke(player, sound, source, volume, pitch);
+        } catch (InvocationTargetException failure) {
+            LegacyNotifySounds.<RuntimeException>throwUnchecked(failure.getCause());
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            throw new IllegalStateException("Cannot invoke target-side playNotifySound override " + method, failure);
+        }
+    }
+
+    private static void playLocal(Player player, SoundEvent sound, SoundSource source, float volume, float pitch) {
+        try {
+            ClientBridge.PLAY.invokeExact(player, sound, source, volume, pitch);
+        } catch (Throwable failure) {
+            LegacyNotifySounds.<RuntimeException>throwUnchecked(failure);
+        }
+    }
+
+    private static final class ClientBridge {
+        private static final MethodHandle PLAY = load();
+
+        private static MethodHandle load() {
+            try {
+                Class<?> bridge = Class.forName(CLIENT_BRIDGE, true, LegacyNotifySounds.class.getClassLoader());
+                return MethodHandles.publicLookup().findStatic(bridge, "playNotifySound", MethodType.methodType(
+                    void.class, Player.class, SoundEvent.class, SoundSource.class, float.class, float.class));
+            } catch (ReflectiveOperationException failure) {
+                throw new ExceptionInInitializerError(failure);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <Failure extends Throwable> void throwUnchecked(Throwable failure) throws Failure {
+        throw (Failure) failure;
+    }
+}

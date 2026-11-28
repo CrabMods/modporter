@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Objects;
+import java.util.StringJoiner;
+import java.util.regex.Pattern;
+import net.minecraft.nbt.*;
+
+/** 1.21.1 Tag text: strings are raw; all other tags use compact SNBT, sorted keys and source quote selection. */
+public final class LegacyTagStrings {
+    private static final Pattern SIMPLE=Pattern.compile("[A-Za-z0-9._+-]+");
+    private LegacyTagStrings() {}
+    public static String getAsString(Tag tag) {
+        Objects.requireNonNull(tag);
+        return tag instanceof StringTag text ? text.asString().orElseThrow() : snbt(tag);
+    }
+    private static String snbt(Tag tag) {
+        if(tag instanceof StringTag text)return quote(text.asString().orElseThrow());
+        if(tag instanceof NumericTag number) {
+            Number value=number.box();
+            return switch(tag.getId()) {
+                case 1 -> value+"b";
+                case 2 -> value+"s";
+                case 3 -> value.toString();
+                case 4 -> value+"L";
+                case 5 -> Float.toString(value.floatValue())+"f";
+                case 6 -> Double.toString(value.doubleValue())+"d";
+                default -> throw new IllegalArgumentException("Unknown numeric tag "+tag.getId());
+            };
+        }
+        if(tag instanceof ByteArrayTag array) {
+            var values=new StringJoiner(",","[B;","]");for(byte value:array.getAsByteArray())values.add(value+"B");return values.toString();
+        }
+        if(tag instanceof IntArrayTag array) {
+            var values=new StringJoiner(",","[I;","]");for(int value:array.getAsIntArray())values.add(Integer.toString(value));return values.toString();
+        }
+        if(tag instanceof LongArrayTag array) {
+            var values=new StringJoiner(",","[L;","]");for(long value:array.getAsLongArray())values.add(value+"L");return values.toString();
+        }
+        if(tag instanceof ListTag list) {
+            var values=new StringJoiner(",","[","]");for(int i=0;i<list.size();i++)values.add(snbt(list.get(i)));return values.toString();
+        }
+        if(tag instanceof CompoundTag compound) {
+            var keys=new ArrayList<>(compound.keySet());Collections.sort(keys);var values=new StringJoiner(",","{","}");
+            for(String key:keys)values.add((SIMPLE.matcher(key).matches()?key:quote(key))+":"+snbt(compound.get(key)));return values.toString();
+        }
+        if(tag instanceof EndTag)return "END";
+        throw new IllegalArgumentException("No source text contract for tag "+tag.getId());
+    }
+    private static String quote(String text) {
+        char delimiter='"';
+        for(int i=0;i<text.length();i++) {char c=text.charAt(i);if(c=='"'||c=='\'') {delimiter=c=='"'?'\'':'"';break;}}
+        StringBuilder out=new StringBuilder().append(delimiter);
+        for(int i=0;i<text.length();i++) {char c=text.charAt(i);if(c=='\\'||c==delimiter)out.append('\\');out.append(c);}
+        return out.append(delimiter).toString();
+    }
+}

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @CLIENT_PACKAGE@.LegacySubmissions;
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.player.AvatarRenderer;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * The camera state 26.1.2 AvatarRenderer#submit (AvatarRenderer.java:160) receives, for the 1.21.1 RenderPlayerEvent listener bodies
+ * it runs: it posts RenderPlayerEvent.Pre before, and .Post after, its LivingEntityRenderer#submit (AvatarRenderer.java:161-163),
+ * outside the camera LegacyLivingSubmitCamera records. 1.21.1 RenderPlayerEvent listeners ran inside PlayerRenderer#render, whose
+ * dispatcher camera the legacy render bodies they call read.
+ */
+@Mixin(AvatarRenderer.class)
+public abstract class LegacyAvatarSubmitCamera {
+    @Inject(method = "submit(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;"
+        + "Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V", at = @At("HEAD"))
+    private void modporter$enterSubmit(AvatarRenderState state, PoseStack poseStack, SubmitNodeCollector collector, CameraRenderState camera,
+                                       CallbackInfo info) {
+        LegacySubmissions.enterLivingSubmit(camera);
+    }
+
+    @Inject(method = "submit(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;"
+        + "Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V", at = @At("RETURN"))
+    private void modporter$exitSubmit(AvatarRenderState state, PoseStack poseStack, SubmitNodeCollector collector, CameraRenderState camera,
+                                      CallbackInfo info) {
+        LegacySubmissions.exitLivingSubmit();
+    }
+}

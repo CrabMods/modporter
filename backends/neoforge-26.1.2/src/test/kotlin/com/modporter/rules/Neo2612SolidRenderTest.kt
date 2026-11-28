@@ -1,0 +1,99 @@
+package com.modporter.rules
+
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.*
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.routes.MigrationEngine
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.io.path.*
+import kotlin.test.*
+
+/** 1.21.1 isSolidRender(BlockGetter, BlockPos) is 26.1.2 isSolidRender() for states read from a live level. */
+class Neo2612SolidRenderTest {
+    @TempDir lateinit var temp: Path
+    private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value) }
+
+    private fun run(api: Path, source: Path): com.modporter.core.pipeline.PassResult {
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        return Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+    }
+
+    @Test fun `level state occlusion reads drop their level and position with a note and other reads fail closed`() {
+        val api = temp.resolve("api")
+        put(api, "net/minecraft/core/BlockPos.java", "package net.minecraft.core; public class BlockPos { public BlockPos above() { return this; } }")
+        put(api, "net/minecraft/world/level/BlockGetter.java", "package net.minecraft.world.level; public interface BlockGetter { net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos); }")
+        put(api, "net/minecraft/world/level/LevelReader.java", "package net.minecraft.world.level; public interface LevelReader extends BlockGetter {}")
+        put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public abstract class Level implements LevelReader {}")
+        put(api, "net/minecraft/world/level/block/state/BlockBehaviour.java", """
+            package net.minecraft.world.level.block.state;
+            public abstract class BlockBehaviour {
+                public abstract static class BlockStateBase {
+                    public boolean isSolidRender(net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos) { return true; }
+                }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/level/block/state/BlockState.java", "package net.minecraft.world.level.block.state; public class BlockState extends BlockBehaviour.BlockStateBase {}")
+        val source = temp.resolve("input").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val accepted = put(source, "src/main/java/example/Mirror.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.state.BlockState;
+            class Mirror {
+                boolean direct(Level level, BlockPos pos) { return level.getBlockState(pos.above()).isSolidRender(level, pos); }
+                boolean local(Level level, BlockPos pos) {
+                    BlockState state = level.getBlockState(pos);
+                    return state.isSolidRender(level, pos);
+                }
+            }
+        """.trimIndent())
+        val refused = put(source, "src/main/java/example/Loose.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.state.BlockState;
+            class Loose {
+                boolean anyState(BlockState state, Level level, BlockPos pos) { return state.isSolidRender(level, pos); }
+            }
+        """.trimIndent())
+        val getter = put(source, "src/main/java/example/Getter.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockGetter;
+            class Getter {
+                boolean anyGetter(BlockGetter getter, BlockPos pos) { return getter.getBlockState(pos).isSolidRender(getter, pos); }
+            }
+        """.trimIndent())
+        val effect = put(source, "src/main/java/example/Effect.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            class Effect {
+                boolean moved(Level level, BlockPos pos) { return level.getBlockState(pos).isSolidRender(level, pos.above()); }
+            }
+        """.trimIndent())
+        val first = run(api, source)
+        assertTrue(first.errors.any { "Loose.java" in it && "not read from a live level" in it }, first.errors.joinToString())
+        assertTrue(first.errors.any { "Getter.java" in it && "not a live level" in it }, first.errors.joinToString())
+        assertTrue(first.errors.any { "Effect.java" in it && "not a plain name" in it }, first.errors.joinToString())
+        refused.deleteExisting(); getter.deleteExisting(); effect.deleteExisting()
+        val result = run(api, source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = accepted.readText()
+        assertTrue(text.contains("return level.getBlockState(pos.above()).isSolidRender();"), text)
+        assertTrue(text.contains("return state.isSolidRender();"), text)
+        val notes = result.notes.filter { it.section == "Block occlusion reads" }
+        assertEquals(2, notes.size, notes.joinToString())
+        assertTrue(notes.all { "src/main/java/example/Mirror.java:" in it.text && "platform semantics" in it.text }, notes.joinToString())
+    }
+}

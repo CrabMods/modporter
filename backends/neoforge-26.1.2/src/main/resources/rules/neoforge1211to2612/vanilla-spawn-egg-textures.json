@@ -1,0 +1,14 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "sourceJar": "minecraft_1.21.1_client.jar",
+  "sourceSha256": "499f6897d1837516680f3114072d8106e11c9adcd933fe5cf051b551089b0c99",
+  "note": "1.21.1 assets/minecraft/models/item/template_spawn_egg.json is {\"parent\": \"item/generated\", \"textures\": {\"layer0\": \"item/spawn_egg\", \"layer1\": \"item/spawn_egg_overlay\"}}; 26.1.2 has neither the model nor the textures. A project spawn egg model keeps that geometry with byte copies of the two 1.21.1 textures in its own namespace (user decision 2026-11-18).",
+  "model": { "entry": "assets/minecraft/models/item/template_spawn_egg.json", "sha256": "2aa28f3dfc96c06980df9a6242eca2a375b18e9c5f4fa68771de3c88dcbe4e1f", "parent": "minecraft:item/generated" },
+  "textures": {
+    "layer0": { "entry": "assets/minecraft/textures/item/spawn_egg.png", "path": "item/modporter_spawn_egg", "sha256": "f6b985a0094408770f4b0ba919c2cb6365c6e8b65080334b33617518be2089c1",
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAATlBMVEVJoZQAAAD29vby8vLw8PDv7+/u7u7p6eno6Ojn5+fl5eXi4uLh4eHg4ODf39/d3d3b29vKysrJycnIyMjExMR/f39sbGxlZWVjY2NfX1/3AHxtAAAAAnRSTlMAAHaTzTgAAABpSURBVHjaZc9JDoAwDANAzL5TDAnw/49SpEbQkkvkOSRy5gffsfgDUYOwl1ViQLMmUAxQA3E+1yOpBkOVVx1gIIsPrQNIDTd61LNzJI8AU9ngAVx2dAbA963sjAGqJLfzW0WBMykbYnYDRrYE7DMIgdAAAAAASUVORK5CYII=" },
+    "layer1": { "entry": "assets/minecraft/textures/item/spawn_egg_overlay.png", "path": "item/modporter_spawn_egg_overlay", "sha256": "df0075d5081a1f49f0f4de1e1f004764446ecb3233416f7cd027c58823190747",
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABWUlEQVR42q2UMUvDUBSF729y0NHJIag4OPgbXJIp1EqbZMqYqWJBRUqhjSIGp1DEqEHEEBIQba1tjTWVloL/4frug0ipNK3FB4e35Hznnct7AaFUgERzrbmNswDWxG1Y3tr8O1TTNCQVm0+g3N9wkKIoOLO5XC5jtVrFIAjwPI44xDAMzGaz0yGqqmKlUkHbttHzPLwd9qHUeQHLsnBqHTpqofEIYRii7/voMrPd78FxuwG7dw5XKoQAlFYb9ODhawiXzHza7QBV0nUdUwFk3m8+w0m3DZQeRRGefbxBkZ3IcZwfwERIPp/nwzOjFsRxjDWWfvBa55VIiZm0tLH6G5DL5XjKUasOV4NPuIjfwXVdHAfQkBeElck19tjHhwximiaOdqedJEkSpg5RvrZ5UmKme5EAZFlGURTT7wINiDTaeYdpcV2AcXPqOyIIJWYyGSTzvz7E0V/AN87bB/olu+jHAAAAAElFTkSuQmCC" }
+  }
+}

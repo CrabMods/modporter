@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @ENTITY_PACKAGE@.LegacyAnimationState;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.Optional;
+import java.util.function.Function;
+import net.minecraft.client.animation.AnimationDefinition;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+import net.neoforged.neoforge.client.entity.animation.json.AnimationHolder;
+import net.neoforged.neoforge.client.entity.animation.json.AnimationLoader;
+import org.joml.Vector3f;
+
+/**
+ * The 1.21.1 single-root entity model: it draws its root part, finds a named part in the 1.21.1
+ * depth-first order of the part tree, and plays keyframe animations from 1.21.1 animation states
+ * with the 1.21.1 timing (accumulated, speed-scaled time).
+ */
+public abstract class LegacyHierarchicalModel<E extends Entity> extends LegacyEntityModel<E> {
+    private static final Vector3f ANIMATION_VECTOR_CACHE = new Vector3f();
+
+    public LegacyHierarchicalModel() {
+        this(RenderTypes::entityCutout);
+    }
+
+    public LegacyHierarchicalModel(Function<Identifier, RenderType> renderType) {
+        super(renderType);
+    }
+
+    protected static AnimationHolder getAnimation(Identifier key) {
+        return AnimationLoader.INSTANCE.getAnimationHolder(key);
+    }
+
+    @Override
+    public void renderToBuffer(PoseStack poseStack, VertexConsumer buffer, int packedLight, int packedOverlay, int color) {
+        this.root().render(poseStack, buffer, packedLight, packedOverlay, color);
+    }
+
+    public abstract ModelPart root();
+
+    public Optional<ModelPart> getAnyDescendantWithName(String name) {
+        return name.equals("root")
+            ? Optional.of(this.root())
+            : LegacyModelParts.allParts(this.root()).filter(part -> part.hasChild(name)).findFirst().map(part -> part.getChild(name));
+    }
+
+    protected void animate(LegacyAnimationState state, AnimationDefinition definition, float ageInTicks) {
+        this.animate(state, definition, ageInTicks, 1.0F);
+    }
+
+    protected void animate(LegacyAnimationState state, AnimationHolder animation, float ageInTicks) {
+        this.animate(state, animation.get(), ageInTicks);
+    }
+
+    protected void animateWalk(AnimationDefinition definition, float limbSwing, float limbSwingAmount, float maxAnimationSpeed, float animationScaleFactor) {
+        long time = (long) (limbSwing * 50.0F * maxAnimationSpeed);
+        float scale = Math.min(limbSwingAmount * animationScaleFactor, 1.0F);
+        LegacyKeyframeAnimations.animate(this, definition, time, scale, ANIMATION_VECTOR_CACHE);
+    }
+
+    protected void animateWalk(AnimationHolder animation, float limbSwing, float limbSwingAmount, float maxAnimationSpeed, float animationScaleFactor) {
+        this.animateWalk(animation.get(), limbSwing, limbSwingAmount, maxAnimationSpeed, animationScaleFactor);
+    }
+
+    protected void animate(LegacyAnimationState state, AnimationDefinition definition, float ageInTicks, float speed) {
+        state.updateTime(ageInTicks, speed);
+        state.ifStarted(started -> LegacyKeyframeAnimations.animate(this, definition, started.getAccumulatedTime(), 1.0F, ANIMATION_VECTOR_CACHE));
+    }
+
+    protected void animate(LegacyAnimationState state, AnimationHolder animation, float ageInTicks, float speed) {
+        this.animate(state, animation.get(), ageInTicks, speed);
+    }
+
+    protected void applyStatic(AnimationDefinition definition) {
+        LegacyKeyframeAnimations.animate(this, definition, 0L, 1.0F, ANIMATION_VECTOR_CACHE);
+    }
+
+    protected void applyStatic(AnimationHolder animation) {
+        this.applyStatic(animation.get());
+    }
+}

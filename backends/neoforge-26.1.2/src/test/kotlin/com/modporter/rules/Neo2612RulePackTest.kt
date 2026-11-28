@@ -22,7 +22,7 @@ class Neo2612RulePackTest {
     private fun plan() = MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2"))
     private fun context() = MigrationEngine.context(plan(), allowExperimental = true)
     private fun put(root: Path, path: String, text: String): Path = root.resolve(path).also { it.parent.createDirectories(); it.writeText(text) }
-    private fun fixture(): Path = temp.resolve("input").createDirectories().also { root ->
+    private fun fixture(name: String = "input"): Path = temp.resolve(name).createDirectories().also { root ->
         put(root, "build.gradle", """
             plugins { id 'net.neoforged.moddev' version '2.0.140' }
             java.toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -103,13 +103,38 @@ class Neo2612RulePackTest {
         assertEquals(0, pass.apply(source).changeCount)
     }
 
+    @Test fun `a script the build applies takes the target Java level too, a reference copy among sources does not`() {
+        // Create: build.gradle applies gradle/java.gradle, which sets the toolchain and the compile release for the project.
+        val source = fixture()
+        put(source, "build.gradle", source.resolve("build.gradle").readText() + "\napply(from: \"./gradle/java.gradle\")\n")
+        val applied = put(source, "gradle/java.gradle", """
+            apply plugin: 'java'
+            java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+            tasks.withType(JavaCompile).configureEach {
+                it.options.encoding = 'UTF-8'
+                it.options.release = 21
+            }
+        """.trimIndent())
+        val reference = put(source, "src/references/old/build.gradle", "java.toolchain.languageVersion = JavaLanguageVersion.of(21)\n")
+        val result = Neo2612BuildPass(context()).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = applied.readText()
+        assertTrue(text.contains("java.toolchain.languageVersion = JavaLanguageVersion.of(25)"), text)
+        assertTrue(text.contains("    it.options.release = 25"), text)
+        assertFalse(text.contains("21"), text)
+        assertEquals("java.toolchain.languageVersion = JavaLanguageVersion.of(21)\n", reference.readText())
+    }
+
     @Test fun `broken source aborts the versioned engine before any writes`() {
         val source = fixture()
         put(source, "src/main/java/example/Example.java", "class Example { void broken( }")
         val before = source.resolve("build.gradle").readText()
         val result = MigrationEngine.run(source, context(), PipelineOptions(offline = true))
         assertTrue(result.totalErrors > 0)
-        assertEquals(1, result.passResults.size)
+        // Only the syntax gate ran; the final target compile gate records that it did not run.
+        assertEquals(2, result.passResults.size)
+        assertEquals("NeoForge 26.1.2 target compile gate", result.passResults.last().passName)
+        assertEquals("compile gate not run: ${result.passResults.first().errors.size} gates", result.passResults.last().notes.single().text)
         assertEquals(before, source.resolve("build.gradle").readText())
     }
 
@@ -136,7 +161,7 @@ class Neo2612RulePackTest {
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         assertEquals(before, model.readText())
         val definition = Json.parseToJsonElement(source.resolve("src/main/resources/assets/example/items/wand.json").readText()).jsonObject
-        assertEquals("example:item/wand", definition.getValue("model").jsonObject.getValue("model").jsonPrimitive.content)
+        assertEquals("example:item/wand", legacyItemModelChild(definition, "example:wand").getValue("model").jsonPrimitive.content)
         val pack = Json.parseToJsonElement(source.resolve("src/main/resources/pack.mcmeta").readText()).jsonObject.getValue("pack").jsonObject
         assertEquals(JsonArray(listOf(JsonPrimitive(84), JsonPrimitive(0))), pack["min_format"])
         assertEquals(JsonArray(listOf(JsonPrimitive(101), JsonPrimitive(1))), pack["max_format"])
@@ -335,6 +360,50 @@ class Neo2612RulePackTest {
         assertTrue(text.contains("new Item.Properties().setId(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, modporterRegistrationId))"), text)
     }
 
+    @Test fun `a registered item's food builder is rewritten inside its identified properties`() {
+        val source = fixture()
+        val api = temp.resolve("source-api")
+        put(api, "net/minecraft/world/item/Item.java", """
+            package net.minecraft.world.item;
+            public class Item { public Item(Properties p) {} public static class Properties { public Properties food(net.minecraft.world.food.FoodProperties food) { return this; } } }
+        """.trimIndent())
+        put(api, "net/minecraft/world/effect/MobEffectInstance.java", "package net.minecraft.world.effect; public class MobEffectInstance { public MobEffectInstance(int duration) {} }")
+        put(api, "net/minecraft/world/food/FoodProperties.java", """
+            package net.minecraft.world.food;
+            public class FoodProperties { public static class Builder {
+                public Builder nutrition(int value) { return this; }
+                public Builder effect(java.util.function.Supplier<net.minecraft.world.effect.MobEffectInstance> effect, float probability) { return this; }
+                public FoodProperties build() { return null; } } }
+        """.trimIndent())
+        put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
+            package net.neoforged.neoforge.registries;
+            import java.util.function.Supplier;
+            public class DeferredRegister<T> { public <I extends T> I register(String id, Supplier<? extends I> factory) { return factory.get(); } }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/Items.java", """
+            package example;
+            import net.minecraft.world.effect.MobEffectInstance;
+            import net.minecraft.world.food.FoodProperties;
+            import net.minecraft.world.item.Item;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            class Items {
+                static DeferredRegister<Item> ITEMS;
+                // The golden snack.
+                static Item SNACK = ITEMS.register("snack", () -> new Item(new Item.Properties().food((new FoodProperties.Builder()).nutrition(6).effect(() -> new MobEffectInstance(400), 1.0F).build())));
+            }
+        """.trimIndent())
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        val result = Neo2612ApiTypesPass(context(), { config }, { solver }).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = file.readText()
+        // The registration wrapper's lambda parameter keeps the source's spacing after the comma (two blanks); compare tokens.
+        assertTrue("    // The golden snack.\n    static Item SNACK = ITEMS.register(" in text, text)
+        assertTrue(text.replace(Regex("\\s+"), " ").contains("static Item SNACK = ITEMS.register(\"snack\", modporterRegistrationId -> new Item(new Item.Properties().food((new FoodProperties.Builder()).nutrition(6).build(), " +
+            "net.minecraft.world.item.component.Consumables.defaultFood().onConsume(new net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect(new MobEffectInstance(400), 1.0F)).build())" +
+            ".setId(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, modporterRegistrationId))));"), text)
+    }
+
     @Test fun `single custom item predicates keep the source callback and encode the same threshold`() {
         val source = fixture()
         val api = temp.resolve("source-api")
@@ -367,8 +436,8 @@ class Neo2612RulePackTest {
             import net.minecraft.world.item.Item;
             class Visuals {
                 static final String MODID = "example";
-                static ResourceLocation loc(String name) { return ResourceLocation.fromNamespaceAndPath(MODID, name); }
-                static void setup(Item item) { ItemProperties.register(item, loc("state"), (stack, world, entity, seed) -> 1.0F); }
+                static ResourceLocation loc(String name) { return ResourceLocation.fromNamespaceAndPath(MODID, name.toLowerCase(java.util.Locale.ROOT)); }
+                static void setup(Item item) { ItemProperties.register(item, loc("State"), (stack, world, entity, seed) -> 1.0F); }
             }
         """.trimIndent())
         put(source, "src/main/resources/assets/example/models/item/wand.json", """{
@@ -386,10 +455,85 @@ class Neo2612RulePackTest {
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyItemVisuals.java").exists())
         val resources = Neo2612ResourcesPass(context(), visuals).apply(source)
         assertTrue(resources.errors.isEmpty(), resources.errors.joinToString())
-        val model = Json.parseToJsonElement(source.resolve("src/main/resources/assets/example/items/wand.json").readText()).jsonObject.getValue("model").jsonObject
-        assertEquals("minecraft:range_dispatch", model.getValue("type").jsonPrimitive.content)
-        assertEquals("example:state", model.getValue("id").jsonPrimitive.content)
-        assertEquals(1.0F, model.getValue("entries").jsonArray.single().jsonObject.getValue("threshold").jsonPrimitive.float)
+        val model = legacyItemModelChild(Json.parseToJsonElement(source.resolve("src/main/resources/assets/example/items/wand.json").readText()), "example:wand")
+        assertEquals("example:modporter_legacy_overrides", model.getValue("type").jsonPrimitive.content)
+        val predicate = model.getValue("overrides").jsonArray.single().jsonObject.getValue("predicates").jsonArray.single().jsonObject
+        assertEquals("example:state", predicate.getValue("id").jsonPrimitive.content)
+        assertEquals(1.0F, predicate.getValue("threshold").jsonPrimitive.float)
+    }
+
+    @Test fun `vanilla-named properties on project items and constant identifiers keep the per-item callback`() {
+        val source = fixture()
+        val api = temp.resolve("owned-api")
+        put(api, "net/minecraft/resources/ResourceLocation.java", """
+            package net.minecraft.resources;
+            public final class ResourceLocation {
+                public static ResourceLocation fromNamespaceAndPath(String namespace, String path) { return new ResourceLocation(); }
+                public static ResourceLocation parse(String id) { return new ResourceLocation(); }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/item/Item.java", "package net.minecraft.world.item; public class Item {}")
+        put(api, "net/minecraft/world/item/Items.java", "package net.minecraft.world.item; public class Items { public static final Item FISHING_ROD = new Item(); }")
+        put(api, "net/minecraft/world/item/ItemStack.java", "package net.minecraft.world.item; public class ItemStack {}")
+        put(api, "net/minecraft/client/multiplayer/ClientLevel.java", "package net.minecraft.client.multiplayer; public class ClientLevel {}")
+        put(api, "net/minecraft/world/entity/LivingEntity.java", "package net.minecraft.world.entity; public class LivingEntity {}")
+        put(api, "net/minecraft/client/renderer/item/ItemPropertyFunction.java", """
+            package net.minecraft.client.renderer.item;
+            public interface ItemPropertyFunction {
+                float call(net.minecraft.world.item.ItemStack stack, net.minecraft.client.multiplayer.ClientLevel level, net.minecraft.world.entity.LivingEntity entity, int seed);
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/client/renderer/item/ItemProperties.java", """
+            package net.minecraft.client.renderer.item;
+            public class ItemProperties {
+                public static void register(net.minecraft.world.item.Item item, net.minecraft.resources.ResourceLocation id, ItemPropertyFunction function) {}
+            }
+        """.trimIndent())
+        put(api, "net/neoforged/neoforge/registries/DeferredHolder.java", "package net.neoforged.neoforge.registries; public class DeferredHolder<T> { public T get() { return null; } }")
+        put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
+            package net.neoforged.neoforge.registries;
+            public class DeferredRegister<T> {
+                public static DeferredRegister<Object> create(String modid) { return new DeferredRegister<>(); }
+                public <I extends T> DeferredHolder<I> register(String name, java.util.function.Supplier<I> factory) { return new DeferredHolder<>(); }
+            }
+        """.trimIndent())
+        put(source, "src/main/java/example/ModItems.java", """
+            package example;
+            import net.minecraft.world.item.Item;
+            import net.neoforged.neoforge.registries.*;
+            class ModItems {
+                // Untyped registry: the registration identity contract is another family's test.
+                static final DeferredRegister<Object> ITEMS = DeferredRegister.create("example");
+                static final DeferredHolder<Item> ROD = ITEMS.register("rod", Item::new);
+            }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/Visuals.java", """
+            package example;
+            import net.minecraft.client.renderer.item.ItemProperties;
+            import net.minecraft.resources.ResourceLocation;
+            class Visuals {
+                private static final ResourceLocation STATE = ResourceLocation.fromNamespaceAndPath("example", "state");
+                static void setup() {
+                    ItemProperties.register(ModItems.ROD.get(), ResourceLocation.parse("cast"), (stack, world, entity, seed) -> 1.0F);
+                    ItemProperties.register(ModItems.ROD.get(), STATE, (stack, world, entity, seed) -> 0.5F);
+                }
+            }
+        """.trimIndent())
+        fun run(): com.modporter.core.pipeline.PassResult {
+            val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            return Neo2612ApiTypesPass(context(), { config }, { solver }, Neo2612ItemVisuals()).apply(source)
+        }
+        val vanillaItem = file.readText().replace("ModItems.ROD.get(), ResourceLocation.parse(\"cast\")", "net.minecraft.world.item.Items.FISHING_ROD, ResourceLocation.parse(\"cast\")")
+        val owned = file.readText()
+        file.writeText(vanillaItem)
+        val refused = run()
+        assertTrue(refused.errors.any { "Cross-mod or vanilla property replacement" in it }, refused.errors.joinToString())
+        assertEquals(vanillaItem, file.readText())
+        file.writeText(owned)
+        val result = run()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertEquals(2, Regex("LegacyItemVisuals.registerProperty").findAll(file.readText()).count(), file.readText())
     }
 
     @Test fun `item use and append-only tooltips migrate without dropping held stack or tooltip expressions`() {
@@ -422,35 +566,253 @@ class Neo2612RulePackTest {
         assertTrue(text.contains("net.minecraft.world.InteractionResult use("), text)
         assertTrue(text.contains("level.isClientSide()"), text)
         assertTrue(text.contains("net.minecraft.world.InteractionResult.FAIL"), text)
-        assertTrue(text.contains("net.minecraft.world.InteractionResult.SUCCESS.heldItemTransformedTo(stack)"), text)
+        // The success is returned on the logical server (else branch of the level's client flag): 26.1.2 SUCCESS_SERVER.
+        assertTrue(text.contains("net.minecraft.world.InteractionResult.SUCCESS_SERVER.heldItemTransformedTo(stack)"), text)
         assertTrue(text.contains("net.minecraft.world.item.component.TooltipDisplay modporterTooltipDisplay"), text)
         assertTrue(text.contains("java.util.function.Consumer<net.minecraft.network.chat.Component> lines"), text)
         assertTrue(text.contains("lines.accept(Component.literal(\"preserved\"))"), text)
         assertFalse(text.contains("import net.minecraft.world.InteractionResultHolder;"))
     }
 
-    @Test fun `non-success stack evaluation refuses the entire Java pass`() {
-        val source = fixture()
+    @Test fun `a non-success holder records its object for the game mode's hand read of the same use`() {
         val api = itemApi()
-        val file = put(source, "src/main/java/example/Unsafe.java", """
+        val helper = "com.modporter.generated.example.v2612.world.LegacyItemUseResults"
+        val registration = "$helper.converted(java.lang.invoke.MethodHandles.lookup().lookupClass());"
+        class Run(val result: com.modporter.core.pipeline.PassResult, val source: Path, val text: String, val other: String?)
+        var runs = 0
+        fun run(body: String, extra: String? = null): Run {
+            val source = fixture("holder-${++runs}")
+            val file = put(source, "src/main/java/example/Flask.java", """
+                package example;
+                import net.minecraft.world.item.*;
+                import net.minecraft.world.level.Level;
+                import net.minecraft.world.entity.player.Player;
+                import net.minecraft.world.InteractionHand;
+                import net.minecraft.world.InteractionResultHolder;
+                class Flask extends Item {
+                    public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                        $body
+                    }
+                }
+            """.trimIndent())
+            val otherFile = extra?.let { put(source, "src/main/java/example/Other.java", it) }
+            val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            val result = Neo2612ApiTypesPass(context(), { config }, { solver }).apply(source)
+            return Run(result, source, file.readText(), otherFile?.readText())
+        }
+        val generated = "src/main/java/com/modporter/generated/example/v2612"
+        fun table(run: Run, name: String) = Regex("""Set<String> $name = Set\.of\(([^)]*)\);""")
+            .find(run.source.resolve("$generated/world/LegacyItemUseResults.java").readText())?.groupValues?.get(1)
+        // Any object, the hand read or another stack, is recorded as the return's last step; the named class enters the
+        // port's table (no source edit).
+        val accepted = run("""
+            ItemStack stack = player.getItemInHand(hand);
+            hand = InteractionHand.MAIN_HAND;
+            if (level.isClientSide) return InteractionResultHolder.fail(player.getItemInHand(hand));
+            return InteractionResultHolder.pass(new ItemStack());
+        """)
+        assertTrue(accepted.result.errors.isEmpty(), accepted.result.errors.joinToString())
+        assertTrue(accepted.text.contains("return $helper.held(net.minecraft.world.InteractionResult.FAIL, player.getItemInHand(hand));"), accepted.text)
+        assertTrue(accepted.text.contains("return $helper.held(net.minecraft.world.InteractionResult.PASS, new ItemStack());"), accepted.text)
+        assertFalse(accepted.text.contains(registration), accepted.text)
+        assertEquals("\"example.Flask\"", table(accepted, "CONVERTED"))
+        assertEquals("", table(accepted, "PORTED"))
+        val server = accepted.source.resolve("$generated/mixin/LegacyItemUseServerMixin.java").readText()
+        assertTrue(server.contains("$helper.Frame frame = $helper.open();") && server.contains("package com.modporter.generated.example.v2612.mixin;"), server)
+        assertTrue(accepted.source.resolve("$generated/mixin/LegacyItemUseClientMixin.java").readText().contains("lambda\$useItem\$0("))
+        // Item#use returns the 26.1.2 result: the record of an earlier nested use is cleared.
+        val plain = run("return super.use(level, player, hand);")
+        assertTrue(plain.result.errors.isEmpty(), plain.result.errors.joinToString())
+        assertTrue(plain.text.contains("return $helper.cleared(super.use(level, player, hand));") && !plain.text.contains(registration), plain.text)
+        assertEquals("\"example.Flask\"", table(plain, "CONVERTED"))
+        // A computed result: a Success carries the object as its transformed stack, any other result records it.
+        val computed = run("""
+            net.minecraft.world.InteractionResult result = level.isClientSide ? net.minecraft.world.InteractionResult.PASS : net.minecraft.world.InteractionResult.FAIL;
+            return new InteractionResultHolder<>(result, player.getItemInHand(hand));
+        """)
+        assertTrue(computed.result.errors.isEmpty(), computed.result.errors.joinToString())
+        assertTrue(computed.text.contains("return $helper.holder(result, player.getItemInHand(hand));"), computed.text)
+        assertFalse(computed.text.contains("import net.minecraft.world.InteractionResultHolder;"), computed.text)
+        assertEquals("\"example.Flask\"", table(computed, "CONVERTED"))
+        val saved = run("""
+            InteractionResultHolder<ItemStack> failure = new InteractionResultHolder<>(net.minecraft.world.InteractionResult.FAIL, player.getItemInHand(hand));
+            if (level.isClientSide) return failure;
+            hand = InteractionHand.MAIN_HAND;
+            return failure;
+        """)
+        assertTrue(saved.result.errors.isEmpty(), saved.result.errors.joinToString())
+        assertTrue(saved.text.contains("$helper.Holder failure = new $helper.Holder(net.minecraft.world.InteractionResult.FAIL, player.getItemInHand(hand));"), saved.text)
+        assertEquals(2, Regex(Regex.escape("return $helper.held(failure.getResult(), failure.getObject());")).findAll(saved.text).count(), saved.text)
+        assertEquals(1, Regex(Regex.escape("player.getItemInHand(hand)")).findAll(saved.text).count(), saved.text)
+        assertFalse(saved.text.contains("import net.minecraft.world.InteractionResultHolder;"), saved.text)
+        assertEquals("\"example.Flask\"", table(saved, "CONVERTED"))
+        val reassigned = run("""
+            InteractionResultHolder<ItemStack> failure = new InteractionResultHolder<>(net.minecraft.world.InteractionResult.FAIL, player.getItemInHand(hand));
+            failure = InteractionResultHolder.fail(new ItemStack());
+            return failure;
+        """)
+        assertTrue(reassigned.result.errors.any { "Indirect interaction holder return" in it }, reassigned.result.errors.joinToString())
+        assertFalse(reassigned.text.contains("$helper.held("), reassigned.text)
+        // A converted superclass use returned as is keeps its own record; a success-only use needs no registration. Named
+        // classes below a converted one are in the table; an anonymous class registers itself from a static initializer,
+        // also when it is created in a lambda (a registry supplier).
+        val chained = run("return InteractionResultHolder.fail(player.getItemInHand(hand));", """
             package example;
             import net.minecraft.world.item.*;
             import net.minecraft.world.level.Level;
             import net.minecraft.world.entity.player.Player;
             import net.minecraft.world.InteractionHand;
             import net.minecraft.world.InteractionResultHolder;
-            class Unsafe extends Item {
+            class Other extends Flask {
+                static final java.util.function.Supplier<Item> SPARE = () -> new Item() {
+                    @Override public InteractionResultHolder<ItemStack> use(Level inner, Player user, InteractionHand used) {
+                        return InteractionResultHolder.pass(user.getItemInHand(used));
+                    }
+                };
+                static final Item PLAIN = new Flask() {};
+                static class Inner extends Flask {}
+                static class Below extends Other {}
+                static class Elsewhere extends Item {}
                 public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
-                    return InteractionResultHolder.fail(new ItemStack());
+                    return level.isClientSide ? super.use(level, player, hand) : InteractionResultHolder.success(new ItemStack());
                 }
             }
         """.trimIndent())
-        val before = file.readText()
-        val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
+        assertTrue(chained.result.errors.isEmpty(), chained.result.errors.joinToString())
+        val other = requireNotNull(chained.other)
+        assertTrue(other.contains("? super.use(level, player, hand) :") && !other.contains("cleared("), other)
+        assertEquals(1, Regex(Regex.escape("$helper.converted(")).findAll(other).count(), other)
+        assertEquals(1, Regex(Regex.escape("$helper.ported(")).findAll(other).count(), other)
+        assertTrue(Regex("""new Flask\(\) \{\s*static \{\s*${Regex.escape("$helper.ported(")}""").containsMatchIn(other), other)
+        assertTrue(other.contains("return $helper.held(net.minecraft.world.InteractionResult.PASS, user.getItemInHand(used));"), other)
+        assertEquals("\"example.Flask\", \"example.Other\"", table(chained, "CONVERTED"))
+        assertEquals("\"example.Other\$Below\", \"example.Other\$Inner\"", table(chained, "PORTED"))
+        val successOnly = run("return InteractionResultHolder.success(player.getItemInHand(hand));")
+        assertTrue(successOnly.result.errors.isEmpty(), successOnly.result.errors.joinToString())
+        assertFalse(successOnly.text.contains("converted("), successOnly.text)
+        assertFalse(successOnly.source.resolve("$generated/world/LegacyItemUseResults.java").exists())
+        // A finally block would run after the record, before the game mode reads it.
+        val finallyBlock = run("try { return InteractionResultHolder.fail(player.getItemInHand(hand)); } finally { player.getItemInHand(hand); }")
+        assertTrue(finallyBlock.result.errors.any { "returns inside a try with a finally block or resources" in it }, finallyBlock.result.errors.joinToString())
+        assertFalse(finallyBlock.text.contains("held("))
+        // A project override returning super.use from a try with a finally block runs code after the superclass use recorded.
+        val overridden = run("return InteractionResultHolder.fail(player.getItemInHand(hand));", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.world.InteractionResultHolder;
+            class Other extends Flask {
+                public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                    try { return super.use(level, player, hand); } finally { player.getItemInHand(hand); }
+                }
+            }
+        """.trimIndent())
+        assertTrue(overridden.result.errors.any { "returns inside a try with a finally block or resources" in it }, overridden.result.errors.joinToString())
+    }
+
+    @Test fun `an explicit equipment swap keeps the legacy full stack and non-success hand result`() {
+        val api = itemApi()
+        val item = api.resolve("net/minecraft/world/item/Item.java")
+        item.writeText(item.readText().replace("public class Item {", """
+            public class Item {
+                public static class Properties {}
+                public Item(Properties properties) {}
+        """.trimIndent()))
+        put(api, "net/minecraft/world/entity/EquipmentSlot.java",
+            "package net.minecraft.world.entity; public enum EquipmentSlot { HEAD, MAINHAND }")
+        put(api, "net/minecraft/world/item/Equipable.java", """
+            package net.minecraft.world.item;
+            import net.minecraft.world.*;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.level.Level;
+            public interface Equipable {
+                EquipmentSlot getEquipmentSlot();
+                default InteractionResultHolder<ItemStack> swapWithEquipmentSlot(Item item, Level level, Player player, InteractionHand hand) { return null; }
+            }
+        """)
+        val project = fixture("explicit-equipment-swap")
+        val source = put(project, "src/main/java/example/Goggles.java", """
+            package example;
+            import net.minecraft.world.*;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.Level;
+            public class Goggles extends Item implements Equipable {
+                public Goggles(Properties properties) { super(properties); }
+                @Override public EquipmentSlot getEquipmentSlot() { return EquipmentSlot.HEAD; }
+                @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                    return swapWithEquipmentSlot(this, level, player, hand);
+                }
+            }
+        """)
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(project.resolve("src/main/java")), ReflectionTypeSolver())
         val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
-        val result = Neo2612ApiTypesPass(context(), { config }, { solver }).apply(source)
-        assertTrue(result.errors.isNotEmpty())
-        assertEquals(before, file.readText())
+        val result = Neo2612ApiTypesPass(context(), { config }, { solver }).apply(project)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = source.readText()
+        assertTrue("LegacyEquipmentSwap.swap(this, level, player, hand)" in output, output)
+        assertTrue("LegacyItemInterfaces.equipable(properties" in output, output)
+        val generated = project.resolve("src/main/java/com/modporter/generated/example/v2612/world/LegacyEquipmentSwap.java").readText()
+        assertTrue("!ItemStack.matches(inHand, equipped)" in generated, generated)
+        assertTrue("inHand.copyAndClear()" in generated, generated)
+        assertTrue("Stats.ITEM_USED.get(item)" in generated, generated)
+        assertTrue("LegacyItemUseResults.held(InteractionResult.FAIL, inHand)" in generated, generated)
+    }
+
+    @Test fun `project code reading an item use holder reads the 1_21_1 holder through the game modes' frame`() {
+        val api = itemApi()
+        val helper = "com.modporter.generated.example.v2612.world.LegacyItemUseResults"
+        var runs = 0
+        fun run(body: String): Pair<com.modporter.core.pipeline.PassResult, String> {
+            val source = fixture("consumer-${++runs}")
+            val file = put(source, "src/main/java/example/Deployer.java", """
+                package example;
+                import net.minecraft.world.item.*;
+                import net.minecraft.world.level.Level;
+                import net.minecraft.world.entity.player.Player;
+                import net.minecraft.world.InteractionHand;
+                import net.minecraft.world.InteractionResultHolder;
+                class Deployer {
+                    static void consume(InteractionResultHolder<ItemStack> holder) {}
+                    static void act(Item item, ItemStack stack, Level level, Player player, InteractionHand hand) {
+                        $body
+                    }
+                }
+            """.trimIndent())
+            val solver = CombinedTypeSolver(JavaParserTypeSolver(api), JavaParserTypeSolver(source.resolve("src/main/java")), ReflectionTypeSolver())
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            val result = Neo2612ApiTypesPass(context(), { config }, { solver }).apply(source)
+            if (result.errors.isEmpty()) assertTrue(source.resolve("src/main/java/${helper.replace('.', '/')}.java").exists())
+            return result to file.readText()
+        }
+        // Create's DeployerHandler: a local holder read through getResult()/getObject(), and a direct getObject().
+        val (accepted, text) = run("""
+            InteractionResultHolder<ItemStack> held = item.use(level, player, hand);
+            if (held.getResult().consumesAction()) return;
+            ItemStack object = held.getObject();
+            ItemStack direct = stack.use(level, player, hand).getObject();
+            item.use(level, player, hand);
+        """)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        assertTrue(text.contains("$helper.Holder held = $helper.use(item, level, player, hand);"), text)
+        assertTrue(text.contains("held.getResult().consumesAction()") && text.contains("ItemStack object = held.getObject();"), text)
+        assertTrue(text.contains("ItemStack direct = $helper.use(stack, level, player, hand).getObject();"), text)
+        assertTrue(Regex("""(?m)^\s*item\.use\(level, player, hand\);$""").containsMatchIn(text), text)
+        // The holder parameter of `consume` keeps the import: only the transported variable's type was replaced.
+        assertTrue(text.contains("import net.minecraft.world.InteractionResultHolder;"), text)
+        assertEquals(2, accepted.notes.count { Regex("""Deployer(\.java)?:\d+ reads the holder of an item use""").containsMatchIn(it.text) }, accepted.notes.joinToString())
+        // Any other reading of the holder fails closed.
+        val passed = run("consume(item.use(level, player, hand));").first
+        assertTrue(passed.errors.any { "Item use holder is read other than through getResult()/getObject()" in it }, passed.errors.joinToString())
+        val escaped = run("InteractionResultHolder<ItemStack> held = item.use(level, player, hand); consume(held);").first
+        assertTrue(escaped.errors.any { "Item use holder variable is read other than through getResult()/getObject()" in it }, escaped.errors.joinToString())
+        val reassigned = run("InteractionResultHolder<ItemStack> held = item.use(level, player, hand); held = stack.use(level, player, hand); held.getObject();").first
+        assertTrue(reassigned.errors.any { "Item use holder" in it }, reassigned.errors.joinToString())
     }
 
     @Test fun `screen rendering and keyboard handlers preserve key values through target entry points`() {
@@ -492,7 +854,8 @@ class Neo2612RulePackTest {
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val text = file.readText()
         assertTrue(text.contains("void extractRenderState(GuiGraphicsExtractor graphics"), text)
-        assertTrue(text.contains("graphics.centeredText(font, \"preserved\", x, y, 16777215)"), text)
+        // 1.21.1 Font.adjustColor drew an alpha-less color opaque; 26.1.2 skips alpha zero.
+        assertTrue(text.contains("graphics.centeredText(font, \"preserved\", x, y, 0xFFFFFFFF)"), text)
         assertTrue(text.contains("super.extractRenderState(graphics, x, y, partial)"), text)
         assertTrue(text.contains("boolean keyPressed(net.minecraft.client.input.KeyEvent modporterKeyEvent)"), text)
         assertTrue(text.contains("int key = modporterKeyEvent.key();"), text)
@@ -501,9 +864,17 @@ class Neo2612RulePackTest {
     }
 
     private fun itemApi(): Path = temp.resolve("item-api").also { api ->
-        put(api, "net/minecraft/world/item/ItemStack.java", "package net.minecraft.world.item; public class ItemStack {}")
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack {
+                public net.minecraft.world.InteractionResultHolder<ItemStack> use(net.minecraft.world.level.Level level, net.minecraft.world.entity.player.Player player, net.minecraft.world.InteractionHand hand) { return null; }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/InteractionResult.java", "package net.minecraft.world; public enum InteractionResult { SUCCESS, CONSUME, PASS, FAIL; public boolean consumesAction() { return false; } }")
         put(api, "net/minecraft/world/InteractionHand.java", "package net.minecraft.world; public enum InteractionHand { MAIN_HAND }")
-        put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public class Level { public final boolean isClientSide = false; }")
+        // As in 1.21.1, Level is a LevelReader: the interaction side analysis binds the use method's level parameter.
+        put(api, "net/minecraft/world/level/LevelReader.java", "package net.minecraft.world.level; public interface LevelReader {}")
+        put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public class Level implements LevelReader { public final boolean isClientSide = false; }")
         put(api, "net/minecraft/world/entity/LivingEntity.java", """
             package net.minecraft.world.entity;
             public class LivingEntity { public net.minecraft.world.item.ItemStack getItemInHand(net.minecraft.world.InteractionHand hand) { return new net.minecraft.world.item.ItemStack(); } }
@@ -512,8 +883,13 @@ class Neo2612RulePackTest {
         put(api, "net/minecraft/world/InteractionResultHolder.java", """
             package net.minecraft.world;
             public class InteractionResultHolder<T> {
+                public InteractionResultHolder() {}
+                public InteractionResultHolder(InteractionResult result, T value) {}
                 public static <T> InteractionResultHolder<T> success(T value) { return new InteractionResultHolder<>(); }
                 public static <T> InteractionResultHolder<T> fail(T value) { return new InteractionResultHolder<>(); }
+                public static <T> InteractionResultHolder<T> pass(T value) { return new InteractionResultHolder<>(); }
+                public InteractionResult getResult() { return null; }
+                public T getObject() { return null; }
             }
         """.trimIndent())
         put(api, "net/minecraft/world/item/TooltipFlag.java", "package net.minecraft.world.item; public interface TooltipFlag {}")

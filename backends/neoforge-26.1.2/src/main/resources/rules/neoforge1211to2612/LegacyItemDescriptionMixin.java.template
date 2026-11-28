@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.Item;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+
+@Mixin(Item.class)
+public abstract class LegacyItemDescriptionMixin implements @ACCESS@ {
+    @Unique
+    private String @CACHE_FIELD@;
+
+    @Override
+    public final Component @BRIDGE@() {
+        String descriptionId = this.@CACHE_FIELD@;
+        if (descriptionId == null) {
+            descriptionId = ((Item)(Object)this).getDescriptionId();
+            this.@CACHE_FIELD@ = descriptionId;
+        }
+        return Component.translatable(descriptionId);
+    }
+}

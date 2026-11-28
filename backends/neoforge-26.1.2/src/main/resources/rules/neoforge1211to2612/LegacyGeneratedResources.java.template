@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.resources.ResourceManager;
+
+/**
+ * The 1.21.1 ExistingFileHelper accepted a resource when a pack contained it or when a provider of the same
+ * gather event had generated it earlier in the run. Datagen now hands providers the event's resource manager,
+ * so generated resources are tracked per resource manager instance.
+ */
+public final class LegacyGeneratedResources {
+    private static final Map<ResourceManager, Set<String>> GENERATED = Collections.synchronizedMap(new WeakHashMap<>());
+
+    private LegacyGeneratedResources() {}
+
+    private static String key(PackType type, Identifier path) {
+        return type.name() + "|" + path;
+    }
+
+    private static Identifier path(Identifier location, String suffix, String prefix) {
+        return Identifier.fromNamespaceAndPath(location.getNamespace(), prefix + "/" + location.getPath() + suffix);
+    }
+
+    public static void track(ResourceManager resources, Identifier path) {
+        trackPath(resources, PackType.CLIENT_RESOURCES, path);
+    }
+
+    private static void trackPath(ResourceManager resources, PackType type, Identifier path) {
+        GENERATED.computeIfAbsent(resources, ignored -> Collections.synchronizedSet(new HashSet<>())).add(key(type, path));
+    }
+
+    public static boolean exists(ResourceManager resources, Identifier path) {
+        Set<String> generated = GENERATED.get(resources);
+        return generated != null && generated.contains(key(PackType.CLIENT_RESOURCES, path)) || resources.getResource(path).isPresent();
+    }
+
+    /** Source form: {@code helper.trackGenerated(location, packType, suffix, prefix)}. */
+    public static void trackGenerated(ResourceManager resources, Identifier location, PackType type, String suffix, String prefix) {
+        trackPath(resources, type, path(location, suffix, prefix));
+    }
+
+    /** Source form: {@code helper.exists(location, packType, suffix, prefix)}. */
+    public static boolean exists(ResourceManager resources, Identifier location, PackType type, String suffix, String prefix) {
+        Identifier path = path(location, suffix, prefix);
+        Set<String> generated = GENERATED.get(resources);
+        if (generated != null && generated.contains(key(type, path))) return true;
+        if (type != PackType.CLIENT_RESOURCES) {
+            throw new IllegalStateException("The datagen resource manager does not hold " + type + " resources: " + path);
+        }
+        return resources.getResource(path).isPresent();
+    }
+
+    /** Source form: {@code ExistingFileHelper.IResourceType}, the pack type, suffix and prefix of a resource kind. */
+    public interface IResourceType {
+        PackType getPackType();
+
+        String getSuffix();
+
+        String getPrefix();
+    }
+
+    /** Source form: {@code new ExistingFileHelper.ResourceType(packType, suffix, prefix)}. */
+    public static class ResourceType implements IResourceType {
+        final PackType packType;
+        final String suffix, prefix;
+
+        public ResourceType(PackType type, String suffix, String prefix) {
+            this.packType = type;
+            this.suffix = suffix;
+            this.prefix = prefix;
+        }
+
+        @Override
+        public PackType getPackType() {
+            return packType;
+        }
+
+        @Override
+        public String getSuffix() {
+            return suffix;
+        }
+
+        @Override
+        public String getPrefix() {
+            return prefix;
+        }
+    }
+
+    /** Source form: {@code helper.trackGenerated(location, resourceType)}. */
+    public static void trackGenerated(ResourceManager resources, Identifier location, IResourceType type) {
+        trackGenerated(resources, location, type.getPackType(), type.getSuffix(), type.getPrefix());
+    }
+
+    /** Source form: {@code helper.exists(location, resourceType)}. */
+    public static boolean exists(ResourceManager resources, Identifier location, IResourceType type) {
+        return exists(resources, location, type.getPackType(), type.getSuffix(), type.getPrefix());
+    }
+
+    /**
+     * A 1.21.1 ExistingFileHelper server data check: generated earlier in this run, or in the run's packs (the existing
+     * packs and mods of the event's resource manager, read as server data) or the vanilla server data pack.
+     */
+    public static boolean existsServerData(ResourceManager resources, Identifier location, String suffix, String prefix) {
+        Identifier path = path(location, suffix, prefix);
+        Set<String> generated = GENERATED.get(resources);
+        if (generated != null && generated.contains(key(PackType.SERVER_DATA, path))) return true;
+        if (resources.listPacks().anyMatch(pack -> pack.getResource(PackType.SERVER_DATA, path) != null)) return true;
+        return VanillaServerData.PACK.getResource(PackType.SERVER_DATA, path) != null;
+    }
+
+    private static final class VanillaServerData {
+        static final net.minecraft.server.packs.PackResources PACK = net.minecraft.server.packs.repository.ServerPacksSource.createVanillaPackSource();
+    }
+}

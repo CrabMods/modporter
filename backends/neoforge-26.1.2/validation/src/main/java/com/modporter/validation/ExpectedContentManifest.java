@@ -31,6 +31,8 @@ final class ExpectedContentManifest {
     private final List<Identifier> expectedItemIds;
     private final Map<Identifier, Map<String, String>>
         iconEvidenceExceptions;
+    private final boolean noItemRegistrations;
+    private final Map<String, Object> noItemRegistrationProof;
 
     private ExpectedContentManifest(
         Path path,
@@ -41,7 +43,9 @@ final class ExpectedContentManifest {
         String sourceDerivation,
         List<Map<String, String>> sourceFiles,
         List<Identifier> expectedItemIds,
-        Map<Identifier, Map<String, String>> iconEvidenceExceptions
+        Map<Identifier, Map<String, String>> iconEvidenceExceptions,
+        boolean noItemRegistrations,
+        Map<String, Object> noItemRegistrationProof
     ) {
         this.path = path;
         this.sha256 = sha256;
@@ -53,6 +57,8 @@ final class ExpectedContentManifest {
         this.expectedItemIds = List.copyOf(expectedItemIds);
         this.iconEvidenceExceptions = Collections.unmodifiableMap(
             new LinkedHashMap<>(iconEvidenceExceptions));
+        this.noItemRegistrations = noItemRegistrations;
+        this.noItemRegistrationProof = noItemRegistrationProof;
     }
 
     static ExpectedContentManifest load(ValidationConfig config)
@@ -143,12 +149,31 @@ final class ExpectedContentManifest {
                 "sha256", sourceSha256));
         }
 
+        // A proven-empty manifest declares noItemRegistrations=true with its proof; the client lane then asserts
+        // that the namespace registers exactly zero items. Without the flag an empty list is never accepted.
+        boolean noItems = false;
+        JsonElement noItemsFlag = root.get("noItemRegistrations");
+        if (noItemsFlag != null) {
+            if (!noItemsFlag.isJsonPrimitive()
+                    || !noItemsFlag.getAsJsonPrimitive().isBoolean()) {
+                throw new IllegalStateException(
+                    "Expected-content field must be a boolean: noItemRegistrations");
+            }
+            noItems = noItemsFlag.getAsBoolean();
+        }
         JsonArray expectedArray = requiredArray(
             root, "expectedRegisteredItemIds");
-        if (expectedArray.size() == 0) {
+        if (expectedArray.size() == 0 && !noItems) {
             throw new IllegalStateException(
                 "Expected-content manifest must contain registered item IDs");
         }
+        if (noItems && expectedArray.size() != 0) {
+            throw new IllegalStateException(
+                "A noItemRegistrations manifest must list no registered item IDs");
+        }
+        Map<String, Object> noItemProof = noItems
+            ? noItemRegistrationProof(root, sourceFiles.size())
+            : Map.of();
         List<Identifier> expectedIds = new ArrayList<>();
         Set<Identifier> uniqueIds = new HashSet<>();
         List<String> observedOrder = new ArrayList<>();
@@ -224,12 +249,68 @@ final class ExpectedContentManifest {
             derivation,
             sourceFiles,
             expectedIds,
-            exceptions
+            exceptions,
+            noItems,
+            noItemProof
         );
+    }
+
+    private static Map<String, Object> noItemRegistrationProof(
+        JsonObject root,
+        int sourceFileCount
+    ) {
+        JsonObject proof = requiredObject(root, "noItemRegistrationProof");
+        String rule = requiredString(proof, "rule");
+        if (!rule.equals("modporter.no-item-registrations.v1")) {
+            throw new IllegalStateException(
+                "Unsupported no-item-registration proof rule: " + rule);
+        }
+        JsonElement module = proof.get("module");
+        if (module == null || !module.isJsonPrimitive()
+                || !module.getAsJsonPrimitive().isString()
+                || !module.getAsString().matches(
+                    "|[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")) {
+            throw new IllegalStateException(
+                "No-item-registration proof module must be a portable relative path or empty");
+        }
+        int scanned = requiredInt(proof, "scannedFileCount");
+        if (scanned <= 0 || scanned != sourceFileCount) {
+            throw new IllegalStateException(
+                "No-item-registration proof must cover exactly the pinned source files");
+        }
+        JsonArray mechanisms = requiredArray(proof, "mechanismsAbsent");
+        if (mechanisms.size() == 0) {
+            throw new IllegalStateException(
+                "No-item-registration proof lists no checked mechanism");
+        }
+        List<String> mechanismIds = new ArrayList<>();
+        for (JsonElement element : mechanisms) {
+            if (!element.isJsonObject()) {
+                throw new IllegalStateException(
+                    "No-item-registration mechanism must be an object");
+            }
+            JsonObject mechanism = element.getAsJsonObject();
+            String id = requiredString(mechanism, "id");
+            if (requiredInt(mechanism, "sites") != 0) {
+                throw new IllegalStateException(
+                    "No-item-registration proof records a present mechanism: " + id);
+            }
+            mechanismIds.add(id);
+        }
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("rule", rule);
+        summary.put("module", module.getAsString());
+        summary.put("scannedFileCount", scanned);
+        summary.put("mechanismsAbsent", List.copyOf(mechanismIds));
+        return Collections.unmodifiableMap(summary);
     }
 
     List<Identifier> expectedItemIds() {
         return expectedItemIds;
+    }
+
+    boolean noItemRegistrations() {
+        return noItemRegistrations;
     }
 
     List<String> expectedItemIdStrings() {
@@ -250,6 +331,10 @@ final class ExpectedContentManifest {
         evidence.put("kind", "expected-content-manifest");
         evidence.put("targetModId", targetModId);
         evidence.put("expectedRegisteredItemCount", expectedItemIds.size());
+        evidence.put("noItemRegistrations", noItemRegistrations);
+        if (noItemRegistrations) {
+            evidence.put("noItemRegistrationProof", noItemRegistrationProof);
+        }
         evidence.put("iconEvidenceExceptionCount",
             iconEvidenceExceptions.size());
         evidence.put("sourceRepository", sourceRepository);
@@ -266,6 +351,10 @@ final class ExpectedContentManifest {
         source.put("derivation", sourceDerivation);
         source.put("files", sourceFiles);
         source.put("manifestSha256", sha256);
+        source.put("noItemRegistrations", noItemRegistrations);
+        if (noItemRegistrations) {
+            source.put("noItemRegistrationProof", noItemRegistrationProof);
+        }
         return source;
     }
 

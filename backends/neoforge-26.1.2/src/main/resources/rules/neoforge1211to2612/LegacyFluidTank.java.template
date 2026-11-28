@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.Predicate;
+import java.util.IdentityHashMap;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.core.component.PatchedDataComponentMap;
+import net.minecraft.world.level.storage.ValueInput;
+import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
+import net.neoforged.neoforge.transfer.transaction.SnapshotJournal;
+import net.neoforged.neoforge.transfer.transaction.Transaction;
+import net.neoforged.neoforge.transfer.transaction.TransactionContext;
+
+/** Legacy FluidTank with nested rollback, live-stack identity, and source notifications at root commit. */
+@SuppressWarnings({"removal", "deprecation"})
+public class LegacyFluidTank extends FluidTank implements LegacyFluidHandler {
+    private final List<Runnable> notifications=new ArrayList<>();
+    private record State(FluidStack identity,int capacity,Predicate<FluidStack> validator,List<Runnable> notifications) {}
+    private record StackState(int amount,DataComponentPatch patch) {}
+    private final IdentityHashMap<FluidStack,StackJournal> stackJournals=new IdentityHashMap<>();
+    private final class StackJournal extends SnapshotJournal<StackState> {
+        private final FluidStack stack;
+        private int snapshots;
+        StackJournal(FluidStack stack) { this.stack=stack; }
+        @Override protected StackState createSnapshot() { snapshots++;return new StackState(stack.getAmount(),stack.getComponentsPatch()); }
+        @Override protected void revertToSnapshot(StackState state) {
+            stack.setAmount(state.amount());
+            if(!stack.isEmpty()) ((PatchedDataComponentMap)stack.getComponents()).restorePatch(state.patch());
+        }
+        @Override protected void releaseSnapshot(StackState state) {
+            if(--snapshots==0 && stackJournals.get(stack)==this) stackJournals.remove(stack);
+        }
+    }
+    private final SnapshotJournal<State> journal=new SnapshotJournal<>() {
+        @Override protected State createSnapshot() { return new State(fluid,capacity,validator,List.copyOf(notifications)); }
+        @Override protected void revertToSnapshot(State state) {
+            fluid=state.identity();capacity=state.capacity();validator=state.validator();notifications.clear();notifications.addAll(state.notifications());
+        }
+        @Override protected void onRootCommit(State original) {
+            List<Runnable> pending=List.copyOf(notifications);notifications.clear();
+            pending.forEach(Runnable::run);
+        }
+    };
+    public LegacyFluidTank(int capacity) { super(capacity); }
+    public LegacyFluidTank(int capacity,Predicate<FluidStack> validator) { super(capacity,validator); }
+
+    /** One journal per live stack: the SDK closes distinct journals in registration order, not reverse write order. */
+    private void watch(FluidStack stack,TransactionContext transaction) {
+        if (stack==null || stack==FluidStack.EMPTY) return;
+        StackJournal stackJournal=stackJournals.get(stack);
+        if(stackJournal==null) { stackJournal=new StackJournal(stack);stackJournals.put(stack,stackJournal); }
+        stackJournal.updateSnapshots(transaction);
+    }
+    private void beforeAccess() {
+        var transaction=Transaction.getCurrentOpenedTransaction();
+        if(transaction!=null) { watch(fluid,transaction);journal.updateSnapshots(transaction); }
+    }
+    @Override public FluidStack getFluid() { beforeAccess();return super.getFluid(); }
+    private void beforeReplacement(FluidStack stack) {
+        beforeAccess();var transaction=Transaction.getCurrentOpenedTransaction();
+        if(transaction!=null && stack!=fluid) watch(stack,transaction);
+    }
+    @Override public void setFluid(FluidStack stack) {
+        beforeReplacement(stack);
+        super.setFluid(stack);
+    }
+    /** Replace the live stack without dispatching an observer-bearing legacy setter. */
+    protected final void replaceFluidReference(FluidStack stack) {
+        beforeReplacement(stack);
+        fluid = stack;
+    }
+    @Override public LegacyFluidTank setCapacity(int capacity) { beforeAccess();super.setCapacity(capacity);return this; }
+    @Override public LegacyFluidTank setValidator(Predicate<FluidStack> validator) { beforeAccess();super.setValidator(validator);return this; }
+    @Override public int fill(FluidStack resource,FluidAction action) { if(action.execute())beforeAccess();return super.fill(resource,action); }
+    @Override public FluidStack drain(FluidStack resource,FluidAction action) { if(action.execute())beforeAccess();return super.drain(resource,action); }
+    @Override public FluidStack drain(int amount,FluidAction action) { if(action.execute())beforeAccess();return super.drain(amount,action); }
+    @Override public void deserialize(ValueInput input) { beforeAccess();super.deserialize(input); }
+    @Override protected final void onContentsChanged() {
+        afterCommit(this::onCommittedContentsChanged);
+    }
+    /** Source observer side effects are ordered with normal contents notifications and discarded on rollback. */
+    protected final void afterCommit(Runnable observer) {
+        beforeAccess();
+        if(Transaction.getCurrentOpenedTransaction()==null) observer.run();
+        else notifications.add(observer);
+    }
+    protected void onCommittedContentsChanged() { super.onContentsChanged(); }
+    public static void contentsChanged(FluidTank tank) {
+        if(!(tank instanceof LegacyFluidTank storage)) throw new IllegalArgumentException("Unowned legacy fluid notification");
+        storage.onContentsChanged();
+    }
+}

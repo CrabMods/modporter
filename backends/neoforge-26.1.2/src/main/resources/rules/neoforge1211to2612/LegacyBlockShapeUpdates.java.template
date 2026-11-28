@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.ScheduledTickAccess;
+import net.minecraft.world.level.block.state.BlockState;
+
+/** Forward the explicit world exactly as 26.1.2's NeighborUpdater does. */
+public final class LegacyBlockShapeUpdates {
+    private LegacyBlockShapeUpdates() {}
+
+    // The arguments keep the original evaluation order, including the old method receiver.
+    public static BlockState updateShape(BlockState state, Direction direction, BlockState neighbour,
+                                         LevelAccessor level, BlockPos pos, BlockPos neighbourPos) {
+        Objects.requireNonNull(state);
+        return state.updateShape(level, level, pos, direction, neighbourPos, neighbour, level.getRandom());
+    }
+
+    @FunctionalInterface
+    public interface BlockShapeUpdate {
+        BlockState update(BlockState state, LevelReader level, ScheduledTickAccess ticks, BlockPos pos,
+                          Direction direction, BlockPos neighbourPos, BlockState neighbour, RandomSource random);
+    }
+
+    /** Preserve the block receiver and evaluate the legacy arguments in their original order. */
+    public static BlockState updateShape(BlockShapeUpdate update, BlockState state, Direction direction, BlockState neighbour,
+                                         LevelAccessor level, BlockPos pos, BlockPos neighbourPos) {
+        return update.update(state, level, level, pos, direction, neighbourPos, neighbour, level.getRandom());
+    }
+
+    /** The vanilla shape callers use one LevelAccessor for both reads and ticks. */
+    public static LevelAccessor writableLevel(LevelReader reader, ScheduledTickAccess ticks) {
+        if (reader instanceof LevelAccessor level && ticks == level) {
+            return level;
+        }
+        throw new IllegalArgumentException("A legacy writable block shape requires the same level for reads and ticks");
+    }
+}

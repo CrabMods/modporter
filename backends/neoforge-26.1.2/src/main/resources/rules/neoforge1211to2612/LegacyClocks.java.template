@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.attribute.EnvironmentAttribute;
+import net.minecraft.world.attribute.EnvironmentAttributeLayer;
+import net.minecraft.world.attribute.EnvironmentAttributeSystem;
+import net.minecraft.world.clock.ClockManager;
+import net.minecraft.world.clock.ClockNetworkState;
+import net.minecraft.world.clock.ClockTimeMarker;
+import net.minecraft.world.clock.WorldClock;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.storage.DerivedLevelData;
+import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.timeline.Timeline;
+
+/**
+ * The project's legacy clocks (round 14 design D): one dedicated WorldClock per dimension type whose levels held a project level
+ * data class with a day time of its own in 1.21.1. The clock never advances on its own; its time is that level data's day time
+ * (read and written through the data class's own 1.21.1 getDayTime/setDayTime, whose synced branch reads and writes the overworld
+ * clock), so every 26.1.2 clock reader and writer sees the 1.21.1 day time, and its writes stay silent as 1.21.1's did. The server
+ * sends it to the dimension's players every 20 ticks and on join in the 1.21.1 time packet encoding (user decision 5b).
+ */
+public final class LegacyClocks {
+    private static final Set<String> CLOCKS = Set.of(@CLOCK_IDS@);
+    /** Generated timelines on a legacy clock that 1.21.1 tied to the day length multiplier: timeline id to (clock id, multiplier, moon). */
+    private static final Map<String, Gate> GATES = Map.ofEntries(@GATES@);
+
+    private record Gate(String clock, int multiplier, boolean moon) {
+    }
+
+    private LegacyClocks() {
+    }
+
+    /** Whether {@code clock} is one of the project's legacy clocks. */
+    public static boolean isLegacy(Holder<WorldClock> clock) {
+        return clock != null && clock.unwrapKey().map(key -> CLOCKS.contains(key.identifier().toString())).orElse(false);
+    }
+
+    /** Whether the level's dimension type keeps its time on a legacy clock. */
+    public static boolean legacy(Level level) {
+        return level.dimensionType().defaultClock().map(LegacyClocks::isLegacy).orElse(false);
+    }
+
+    private static boolean holds(ServerLevel level, Holder<WorldClock> clock) {
+        return level.dimensionType().defaultClock().flatMap(Holder::unwrapKey).equals(clock.unwrapKey());
+    }
+
+    /** The one level whose dimension type holds {@code clock} (checked at startup), if it exists yet. */
+    private static Optional<ServerLevel> holder(MinecraftServer server, Holder<WorldClock> clock) {
+        for (ServerLevel level : server.getAllLevels()) {
+            if (holds(level, clock)) {
+                return Optional.of(level);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * A legacy clock may be held by one level only: its time is that level's own 1.21.1 day time. A second level of a dimension type
+     * holding it fails at startup, naming both (round 14 lead decision N-d).
+     */
+    public static void checkHolders(MinecraftServer server) {
+        for (String clock : CLOCKS) {
+            ServerLevel first = null;
+            for (ServerLevel level : server.getAllLevels()) {
+                if (!level.dimensionType().defaultClock().flatMap(Holder::unwrapKey).map(key -> key.identifier().toString().equals(clock)).orElse(false)) {
+                    continue;
+                }
+                if (first != null) {
+                    throw new IllegalStateException("The ported 1.21.1 day time clock " + clock + " is held by two dimensions, " + first.dimension().identifier()
+                        + " and " + level.dimension().identifier() + "; 1.21.1 kept a day time per level, which one clock cannot");
+                }
+                first = level;
+            }
+        }
+    }
+
+    /** The legacy clock's time: the holder level's 1.21.1 day time, or none before such a level exists. */
+    public static Optional<Long> totalTicks(MinecraftServer server, Holder<WorldClock> clock) {
+        return holder(server, clock).map(level -> dataDayTime(server, level.getLevelData()));
+    }
+
+    /** Sets the legacy clock's time through the holder level's 1.21.1 day time writer (silent, as 1.21.1's writes were). */
+    public static void setTotalTicks(MinecraftServer server, Holder<WorldClock> clock, long time) {
+        ServerLevel level = holder(server, clock).orElseThrow(() -> new IllegalStateException("No level holds the ported 1.21.1 day time clock " + clock.getRegisteredName()));
+        dataSetDayTime(level.getLevelData(), time);
+        for (ServerLevel each : server.getAllLevels()) {
+            each.environmentAttributes().invalidateTickCache();
+        }
+    }
+
+    /** {@code /time set <marker>}: the marker's 1.21.1 raw time (period-less markers), or false when the clock has no such marker. */
+    public static boolean moveToTimeMarker(MinecraftServer server, Holder<WorldClock> clock, ResourceKey<ClockTimeMarker> id) {
+        AtomicReference<ClockTimeMarker> found = new AtomicReference<>();
+        server.registryAccess().lookupOrThrow(Registries.TIMELINE).listElements().forEach(timeline -> timeline.value().registerTimeMarkers((key, marker) -> {
+            if (key.equals(id) && marker.clock().unwrapKey().equals(clock.unwrapKey())) {
+                found.set(marker);
+            }
+        }));
+        ClockTimeMarker marker = found.get();
+        if (marker == null) {
+            return false;
+        }
+        setTotalTicks(server, clock, marker.resolveTimeToMoveTo(totalTicks(server, clock).orElse(0L)));
+        return true;
+    }
+
+    /** The legacy clock in the 1.21.1 time packet encoding (ClientboundSetTimePacket.java: negative while doDaylightCycle is off, 0 as -1). */
+    public static ClockNetworkState networkState(MinecraftServer server, Holder<WorldClock> clock) {
+        long time = server.clockManager().getTotalTicks(clock);
+        if (!server.getGlobalGameRules().get(GameRules.ADVANCE_TIME)) {
+            time = -time;
+            if (time == 0L) {
+                time = -1L;
+            }
+        }
+        return new ClockNetworkState(time, 0.0F, 0.0F);
+    }
+
+    /** 1.21.1 MinecraftServer#synchronizeTime (MinecraftServer.java:1074-1084): the level's time to the players in its dimension. */
+    public static void synchronize(MinecraftServer server, ServerLevel level) {
+        Optional<Holder<WorldClock>> clock = level.dimensionType().defaultClock().filter(LegacyClocks::isLegacy);
+        if (clock.isEmpty()) {
+            return;
+        }
+        ClientboundSetTimePacket packet = new ClientboundSetTimePacket(level.getGameTime(), Map.of(clock.get(), networkState(server, clock.get())));
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (player.level().dimension() == level.dimension()) {
+                player.connection.send(packet);
+            }
+        }
+    }
+
+    /**
+     * Adds the timeline layer of a generated legacy timeline: the day and moon timelines exist once per 1.21.1 day length
+     * multiplier and apply only while the project's multiplier has that value (it read it on every use); the moon timelines read a
+     * negative time that is no whole number of days one day later, which is the 1.21.1 truncating moon phase
+     * ({@code (int) (dayTime / ticksPerDay % 8 + 8) % 8}) on the floored 26.1.2 keyframes. Returns false for any other timeline.
+     */
+    public static <V> boolean addTimelineLayer(EnvironmentAttributeSystem.Builder builder, Holder<Timeline> timeline, EnvironmentAttribute<V> attribute,
+                                               ClockManager clocks) {
+        Gate gate = timeline.unwrapKey().map(key -> GATES.get(key.identifier().toString())).orElse(null);
+        if (gate == null) {
+            return false;
+        }
+        long day = 24000L * gate.multiplier();
+        ClockManager source = !gate.moon() ? clocks : new ClockManager() {
+            @Override
+            public long getTotalTicks(Holder<WorldClock> clock) {
+                long ticks = clocks.getTotalTicks(clock);
+                return ticks < 0L && ticks % day != 0L ? ticks + day : ticks;
+            }
+
+            @Override
+            public float getPartialTick(Holder<WorldClock> clock) {
+                return clocks.getPartialTick(clock);
+            }
+        };
+        EnvironmentAttributeLayer.TimeBased<V> sampler = timeline.value().createTrackSampler(attribute, source);
+        builder.addTimeBasedLayer(attribute, (base, tick) -> multiplier(gate.clock()) == gate.multiplier() ? sampler.applyTimeBased(base, tick) : base);
+        return true;
+    }
+
+    /** The project's 1.21.1 day length multiplier of the clock (user decision 1: x1 and x3 timelines, anything else fails). */
+    public static int multiplier(String clock) {
+        @MULTIPLIER@throw new IllegalStateException("No day length multiplier is known for the ported 1.21.1 day time clock " + clock);
+    }
+
+    /** 1.21.1 day time of a level data: the project data class's own, or the overworld's for a level still holding its DerivedLevelData. */
+    private static long dataDayTime(MinecraftServer server, LevelData data) {
+        @DATA_GET@if (data != null && data.getClass() == DerivedLevelData.class) {
+            return server.overworld().getOverworldClockTime();
+        }
+        throw new IllegalStateException("1.21.1 day time of " + (data == null ? "null" : data.getClass().getName()) + " has no ported reader");
+    }
+
+    /** 1.21.1 day time write of a level data: the project data class's own setter, nothing for a DerivedLevelData (DerivedLevelData.java:87). */
+    private static void dataSetDayTime(LevelData data, long time) {
+        @DATA_SET@if (data == null || data.getClass() != DerivedLevelData.class) {
+            throw new IllegalStateException("1.21.1 day time write of " + (data == null ? "null" : data.getClass().getName()) + " has no ported writer");
+        }
+    }
+}

@@ -4246,6 +4246,8 @@ class RealModBenchmarkTest {
         serverDir.resolve("server.properties").writeText(
             """
             online-mode=false
+            server-ip=127.0.0.1
+            server-port=0
             level-name=$CLIENT_SMOKE_WORLD
             gamemode=creative
             force-gamemode=true
@@ -4687,6 +4689,8 @@ class RealModBenchmarkTest {
             serverProperties.writeText(
                 """
                 online-mode=true
+                server-ip=127.0.0.1
+                server-port=0
                 level-name=world
                 enable-status=false
                 motd=ModPorter benchmark

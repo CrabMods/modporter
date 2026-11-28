@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.resources.model.EquipmentClientInfo;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * 1.21.1 {@code ClientHooks.getArmorTexture}: HumanoidArmorLayer drew each layer of the material with
+ * {@code item.getArmorTexture(stack, entity, slot, layer, innerModel)}, or the layer's own texture when it returned null.
+ * 26.1.2 asks the stack's client extension per equipment layer instead
+ * ({@code IClientItemExtensions#getArmorTexture(stack, layerType, layer, default)}); the extension this mod registers
+ * for the item answers through here. The slot is the stack's own (1.21.1 drew an armour item only in its slot), the
+ * inner model is the leggings layer, the layer is the material's single 1.21.1 layer, and the default is the
+ * equipment asset's texture, a pixel-identical copy of the 1.21.1 layer texture. The port keeps only overrides that
+ * never read the wearer, which 26.1.2 does not pass.
+ */
+public final class LegacyArmorTextures {
+    private LegacyArmorTextures() {
+    }
+
+    public static Identifier texture(ItemStack stack, EquipmentClientInfo.LayerType type, Identifier fallback) {
+        if (stack.getItem() instanceof LegacyArmorItem armor
+            && (type == EquipmentClientInfo.LayerType.HUMANOID || type == EquipmentClientInfo.LayerType.HUMANOID_LEGGINGS)
+            && armor.getMaterial().layers().size() == 1) {
+            Identifier texture = armor.getArmorTexture(stack, null, armor.getEquipmentSlot(), armor.getMaterial().layers().getFirst(),
+                type == EquipmentClientInfo.LayerType.HUMANOID_LEGGINGS);
+            if (texture != null) {
+                return texture;
+            }
+        }
+        return fallback;
+    }
+}

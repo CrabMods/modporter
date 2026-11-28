@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Holder;
+import net.minecraft.world.attribute.EnvironmentAttribute;
+import net.minecraft.world.attribute.EnvironmentAttributeSystem;
+import net.minecraft.world.clock.ClockManager;
+import net.minecraft.world.timeline.Timeline;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * The generated day and moon timelines of a legacy clock exist once per 1.21.1 day length multiplier; each applies only while the
+ * project's multiplier has its value, and the moon timelines keep 1.21.1's truncating moon phase for a negative day time (round 14
+ * design D, user decisions 1 and 3; EnvironmentAttributeSystem.java:193-195 adds every other timeline layer unchanged).
+ */
+@Mixin(EnvironmentAttributeSystem.Builder.class)
+public abstract class LegacyClockTimelineMixin {
+    @Inject(method = "addTimelineLayerForAttribute", at = @At("HEAD"), cancellable = true, require = 1)
+    private <V> void modporter$legacyTimeline(Holder<Timeline> timeline, EnvironmentAttribute<V> attribute, ClockManager clockManager, CallbackInfo callback) {
+        if (@CLOCKS@.addTimelineLayer((EnvironmentAttributeSystem.Builder) (Object) this, timeline, attribute, clockManager)) {
+            callback.cancel();
+        }
+    }
+}

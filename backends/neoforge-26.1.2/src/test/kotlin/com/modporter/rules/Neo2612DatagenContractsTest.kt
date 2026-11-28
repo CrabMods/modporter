@@ -81,7 +81,8 @@ class Neo2612DatagenContractsTest {
         assertTrue(setup.readText().contains("ResourceManager helper = event.getResourceManager(net.minecraft.server.packs.PackType.CLIENT_RESOURCES)"), setup.readText())
         assertTrue(setup.readText().contains("if (true)"), setup.readText())
         val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyItemModelProvider.java").readText()
-        assertTrue(generated.contains("requireResource(builder.parent"))
+        assertTrue(generated.contains("value.assertExistence()"))
+        assertTrue(generated.contains("LegacyGeneratedResources.exists(resources, texture.withPrefix(\"textures/\").withSuffix(\".png\"))"))
         assertTrue(generated.contains("itemPaths.json("))
     }
     @Test fun `recipe provider runner defers construction and threads item lookup into static helpers`() {
@@ -158,6 +159,15 @@ class Neo2612DatagenContractsTest {
             }
         """.trimIndent())
         val unrelatedBefore = unrelated.readText()
+        // An unqualified call of a same-named method of an unrelated class is not the helper, even untypable.
+        val sameName = put(source, "src/main/java/example/Tags.java", """
+            package example;
+            class Tags {
+                Tags from(Object value) { return this; }
+                Tags run() { return from(Missing.VALUE); }
+            }
+        """.trimIndent())
+        val sameNameBefore = sameName.readText()
         val solver = CombinedTypeSolver()
         val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
         solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
@@ -165,12 +175,90 @@ class Neo2612DatagenContractsTest {
         val result = Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         assertEquals(unrelatedBefore, unrelated.readText())
+        assertEquals(sameNameBefore, sameName.readText())
         assertTrue(helper.readText().contains("net.minecraft.core.HolderGetter<net.minecraft.world.item.Item> modporterItems"), helper.readText())
         assertTrue(helper.readText().contains(".of(modporterItems, item)"), helper.readText())
         assertTrue(provider.readText().contains("Inputs.from(this.items, null)"), provider.readText())
         assertTrue(provider.readText().contains("protected void buildRecipes()"), provider.readText())
         assertTrue(provider.readText().contains("RecipeOutput consumer = this.output"), provider.readText())
-        assertTrue(provider.readText().contains("RecipeProvider.Runner(output, registries)"), provider.readText())
+        assertTrue(provider.readText().contains("RecipeProvider.Runner(output, registry)"), provider.readText())
         assertTrue(registration.readText().contains("example.Recipes.modporterRunner(output, registry)"), registration.readText())
+    }
+
+    @Test fun `special recipe constructor reference becomes a supplier applying the same function to MISC at save`() {
+        val source = temp.resolve("special").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("special-api")
+        put(api, "net/minecraft/world/item/crafting/CraftingBookCategory.java", "package net.minecraft.world.item.crafting; public enum CraftingBookCategory { BUILDING, MISC }")
+        put(api, "net/minecraft/world/item/crafting/Recipe.java", "package net.minecraft.world.item.crafting; public interface Recipe<T> {}")
+        put(api, "net/minecraft/data/recipes/RecipeOutput.java", "package net.minecraft.data.recipes; public interface RecipeOutput { void accept(String id, net.minecraft.world.item.crafting.Recipe<?> recipe); }")
+        put(api, "net/minecraft/resources/ResourceLocation.java", "package net.minecraft.resources; public class ResourceLocation {}")
+        put(api, "net/minecraft/data/recipes/SpecialRecipeBuilder.java", """
+            package net.minecraft.data.recipes;
+            import net.minecraft.world.item.crafting.*;
+            public class SpecialRecipeBuilder {
+                private final java.util.function.Function<CraftingBookCategory, Recipe<?>> factory;
+                SpecialRecipeBuilder(java.util.function.Function<CraftingBookCategory, Recipe<?>> factory) { this.factory = factory; }
+                public static SpecialRecipeBuilder special(java.util.function.Function<CraftingBookCategory, Recipe<?>> factory) { return new SpecialRecipeBuilder(factory); }
+                public void save(RecipeOutput output, String id) { output.accept(id, this.factory.apply(CraftingBookCategory.MISC)); }
+            }
+        """.trimIndent())
+        put(source, "src/main/java/example/ExampleRecipe.java", """
+            package example;
+            public class ExampleRecipe implements net.minecraft.world.item.crafting.Recipe<Object> {
+                public static int created;
+                public final net.minecraft.world.item.crafting.CraftingBookCategory category;
+                public ExampleRecipe(net.minecraft.world.item.crafting.CraftingBookCategory category) { this.category = category; created++; }
+            }
+        """.trimIndent())
+        val recipes = put(source, "src/main/java/example/Recipes.java", """
+            package example;
+            import net.minecraft.data.recipes.RecipeOutput;
+            import net.minecraft.data.recipes.SpecialRecipeBuilder;
+            public class Recipes {
+                static net.minecraft.resources.ResourceLocation unused;
+                public static SpecialRecipeBuilder build() { return SpecialRecipeBuilder.special(example.ExampleRecipe::new); }
+            }
+        """.trimIndent())
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(recipes.readText().contains("SpecialRecipeBuilder.special(() -> ((java.util.function.Function<net.minecraft.world.item.crafting.CraftingBookCategory, " +
+            "net.minecraft.world.item.crafting.Recipe<?>>) example.ExampleRecipe::new).apply(net.minecraft.world.item.crafting.CraftingBookCategory.MISC))"), recipes.readText())
+        // Against the 26.1.2 Supplier factory: one recipe, created at save time, with MISC.
+        put(api, "net/minecraft/data/recipes/SpecialRecipeBuilder.java", """
+            package net.minecraft.data.recipes;
+            import net.minecraft.world.item.crafting.*;
+            public class SpecialRecipeBuilder {
+                private final java.util.function.Supplier<Recipe<?>> factory;
+                SpecialRecipeBuilder(java.util.function.Supplier<Recipe<?>> factory) { this.factory = factory; }
+                public static SpecialRecipeBuilder special(java.util.function.Supplier<Recipe<?>> factory) { return new SpecialRecipeBuilder(factory); }
+                public void save(RecipeOutput output, String id) { output.accept(id, this.factory.get()); }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/resources/Identifier.java", "package net.minecraft.resources; public class Identifier {}")
+        put(source, "src/main/java/example/Probe.java", """
+            package example;
+            public class Probe {
+                public static void verify() {
+                    var builder = Recipes.build();
+                    if (ExampleRecipe.created != 0) throw new AssertionError("eager factory");
+                    Object[] saved = new Object[1];
+                    builder.save((id, recipe) -> saved[0] = recipe, "example:special");
+                    if (ExampleRecipe.created != 1 || ((ExampleRecipe) saved[0]).category != net.minecraft.world.item.crafting.CraftingBookCategory.MISC) throw new AssertionError("category");
+                }
+            }
+        """.trimIndent())
+        val classes = temp.resolve("special-classes").createDirectories()
+        val files = listOf(source.resolve("src/main/java"), api).flatMap { dir -> java.nio.file.Files.walk(dir).use { it.filter { path -> path.extension == "java" }.toList() } }
+        val diagnostics = java.io.ByteArrayOutputStream()
+        val args = listOf("-encoding", "UTF-8", "-d", classes.toString()) + files.map { it.toString() }
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, diagnostics, diagnostics, *args.toTypedArray()), diagnostics.toString("UTF-8"))
+        java.net.URLClassLoader(arrayOf(classes.toUri().toURL()), javaClass.classLoader).use { loader ->
+            loader.loadClass("example.Probe").getMethod("verify").invoke(null)
+        }
     }
 }

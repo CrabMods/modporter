@@ -1,0 +1,34 @@
+import groovy.json.JsonOutput
+
+// Static field immutability proof (Neo2612StaticFieldWrites): the migrated mod module's resolved 26.1.2 runtime
+// classpath. The build runs from its root; only the project whose directory is modporter.targetRuntimeProject (the mod
+// module of a single- or multi-project build) registers the task, so the unqualified task name selects exactly that
+// project and an unmatched directory fails the build. Only the runtimeClasspath configuration resolves (with the
+// artifact tasks it depends on, such as the ModDevGradle game artifacts); the module's own sources are never compiled.
+// Resolution is strict: any failure fails.
+def targetProject = new File(System.getProperty('modporter.targetRuntimeProject')).canonicalFile
+allprojects { project ->
+    if (project.projectDir.canonicalFile != targetProject) return
+    plugins.withId('java') {
+        def configuration = configurations.getByName(sourceSets.main.runtimeClasspathConfigurationName)
+        tasks.register('modporterTargetRuntimeClasspath') {
+            notCompatibleWithConfigurationCache('Reads the resolved runtime artifact graph')
+            dependsOn(configuration)
+            def destination = providers.systemProperty('modporter.targetRuntimeOutput')
+            def projectPath = project.path
+            def projectDir = project.projectDir.canonicalPath
+            doLast {
+                def files = configuration.files.collect { it.canonicalPath }
+                def output = new File(destination.get())
+                output.parentFile.mkdirs()
+                output.text = JsonOutput.prettyPrint(JsonOutput.toJson([
+                    schema: 'modporter.target-runtime-classpath.v1',
+                    project: projectPath,
+                    projectDir: projectDir,
+                    configuration: configuration.name,
+                    runtimeClasspath: files
+                ]))
+            }
+        }
+    }
+}

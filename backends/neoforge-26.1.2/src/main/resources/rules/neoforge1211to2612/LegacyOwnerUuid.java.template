@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+/** UUID access for the removed 1.21.1 OwnableEntity API without resolving or caching an owner entity. */
+public final class LegacyOwnerUuid {
+    private LegacyOwnerUuid() {}
+
+    public static java.util.UUID get(net.minecraft.world.entity.OwnableEntity ownable) {
+        net.minecraft.world.entity.EntityReference<net.minecraft.world.entity.LivingEntity> reference = ownable.getOwnerReference();
+        return reference == null ? null : reference.getUUID();
+    }
+}

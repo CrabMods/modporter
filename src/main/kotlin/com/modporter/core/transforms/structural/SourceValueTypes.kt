@@ -50,7 +50,7 @@ internal class SourceValueTypes(private val pass: StructuralRefactorPass, privat
     private val code = with(pass) { maskJavaCommentsAndLiterals(source) }
     private val blocks = with(pass) { javaTypeBlocks(source, code) }
     private val packageName = with(pass) { packageNameOf(source) }
-    private val imports = Regex("""(?m)^\s*import\s+(?!static\b)([\w.]+)\s*;""").findAll(code)
+    private val imports = Regex("""(?m)(?:^|(?<=;))\s*import\s+(?!static\b)([\w.]+)\s*;""").findAll(code)
         .associate { it.groupValues[1].substringAfterLast('.') to it.groupValues[1] }
     private val unit: CompilationUnit? by lazy { parser.parse(source).result.orElse(null) }
     private val lambdas by lazy { unit?.findAll(LambdaExpr::class.java).orEmpty() }
@@ -141,7 +141,7 @@ internal class SourceValueTypes(private val pass: StructuralRefactorPass, privat
         if (name in implicitJavaLangTypes) return "java.lang.$name"
         val standards = mapOf("List" to "java.util.List", "Map" to "java.util.Map", "Set" to "java.util.Set",
             "Collection" to "java.util.Collection", "Iterable" to "java.lang.Iterable", "ArrayList" to "java.util.ArrayList",
-            "Optional" to "java.util.Optional")
+            "Optional" to "java.util.Optional", "Iterator" to "java.util.Iterator")
         standards[name]?.takeIf { it.startsWith("java.lang.") || source.contains("import java.util.*;") }?.let { return it }
         return if (packageName.isBlank()) name else "$packageName.$name"
     }

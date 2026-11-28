@@ -8,6 +8,11 @@ import net.minecraft.core.NonNullList;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.PatchedDataComponentMap;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.NumericTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.storage.TagValueInput;
@@ -22,12 +27,13 @@ import net.neoforged.neoforge.transfer.transaction.Transaction;
 public class LegacyItemStackHandler extends ItemStackHandler implements LegacyItemHandler {
     private final List<Integer> notifications = new ArrayList<>();
     private record StackState(ItemStack identity, int count, DataComponentPatch patch) {}
-    private record State(NonNullList<ItemStack> identity, List<StackState> entries, List<Integer> notifications) {}
+    private record State(NonNullList<ItemStack> identity, List<StackState> entries, List<Integer> notifications,
+                         Object extension) {}
     private final SnapshotJournal<State> journal = new SnapshotJournal<>() {
         @Override protected State createSnapshot() {
             List<StackState> entries = new ArrayList<>();
             for (ItemStack stack : stacks) entries.add(new StackState(stack, stack.getCount(), stack.getComponentsPatch()));
-            return new State(stacks, entries, List.copyOf(notifications));
+            return new State(stacks, entries, List.copyOf(notifications), captureStorageExtension());
         }
         @Override protected void revertToSnapshot(State state) {
             stacks = state.identity();
@@ -41,6 +47,7 @@ public class LegacyItemStackHandler extends ItemStackHandler implements LegacyIt
                 stacks.set(slot, stack);
             }
             notifications.clear(); notifications.addAll(state.notifications());
+            restoreStorageExtension(state.extension());
         }
         @Override protected void onRootCommit(State original) {
             List<Integer> pending = List.copyOf(notifications); notifications.clear();
@@ -50,9 +57,9 @@ public class LegacyItemStackHandler extends ItemStackHandler implements LegacyIt
 
     public LegacyItemStackHandler() { super(); }
     public LegacyItemStackHandler(int size) { super(size); }
-    @Override public int getSlotLimit(int slot) { return 64; }
+    // getSlotLimit is inherited: Item.ABSOLUTE_MAX_STACK_SIZE (99) in NeoForge 21.1 (21.1.228 sources) and 26.1.2 ItemStackHandler alike.
 
-    private void beforeAccess() {
+    protected final void beforeAccess() {
         var transaction = Transaction.getCurrentOpenedTransaction();
         if (transaction != null) journal.updateSnapshots(transaction);
     }
@@ -70,9 +77,14 @@ public class LegacyItemStackHandler extends ItemStackHandler implements LegacyIt
     }
     @Override public void deserialize(ValueInput input) { beforeAccess(); super.deserialize(input); }
     @Override protected final void onContentsChanged(int slot) {
+        onImmediateContentsChanged(slot);
         if (Transaction.getCurrentOpenedTransaction() == null) onCommittedContentsChanged(slot);
         else notifications.add(slot);
     }
+    /** A source storage's own slot arrangement can participate in the current transaction. */
+    protected void onImmediateContentsChanged(int slot) {}
+    protected Object captureStorageExtension() { return null; }
+    protected void restoreStorageExtension(Object extension) {}
     protected void onCommittedContentsChanged(int slot) { super.onContentsChanged(slot); }
 
     private static final ProblemReporter STRICT = new ProblemReporter() {
@@ -82,12 +94,89 @@ public class LegacyItemStackHandler extends ItemStackHandler implements LegacyIt
         }
     };
 
-    public static CompoundTag serializeNBT(ItemStackHandler handler, HolderLookup.Provider registries) {
-        var output = TagValueOutput.createWithContext(STRICT, registries);
-        handler.serialize(output);
-        return output.buildResult();
+    public CompoundTag serializeNBT(HolderLookup.Provider registries) {
+        return serializeNBT(this, registries);
     }
-    public static void deserializeNBT(ItemStackHandler handler, HolderLookup.Provider registries, CompoundTag tag) {
-        handler.deserialize(TagValueInput.create(STRICT, registries, tag));
+
+    public void deserializeNBT(HolderLookup.Provider registries, CompoundTag nbt) {
+        deserializeNBT(this, registries, nbt);
+    }
+
+    /**
+     * 1.21.1 ItemStackHandler#serializeNBT (ItemStackHandler.java:139-151): each non-empty stack written by ItemStack#save into a
+     * compound holding an int "Slot", under "Items", then the int "Size". 26.1.2 ItemStackHandler#serialize writes "Slot" as an
+     * unsigned byte (ItemStackWithSlot.java:11) and no item data version, so the 1.21.1 form is kept; each stack carries
+     * {@value #DATA_VERSION} like every stack the port writes (lead decision 3).
+     */
+    public static CompoundTag serializeNBT(ItemStackHandler handler, HolderLookup.Provider registries) {
+        LegacyItemStackHandler storage = owned(handler);
+        ListTag items = new ListTag();
+        for (int i = 0; i < storage.stacks.size(); i++) {
+            ItemStack stack = storage.stacks.get(i);
+            if (!stack.isEmpty()) {
+                CompoundTag entry = new CompoundTag();
+                entry.putInt("Slot", i);
+                Tag saved = ItemStack.CODEC.encode(stack, registries.createSerializationContext(NbtOps.INSTANCE), entry).getOrThrow();
+                if (saved instanceof CompoundTag compound) compound.putInt(DATA_VERSION, currentDataVersion());
+                items.add(saved);
+            }
+        }
+        CompoundTag nbt = new CompoundTag();
+        nbt.put("Items", items);
+        nbt.putInt("Size", storage.stacks.size());
+        return nbt;
+    }
+
+    /**
+     * 1.21.1 ItemStackHandler#deserializeNBT (ItemStackHandler.java:154-168): the size from an int "Size" (else unchanged),
+     * every entry of the compound list "Items" parsed into its "Slot" when in range (an invalid stack is logged and leaves
+     * the slot empty), then onLoad(), which 26.1.2 ItemStackHandler#deserialize no longer calls. An unmarked stack is
+     * 1.21.1 data (proven per read site by the port) and runs through the vanilla ITEM_STACK fixer from 3955.
+     */
+    public static void deserializeNBT(ItemStackHandler handler, HolderLookup.Provider registries, CompoundTag nbt) {
+        deserializeNBT(handler, registries, nbt, LEGACY_DATA_VERSION);
+    }
+
+    /** {@link #deserializeNBT} of a compound whose unmarked stacks were written in {@code unmarked} (block entity data on a stack). */
+    public static void deserializeNBT(ItemStackHandler handler, HolderLookup.Provider registries, CompoundTag nbt, int unmarked) {
+        LegacyItemStackHandler storage = owned(handler);
+        storage.setSize(nbt.get("Size") instanceof IntTag size ? size.intValue() : storage.stacks.size());
+        Tag value = nbt.get("Items");
+        ListTag items = value instanceof ListTag list && list.stream().allMatch(entry -> entry instanceof CompoundTag) ? list : new ListTag();
+        for (int i = 0; i < items.size(); i++) {
+            CompoundTag entry = items.getCompoundOrEmpty(i);
+            int slot = entry.get("Slot") instanceof NumericTag number ? number.intValue() : 0;
+            if (slot >= 0 && slot < storage.stacks.size()) {
+                ItemStack.CODEC.parse(registries.createSerializationContext(NbtOps.INSTANCE), upgradeItem(entry, unmarked))
+                    .resultOrPartial(error -> LOGGER.error("Tried to load invalid item: '{}'", error))
+                    .ifPresent(stack -> storage.stacks.set(slot, stack));
+            }
+        }
+        storage.onLoad();
+    }
+
+    /** The project's own storage: every 1.21.1 ItemStackHandler the project creates is this class. */
+    private static LegacyItemStackHandler owned(ItemStackHandler handler) {
+        if (handler instanceof LegacyItemStackHandler storage) return storage;
+        throw new IllegalStateException("1.21.1 item storage NBT of a handler the project did not create has no exact 26.1.2 form: " + handler.getClass().getName());
+    }
+
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(LegacyItemStackHandler.class);
+    /** The item data version key of LegacyNbt / LegacyEntityNbt (lead decision 3). */
+    private static final String DATA_VERSION = "modporter:data_version";
+    private static final int LEGACY_DATA_VERSION = 3955;
+
+    private static int currentDataVersion() {
+        return net.minecraft.SharedConstants.getCurrentVersion().dataVersion().version();
+    }
+
+    private static Tag upgradeItem(CompoundTag compound, int unmarked) {
+        int version = compound.getIntOr(DATA_VERSION, unmarked);
+        CompoundTag copy = compound.copy();
+        copy.remove(DATA_VERSION);
+        int current = currentDataVersion();
+        if (version >= current) return copy;
+        return net.minecraft.util.datafix.DataFixers.getDataFixer().update(net.minecraft.util.datafix.fixes.References.ITEM_STACK,
+            new com.mojang.serialization.Dynamic<>(NbtOps.INSTANCE, (Tag) copy), version, current).getValue();
     }
 }

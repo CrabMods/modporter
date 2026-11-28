@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.EntityReference;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+
+/** Exact 1.21.1 entity-reference evaluation transports selected by the source-bound planner. */
+public final class LegacyEntityReferences {
+    private LegacyEntityReferences() {}
+
+    /** Receiver and player have already been evaluated; only now read the receiver age. */
+    public static void setLastHurtByPlayer(LivingEntity receiver, Player player) {
+        receiver.setLastHurtByPlayer(player, receiver.tickCount);
+    }
+
+    /** Disambiguates null from EntityReference.of(UUID) without evaluating the source owner twice. */
+    public static EntityReference<LivingEntity> primedTntOwner(LivingEntity owner) {
+        return EntityReference.of(owner);
+    }
+}

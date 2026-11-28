@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.EnumSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.material.Fluid;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 ItemBlockRenderTypes registrations of this library. 1.21.1 kept a chunk layer set per block
+ * (a predicate evaluated at registration) and a layer per fluid, the last registration winning; this
+ * table keeps the same mapping over the 1.21.1 chunk layers that have a 26.1.2 pipeline counterpart.
+ * A consuming mod's port links it into its generated block layer hook, which reads it where 1.21.1
+ * ItemBlockRenderTypes did.
+ */
+public final class LegacyBlockLayers {
+    /** The 1.21.1 chunk layers RenderType.solid/cutoutMipped/cutout/translucent. */
+    public enum Layer { SOLID, CUTOUT_MIPPED, CUTOUT, TRANSLUCENT }
+
+    private static final Map<Block, Set<Layer>> BLOCKS = new ConcurrentHashMap<>();
+    private static final Map<Fluid, Layer> FLUIDS = new ConcurrentHashMap<>();
+
+    private LegacyBlockLayers() {}
+
+    /** 1.21.1 ItemBlockRenderTypes.setRenderLayer(Block, RenderType). */
+    public static void setRenderLayer(Block block, Layer layer) {
+        BLOCKS.put(block, Set.copyOf(EnumSet.of(Objects.requireNonNull(layer, "layer"))));
+    }
+
+    /** 1.21.1 ItemBlockRenderTypes.setRenderLayer(Block, Predicate): the predicate is evaluated once, at registration. */
+    public static void setRenderLayer(Block block, Predicate<Layer> layers) {
+        Objects.requireNonNull(layers, "layers");
+        Set<Layer> result = EnumSet.noneOf(Layer.class);
+        for (Layer layer : Layer.values()) if (layers.test(layer)) result.add(layer);
+        BLOCKS.put(block, Set.copyOf(result));
+    }
+
+    /** 1.21.1 ItemBlockRenderTypes.setRenderLayer(Fluid, RenderType). */
+    public static void setRenderLayer(Fluid fluid, Layer layer) {
+        FLUIDS.put(fluid, Objects.requireNonNull(layer, "layer"));
+    }
+
+    /** Every layer the block's registration accepts, or null when this library registered none. */
+    public static @Nullable Set<Layer> layers(Block block) {
+        return BLOCKS.get(block);
+    }
+
+    /** The fluid's registered layer, or null when this library registered none. */
+    public static @Nullable Layer fluid(Fluid fluid) {
+        return FLUIDS.get(fluid);
+    }
+}

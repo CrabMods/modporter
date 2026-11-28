@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl;
+import net.minecraft.world.level.portal.TeleportTransition;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * A landing ender pearl moved a non-player owner through the owner's {@code changeDimension} in 1.21.1
+ * (ThrownEnderpearl.java:91) and through {@code teleport} in 26.1.2: an owner of this project that overrode
+ * {@code changeDimension} answers through its override again.
+ */
+@Mixin(ThrownEnderpearl.class)
+public abstract class LegacyDimensionPearlOwnerMixin {
+    @WrapOperation(method = "onHit(Lnet/minecraft/world/phys/HitResult;)V",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;teleport(Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/world/entity/Entity;"))
+    private Entity modporter$ownerChangeDimensionOverride(Entity owner, TeleportTransition transition, Operation<Entity> original) {
+        return @SERVER@.LegacyDimensions.overrides(owner)
+            ? @SERVER@.LegacyDimensions.override(owner, transition)
+            : original.call(owner, transition);
+    }
+}

@@ -1,0 +1,26 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package @PACKAGE@;
+
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.JukeboxSong;
+
+/**
+ * Keeps the four legacy RecordItem constructor arguments evaluated left-to-right while the
+ * source-backed jukebox song data carries their values in Minecraft 1.21.1.
+ */
+public final class LegacyRecordItems {
+    private LegacyRecordItems() {
+    }
+
+    public static Item create(
+            int comparatorOutput,
+            Object soundIdentity,
+            Item.Properties properties,
+            int durationTicks,
+            ResourceKey<JukeboxSong> key) {
+        return new Item(properties.jukeboxPlayable(key));
+    }
+}

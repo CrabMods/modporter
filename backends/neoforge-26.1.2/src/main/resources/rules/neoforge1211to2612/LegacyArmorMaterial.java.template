@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.base.Suppliers;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Supplier;
+import net.minecraft.core.Registry;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.equipment.ArmorMaterial;
+import net.minecraft.world.item.equipment.ArmorType;
+import net.minecraft.world.item.equipment.EquipmentAsset;
+import net.minecraft.world.item.equipment.EquipmentAssets;
+import net.minecraft.world.item.equipment.Equippable;
+
+/**
+ * One entry of the 1.21.1 {@code minecraft:armor_material} registry, as the source held it through
+ * {@code Holder<ArmorMaterial>}. 26.1.2 has no such registry: its {@link ArmorMaterial} is a plain record
+ * (durability, defense, enchantment value, equip sound, toughness, knockback resistance, repair tag, equipment
+ * asset). Each instance stands for exactly one 1.21.1 registry entry; 1.21.1 {@code Holder#is(Holder)} and
+ * {@code Holder#equals} compared registry keys (Holder.Reference and DeferredHolder alike), and so do
+ * {@link #is(LegacyArmorMaterial)} and {@link #equals(Object)}.
+ *
+ * <p>The record is created on first use; 1.21.1 created it when the armor_material registry was populated,
+ * before any armour item read it.
+ */
+public final class LegacyArmorMaterial {
+    /** The removed 1.21.1 registry {@code minecraft:armor_material}; it only names this entry's key. */
+    public static final ResourceKey<Registry<LegacyArmorMaterial>> REGISTRY = ResourceKey.createRegistryKey(Identifier.withDefaultNamespace("armor_material"));
+
+    /** 1.21.1 {@code ArmorMaterial.Layer}: the layer texture {@code <ns>:textures/models/armor/<path>_layer_<1|2><suffix>.png}. */
+    public record Layer(Identifier assetName, String suffix, boolean dyeable) {
+        public Layer(Identifier assetName) {
+            this(assetName, "", false);
+        }
+
+        /** 1.21.1 {@code ArmorMaterial.Layer#texture(boolean)}. */
+        public Identifier texture(boolean innerModel) {
+            return this.assetName.withPath(path -> "textures/models/armor/" + path + "_layer_" + (innerModel ? 2 : 1) + this.suffix + ".png");
+        }
+    }
+
+    /** Per-item equipment assets of this mod and the asset of the material each item wears (its trim palette overrides). */
+    private static final Map<ResourceKey<EquipmentAsset>, ResourceKey<EquipmentAsset>> ITEM_ASSETS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private final ResourceKey<LegacyArmorMaterial> key;
+    private final Supplier<ArmorMaterial> value;
+    private final List<Layer> layers;
+    private final Identifier foreignItem;
+    private final ResourceKey<EquipmentAsset> itemAsset;
+
+    public LegacyArmorMaterial(String namespace, String path, Supplier<ArmorMaterial> value, List<Layer> layers) {
+        this.key = ResourceKey.create(REGISTRY, Identifier.fromNamespaceAndPath(namespace, path));
+        this.value = Suppliers.memoize(value::get);
+        this.layers = List.copyOf(layers);
+        this.foreignItem = null;
+        this.itemAsset = null;
+    }
+
+    private LegacyArmorMaterial(Identifier foreignItem) {
+        this.key = null;
+        this.value = null;
+        this.layers = List.of();
+        this.foreignItem = foreignItem;
+        this.itemAsset = null;
+    }
+
+    private LegacyArmorMaterial(LegacyArmorMaterial material, ResourceKey<EquipmentAsset> itemAsset) {
+        this.key = material.key;
+        this.value = material.value;
+        this.layers = material.layers;
+        this.foreignItem = null;
+        this.itemAsset = itemAsset;
+    }
+
+    /**
+     * [material] for one armour item whose 1.21.1 static getArmorTexture override drew other textures than the material's
+     * layers: the same registry entry (equal, same key, value and layers) whose EQUIPPABLE component names the item's own
+     * equipment asset {@code assets/<namespace>/equipment/<path>.json}, generated from those textures.
+     */
+    public static LegacyArmorMaterial withItemAsset(LegacyArmorMaterial material, String namespace, String path) {
+        material.known();
+        ResourceKey<EquipmentAsset> asset = asset(namespace, path);
+        ITEM_ASSETS.put(asset, material.value().assetId());
+        return new LegacyArmorMaterial(material, asset);
+    }
+
+    /**
+     * The asset whose trim palette overrides apply to [asset]: for a per-item asset the asset of the item's material (1.21.1
+     * chose palette overrides by the material), otherwise [asset] itself.
+     */
+    public static ResourceKey<EquipmentAsset> trimPaletteAsset(ResourceKey<EquipmentAsset> asset) {
+        return ITEM_ASSETS.getOrDefault(asset, asset);
+    }
+
+    /**
+     * The 1.21.1 material of a third-party armour item, which 26.1.2 no longer records: it equals no vanilla or project
+     * material. The port proves every use of it is such a comparison; any other read fails loudly.
+     */
+    public static LegacyArmorMaterial foreign(Item item) {
+        return new LegacyArmorMaterial(BuiltInRegistries.ITEM.getKey(item));
+    }
+
+    private void known() {
+        if (this.foreignItem != null) {
+            throw new IllegalStateException("The 1.21.1 armour material of " + this.foreignItem + " has no 26.1.2 identity");
+        }
+    }
+
+    /** The 26.1.2 material carrying the same values as the 1.21.1 registry entry. */
+    public ArmorMaterial value() {
+        this.known();
+        return this.value.get();
+    }
+
+    /** The 1.21.1 registry key {@code <namespace>:<path>} of this entry. */
+    public ResourceKey<LegacyArmorMaterial> getKey() {
+        this.known();
+        return this.key;
+    }
+
+    /** 1.21.1 {@code Holder#unwrapKey()} of a registered entry. */
+    public Optional<ResourceKey<LegacyArmorMaterial>> unwrapKey() {
+        return Optional.of(this.getKey());
+    }
+
+    /** 1.21.1 {@code Holder#getRegisteredName()}: the registry id. */
+    public String getRegisteredName() {
+        return this.getKey().identifier().toString();
+    }
+
+    /** 1.21.1 {@code Holder#is(Holder)}: the same registry key. */
+    public boolean is(LegacyArmorMaterial other) {
+        return this.equals(other);
+    }
+
+    /** 1.21.1 {@code ArmorMaterial#layers()}. */
+    public List<Layer> layers() {
+        this.known();
+        return this.layers;
+    }
+
+    /**
+     * 1.21.1 {@code ArmorMaterial#repairIngredient()}: the supplier of the repair ingredient. Its items are those of the
+     * 26.1.2 repair tag, which holds exactly the 1.21.1 ingredient's items.
+     */
+    public Supplier<Ingredient> repairIngredient() {
+        ArmorMaterial material = this.value();
+        return () -> Ingredient.of(BuiltInRegistries.ITEM.getOrThrow(material.repairIngredient()));
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        return other instanceof LegacyArmorMaterial material && this.key != null && this.key == material.key;
+    }
+
+    @Override
+    public int hashCode() {
+        return this.key != null ? this.key.hashCode() : System.identityHashCode(this);
+    }
+
+    /**
+     * The components that replace the removed 1.21.1 ArmorItem behaviour: Equipable (slot and equip sound; the
+     * equipment asset carries the layer textures), isValidRepairItem (repair ingredient) and getEnchantmentValue.
+     * 1.21.1 ArmorItem left durability to the item properties, and so does this; attribute modifiers stay the
+     * item's default modifiers (LegacyArmorItem#getDefaultAttributeModifiers), as in 1.21.1.
+     */
+    public Item.Properties armorProperties(Item.Properties properties, ArmorType type) {
+        ArmorMaterial material = value();
+        properties.component(DataComponents.EQUIPPABLE,
+                Equippable.builder(type.getSlot()).setEquipSound(material.equipSound()).setAsset(this.itemAsset != null ? this.itemAsset : material.assetId()).build())
+            .repairable(material.repairIngredient());
+        // 26.1.2 Enchantable rejects values <= 0; 1.21.1 EnchantmentHelper offered no enchantment for such a value.
+        if (material.enchantmentValue() > 0) {
+            properties.enchantable(material.enchantmentValue());
+        }
+        return properties;
+    }
+
+    /** The defense map the 1.21.1 registration filled for HELMET, CHESTPLATE, LEGGINGS and BOOTS (BODY read 0). */
+    public static Map<ArmorType, Integer> defense(int helmet, int chestplate, int leggings, int boots) {
+        Map<ArmorType, Integer> defense = new EnumMap<>(ArmorType.class);
+        defense.put(ArmorType.HELMET, helmet);
+        defense.put(ArmorType.CHESTPLATE, chestplate);
+        defense.put(ArmorType.LEGGINGS, leggings);
+        defense.put(ArmorType.BOOTS, boots);
+        return defense;
+    }
+
+    /** The generated equipment asset {@code assets/<namespace>/equipment/<path>.json} of this material. */
+    public static ResourceKey<EquipmentAsset> asset(String namespace, String path) {
+        return ResourceKey.create(EquipmentAssets.ROOT_ID, Identifier.fromNamespaceAndPath(namespace, path));
+    }
+}

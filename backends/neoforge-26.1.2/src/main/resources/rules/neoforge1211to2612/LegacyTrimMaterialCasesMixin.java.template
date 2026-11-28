@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.renderer.item.CuboidItemModelWrapper;
+import net.minecraft.client.renderer.item.ItemModel;
+import net.minecraft.client.renderer.item.SelectItemModel;
+import net.minecraft.client.renderer.item.properties.select.SelectItemModelProperty;
+import net.minecraft.client.renderer.item.properties.select.TrimMaterialProperty;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.util.Mth;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * This mod's trim materials on vanilla armour icons, as 1.21.1 drew them.
+ *
+ * 1.21.1 drew a trimmed vanilla armour item through its model's trim_type overrides: the property was the material's item
+ * model index clamped to [0, 1] (ItemProperties.java:96-100, ClampedItemPropertyFunction), and the last override whose
+ * threshold the value reached won (ItemOverrides.java:56-99). Every 1.21.1 vanilla trimmable item model (client jar sha256
+ * 499f6897) has exactly the thresholds 0.1 .. 1.0 of the ten vanilla materials, in that order, so a mod material drew the
+ * model of the vanilla material with the largest index not above its own, and the untrimmed model below 0.1. 26.1.2 selects
+ * by the trim_material component, and vanilla item definitions list only vanilla materials, so a mod material would draw the
+ * untrimmed fallback. For each vanilla material, the 26.1.2 vanilla case model (client jar sha256 b1b31585) has the same
+ * parent and textures as the model 1.21.1 picked, with RGBA-equal textures, palettes and palette key (25 items x 10 materials,
+ * golden armour's gold case included: 26.1.2 golden_*_gold_trim draws trims/items/*_trim_gold_darker like 1.21.1
+ * golden_*_gold_darker_trim; leather's dye tint is 26.1.2's form of the 1.21.1 dyeable colour for every material).
+ *
+ * So a trim_material select whose cases are minecraft-namespace models of minecraft-namespace materials covering the ten
+ * 1.21.1 vanilla materials gets, for each of this mod's materials it has no case for, the case model of the vanilla material
+ * the 1.21.1 index rule picks; below 0.1 the fallback stays. Other selects are unchanged. The added cases reuse case models
+ * the select already resolves (UnbakedSwitch#resolveDependencies).
+ */
+@Mixin(SelectItemModel.UnbakedSwitch.class)
+public abstract class LegacyTrimMaterialCasesMixin {
+    @Shadow @Final private SelectItemModelProperty<?> property;
+
+    /** This mod's trim materials and their 1.21.1 item model index (its 1.21.1 trim material JSON). */
+    private static final Map<Identifier, Float> MATERIALS = Map.of(
+        @ENTRIES@
+    );
+    /** The 1.21.1 vanilla trim materials in index order (TrimMaterials#bootstrap, TrimMaterials.java:33-42). */
+    private static final List<Identifier> VANILLA = List.of(Identifier.withDefaultNamespace("quartz"), Identifier.withDefaultNamespace("iron"),
+        Identifier.withDefaultNamespace("netherite"), Identifier.withDefaultNamespace("redstone"), Identifier.withDefaultNamespace("copper"),
+        Identifier.withDefaultNamespace("gold"), Identifier.withDefaultNamespace("emerald"), Identifier.withDefaultNamespace("diamond"),
+        Identifier.withDefaultNamespace("lapis"), Identifier.withDefaultNamespace("amethyst"));
+    private static final float[] VANILLA_INDEX = {0.1F, 0.2F, 0.3F, 0.4F, 0.5F, 0.6F, 0.7F, 0.8F, 0.9F, 1.0F};
+
+    @ModifyExpressionValue(method = "bake", at = @At(value = "FIELD",
+        target = "Lnet/minecraft/client/renderer/item/SelectItemModel$UnbakedSwitch;cases:Ljava/util/List;"))
+    private List<SelectItemModel.SwitchCase<?>> modporter$legacyTrimCases(List<SelectItemModel.SwitchCase<?>> cases) {
+        if (!(this.property instanceof TrimMaterialProperty)) return cases;
+        Map<Identifier, ItemModel.Unbaked> byMaterial = new HashMap<>();
+        for (SelectItemModel.SwitchCase<?> switchCase : cases) {
+            if (!(switchCase.model() instanceof CuboidItemModelWrapper.Unbaked model) || !model.model().getNamespace().equals("minecraft")) return cases;
+            for (Object value : switchCase.values()) {
+                Identifier material = ((ResourceKey<?>) value).identifier();
+                if (!material.getNamespace().equals("minecraft")) return cases;
+                byMaterial.put(material, switchCase.model());
+            }
+        }
+        if (!byMaterial.keySet().containsAll(VANILLA)) return cases;
+        List<SelectItemModel.SwitchCase<?>> result = new ArrayList<>(cases);
+        for (Map.Entry<Identifier, Float> entry : MATERIALS.entrySet()) {
+            if (byMaterial.containsKey(entry.getKey())) continue;
+            float value = Mth.clamp(entry.getValue(), 0.0F, 1.0F);
+            Identifier picked = null;
+            for (int i = 0; i < VANILLA_INDEX.length; i++) {
+                if (VANILLA_INDEX[i] <= value) picked = VANILLA.get(i);
+            }
+            if (picked == null) continue;
+            result.add(new SelectItemModel.SwitchCase<>(List.of(ResourceKey.create(Registries.TRIM_MATERIAL, entry.getKey())), byMaterial.get(picked)));
+        }
+        return result;
+    }
+}

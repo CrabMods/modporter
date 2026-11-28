@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.Camera;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.fog.FogRenderer;
+import org.joml.Vector4f;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * 1.21.1 ClientHooks#getFogColor ended with fluidFogColor.set(event.getRed(), event.getGreen(), event.getBlue()) on the
+ * vector the fluid's modifyFogColor returned, so ViewportEvent.ComputeFogColor's result was stored in it. 26.1.2
+ * FogRenderer#computeFogColor ends with ClientHooks#getFogColor, which posts the event on the destination colour:
+ * this mod's 1.21.1 hook result receives that colour at the same point.
+ */
+@Mixin(FogRenderer.class)
+public abstract class LegacyFogColorMixin {
+    @Inject(method = "computeFogColor", at = @At("TAIL"))
+    private void modporter$legacyFogColor(Camera camera, float partialTicks, ClientLevel level, int renderDistance, float darkenWorldAmount, Vector4f dest,
+                                          CallbackInfo info) {
+        @EXTENSIONS@.FogColors.afterEvent(dest);
+    }
+}

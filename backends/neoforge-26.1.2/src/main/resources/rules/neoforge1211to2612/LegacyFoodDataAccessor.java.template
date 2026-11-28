@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.food.FoodData;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+/**
+ * The exhaustion level of FoodData (26.1.2 FoodData.java:16, private), which 1.21.1 read and wrote with
+ * FoodData#getExhaustionLevel and #setExhaustion (FoodData.java:107-109, :123-125); 26.1.2 removed both.
+ */
+@Mixin(FoodData.class)
+public interface LegacyFoodDataAccessor {
+    @Accessor("exhaustionLevel")
+    float modporter$exhaustionLevel();
+
+    @Accessor("exhaustionLevel")
+    void modporter$setExhaustionLevel(float exhaustionLevel);
+}

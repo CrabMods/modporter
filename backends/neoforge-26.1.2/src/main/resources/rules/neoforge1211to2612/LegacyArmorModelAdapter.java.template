@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.Model;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
+import net.minecraft.world.entity.EquipmentSlot;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A 1.21.1 armor model (the legacy humanoid model a 1.21.1 IClientItemExtensions#getHumanoidArmorModel hook returns) as
+ * the 26.1.2 Model the 26.1.2 hook returns.
+ *
+ * 1.21.1 drew a hooked model right after the hook: the hook's own animation of the model, then
+ * ClientHooks.copyModelProperties from the original armor model (copyPropertiesTo: the seven humanoid part poses, young,
+ * crouching, arm poses, attack time, riding; and the part visibility HumanoidArmorLayer.setPartVisibility gave the slot),
+ * then the model's renderToBuffer. 26.1.2 draws a hooked model later (ModelFeatureRenderer: setupAnim(state), then the
+ * root). So the adapter keeps the pose of every part as the hook left it, and at draw time restores it, poses the
+ * original armor model for the drawn state and copies its humanoid part poses (the 1.21.1 hat, a sibling of the head
+ * with the head's pose, takes the 26.1.2 head's), the slot visibility and the state's young flag.
+ *
+ * {@link #of}: the root draws the legacy head parts and body parts in two groups carrying the 1.21.1 young transform,
+ * which is what the 1.21.1 AgeableListModel#renderToBuffer the model inherits drew. {@link #drawing}: for a model that
+ * overrides renderToBuffer (own light, colour or parts), the root's only cube calls the legacy model's own
+ * renderToBuffer with the drawn pose, buffer, light, overlay and colour, as 1.21.1 called it.
+ *
+ * A young wearer's original from the armour family's baby armour route (LegacyBabyArmor.Young) folds the 1.21.1 young
+ * transform into its adult model's parts; the adapter poses that adult model unfolded and applies the young transform
+ * once, itself (young flag), as 1.21.1 copied the pose from the unscaled armor model.
+ */
+public final class LegacyArmorModelAdapter extends Model<Object> {
+    private final LegacyHumanoidModel<?> legacy;
+    private final Model<?> original;
+    private final EquipmentSlot slot;
+    private final ModelPart headGroup;
+    private final ModelPart bodyGroup;
+    private final boolean ownDraw;
+    private final List<ModelPart> parts = new ArrayList<>();
+    private final List<float[]> poses = new ArrayList<>();
+    private final List<boolean[]> flags = new ArrayList<>();
+
+    private LegacyArmorModelAdapter(LegacyHumanoidModel<?> legacy, Model<?> original, EquipmentSlot slot, ModelPart headGroup, ModelPart bodyGroup,
+                                    boolean ownDraw) {
+        super(ownDraw ? new ModelPart(List.of(new OwnDraw(legacy)), Map.of())
+            : new ModelPart(List.of(), Map.of("head_group", headGroup, "body_group", bodyGroup)), legacy.renderTypeFunction());
+        this.legacy = legacy;
+        this.original = original;
+        this.slot = slot;
+        this.headGroup = headGroup;
+        this.bodyGroup = bodyGroup;
+        this.ownDraw = ownDraw;
+        for (ModelPart group : List.of(headGroup, bodyGroup)) {
+            for (ModelPart part : group.getAllParts()) {
+                if (part == group) {
+                    continue;
+                }
+                this.parts.add(part);
+                this.poses.add(new float[] {part.x, part.y, part.z, part.xRot, part.yRot, part.zRot, part.xScale, part.yScale, part.zScale});
+                this.flags.add(new boolean[] {part.visible, part.skipDraw});
+            }
+        }
+    }
+
+    /** The hooked legacy model as a 26.1.2 armor model of the slot; the original is the model the 26.1.2 hook received. */
+    public static LegacyArmorModelAdapter of(LegacyHumanoidModel<?> legacy, Model<?> original, EquipmentSlot slot) {
+        return new LegacyArmorModelAdapter(legacy, original, slot, group(legacy.headParts()), group(legacy.bodyParts()), false);
+    }
+
+    /** As {@link #of}, for a legacy model whose own renderToBuffer draws it: that method draws at draw time. */
+    public static LegacyArmorModelAdapter drawing(LegacyHumanoidModel<?> legacy, Model<?> original, EquipmentSlot slot) {
+        return new LegacyArmorModelAdapter(legacy, original, slot, group(legacy.headParts()), group(legacy.bodyParts()), true);
+    }
+
+    private static ModelPart group(Iterable<ModelPart> parts) {
+        Map<String, ModelPart> children = new java.util.LinkedHashMap<>();
+        int index = 0;
+        for (ModelPart part : parts) {
+            children.put("part_" + index++, part);
+        }
+        return new ModelPart(List.of(), children);
+    }
+
+    public LegacyHumanoidModel<?> legacy() {
+        return this.legacy;
+    }
+
+    public EquipmentSlot slot() {
+        return this.slot;
+    }
+
+    /** 1.21.1 ClientHooks.copyModelProperties between legacy humanoid models. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void copyModelProperties(LegacyHumanoidModel original, LegacyHumanoidModel<?> replacement) {
+        original.copyPropertiesTo(replacement);
+        replacement.head.visible = original.head.visible;
+        replacement.hat.visible = original.hat.visible;
+        replacement.body.visible = original.body.visible;
+        replacement.rightArm.visible = original.rightArm.visible;
+        replacement.leftArm.visible = original.leftArm.visible;
+        replacement.rightLeg.visible = original.rightLeg.visible;
+        replacement.leftLeg.visible = original.leftLeg.visible;
+    }
+
+    /** The 26.1.2 humanoid armor model the original poses: itself, or the unfolded adult model of a young wearer's original. */
+    private static @Nullable HumanoidModel<?> posed(Model<?> original) {
+        if (original instanceof HumanoidModel<?> humanoid) {
+            return humanoid;
+        }
+        @YOUNG_ORIGINAL@
+        return null;
+    }
+
+    @Override
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public void setupAnim(Object state) {
+        for (int i = 0; i < this.parts.size(); i++) {
+            ModelPart part = this.parts.get(i);
+            float[] pose = this.poses.get(i);
+            part.x = pose[0];
+            part.y = pose[1];
+            part.z = pose[2];
+            part.xRot = pose[3];
+            part.yRot = pose[4];
+            part.zRot = pose[5];
+            part.xScale = pose[6];
+            part.yScale = pose[7];
+            part.zScale = pose[8];
+            part.visible = this.flags.get(i)[0];
+            part.skipDraw = this.flags.get(i)[1];
+        }
+        HumanoidModel humanoid = posed(this.original);
+        if (humanoid != null && state instanceof HumanoidRenderState humanoidState) {
+            humanoid.setupAnim(humanoidState);
+            LegacyModelParts.copyFrom(this.legacy.head, humanoid.head);
+            LegacyModelParts.copyFrom(this.legacy.hat, humanoid.head);
+            LegacyModelParts.copyFrom(this.legacy.body, humanoid.body);
+            LegacyModelParts.copyFrom(this.legacy.rightArm, humanoid.rightArm);
+            LegacyModelParts.copyFrom(this.legacy.leftArm, humanoid.leftArm);
+            LegacyModelParts.copyFrom(this.legacy.rightLeg, humanoid.rightLeg);
+            LegacyModelParts.copyFrom(this.legacy.leftLeg, humanoid.leftLeg);
+            this.legacy.young = humanoidState.isBaby;
+            this.legacy.crouching = humanoidState.isCrouching;
+            this.legacy.attackTime = humanoidState.attackTime;
+            this.legacy.riding = humanoidState.isPassenger;
+        }
+        this.legacy.setAllVisible(false);
+        switch (this.slot) {
+            case HEAD -> {
+                this.legacy.head.visible = true;
+                this.legacy.hat.visible = true;
+            }
+            case CHEST -> {
+                this.legacy.body.visible = true;
+                this.legacy.rightArm.visible = true;
+                this.legacy.leftArm.visible = true;
+            }
+            case LEGS -> {
+                this.legacy.body.visible = true;
+                this.legacy.rightLeg.visible = true;
+                this.legacy.leftLeg.visible = true;
+            }
+            case FEET -> {
+                this.legacy.rightLeg.visible = true;
+                this.legacy.leftLeg.visible = true;
+            }
+            default -> {
+            }
+        }
+        if (!this.ownDraw) {
+            this.legacy.youngTransforms(this.headGroup, this.bodyGroup);
+        }
+    }
+
+    /** The root cube of {@link #drawing}: the legacy model's own renderToBuffer at the root's pose. */
+    private static final class OwnDraw extends ModelPart.Cube {
+        private final LegacyHumanoidModel<?> legacy;
+
+        OwnDraw(LegacyHumanoidModel<?> legacy) {
+            super(0, 0, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, false, 1.0F, 1.0F, Set.of());
+            this.legacy = legacy;
+        }
+
+        @Override
+        public void compile(PoseStack.Pose pose, VertexConsumer buffer, int lightCoords, int overlayCoords, int color) {
+            PoseStack poseStack = new PoseStack();
+            poseStack.last().set(pose);
+            this.legacy.renderToBuffer(poseStack, buffer, lightCoords, overlayCoords, color);
+        }
+    }
+}

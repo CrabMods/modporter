@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.OrderedSubmitNodeCollector;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.util.ARGB;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The buffers a 1.21.1 entity render body draws into, backed by one 26.1.2 submission. Vertices
+ * are recorded per render type in emission order with the source pose already applied, and are
+ * submitted as custom geometry. For a glowing entity the 1.21.1 dispatcher drew through an
+ * outline buffer source: every render type with an outline variant was also written to that
+ * variant with the team color, and an outline render type was written only there.
+ */
+public final class LegacyEntityBuffers implements MultiBufferSource {
+    private final SubmitNodeCollector collector;
+    private final int outlineColor;
+    private final Map<RenderType, Recorder> recorders = new LinkedHashMap<>();
+
+    public LegacyEntityBuffers(SubmitNodeCollector collector, int outlineColor) {
+        this.collector = collector;
+        this.outlineColor = outlineColor;
+    }
+
+    public SubmitNodeCollector collector() {
+        return this.collector;
+    }
+
+    /** The team outline color of a glowing entity, 0 otherwise. */
+    public int outlineColor() {
+        return this.outlineColor;
+    }
+
+    @Override
+    public VertexConsumer getBuffer(RenderType renderType) {
+        return this.recorders.computeIfAbsent(renderType, ignored -> new Recorder());
+    }
+
+    public void submit() {
+        PoseStack identity = new PoseStack();
+        for (Map.Entry<RenderType, Recorder> entry : this.recorders.entrySet()) {
+            RenderType renderType = entry.getKey();
+            Recorder recorder = entry.getValue();
+            if (recorder.vertices.isEmpty()) {
+                continue;
+            }
+            if (this.outlineColor != 0 && renderType.isOutline()) {
+                int color = this.outlineColor;
+                this.collector.submitCustomGeometry(identity, renderType, (pose, buffer) -> recorder.replayOutline(buffer, color));
+                continue;
+            }
+            // A glint pass tests depth for equality with the surface it lies on, so it draws after it,
+            // in the second submission order, as the 26.1.2 trident submits its foil.
+            OrderedSubmitNodeCollector target = isGlint(renderType) ? this.collector.order(1) : this.collector;
+            target.submitCustomGeometry(identity, renderType, (pose, buffer) -> recorder.replay(buffer));
+            Optional<RenderType> outline = renderType.outline();
+            if (this.outlineColor != 0 && outline.isPresent()) {
+                int color = this.outlineColor;
+                this.collector.submitCustomGeometry(identity, outline.get(), (pose, buffer) -> recorder.replayOutline(buffer, color));
+            }
+        }
+    }
+
+    private static boolean isGlint(RenderType renderType) {
+        return renderType == RenderTypes.glint() || renderType == RenderTypes.entityGlint() || renderType == RenderTypes.glintTranslucent()
+            || renderType == RenderTypes.armorEntityGlint();
+    }
+
+    static final class Recorder implements VertexConsumer {
+        private final List<Vertex> vertices = new ArrayList<>();
+        private @Nullable Vertex current;
+
+        private Vertex current() {
+            if (this.current == null) {
+                throw new IllegalStateException("Vertex element written before addVertex");
+            }
+            return this.current;
+        }
+
+        @Override
+        public VertexConsumer addVertex(float x, float y, float z) {
+            this.current = new Vertex(x, y, z);
+            this.vertices.add(this.current);
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setColor(int r, int g, int b, int a) {
+            return this.setColor(ARGB.color(a, r, g, b));
+        }
+
+        @Override
+        public VertexConsumer setColor(int color) {
+            Vertex vertex = this.current();
+            vertex.color = color;
+            vertex.elements |= Vertex.COLOR;
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv(float u, float v) {
+            Vertex vertex = this.current();
+            vertex.u = u;
+            vertex.v = v;
+            vertex.elements |= Vertex.UV0;
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv1(int u, int v) {
+            Vertex vertex = this.current();
+            vertex.u1 = u;
+            vertex.v1 = v;
+            vertex.elements |= Vertex.UV1;
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv2(int u, int v) {
+            Vertex vertex = this.current();
+            vertex.u2 = u;
+            vertex.v2 = v;
+            vertex.elements |= Vertex.UV2;
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setNormal(float x, float y, float z) {
+            Vertex vertex = this.current();
+            vertex.nx = x;
+            vertex.ny = y;
+            vertex.nz = z;
+            vertex.elements |= Vertex.NORMAL;
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setLineWidth(float width) {
+            Vertex vertex = this.current();
+            vertex.lineWidth = width;
+            vertex.elements |= Vertex.LINE_WIDTH;
+            return this;
+        }
+
+        void replay(VertexConsumer buffer) {
+            for (Vertex vertex : this.vertices) {
+                buffer.addVertex(vertex.x, vertex.y, vertex.z);
+                if ((vertex.elements & Vertex.COLOR) != 0) buffer.setColor(vertex.color);
+                if ((vertex.elements & Vertex.UV0) != 0) buffer.setUv(vertex.u, vertex.v);
+                if ((vertex.elements & Vertex.UV1) != 0) buffer.setUv1(vertex.u1, vertex.v1);
+                if ((vertex.elements & Vertex.UV2) != 0) buffer.setUv2(vertex.u2, vertex.v2);
+                if ((vertex.elements & Vertex.NORMAL) != 0) buffer.setNormal(vertex.nx, vertex.ny, vertex.nz);
+                if ((vertex.elements & Vertex.LINE_WIDTH) != 0) buffer.setLineWidth(vertex.lineWidth);
+            }
+        }
+
+        /** The 1.21.1 outline generator: position and team color, then the source texture coordinate. */
+        void replayOutline(VertexConsumer buffer, int color) {
+            for (Vertex vertex : this.vertices) {
+                buffer.addVertex(vertex.x, vertex.y, vertex.z).setColor(color);
+                if ((vertex.elements & Vertex.UV0) != 0) buffer.setUv(vertex.u, vertex.v);
+            }
+        }
+    }
+
+    static final class Vertex {
+        static final int COLOR = 1, UV0 = 2, UV1 = 4, UV2 = 8, NORMAL = 16, LINE_WIDTH = 32;
+        final float x, y, z;
+        int elements, color, u1, v1, u2, v2;
+        float u, v, nx, ny, nz, lineWidth;
+
+        Vertex(float x, float y, float z) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+    }
+}

@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.WeakHashMap;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.ReloadableServerRegistries;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.animal.sheep.Sheep;
+import net.minecraft.world.level.storage.loot.LootPool;
+import net.minecraft.world.level.storage.loot.LootTable;
+import net.minecraft.world.level.storage.loot.entries.NestedLootTable;
+import net.minecraft.world.level.storage.loot.providers.number.ConstantValue;
+
+/** A closed old key/roll view; the registered target loot tables are never changed. */
+public final class LegacyEntityLoot {
+    private LegacyEntityLoot() {}
+    private static final ResourceKey<LootTable> MAIN = key("entities/sheep");
+    private static final Map<String, String> VANILLA = Map.ofEntries(
+        Map.entry("entities/sheep/yellow", "72de2f1218baa63c769e9fec908fa8d4a16d42d2e3b7b04d1ef0af7db33e4fc5"),
+        Map.entry("entities/sheep/white", "1c13c13f4e007353699e79fcab99dc6d5c3857bd7518b38c2d79fec2b91227a6"),
+        Map.entry("entities/sheep/red", "f0290fe3c83547793b1b52c4b60969d4b7072606ea68d577ede18989a705c2c8"),
+        Map.entry("entities/sheep/purple", "13cebe76ebb10faecf7ee0da42f2e503109da5a83b111560e78f07cd8428ca9e"),
+        Map.entry("entities/sheep/pink", "87f2bcacfd0f0840db488370741b1edbe46b100b543027c1e3106a48f418a7a5"),
+        Map.entry("entities/sheep/orange", "295808fa7d0ee581715528729adbef34f76c09eaef5d29e4612ded788862e401"),
+        Map.entry("entities/sheep/magenta", "051be5a7d861f65133d31ada5c0d04a07bb6a63c37fa9ffb5106f1905fa2db6a"),
+        Map.entry("entities/sheep/lime", "57977fbb7875206786ed6e8b2560f6f2f7f1b594b4caa6edcb60233e44921592"),
+        Map.entry("entities/sheep/light_gray", "52913124a5050a594561df87eb7bf05b21449eaac6da6c244b0eb296f7a4d543"),
+        Map.entry("entities/sheep/light_blue", "6cd693d893c608e523f0ae89a40583ba1e013f05cd8f750e8dee8cc81a0bea8f"),
+        Map.entry("entities/sheep/green", "b0590a99110a2493ae277ec7c13784e3b4a22e07c0fb9fc91163b8cb54762f8b"),
+        Map.entry("entities/sheep/gray", "f28acd1b4cb8f4be72c7eb2b6060276783c2bf31d676974187323eb83eb5a416"),
+        Map.entry("entities/sheep/cyan", "efcb5599601d6dd32257592ac45af40c8b1047df7a87a340a76e447ba975cc20"),
+        Map.entry("entities/sheep/brown", "f4eb4dc2803d15a316e633a2f7f7cff030d333ad6bf669b18068e120648b42fa"),
+        Map.entry("entities/sheep/blue", "326ce04f4d7bff591acd7db732d00f856aa83b91c7358f831ccf9de5715b379a"),
+        Map.entry("entities/sheep/black", "eacbbc3d125539ca2d792c665fc219e749c12736796bd087a6f73c062a9be31d"),
+        Map.entry("entities/sheep", "9b318fad39f79226914f78c563c7a164bbddec6be0b96e11ad7668c312bf3de6")
+    );
+
+    private static final ClassValue<Boolean> DISPATCH = new ClassValue<>() {
+        @Override protected Boolean computeValue(Class<?> type) {
+            for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+                for (var method : current.getDeclaredMethods()) {
+                    if (Modifier.isStatic(method.getModifiers()) || Modifier.isPrivate(method.getModifiers()) || method.getParameterCount() != 0) continue;
+                    if (method.getName().equals("getLootTable") && current != Entity.class && current != Mob.class ||
+                        method.getName().equals("getDefaultLootTable")) {
+                        throw new IllegalStateException("Untransported entity loot override: " + method);
+                    }
+                }
+            }
+            return true;
+        }
+    };
+
+    public static ResourceKey<LootTable> getLootTable(LivingEntity entity) {
+        Objects.requireNonNull(entity);
+        DISPATCH.get(entity.getClass());
+        if (entity instanceof Mob mob) {
+            var override = ((LegacyEntityLootMobAccess) mob).@PREFIX@override();
+            if (override.isPresent()) return override.get();
+            if (mob instanceof Sheep sheep && !sheep.isSheared()) {
+                return key("entities/sheep/" + sheep.getColor().getName());
+            }
+        }
+        EntityType<?> type = entity.getType();
+        if (type.getClass() != EntityType.class) throw new IllegalStateException("Untransported EntityType loot override: " + type.getClass());
+        return ((LegacyEntityLootTypeAccess) type).@PREFIX@defaultKey();
+    }
+
+    /** Source lookup receiver and key operands have both been evaluated before this method dereferences the receiver. */
+    public static LootTable getLootTable(ReloadableServerRegistries.Holder tables, ResourceKey<LootTable> id) {
+        if (tables.getClass() != ReloadableServerRegistries.Holder.class) throw new IllegalStateException("Untransported loot registry lookup override: " + tables.getClass());
+        LootTable table = tables.getLootTable(id);
+        Identifier name = id.identifier();
+        String expected = name.getNamespace().equals("minecraft") ? VANILLA.get(name.getPath()) : null;
+        if (expected == null || table.getClass() != LootTable.class) return table;
+        // Never cache a mutable table or keep old reload registries alive.
+        // A colour view also depends on the selected main view, whose baseline may change while it is mutable.
+        if (!table.isFrozen() || !id.equals(MAIN) && !tables.getLootTable(MAIN).isFrozen()) return oldView(tables, id, table, expected);
+        synchronized (VIEWS) {
+            var views = VIEWS.computeIfAbsent(tables, ignored -> new IdentityHashMap<>());
+            LootTable view = views.get(table);
+            if (view == null) {
+                view = oldView(tables, id, table, expected);
+                views.put(table, view);
+            }
+            return view;
+        }
+    }
+
+    private static final Map<ReloadableServerRegistries.Holder, IdentityHashMap<LootTable, LootTable>> VIEWS = new WeakHashMap<>();
+
+    private static LootTable oldView(ReloadableServerRegistries.Holder tables, ResourceKey<LootTable> id, LootTable table, String expected) {
+        var ops = tables.lookup().createSerializationContext(JsonOps.INSTANCE);
+        JsonElement raw = vanilla(id.identifier(), expected);
+        LootTable baseline = LootTable.DIRECT_CODEC.parse(ops, raw).getOrThrow();
+        JsonElement wanted = LootTable.DIRECT_CODEC.encodeStart(ops, baseline).getOrThrow();
+        JsonElement actual = LootTable.DIRECT_CODEC.encodeStart(ops, table).getOrThrow();
+        // A pack override or NeoForge load-event edit belongs to the target environment, and retains its original instance.
+        if (!actual.equals(wanted)) return table;
+        List<LootPool> pools = ((LegacyEntityLootTableAccess) table).@PREFIX@pools();
+        boolean main = id.equals(MAIN);
+        if (pools.size() != (main ? 2 : 1)) throw new IllegalStateException("Pinned sheep pool shape changed: " + id);
+        LootTable view = LootTable.lootTable().setParamSet(table.getParamSet()).setRandomSequence(id.identifier()).build();
+        view.addPool(pools.get(0));
+        if (!main) {
+            // The source colour table rolled wool first, then referenced the source main (mutton only) table RAW.
+            // Inline the same selected main object: no extra global modifiers, RNG or namespace is introduced.
+            LootTable mutton = getLootTable(tables, MAIN);
+            view.addPool(LootPool.lootPool().setRolls(ConstantValue.exactly(1.0F)).add(NestedLootTable.inlineLootTable(mutton)).build());
+        }
+        view.setLootTableId(id.identifier());
+        if (table.isFrozen()) view.freeze();
+        return view;
+    }
+
+    private static JsonElement vanilla(Identifier id, String expected) {
+        String path = "data/minecraft/loot_table/" + id.getPath() + ".json";
+        try (InputStream stream = LootTable.class.getResourceAsStream("/" + path)) {
+            if (stream == null) throw new IllegalStateException("Missing pinned vanilla loot resource: " + path);
+            byte[] bytes = stream.readAllBytes();
+            String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+            if (!hash.equals(expected)) throw new IllegalStateException("Changed pinned vanilla loot resource: " + path);
+            return JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8));
+        } catch (IOException | NoSuchAlgorithmException failure) {
+            throw new IllegalStateException("Cannot read pinned vanilla loot resource: " + path, failure);
+        }
+    }
+
+    private static ResourceKey<LootTable> key(String path) {
+        return ResourceKey.create(Registries.LOOT_TABLE, Identifier.withDefaultNamespace(path));
+    }
+}

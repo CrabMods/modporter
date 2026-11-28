@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.Tooltip;
+
+/**
+ * 1.21.1 AbstractWidget#getTooltip (AbstractWidget.java:75-77) returned the widget's tooltip holder value and no 1.21.1
+ * class overrode it; 26.1.2 keeps the same holder (AbstractWidget.java:43, WidgetTooltipHolder#get) without the getter.
+ */
+public final class LegacyWidgetTooltips {
+    private LegacyWidgetTooltips() {
+    }
+
+    /** The widget's tooltip, as 1.21.1 {@code widget.getTooltip()} returned it (a null widget throws as the call did). */
+    public static Tooltip tooltip(AbstractWidget widget) {
+        return ((@ACCESSOR@) (Object) widget).modporter$tooltip().get();
+    }
+}

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.Minecraft;
+
+/**
+ * The NeoForge 1.21.1 ViewportEvent members whose 26.1.2 counterparts answer differently. (1.21.1 RenderFog is posted
+ * by the generated LegacyRenderFog.)
+ */
+public final class LegacyViewportEvents {
+    private LegacyViewportEvents() {}
+
+    /**
+     * 1.21.1 Camera#isDetached during ComputeCameraAngles: GameRenderer#renderLevel passed !getCameraType().isFirstPerson()
+     * to Camera#setup, which stored it before posting the event; 26.1.2 Camera#alignWithEntity stores the same value after
+     * posting it.
+     */
+    public static boolean detached() {
+        return !Minecraft.getInstance().options.getCameraType().isFirstPerson();
+    }
+}

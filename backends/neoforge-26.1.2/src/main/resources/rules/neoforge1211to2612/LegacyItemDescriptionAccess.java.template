@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.network.chat.Component;
+
+public interface LegacyItemDescriptionAccess {
+    Component @BRIDGE@();
+}

@@ -1,0 +1,539 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.data.CachedOutput;
+import net.minecraft.data.DataProvider;
+import net.minecraft.data.PackOutput;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.CeilingHangingSignBlock;
+import net.minecraft.world.level.block.CrossCollisionBlock;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
+import net.minecraft.world.level.block.PipeBlock;
+import net.minecraft.world.level.block.PressurePlateBlock;
+import net.minecraft.world.level.block.RotatedPillarBlock;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.StandingSignBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
+import net.minecraft.world.level.block.WallBlock;
+import net.minecraft.world.level.block.WallHangingSignBlock;
+import net.minecraft.world.level.block.WallSignBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.AttachFace;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoorHingeSide;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.level.block.state.properties.StairsShape;
+import net.minecraft.world.level.block.state.properties.WallSide;
+
+/**
+ * Block state provider with the source API. Block states, block models and the item models it implies are
+ * written in the target formats: {@code blockstates/}, {@code models/} and the {@code items/} definitions.
+ */
+public abstract class LegacyBlockStateProvider implements DataProvider {
+    /** A block state definition document. */
+    public interface GeneratedBlockState {
+        JsonObject toJson();
+    }
+
+    /**
+     * 1.21.1 BlockStateProvider.ConfiguredModelList (BlockStateProvider.java:889-920): the immutable, non-empty model list of one
+     * variant, as VariantBlockStateBuilder#getModels holds it, and its 1.21.1 JSON: one model's object without weight, or the array
+     * of every model's object with its weight when it is not the default (ConfiguredModel#toJSON(boolean), ConfiguredModel.java:125-137;
+     * this package's ConfiguredModel#toJson writes the same fields, which the target variant codec reads).
+     */
+    public static class ConfiguredModelList {
+        private final List<ConfiguredModel> models;
+
+        private ConfiguredModelList(List<ConfiguredModel> models) {
+            if (models.isEmpty()) throw new IllegalArgumentException();
+            this.models = models;
+        }
+
+        public ConfiguredModelList(ConfiguredModel model) {
+            this(com.google.common.collect.ImmutableList.of(model));
+        }
+
+        public ConfiguredModelList(ConfiguredModel... models) {
+            this(java.util.Arrays.asList(models));
+        }
+
+        public com.google.gson.JsonElement toJSON() {
+            if (models.size() == 1) {
+                return models.get(0).toJson(false);
+            } else {
+                com.google.gson.JsonArray ret = new com.google.gson.JsonArray();
+                for (ConfiguredModel m : models) {
+                    ret.add(m.toJson(true));
+                }
+                return ret;
+            }
+        }
+
+        public ConfiguredModelList append(ConfiguredModel... models) {
+            return new ConfiguredModelList(com.google.common.collect.ImmutableList.<ConfiguredModel>builder().addAll(this.models).add(models).build());
+        }
+    }
+
+    protected final Map<Block, GeneratedBlockState> registeredBlocks = new LinkedHashMap<>();
+    private final PackOutput output;
+    private final String modid;
+    private final BlockModelProvider blockModels;
+    private final LegacyItemModelProvider itemModels;
+
+    public LegacyBlockStateProvider(PackOutput output, String modid, ResourceManager exFileHelper) {
+        this.output = output;
+        this.modid = modid;
+        this.blockModels = new BlockModelProvider(output, modid, exFileHelper) {
+            @Override protected void registerModels() {}
+            @Override public CompletableFuture<?> run(CachedOutput cache) { return CompletableFuture.allOf(); }
+        };
+        this.itemModels = new LegacyItemModelProvider(output, modid, exFileHelper) {
+            @Override protected void registerModels() {}
+            @Override public CompletableFuture<?> run(CachedOutput cache) { return CompletableFuture.allOf(); }
+        };
+    }
+
+    @Override
+    public CompletableFuture<?> run(CachedOutput cache) {
+        models().clear();
+        registeredBlocks.clear();
+        LegacyItemModelProvider items = itemModels();
+        items.clearGenerated();
+        registerStatesAndModels();
+        List<CompletableFuture<?>> futures = new ArrayList<>();
+        futures.add(models().generateAll(cache));
+        futures.add(items.generateAll(cache));
+        var paths = output.createPathProvider(PackOutput.Target.RESOURCE_PACK, "blockstates");
+        for (Map.Entry<Block, GeneratedBlockState> entry : registeredBlocks.entrySet()) {
+            futures.add(DataProvider.saveStable(cache, entry.getValue().toJson(), paths.json(key(entry.getKey()))));
+        }
+        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
+    }
+
+    protected abstract void registerStatesAndModels();
+
+    public VariantBlockStateBuilder getVariantBuilder(Block block) {
+        GeneratedBlockState existing = registeredBlocks.get(block);
+        if (existing != null) {
+            if (!(existing instanceof VariantBlockStateBuilder variant)) throw new IllegalStateException("Block " + block + " already has a multipart block state");
+            return variant;
+        }
+        VariantBlockStateBuilder created = new VariantBlockStateBuilder(block);
+        registeredBlocks.put(block, created);
+        return created;
+    }
+
+    public MultiPartBlockStateBuilder getMultipartBuilder(Block block) {
+        GeneratedBlockState existing = registeredBlocks.get(block);
+        if (existing != null) {
+            if (!(existing instanceof MultiPartBlockStateBuilder multipart)) throw new IllegalStateException("Block " + block + " already has a variant block state");
+            return multipart;
+        }
+        MultiPartBlockStateBuilder created = new MultiPartBlockStateBuilder(block);
+        registeredBlocks.put(block, created);
+        return created;
+    }
+
+    public BlockModelProvider models() { return blockModels; }
+    public LegacyItemModelProvider itemModels() { return itemModels; }
+    public Identifier modLoc(String name) { return Identifier.fromNamespaceAndPath(modid, name); }
+    public Identifier mcLoc(String name) { return Identifier.parse(name); }
+    private Identifier key(Block block) { return BuiltInRegistries.BLOCK.getKey(block); }
+    private String name(Block block) { return key(block).getPath(); }
+    public Identifier blockTexture(Block block) {
+        Identifier name = key(block);
+        return Identifier.fromNamespaceAndPath(name.getNamespace(), BlockModelProvider.BLOCK_FOLDER + "/" + name.getPath());
+    }
+    private Identifier extend(Identifier id, String suffix) { return Identifier.fromNamespaceAndPath(id.getNamespace(), id.getPath() + suffix); }
+
+    public ModelFile cubeAll(Block block) { return models().cubeAll(name(block), blockTexture(block)); }
+    public void simpleBlock(Block block) { simpleBlock(block, cubeAll(block)); }
+    public void simpleBlock(Block block, Function<ModelFile, ConfiguredModel[]> expander) { simpleBlock(block, expander.apply(cubeAll(block))); }
+    public void simpleBlock(Block block, ModelFile model) { simpleBlock(block, new ConfiguredModel(model)); }
+    public void simpleBlockItem(Block block, ModelFile model) { itemModels().getBuilder(key(block).getPath()).parent(model); }
+    public void simpleBlockWithItem(Block block, ModelFile model) { simpleBlock(block, model); simpleBlockItem(block, model); }
+    public void simpleBlock(Block block, ConfiguredModel... models) { getVariantBuilder(block).partialState().setModels(models); }
+
+    public void axisBlock(RotatedPillarBlock block) { axisBlock(block, blockTexture(block)); }
+    public void logBlock(RotatedPillarBlock block) { axisBlock(block, blockTexture(block), extend(blockTexture(block), "_top")); }
+    public void axisBlock(RotatedPillarBlock block, Identifier baseName) { axisBlock(block, extend(baseName, "_side"), extend(baseName, "_end")); }
+    public void axisBlock(RotatedPillarBlock block, Identifier side, Identifier end) {
+        axisBlock(block, models().cubeColumn(name(block), side, end), models().cubeColumnHorizontal(name(block) + "_horizontal", side, end));
+    }
+    public void axisBlockWithRenderType(RotatedPillarBlock block, String renderType) { axisBlockWithRenderType(block, blockTexture(block), renderType); }
+    public void logBlockWithRenderType(RotatedPillarBlock block, String renderType) {
+        axisBlockWithRenderType(block, blockTexture(block), extend(blockTexture(block), "_top"), renderType);
+    }
+    public void axisBlockWithRenderType(RotatedPillarBlock block, Identifier baseName, String renderType) {
+        axisBlockWithRenderType(block, extend(baseName, "_side"), extend(baseName, "_end"), renderType);
+    }
+    public void axisBlockWithRenderType(RotatedPillarBlock block, Identifier side, Identifier end, String renderType) {
+        axisBlock(block, models().cubeColumn(name(block), side, end).renderType(renderType),
+                models().cubeColumnHorizontal(name(block) + "_horizontal", side, end).renderType(renderType));
+    }
+    public void axisBlockWithRenderType(RotatedPillarBlock block, Identifier renderType) { axisBlockWithRenderType(block, blockTexture(block), renderType); }
+    public void logBlockWithRenderType(RotatedPillarBlock block, Identifier renderType) {
+        axisBlockWithRenderType(block, blockTexture(block), extend(blockTexture(block), "_top"), renderType);
+    }
+    public void axisBlockWithRenderType(RotatedPillarBlock block, Identifier baseName, Identifier renderType) {
+        axisBlockWithRenderType(block, extend(baseName, "_side"), extend(baseName, "_end"), renderType);
+    }
+    public void axisBlockWithRenderType(RotatedPillarBlock block, Identifier side, Identifier end, Identifier renderType) {
+        axisBlock(block, models().cubeColumn(name(block), side, end).renderType(renderType),
+                models().cubeColumnHorizontal(name(block) + "_horizontal", side, end).renderType(renderType));
+    }
+    public void axisBlock(RotatedPillarBlock block, ModelFile vertical, ModelFile horizontal) {
+        getVariantBuilder(block)
+                .partialState().with(RotatedPillarBlock.AXIS, Direction.Axis.Y).modelForState().modelFile(vertical).addModel()
+                .partialState().with(RotatedPillarBlock.AXIS, Direction.Axis.Z).modelForState().modelFile(horizontal).rotationX(90).addModel()
+                .partialState().with(RotatedPillarBlock.AXIS, Direction.Axis.X).modelForState().modelFile(horizontal).rotationX(90).rotationY(90).addModel();
+    }
+
+    private static final int DEFAULT_ANGLE_OFFSET = 180;
+
+    public void horizontalBlock(Block block, Identifier side, Identifier front, Identifier top) { horizontalBlock(block, models().orientable(name(block), side, front, top)); }
+    public void horizontalBlock(Block block, ModelFile model) { horizontalBlock(block, model, DEFAULT_ANGLE_OFFSET); }
+    public void horizontalBlock(Block block, ModelFile model, int angleOffset) { horizontalBlock(block, state -> model, angleOffset); }
+    public void horizontalBlock(Block block, Function<BlockState, ModelFile> modelFunc) { horizontalBlock(block, modelFunc, DEFAULT_ANGLE_OFFSET); }
+    public void horizontalBlock(Block block, Function<BlockState, ModelFile> modelFunc, int angleOffset) {
+        getVariantBuilder(block).forAllStates(state -> ConfiguredModel.builder().modelFile(modelFunc.apply(state))
+                .rotationY(((int) state.getValue(BlockStateProperties.HORIZONTAL_FACING).toYRot() + angleOffset) % 360).build());
+    }
+    public void horizontalFaceBlock(Block block, ModelFile model) { horizontalFaceBlock(block, model, DEFAULT_ANGLE_OFFSET); }
+    public void horizontalFaceBlock(Block block, ModelFile model, int angleOffset) { horizontalFaceBlock(block, state -> model, angleOffset); }
+    public void horizontalFaceBlock(Block block, Function<BlockState, ModelFile> modelFunc) { horizontalFaceBlock(block, modelFunc, DEFAULT_ANGLE_OFFSET); }
+    public void horizontalFaceBlock(Block block, Function<BlockState, ModelFile> modelFunc, int angleOffset) {
+        getVariantBuilder(block).forAllStates(state -> ConfiguredModel.builder().modelFile(modelFunc.apply(state))
+                .rotationX(state.getValue(BlockStateProperties.ATTACH_FACE).ordinal() * 90)
+                .rotationY((((int) state.getValue(BlockStateProperties.HORIZONTAL_FACING).toYRot() + angleOffset)
+                        + (state.getValue(BlockStateProperties.ATTACH_FACE) == AttachFace.CEILING ? 180 : 0)) % 360)
+                .build());
+    }
+    public void directionalBlock(Block block, ModelFile model) { directionalBlock(block, model, DEFAULT_ANGLE_OFFSET); }
+    public void directionalBlock(Block block, ModelFile model, int angleOffset) { directionalBlock(block, state -> model, angleOffset); }
+    public void directionalBlock(Block block, Function<BlockState, ModelFile> modelFunc) { directionalBlock(block, modelFunc, DEFAULT_ANGLE_OFFSET); }
+    public void directionalBlock(Block block, Function<BlockState, ModelFile> modelFunc, int angleOffset) {
+        getVariantBuilder(block).forAllStates(state -> {
+            Direction direction = state.getValue(BlockStateProperties.FACING);
+            return ConfiguredModel.builder().modelFile(modelFunc.apply(state))
+                    .rotationX(direction == Direction.DOWN ? 180 : direction.getAxis().isHorizontal() ? 90 : 0)
+                    .rotationY(direction.getAxis().isVertical() ? 0 : (((int) direction.toYRot()) + angleOffset) % 360)
+                    .build();
+        });
+    }
+
+    public void stairsBlock(StairBlock block, Identifier texture) { stairsBlock(block, texture, texture, texture); }
+    public void stairsBlock(StairBlock block, String name, Identifier texture) { stairsBlock(block, name, texture, texture, texture); }
+    public void stairsBlock(StairBlock block, Identifier side, Identifier bottom, Identifier top) { stairsBlockInternal(block, key(block).toString(), side, bottom, top, null); }
+    public void stairsBlock(StairBlock block, String name, Identifier side, Identifier bottom, Identifier top) { stairsBlockInternal(block, name + "_stairs", side, bottom, top, null); }
+    public void stairsBlockWithRenderType(StairBlock block, Identifier texture, String renderType) { stairsBlockWithRenderType(block, texture, texture, texture, renderType); }
+    public void stairsBlockWithRenderType(StairBlock block, String name, Identifier texture, String renderType) { stairsBlockWithRenderType(block, name, texture, texture, texture, renderType); }
+    public void stairsBlockWithRenderType(StairBlock block, Identifier side, Identifier bottom, Identifier top, String renderType) {
+        stairsBlockInternal(block, key(block).toString(), side, bottom, top, requiredRenderType(renderType));
+    }
+    public void stairsBlockWithRenderType(StairBlock block, String name, Identifier side, Identifier bottom, Identifier top, String renderType) {
+        stairsBlockInternal(block, name + "_stairs", side, bottom, top, requiredRenderType(renderType));
+    }
+    public void stairsBlockWithRenderType(StairBlock block, Identifier texture, Identifier renderType) { stairsBlockWithRenderType(block, texture, texture, texture, renderType); }
+    public void stairsBlockWithRenderType(StairBlock block, String name, Identifier texture, Identifier renderType) { stairsBlockWithRenderType(block, name, texture, texture, texture, renderType); }
+    public void stairsBlockWithRenderType(StairBlock block, Identifier side, Identifier bottom, Identifier top, Identifier renderType) {
+        stairsBlockInternal(block, key(block).toString(), side, bottom, top, Objects.requireNonNull(renderType));
+    }
+    public void stairsBlockWithRenderType(StairBlock block, String name, Identifier side, Identifier bottom, Identifier top, Identifier renderType) {
+        stairsBlockInternal(block, name + "_stairs", side, bottom, top, Objects.requireNonNull(renderType));
+    }
+    private static Identifier requiredRenderType(String renderType) {
+        return Objects.requireNonNull(Identifier.tryParse(renderType), "Render type must not be null");
+    }
+    private static BlockModelBuilder typed(BlockModelBuilder model, Identifier renderType) {
+        return renderType == null ? model : model.renderType(renderType);
+    }
+    private void stairsBlockInternal(StairBlock block, String baseName, Identifier side, Identifier bottom, Identifier top, Identifier renderType) {
+        ModelFile stairs = typed(models().stairs(baseName, side, bottom, top), renderType);
+        ModelFile inner = typed(models().stairsInner(baseName + "_inner", side, bottom, top), renderType);
+        ModelFile outer = typed(models().stairsOuter(baseName + "_outer", side, bottom, top), renderType);
+        stairsBlock(block, stairs, inner, outer);
+    }
+    public void stairsBlock(StairBlock block, ModelFile stairs, ModelFile stairsInner, ModelFile stairsOuter) {
+        getVariantBuilder(block).forAllStatesExcept(state -> {
+            Direction facing = state.getValue(StairBlock.FACING);
+            Half half = state.getValue(StairBlock.HALF);
+            StairsShape shape = state.getValue(StairBlock.SHAPE);
+            int yRot = (int) facing.getClockWise().toYRot();
+            if (shape == StairsShape.INNER_LEFT || shape == StairsShape.OUTER_LEFT) yRot += 270;
+            if (shape != StairsShape.STRAIGHT && half == Half.TOP) yRot += 90;
+            yRot %= 360;
+            boolean uvlock = yRot != 0 || half == Half.TOP;
+            return ConfiguredModel.builder()
+                    .modelFile(shape == StairsShape.STRAIGHT ? stairs : shape == StairsShape.INNER_LEFT || shape == StairsShape.INNER_RIGHT ? stairsInner : stairsOuter)
+                    .rotationX(half == Half.BOTTOM ? 0 : 180).rotationY(yRot).uvLock(uvlock).build();
+        }, StairBlock.WATERLOGGED);
+    }
+
+    public void slabBlock(SlabBlock block, Identifier doubleslab, Identifier texture) { slabBlock(block, doubleslab, texture, texture, texture); }
+    public void slabBlock(SlabBlock block, Identifier doubleslab, Identifier side, Identifier bottom, Identifier top) {
+        slabBlock(block, models().slab(name(block), side, bottom, top), models().slabTop(name(block) + "_top", side, bottom, top), models().getExistingFile(doubleslab));
+    }
+    public void slabBlock(SlabBlock block, ModelFile bottom, ModelFile top, ModelFile doubleslab) {
+        getVariantBuilder(block)
+                .partialState().with(SlabBlock.TYPE, SlabType.BOTTOM).addModels(new ConfiguredModel(bottom))
+                .partialState().with(SlabBlock.TYPE, SlabType.TOP).addModels(new ConfiguredModel(top))
+                .partialState().with(SlabBlock.TYPE, SlabType.DOUBLE).addModels(new ConfiguredModel(doubleslab));
+    }
+
+    public void buttonBlock(ButtonBlock block, Identifier texture) {
+        buttonBlock(block, models().button(name(block), texture), models().buttonPressed(name(block) + "_pressed", texture));
+    }
+    public void buttonBlock(ButtonBlock block, ModelFile button, ModelFile buttonPressed) {
+        getVariantBuilder(block).forAllStates(state -> {
+            Direction facing = state.getValue(ButtonBlock.FACING);
+            AttachFace face = state.getValue(ButtonBlock.FACE);
+            boolean powered = state.getValue(ButtonBlock.POWERED);
+            return ConfiguredModel.builder().modelFile(powered ? buttonPressed : button)
+                    .rotationX(face == AttachFace.FLOOR ? 0 : (face == AttachFace.WALL ? 90 : 180))
+                    .rotationY((int) (face == AttachFace.CEILING ? facing : facing.getOpposite()).toYRot())
+                    .uvLock(face == AttachFace.WALL).build();
+        });
+    }
+
+    public void pressurePlateBlock(PressurePlateBlock block, Identifier texture) {
+        pressurePlateBlock(block, models().pressurePlate(name(block), texture), models().pressurePlateDown(name(block) + "_down", texture));
+    }
+    public void pressurePlateBlock(PressurePlateBlock block, ModelFile pressurePlate, ModelFile pressurePlateDown) {
+        getVariantBuilder(block)
+                .partialState().with(PressurePlateBlock.POWERED, true).addModels(new ConfiguredModel(pressurePlateDown))
+                .partialState().with(PressurePlateBlock.POWERED, false).addModels(new ConfiguredModel(pressurePlate));
+    }
+
+    public void signBlock(StandingSignBlock signBlock, WallSignBlock wallSignBlock, Identifier texture) { signBlock(signBlock, wallSignBlock, models().sign(name(signBlock), texture)); }
+    public void signBlock(StandingSignBlock signBlock, WallSignBlock wallSignBlock, ModelFile sign) { simpleBlock(signBlock, sign); simpleBlock(wallSignBlock, sign); }
+    public void hangingSignBlock(CeilingHangingSignBlock hangingSignBlock, WallHangingSignBlock wallHangingSignBlock, Identifier texture) {
+        hangingSignBlock(hangingSignBlock, wallHangingSignBlock, models().sign(name(hangingSignBlock), texture));
+    }
+    public void hangingSignBlock(CeilingHangingSignBlock hangingSignBlock, WallHangingSignBlock wallHangingSignBlock, ModelFile hangingSign) {
+        simpleBlock(hangingSignBlock, hangingSign); simpleBlock(wallHangingSignBlock, hangingSign);
+    }
+
+    public void fourWayBlock(CrossCollisionBlock block, ModelFile post, ModelFile side) {
+        MultiPartBlockStateBuilder builder = getMultipartBuilder(block).part().modelFile(post).addModel().end();
+        fourWayMultipart(builder, side);
+    }
+    public void fourWayMultipart(MultiPartBlockStateBuilder builder, ModelFile side) {
+        PipeBlock.PROPERTY_BY_DIRECTION.entrySet().forEach(entry -> {
+            Direction direction = entry.getKey();
+            if (direction.getAxis().isHorizontal()) {
+                builder.part().modelFile(side).rotationY((((int) direction.toYRot()) + 180) % 360).uvLock(true).addModel().condition(entry.getValue(), true);
+            }
+        });
+    }
+    public void fenceBlock(FenceBlock block, Identifier texture) {
+        String baseName = key(block).toString();
+        fourWayBlock(block, models().fencePost(baseName + "_post", texture), models().fenceSide(baseName + "_side", texture));
+    }
+    public void fenceBlock(FenceBlock block, String name, Identifier texture) {
+        fourWayBlock(block, models().fencePost(name + "_fence_post", texture), models().fenceSide(name + "_fence_side", texture));
+    }
+    public void fenceBlockWithRenderType(FenceBlock block, Identifier texture, String renderType) { fenceBlockWithRenderType(block, texture, Identifier.parse(renderType)); }
+    public void fenceBlockWithRenderType(FenceBlock block, String name, Identifier texture, String renderType) { fenceBlockWithRenderType(block, name, texture, Identifier.parse(renderType)); }
+    public void fenceBlockWithRenderType(FenceBlock block, Identifier texture, Identifier renderType) {
+        String baseName = key(block).toString();
+        fourWayBlock(block, models().fencePost(baseName + "_post", texture).renderType(renderType), models().fenceSide(baseName + "_side", texture).renderType(renderType));
+    }
+    public void fenceBlockWithRenderType(FenceBlock block, String name, Identifier texture, Identifier renderType) {
+        fourWayBlock(block, models().fencePost(name + "_fence_post", texture).renderType(renderType), models().fenceSide(name + "_fence_side", texture).renderType(renderType));
+    }
+
+    public void fenceGateBlock(FenceGateBlock block, Identifier texture) { fenceGateBlockInternal(block, key(block).toString(), texture, null); }
+    public void fenceGateBlock(FenceGateBlock block, String name, Identifier texture) { fenceGateBlockInternal(block, name + "_fence_gate", texture, null); }
+    public void fenceGateBlockWithRenderType(FenceGateBlock block, Identifier texture, String renderType) {
+        fenceGateBlockInternal(block, key(block).toString(), texture, requiredRenderType(renderType));
+    }
+    public void fenceGateBlockWithRenderType(FenceGateBlock block, String name, Identifier texture, String renderType) {
+        fenceGateBlockInternal(block, name + "_fence_gate", texture, requiredRenderType(renderType));
+    }
+    public void fenceGateBlockWithRenderType(FenceGateBlock block, Identifier texture, Identifier renderType) {
+        fenceGateBlockInternal(block, key(block).toString(), texture, Objects.requireNonNull(renderType));
+    }
+    public void fenceGateBlockWithRenderType(FenceGateBlock block, String name, Identifier texture, Identifier renderType) {
+        fenceGateBlockInternal(block, name + "_fence_gate", texture, Objects.requireNonNull(renderType));
+    }
+    private void fenceGateBlockInternal(FenceGateBlock block, String baseName, Identifier texture, Identifier renderType) {
+        fenceGateBlock(block, typed(models().fenceGate(baseName, texture), renderType), typed(models().fenceGateOpen(baseName + "_open", texture), renderType),
+                typed(models().fenceGateWall(baseName + "_wall", texture), renderType), typed(models().fenceGateWallOpen(baseName + "_wall_open", texture), renderType));
+    }
+    public void fenceGateBlock(FenceGateBlock block, ModelFile gate, ModelFile gateOpen, ModelFile gateWall, ModelFile gateWallOpen) {
+        getVariantBuilder(block).forAllStatesExcept(state -> {
+            ModelFile model = gate;
+            if (state.getValue(FenceGateBlock.IN_WALL)) model = gateWall;
+            if (state.getValue(FenceGateBlock.OPEN)) model = model == gateWall ? gateWallOpen : gateOpen;
+            return ConfiguredModel.builder().modelFile(model).rotationY((int) state.getValue(FenceGateBlock.FACING).toYRot()).uvLock(true).build();
+        }, FenceGateBlock.POWERED);
+    }
+
+    public void wallBlock(WallBlock block, Identifier texture) { wallBlockInternal(block, key(block).toString(), texture, null); }
+    public void wallBlock(WallBlock block, String name, Identifier texture) { wallBlockInternal(block, name + "_wall", texture, null); }
+    public void wallBlockWithRenderType(WallBlock block, Identifier texture, String renderType) { wallBlockInternal(block, key(block).toString(), texture, requiredRenderType(renderType)); }
+    public void wallBlockWithRenderType(WallBlock block, String name, Identifier texture, String renderType) { wallBlockInternal(block, name + "_wall", texture, requiredRenderType(renderType)); }
+    public void wallBlockWithRenderType(WallBlock block, Identifier texture, Identifier renderType) { wallBlockInternal(block, key(block).toString(), texture, Objects.requireNonNull(renderType)); }
+    public void wallBlockWithRenderType(WallBlock block, String name, Identifier texture, Identifier renderType) { wallBlockInternal(block, name + "_wall", texture, Objects.requireNonNull(renderType)); }
+    private void wallBlockInternal(WallBlock block, String baseName, Identifier texture, Identifier renderType) {
+        wallBlock(block, typed(models().wallPost(baseName + "_post", texture), renderType), typed(models().wallSide(baseName + "_side", texture), renderType),
+                typed(models().wallSideTall(baseName + "_side_tall", texture), renderType));
+    }
+    public static final Map<Direction, Property<WallSide>> WALL_PROPS = wallProperties();
+    private static Map<Direction, Property<WallSide>> wallProperties() {
+        Map<Direction, Property<WallSide>> properties = new LinkedHashMap<>();
+        properties.put(Direction.EAST, BlockStateProperties.EAST_WALL);
+        properties.put(Direction.NORTH, BlockStateProperties.NORTH_WALL);
+        properties.put(Direction.SOUTH, BlockStateProperties.SOUTH_WALL);
+        properties.put(Direction.WEST, BlockStateProperties.WEST_WALL);
+        return java.util.Collections.unmodifiableMap(properties);
+    }
+    public void wallBlock(WallBlock block, ModelFile post, ModelFile side, ModelFile sideTall) {
+        MultiPartBlockStateBuilder builder = getMultipartBuilder(block).part().modelFile(post).addModel().condition(WallBlock.UP, true).end();
+        WALL_PROPS.entrySet().stream().filter(entry -> entry.getKey().getAxis().isHorizontal()).forEach(entry -> {
+            wallSidePart(builder, side, entry, WallSide.LOW);
+            wallSidePart(builder, sideTall, entry, WallSide.TALL);
+        });
+    }
+    private void wallSidePart(MultiPartBlockStateBuilder builder, ModelFile model, Map.Entry<Direction, Property<WallSide>> entry, WallSide height) {
+        builder.part().modelFile(model).rotationY((((int) entry.getKey().toYRot()) + 180) % 360).uvLock(true).addModel().condition(entry.getValue(), height);
+    }
+
+    public void paneBlock(IronBarsBlock block, Identifier pane, Identifier edge) { paneBlockInternal(block, key(block).toString(), pane, edge, null); }
+    public void paneBlock(IronBarsBlock block, String name, Identifier pane, Identifier edge) { paneBlockInternal(block, name + "_pane", pane, edge, null); }
+    public void paneBlockWithRenderType(IronBarsBlock block, Identifier pane, Identifier edge, String renderType) {
+        paneBlockInternal(block, key(block).toString(), pane, edge, requiredRenderType(renderType));
+    }
+    public void paneBlockWithRenderType(IronBarsBlock block, String name, Identifier pane, Identifier edge, String renderType) {
+        paneBlockInternal(block, name + "_pane", pane, edge, requiredRenderType(renderType));
+    }
+    public void paneBlockWithRenderType(IronBarsBlock block, Identifier pane, Identifier edge, Identifier renderType) {
+        paneBlockInternal(block, key(block).toString(), pane, edge, Objects.requireNonNull(renderType));
+    }
+    public void paneBlockWithRenderType(IronBarsBlock block, String name, Identifier pane, Identifier edge, Identifier renderType) {
+        paneBlockInternal(block, name + "_pane", pane, edge, Objects.requireNonNull(renderType));
+    }
+    private void paneBlockInternal(IronBarsBlock block, String baseName, Identifier pane, Identifier edge, Identifier renderType) {
+        paneBlock(block, typed(models().panePost(baseName + "_post", pane, edge), renderType), typed(models().paneSide(baseName + "_side", pane, edge), renderType),
+                typed(models().paneSideAlt(baseName + "_side_alt", pane, edge), renderType), typed(models().paneNoSide(baseName + "_noside", pane), renderType),
+                typed(models().paneNoSideAlt(baseName + "_noside_alt", pane), renderType));
+    }
+    public void paneBlock(IronBarsBlock block, ModelFile post, ModelFile side, ModelFile sideAlt, ModelFile noSide, ModelFile noSideAlt) {
+        MultiPartBlockStateBuilder builder = getMultipartBuilder(block).part().modelFile(post).addModel().end();
+        PipeBlock.PROPERTY_BY_DIRECTION.entrySet().forEach(entry -> {
+            Direction direction = entry.getKey();
+            if (direction.getAxis().isHorizontal()) {
+                boolean alt = direction == Direction.SOUTH;
+                builder.part().modelFile(alt || direction == Direction.WEST ? sideAlt : side).rotationY(direction.getAxis() == Direction.Axis.X ? 90 : 0).addModel()
+                        .condition(entry.getValue(), true).end()
+                        .part().modelFile(alt || direction == Direction.EAST ? noSideAlt : noSide)
+                        .rotationY(direction == Direction.WEST ? 270 : direction == Direction.SOUTH ? 90 : 0).addModel()
+                        .condition(entry.getValue(), false);
+            }
+        });
+    }
+
+    public void doorBlock(DoorBlock block, Identifier bottom, Identifier top) { doorBlockInternal(block, key(block).toString(), bottom, top, null); }
+    public void doorBlock(DoorBlock block, String name, Identifier bottom, Identifier top) { doorBlockInternal(block, name + "_door", bottom, top, null); }
+    public void doorBlockWithRenderType(DoorBlock block, Identifier bottom, Identifier top, String renderType) {
+        doorBlockInternal(block, key(block).toString(), bottom, top, requiredRenderType(renderType));
+    }
+    public void doorBlockWithRenderType(DoorBlock block, String name, Identifier bottom, Identifier top, String renderType) {
+        doorBlockInternal(block, name + "_door", bottom, top, requiredRenderType(renderType));
+    }
+    public void doorBlockWithRenderType(DoorBlock block, Identifier bottom, Identifier top, Identifier renderType) {
+        doorBlockInternal(block, key(block).toString(), bottom, top, Objects.requireNonNull(renderType));
+    }
+    public void doorBlockWithRenderType(DoorBlock block, String name, Identifier bottom, Identifier top, Identifier renderType) {
+        doorBlockInternal(block, name + "_door", bottom, top, Objects.requireNonNull(renderType));
+    }
+    private void doorBlockInternal(DoorBlock block, String baseName, Identifier bottom, Identifier top, Identifier renderType) {
+        doorBlock(block,
+                typed(models().doorBottomLeft(baseName + "_bottom_left", bottom, top), renderType),
+                typed(models().doorBottomLeftOpen(baseName + "_bottom_left_open", bottom, top), renderType),
+                typed(models().doorBottomRight(baseName + "_bottom_right", bottom, top), renderType),
+                typed(models().doorBottomRightOpen(baseName + "_bottom_right_open", bottom, top), renderType),
+                typed(models().doorTopLeft(baseName + "_top_left", bottom, top), renderType),
+                typed(models().doorTopLeftOpen(baseName + "_top_left_open", bottom, top), renderType),
+                typed(models().doorTopRight(baseName + "_top_right", bottom, top), renderType),
+                typed(models().doorTopRightOpen(baseName + "_top_right_open", bottom, top), renderType));
+    }
+    public void doorBlock(DoorBlock block, ModelFile bottomLeft, ModelFile bottomLeftOpen, ModelFile bottomRight, ModelFile bottomRightOpen,
+            ModelFile topLeft, ModelFile topLeftOpen, ModelFile topRight, ModelFile topRightOpen) {
+        getVariantBuilder(block).forAllStatesExcept(state -> {
+            int yRot = ((int) state.getValue(DoorBlock.FACING).toYRot()) + 90;
+            boolean right = state.getValue(DoorBlock.HINGE) == DoorHingeSide.RIGHT;
+            boolean open = state.getValue(DoorBlock.OPEN);
+            boolean lower = state.getValue(DoorBlock.HALF) == DoubleBlockHalf.LOWER;
+            if (open) yRot += 90;
+            if (right && open) yRot += 180;
+            yRot %= 360;
+            ModelFile model;
+            if (lower) model = right ? (open ? bottomRightOpen : bottomRight) : (open ? bottomLeftOpen : bottomLeft);
+            else model = right ? (open ? topRightOpen : topRight) : (open ? topLeftOpen : topLeft);
+            return ConfiguredModel.builder().modelFile(model).rotationY(yRot).build();
+        }, DoorBlock.POWERED);
+    }
+
+    public void trapdoorBlock(TrapDoorBlock block, Identifier texture, boolean orientable) { trapdoorBlockInternal(block, key(block).toString(), texture, orientable, null); }
+    public void trapdoorBlock(TrapDoorBlock block, String name, Identifier texture, boolean orientable) { trapdoorBlockInternal(block, name + "_trapdoor", texture, orientable, null); }
+    public void trapdoorBlockWithRenderType(TrapDoorBlock block, Identifier texture, boolean orientable, String renderType) {
+        trapdoorBlockInternal(block, key(block).toString(), texture, orientable, requiredRenderType(renderType));
+    }
+    public void trapdoorBlockWithRenderType(TrapDoorBlock block, String name, Identifier texture, boolean orientable, String renderType) {
+        trapdoorBlockInternal(block, name + "_trapdoor", texture, orientable, requiredRenderType(renderType));
+    }
+    public void trapdoorBlockWithRenderType(TrapDoorBlock block, Identifier texture, boolean orientable, Identifier renderType) {
+        trapdoorBlockInternal(block, key(block).toString(), texture, orientable, Objects.requireNonNull(renderType));
+    }
+    public void trapdoorBlockWithRenderType(TrapDoorBlock block, String name, Identifier texture, boolean orientable, Identifier renderType) {
+        trapdoorBlockInternal(block, name + "_trapdoor", texture, orientable, Objects.requireNonNull(renderType));
+    }
+    private void trapdoorBlockInternal(TrapDoorBlock block, String baseName, Identifier texture, boolean orientable, Identifier renderType) {
+        ModelFile bottom = typed(orientable ? models().trapdoorOrientableBottom(baseName + "_bottom", texture) : models().trapdoorBottom(baseName + "_bottom", texture), renderType);
+        ModelFile top = typed(orientable ? models().trapdoorOrientableTop(baseName + "_top", texture) : models().trapdoorTop(baseName + "_top", texture), renderType);
+        ModelFile open = typed(orientable ? models().trapdoorOrientableOpen(baseName + "_open", texture) : models().trapdoorOpen(baseName + "_open", texture), renderType);
+        trapdoorBlock(block, bottom, top, open, orientable);
+    }
+    public void trapdoorBlock(TrapDoorBlock block, ModelFile bottom, ModelFile top, ModelFile open, boolean orientable) {
+        getVariantBuilder(block).forAllStatesExcept(state -> {
+            int xRot = 0;
+            int yRot = ((int) state.getValue(TrapDoorBlock.FACING).toYRot()) + 180;
+            boolean isOpen = state.getValue(TrapDoorBlock.OPEN);
+            if (orientable && isOpen && state.getValue(TrapDoorBlock.HALF) == Half.TOP) {
+                xRot += 180;
+                yRot += 180;
+            }
+            if (!orientable && !isOpen) yRot = 0;
+            yRot %= 360;
+            return ConfiguredModel.builder().modelFile(isOpen ? open : state.getValue(TrapDoorBlock.HALF) == Half.TOP ? top : bottom)
+                    .rotationX(xRot).rotationY(yRot).build();
+        }, TrapDoorBlock.POWERED, TrapDoorBlock.WATERLOGGED);
+    }
+
+    @Override
+    public String getName() {
+        return "Block States: " + modid;
+    }
+}

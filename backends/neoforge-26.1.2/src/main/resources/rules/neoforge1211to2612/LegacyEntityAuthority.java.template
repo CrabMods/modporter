@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+
+public final class LegacyEntityAuthority {
+    private static final String LEGACY_LOCAL_PLAYER = "net.minecraft.client.player.LocalPlayer";
+    private static final ThreadLocal<Frame> ACTIVE = new ThreadLocal<>();
+
+    private LegacyEntityAuthority() {}
+
+    public static boolean isControlledByLocalInstance(Entity entity) {
+        if (entity.getControllingPassenger() instanceof Player player) {
+            return player.isLocalPlayer();
+        }
+        Frame frame = enter(entity);
+        try {
+            return entity.isEffectiveAi();
+        } finally {
+            exit(frame);
+        }
+    }
+
+    public static boolean isScoped(Entity entity) {
+        for (Frame frame = ACTIVE.get(); frame != null; frame = frame.previous) {
+            if (frame.receiver == entity) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean legacyEntityDefault(Entity entity) {
+        return !entity.level().isClientSide();
+    }
+
+    public static boolean legacyPlayerDefault(Player player) {
+        return hasLegacyLocalPlayerAncestry(player.getClass()) || legacyEntityDefault(player);
+    }
+
+    private static boolean hasLegacyLocalPlayerAncestry(Class<?> type) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            if (LEGACY_LOCAL_PLAYER.equals(current.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Frame enter(Entity receiver) {
+        Frame frame = new Frame(receiver, ACTIVE.get());
+        ACTIVE.set(frame);
+        return frame;
+    }
+
+    private static void exit(Frame frame) {
+        if (ACTIVE.get() != frame) {
+            throw new IllegalStateException("Legacy entity authority scope was not exited in stack order");
+        }
+        if (frame.previous == null) {
+            ACTIVE.remove();
+        } else {
+            ACTIVE.set(frame.previous);
+        }
+    }
+
+    private static final class Frame {
+        private final Entity receiver;
+        private final Frame previous;
+
+        private Frame(Entity receiver, Frame previous) {
+            this.receiver = receiver;
+            this.previous = previous;
+        }
+    }
+}

@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @RENDER_PACKAGE@.LegacyMaterials.Material;
+import com.mojang.math.Transformation;
+import java.util.function.Function;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.resources.Identifier;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 ModelBaker with the NeoForge 21.1 IModelBakerExtension methods (ModelBaker :10-17,
+ * IModelBakerExtension :20-28), and the 1.21.1 model types its signatures name. A source class implementing it
+ * keeps its 1.21.1 shape; 26.1.2 code never calls it outside a legacy geometry bake. It keeps the 1.21.1 simple
+ * name, so a source's single-type import names it and an anonymous implementation keeps its printed body.
+ */
+public interface ModelBaker {
+    UnbakedModel getModel(Identifier location);
+
+    @Nullable
+    LegacyBakedModel bake(Identifier location, ModelState state);
+
+    @Nullable
+    UnbakedModel getTopLevelModel(LegacyModelResourceLocation location);
+
+    @Nullable
+    LegacyBakedModel bake(Identifier location, ModelState state, Function<Material, TextureAtlasSprite> sprites);
+
+    @Nullable
+    LegacyBakedModel bakeUncached(UnbakedModel model, ModelState state, Function<Material, TextureAtlasSprite> sprites);
+
+    Function<Material, TextureAtlasSprite> getModelTextureGetter();
+
+    /** The 1.21.1 UnbakedModel as a model baker names it. */
+    interface UnbakedModel {
+    }
+
+    /**
+     * The 1.21.1 ModelState (ModelState :8-15) with the NeoForge 21.1 IModelStateExtension: a rotation, the UV lock
+     * and whether the rotation may be other than a multiple of 90 degrees (true except for block state rotations).
+     */
+    interface ModelState {
+        default Transformation getRotation() {
+            return Transformation.IDENTITY;
+        }
+
+        default boolean isUvLocked() {
+            return false;
+        }
+
+        default boolean mayApplyArbitraryRotation() {
+            return true;
+        }
+    }
+}

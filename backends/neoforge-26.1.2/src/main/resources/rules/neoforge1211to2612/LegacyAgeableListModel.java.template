@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.function.Function;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+
+/**
+ * The 1.21.1 head/body list model: a young model draws its head parts scaled and offset by the
+ * head settings and its body parts by the body settings, an adult model draws both unchanged.
+ */
+public abstract class LegacyAgeableListModel<E extends Entity> extends LegacyEntityModel<E> {
+    private final boolean scaleHead;
+    private final float babyYHeadOffset;
+    private final float babyZHeadOffset;
+    private final float babyHeadScale;
+    private final float babyBodyScale;
+    private final float bodyYOffset;
+
+    protected LegacyAgeableListModel(boolean scaleHead, float babyYHeadOffset, float babyZHeadOffset) {
+        this(scaleHead, babyYHeadOffset, babyZHeadOffset, 2.0F, 2.0F, 24.0F);
+    }
+
+    protected LegacyAgeableListModel(boolean scaleHead, float babyYHeadOffset, float babyZHeadOffset, float babyHeadScale, float babyBodyScale, float bodyYOffset) {
+        this(RenderTypes::entityCutout, scaleHead, babyYHeadOffset, babyZHeadOffset, babyHeadScale, babyBodyScale, bodyYOffset);
+    }
+
+    protected LegacyAgeableListModel(Function<Identifier, RenderType> renderType, boolean scaleHead, float babyYHeadOffset, float babyZHeadOffset,
+                                     float babyHeadScale, float babyBodyScale, float bodyYOffset) {
+        super(renderType);
+        this.scaleHead = scaleHead;
+        this.babyYHeadOffset = babyYHeadOffset;
+        this.babyZHeadOffset = babyZHeadOffset;
+        this.babyHeadScale = babyHeadScale;
+        this.babyBodyScale = babyBodyScale;
+        this.bodyYOffset = bodyYOffset;
+    }
+
+    protected LegacyAgeableListModel() {
+        this(false, 5.0F, 2.0F);
+    }
+
+    @Override
+    public void renderToBuffer(PoseStack poseStack, VertexConsumer buffer, int packedLight, int packedOverlay, int color) {
+        if (this.young) {
+            poseStack.pushPose();
+            applyYoungHeadPose(poseStack);
+            this.headParts().forEach(part -> part.render(poseStack, buffer, packedLight, packedOverlay, color));
+            poseStack.popPose();
+            poseStack.pushPose();
+            float bodyScale = 1.0F / this.babyBodyScale;
+            poseStack.scale(bodyScale, bodyScale, bodyScale);
+            poseStack.translate(0.0F, this.bodyYOffset / 16.0F, 0.0F);
+            this.bodyParts().forEach(part -> part.render(poseStack, buffer, packedLight, packedOverlay, color));
+            poseStack.popPose();
+        } else {
+            this.headParts().forEach(part -> part.render(poseStack, buffer, packedLight, packedOverlay, color));
+            this.bodyParts().forEach(part -> part.render(poseStack, buffer, packedLight, packedOverlay, color));
+        }
+    }
+
+    /** Applies the legacy head pose and returns the first head part, then the first body part when absent. */
+    public ModelPart prepareHeadAttachment(PoseStack poseStack) {
+        if (this.young) applyYoungHeadPose(poseStack);
+        for (var part : headParts()) return part;
+        for (var part : bodyParts()) return part;
+        return null;
+    }
+
+    private void applyYoungHeadPose(PoseStack poseStack) {
+        if (this.scaleHead) {
+            float headScale = 1.5F / this.babyHeadScale;
+            poseStack.scale(headScale, headScale, headScale);
+        }
+        poseStack.translate(0.0F, this.babyYHeadOffset / 16.0F, this.babyZHeadOffset / 16.0F);
+    }
+
+    /**
+     * The 1.21.1 young transform of {@link #renderToBuffer} as two group parts (a part translates, rotates, then scales,
+     * so scale(s) then translate(t) is the offset s*t with scale s): the head group, then the body group.
+     */
+    void youngTransforms(ModelPart headGroup, ModelPart bodyGroup) {
+        float headScale = this.young && this.scaleHead ? 1.5F / this.babyHeadScale : 1.0F;
+        headGroup.x = 0.0F;
+        headGroup.y = this.young ? headScale * this.babyYHeadOffset : 0.0F;
+        headGroup.z = this.young ? headScale * this.babyZHeadOffset : 0.0F;
+        headGroup.xScale = headScale;
+        headGroup.yScale = headScale;
+        headGroup.zScale = headScale;
+        float bodyScale = this.young ? 1.0F / this.babyBodyScale : 1.0F;
+        bodyGroup.y = this.young ? bodyScale * this.bodyYOffset : 0.0F;
+        bodyGroup.xScale = bodyScale;
+        bodyGroup.yScale = bodyScale;
+        bodyGroup.zScale = bodyScale;
+    }
+
+    protected abstract Iterable<ModelPart> headParts();
+
+    protected abstract Iterable<ModelPart> bodyParts();
+}

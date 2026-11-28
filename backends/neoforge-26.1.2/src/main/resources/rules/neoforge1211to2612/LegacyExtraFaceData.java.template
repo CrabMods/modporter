@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParseException;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.JsonOps;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import net.neoforged.neoforge.client.model.ExtraFaceData;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The NeoForge 21.1 ExtraFaceData (ExtraFaceData :25-58): a face colour (ARGB), its baked block and sky light and
+ * its ambient occlusion flag, with the 1.21.1 `neoforge_data` codec (color, block_light, sky_light,
+ * ambient_occlusion). 1.21.1 FaceBakery wrote both lights into every vertex (QuadTransformers.applyingLightmap) and
+ * IVertexConsumerExtension.applyBakedLighting raised each component of the world light to them; 26.1.2 quads carry
+ * one light emission that LightCoordsUtil.lightCoordsWithEmission raises both components to, so {@link #target}
+ * exists only for equal block and sky light.
+ */
+public record LegacyExtraFaceData(int color, int blockLight, int skyLight, boolean ambientOcclusion) {
+    public static final LegacyExtraFaceData DEFAULT = new LegacyExtraFaceData(0xFFFFFFFF, 0, 0, true);
+    public static final Codec<LegacyExtraFaceData> CODEC = RecordCodecBuilder.create(builder -> builder.group(
+            ExtraFaceData.COLOR.optionalFieldOf("color", 0xFFFFFFFF).forGetter(LegacyExtraFaceData::color),
+            Codec.intRange(0, 15).optionalFieldOf("block_light", 0).forGetter(LegacyExtraFaceData::blockLight),
+            Codec.intRange(0, 15).optionalFieldOf("sky_light", 0).forGetter(LegacyExtraFaceData::skyLight),
+            Codec.BOOL.optionalFieldOf("ambient_occlusion", true).forGetter(LegacyExtraFaceData::ambientOcclusion))
+        .apply(builder, LegacyExtraFaceData::new));
+
+    /** 1.21.1 ExtraFaceData.read: the fallback when absent, otherwise the codec's value or its error. */
+    public static @Nullable LegacyExtraFaceData read(@Nullable JsonElement element, @Nullable LegacyExtraFaceData fallback) throws JsonParseException {
+        if (element == null) return fallback;
+        return CODEC.parse(JsonOps.INSTANCE, element).getOrThrow(JsonParseException::new);
+    }
+
+    /** The 26.1.2 face data of a quad baked with this data. */
+    public ExtraFaceData target() {
+        if (this.blockLight != this.skyLight) {
+            throw new IllegalStateException("1.21.1 face data with block light " + this.blockLight + " and sky light " + this.skyLight
+                + " has no 26.1.2 transport: 26.1.2 quads carry one light emission for both");
+        }
+        return new ExtraFaceData(this.color, this.blockLight, this.ambientOcclusion);
+    }
+}

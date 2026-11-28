@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonDeserializationContext;
+import com.google.gson.JsonDeserializer;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import java.lang.reflect.Type;
+import net.minecraft.util.GsonHelper;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 BlockFaceUV: the face's texture rectangle (u0, v0, u1, v1 in 0..16, filled from the element bounds by
+ * its BlockElement when absent) and its texture rotation (0, 90, 180 or 270). Its JSON form is the face's `uv`
+ * and `rotation`.
+ */
+public class LegacyBlockFaceUV {
+    public float @Nullable [] uvs;
+    public final int rotation;
+
+    public LegacyBlockFaceUV(float @Nullable [] uvs, int rotation) {
+        this.uvs = uvs;
+        this.rotation = rotation;
+    }
+
+    public float getU(int vertex) {
+        if (this.uvs == null) throw new NullPointerException("uvs");
+        int index = shifted(vertex);
+        return this.uvs[index == 0 || index == 1 ? 0 : 2];
+    }
+
+    public float getV(int vertex) {
+        if (this.uvs == null) throw new NullPointerException("uvs");
+        int index = shifted(vertex);
+        return this.uvs[index == 0 || index == 3 ? 1 : 3];
+    }
+
+    private int shifted(int vertex) {
+        return (vertex + this.rotation / 90) % 4;
+    }
+
+    public int getReverseIndex(int vertex) {
+        return (vertex + 4 - this.rotation / 90) % 4;
+    }
+
+    public void setMissingUv(float[] uvs) {
+        if (this.uvs == null) this.uvs = uvs;
+    }
+
+    /** 1.21.1 BlockFaceUV.Deserializer. */
+    public static class Deserializer implements JsonDeserializer<LegacyBlockFaceUV> {
+        @Override
+        public LegacyBlockFaceUV deserialize(JsonElement json, Type type, JsonDeserializationContext context) throws JsonParseException {
+            JsonObject object = json.getAsJsonObject();
+            float[] uvs = null;
+            if (object.has("uv")) {
+                JsonArray array = GsonHelper.getAsJsonArray(object, "uv");
+                if (array.size() != 4) throw new JsonParseException("Expected 4 uv values, found: " + array.size());
+                uvs = new float[4];
+                for (int index = 0; index < 4; index++) uvs[index] = GsonHelper.convertToFloat(array.get(index), "uv[" + index + "]");
+            }
+            int rotation = GsonHelper.getAsInt(object, "rotation", 0);
+            if (rotation < 0 || rotation % 90 != 0 || rotation / 90 > 3) {
+                throw new JsonParseException("Invalid rotation " + rotation + " found, only 0/90/180/270 allowed");
+            }
+            return new LegacyBlockFaceUV(uvs, rotation);
+        }
+    }
+}

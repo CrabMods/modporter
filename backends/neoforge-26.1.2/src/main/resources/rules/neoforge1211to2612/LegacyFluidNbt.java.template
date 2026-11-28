@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Optional;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.fluids.FluidStack;
+
+/**
+ * The 1.21.1 FluidStack NBT reads and writes (FluidStack.java 1.21.1:188-198, :270-296), which 26.1.2 removed, on the 26.1.2
+ * FluidStack codec (lead decisions, data rounds 5 and 6). Both codecs read and write "id" (a fluid registry id that must not be
+ * minecraft:empty: 1.21.1 FluidStack.java:53-57, 26.1.2 FluidInstance.java:27-36), "amount" (ExtraCodecs.POSITIVE_INT) and an
+ * optional "components" patch (1.21.1 FluidStack.java:61-68, 26.1.2 :53-65), whose format 26.1.2 changed.
+ *
+ * <p>As for item stacks (LegacyNbt), the port writes {@value #DATA_VERSION} with the current data version into every non-empty
+ * fluid compound it saves; a fluid compound without it was written by the 1.21.1 mod (1.21.1 SharedConstants.WORLD_VERSION
+ * 3955), and the port reads it only where the read site is proven to take 1.21.1 or port data. Vanilla fixes no fluid stack
+ * inside mod data, so its "components" go through the vanilla DATA_COMPONENTS fixer chain from 3955, as the components of a
+ * stored item stack do. The 26.1.2 fixes after 3955 that change a component map are all registered on DATA_COMPONENTS
+ * (DataFixers.java: 4055 AttributeIdPrefixFix, 4059 FoodToConsumableFix, 4064 FireResistantToDamageResistantComponentFix,
+ * 4068 LockComponentPredicateFix, 4175 EquippableAssetRenameFix and CustomModelDataExpandFix, 4176 InvalidLockComponentFix,
+ * 4307 TooltipDisplayComponentFix, 4649 TridentAnimationFix); the text fixes 4290-4292 are on TEXT_COMPONENT, which the
+ * DATA_COMPONENTS schema references (V3818_3.java:39-53); the ITEM_STACK fixes after 3955 are conditioned on the item id
+ * (4054 OminousBannerRarityFix, 4299 EntitySpawnerItemVariantComponentFix, 4541 the chain rename), and minecraft:custom_data
+ * has no fixer. Running the chain on the "components" of a fluid compound therefore gives what vanilla gives the same
+ * component map on a stored item stack. The empty-compound and invalid-compound results and the error log are 1.21.1's.
+ */
+public final class LegacyFluidNbt {
+    /** The logger 1.21.1 FluidStack logs with (LogUtils.getLogger() of FluidStack.java:143). */
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(FluidStack.class);
+    /** The marker LegacyNbt writes into item stack compounds; FluidStack.CODEC reads only id, amount and components. */
+    private static final String DATA_VERSION = "modporter:data_version";
+    private static final int LEGACY_DATA_VERSION = 3955;
+    private static final String MOD_ID = "@MODID@";
+    private LegacyFluidNbt() {}
+
+    private static int currentDataVersion() {
+        return net.minecraft.SharedConstants.getCurrentVersion().dataVersion().version();
+    }
+
+    /** A saved non-empty fluid compound with the version it was written in. */
+    private static Tag mark(Tag tag) {
+        if (tag instanceof CompoundTag compound && !compound.isEmpty()) {
+            compound.putInt(DATA_VERSION, currentDataVersion());
+        }
+        return tag;
+    }
+
+    /** A fluid compound in the current format; an unmarked one was written in {@code unmarked}. */
+    private static Tag upgrade(Tag tag, int unmarked) {
+        if (!(tag instanceof CompoundTag compound)) {
+            return tag;
+        }
+        int version = compound.getIntOr(DATA_VERSION, unmarked);
+        CompoundTag copy = compound.copy();
+        copy.remove(DATA_VERSION);
+        int current = currentDataVersion();
+        Tag components = copy.get("components");
+        if (version >= current || components == null) {
+            return copy;
+        }
+        copy.put("components", net.minecraft.util.datafix.DataFixers.getDataFixer().update(net.minecraft.util.datafix.fixes.References.DATA_COMPONENTS,
+            new com.mojang.serialization.Dynamic<>(NbtOps.INSTANCE, components), version, current).getValue());
+        return copy;
+    }
+
+    /** 1.21.1 FluidStack#parse: an empty stack cannot be parsed; an invalid one logs and is absent. */
+    public static Optional<FluidStack> parse(HolderLookup.Provider registries, Tag tag) {
+        return parse(registries, tag, LEGACY_DATA_VERSION);
+    }
+
+    /** {@link #parse} of a compound whose unmarked form was written in {@code unmarked}. */
+    public static Optional<FluidStack> parse(HolderLookup.Provider registries, Tag tag, int unmarked) {
+        return FluidStack.CODEC.parse(registries.createSerializationContext(NbtOps.INSTANCE), upgrade(tag, unmarked))
+                .resultOrPartial(error -> LOGGER.error("Tried to load invalid fluid: '{}'", error));
+    }
+
+    /** 1.21.1 FluidStack#parseOptional: an empty compound is the empty stack, as is an invalid one. */
+    public static FluidStack parseOptional(HolderLookup.Provider registries, CompoundTag tag) {
+        return parseOptional(registries, tag, LEGACY_DATA_VERSION);
+    }
+
+    public static FluidStack parseOptional(HolderLookup.Provider registries, CompoundTag tag, int unmarked) {
+        return tag.isEmpty() ? FluidStack.EMPTY : parse(registries, tag, unmarked).orElse(FluidStack.EMPTY);
+    }
+
+    /** {@link #parse} of a compound 26.1.2 code just wrote: an unmarked compound is current. */
+    public static Optional<FluidStack> parseCurrent(HolderLookup.Provider registries, Tag tag) {
+        return parse(registries, tag, currentDataVersion());
+    }
+
+    public static FluidStack parseOptionalCurrent(HolderLookup.Provider registries, CompoundTag tag) {
+        return parseOptional(registries, tag, currentDataVersion());
+    }
+
+    /**
+     * The version of an unmarked fluid compound in a stack's block entity data, by the block entity type that wrote it (as
+     * LegacyNbt#blockEntityDataVersion): this mod's types 3955 (the port's writes are marked), any other type current.
+     */
+    public static int blockEntityDataVersion(ItemStack stack) {
+        var value = stack.get(DataComponents.BLOCK_ENTITY_DATA);
+        if (value == null) return currentDataVersion();
+        net.minecraft.resources.Identifier id = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(value.type());
+        if (id != null && id.getNamespace().equals(MOD_ID)) return LEGACY_DATA_VERSION;
+        return currentDataVersion();
+    }
+
+    /** 1.21.1 FluidStack#save(Provider, Tag): returns the encoded tag merged with {@code prefix}. */
+    public static Tag save(FluidStack stack, HolderLookup.Provider registries, Tag prefix) {
+        if (stack.isEmpty()) {
+            throw new IllegalStateException("Cannot encode empty FluidStack");
+        }
+        try {
+            return mark(FluidStack.CODEC.encode(stack, registries.createSerializationContext(NbtOps.INSTANCE), prefix).getOrThrow());
+        } catch (Exception exception) {
+            logSaveError(stack, exception, prefix);
+            throw exception;
+        }
+    }
+
+    /** 1.21.1 FluidStack#save(Provider). */
+    public static Tag save(FluidStack stack, HolderLookup.Provider registries) {
+        if (stack.isEmpty()) {
+            throw new IllegalStateException("Cannot encode empty FluidStack");
+        }
+        try {
+            return mark(FluidStack.CODEC.encodeStart(registries.createSerializationContext(NbtOps.INSTANCE), stack).getOrThrow());
+        } catch (Exception exception) {
+            logSaveError(stack, exception, null);
+            throw exception;
+        }
+    }
+
+    /** 1.21.1 FluidStack#saveOptional: an empty stack is an empty compound. */
+    public static Tag saveOptional(FluidStack stack, HolderLookup.Provider registries) {
+        return stack.isEmpty() ? new CompoundTag() : save(stack, registries, new CompoundTag());
+    }
+
+    /** 1.21.1 NeoForge DataComponentUtil#logDataComponentSaveError (DataComponentUtil.java:63-75). */
+    private static void logSaveError(FluidStack stack, Exception original, Tag tag) {
+        StringBuilder cause = new StringBuilder("Error saving [" + stack + "]. Original cause: " + original);
+        cause.append("\nWith components:\n{");
+        stack.getComponents().forEach(component -> cause.append("\n\t").append(component));
+        cause.append("\n}");
+        if (tag != null) {
+            cause.append("\nWith tag: ").append(tag);
+        }
+        net.minecraft.util.Util.logAndPauseIfInIde(cause.toString());
+    }
+}

@@ -75,6 +75,25 @@ class VersionedMigrationTest {
         assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(source).resolve(PlatformCoordinate("forge", "1.20.4")) }
     }
 
+    @Test fun `the 1_20_1 NeoGradle forge coordinate uses the Forge migration route`() {
+        val source = mod("legacy-neo-gradle")
+        source.resolve("gradle.properties").writeText("mc_version=1.20.1\nneoforge_version=47.1.106\n")
+        val build = source.resolve("build.gradle")
+        build.writeText("""
+            import net.minecraftforge.gradle.userdev.tasks.JarJar
+            plugins { id 'net.neoforged.gradle' version '[6.0.13, 6.2)' }
+            dependencies {
+                minecraft "net.neoforged:forge:${'$'}{project.mc_version}-${'$'}{project.neoforge_version}"
+            }
+        """.trimIndent())
+        val request = resolveMigrationRequest(source, forge.toString(), neo.toString(), null)
+        assertEquals(forge, request.context.source.coordinate)
+        assertEquals(neo, request.context.target.coordinate)
+
+        build.writeText(build.readText().replace("net.neoforged:forge:", "net.neoforged:neoforge:"))
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(source).resolve(forge) }
+    }
+
     @Test fun `comments and documentation cannot invent a source platform`() {
         val source = temp.resolve("comments").createDirectories()
         source.resolve("build.gradle").writeText("""

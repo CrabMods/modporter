@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Map;
+import net.minecraft.client.resources.language.ClientLanguage;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
+
+/**
+ * The 1.21.1 names of this mod's game rules. 26.1.2 ClientLanguage#loadFrom (ClientLanguage.java:39-58) merges every
+ * language file into one map, applies 26.1.2's own key renames (DeprecatedTranslationsInfo) and copies it; before the
+ * copy the registered rules' description ids receive their 1.21.1 text ({@code @HELPER@#aliasTranslations}).
+ */
+@Mixin(ClientLanguage.class)
+public abstract class LegacyGameRuleLanguageMixin {
+    @ModifyArg(method = "loadFrom", at = @At(value = "INVOKE", target = "Ljava/util/Map;copyOf(Ljava/util/Map;)Ljava/util/Map;", ordinal = 0))
+    private static Map<String, String> modporter$legacyGameRuleNames(Map<String, String> translations) {
+        return @HELPER@.aliasTranslations(translations);
+    }
+}

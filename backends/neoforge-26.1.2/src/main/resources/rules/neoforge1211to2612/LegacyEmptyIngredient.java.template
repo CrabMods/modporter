@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.datafixers.util.Pair;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.MapCodec;
+import java.util.List;
+import java.util.ArrayList;
+import java.lang.ref.WeakReference;
+import java.util.stream.Stream;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.crafting.ICustomIngredient;
+import net.neoforged.neoforge.common.crafting.IngredientType;
+import net.neoforged.neoforge.common.crafting.CompoundIngredient;
+import net.neoforged.neoforge.registries.NeoForgeRegistries;
+import net.neoforged.neoforge.registries.RegisterEvent;
+
+/** Explicit empty-slot predicate, with legacy source codecs and a native registered wire representation. */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyEmptyIngredient {
+    private LegacyEmptyIngredient() {}
+    private enum Empty implements ICustomIngredient {
+        INSTANCE;
+        @Override public boolean test(ItemStack stack) { return stack != null && stack.isEmpty(); }
+        @Override public Stream<Holder<Item>> items() { return Stream.empty(); }
+        @Override public boolean isSimple() { return true; }
+        @Override public IngredientType<?> getType() { return TYPE; }
+    }
+    private static final IngredientType<Empty> TYPE = new IngredientType<>(MapCodec.unit(Empty.INSTANCE), StreamCodec.unit(Empty.INSTANCE));
+    public static final Ingredient EMPTY = new Ingredient(Empty.INSTANCE);
+
+    @SubscribeEvent public static void register(RegisterEvent event) {
+        event.register(NeoForgeRegistries.Keys.INGREDIENT_TYPES, helper ->
+            helper.register(Identifier.fromNamespaceAndPath("@MODID@", "modporter_legacy_empty"), TYPE));
+    }
+    public static Ingredient empty() { return EMPTY; }
+    public static Ingredient empty(Object evaluatedQualifier) { return EMPTY; }
+    private static boolean legacy(Ingredient value) { return value.getCustomIngredient() == Empty.INSTANCE; }
+    private static Ingredient canonical(Ingredient value) { return legacy(value) ? EMPTY : value; }
+    private static final List<WeakReference<Ingredient>> VANILLA_UNIONS = new ArrayList<>();
+    public static synchronized Ingredient union(Ingredient... children) {
+        if (children.length == 0) return EMPTY;
+        Ingredient result = CompoundIngredient.of(children);
+        if (result.isCustom()) VANILLA_UNIONS.add(new WeakReference<>(result));
+        return result;
+    }
+
+    public static Ingredient unionVanillaValues(Stream<Ingredient> source) {
+        return union(source.filter(value -> !isCustom(value)).flatMap(LegacyEmptyIngredient::vanillaValues)
+            .toArray(Ingredient[]::new));
+    }
+
+    private static Stream<Ingredient> vanillaValues(Ingredient value) {
+        if (legacy(value)) return Stream.empty();
+        if (value.getCustomIngredient() instanceof CompoundIngredient compound) {
+            return compound.children().stream().flatMap(LegacyEmptyIngredient::vanillaValues);
+        }
+        return Stream.of(value);
+    }
+
+    /** Original vanilla values, with each tag kept as one group regardless of its present members. */
+    public static List<HolderSet<Item>> vanillaValueGroups(Ingredient ingredient) {
+        if (isCustom(ingredient)) return List.of();
+        return vanillaValues(ingredient).flatMap(value -> {
+            HolderSet<Item> values = value.getValues();
+            if (values.unwrapKey().isPresent()) return Stream.of(values);
+            return values.stream().<HolderSet<Item>>map(HolderSet::direct);
+        }).toList();
+    }
+    private static synchronized boolean vanillaUnion(Ingredient value) {
+        boolean found = false;
+        for (var iterator = VANILLA_UNIONS.iterator(); iterator.hasNext();) {
+            Ingredient candidate = iterator.next().get();
+            if (candidate == null) iterator.remove();
+            else if (candidate == value) found = true;
+        }
+        return found;
+    }
+
+    // Source observations still see the 1.21.1 non-custom empty ingredient. SDK internals see its registered native type.
+    public static boolean isEmpty(Ingredient value) { return legacy(value); }
+    public static boolean isCustom(Ingredient value) { return !legacy(value) && !vanillaUnion(value) && value.isCustom(); }
+    public static ICustomIngredient getCustomIngredient(Ingredient value) { return legacy(value) || vanillaUnion(value) ? null : value.getCustomIngredient(); }
+    public static final class Bound {
+        private final Ingredient value;
+        public Bound(Ingredient value) { this.value = java.util.Objects.requireNonNull(value); }
+        public boolean isEmpty() { return LegacyEmptyIngredient.isEmpty(value); }
+        public boolean isCustom() { return LegacyEmptyIngredient.isCustom(value); }
+        public ICustomIngredient getCustomIngredient() { return LegacyEmptyIngredient.getCustomIngredient(value); }
+    }
+
+    public static final Codec<Ingredient> CODEC = new Codec<>() {
+        @Override public <T> DataResult<Pair<Ingredient, T>> decode(DynamicOps<T> ops, T input) {
+            var values = ops.getStream(input).result();
+            if (values.isPresent()) {
+                try (Stream<T> stream = values.get()) {
+                    List<T> children = stream.toList();
+                    if (children.isEmpty()) return DataResult.success(Pair.of(LegacyEmptyIngredient.EMPTY, ops.createList(Stream.empty())));
+                    List<Ingredient> decoded = new ArrayList<>();
+                    for (T child : children) {
+                        var result = LegacyEmptyIngredient.CODEC_NONEMPTY.parse(ops, child);
+                        if (result.error().isPresent()) return DataResult.error(() -> result.error().get().message());
+                        decoded.add(result.getOrThrow());
+                    }
+                    return DataResult.success(Pair.of(CompoundIngredient.of(decoded.toArray(Ingredient[]::new)), ops.createList(Stream.empty())));
+                }
+            }
+            var map = ops.getMap(input).result();
+            if (map.isPresent() && map.get().get("type") == null && map.get().get("neoforge:ingredient_type") == null) {
+                T item = map.get().get("item"), tag = map.get().get("tag");
+                if (item != null && tag != null) return DataResult.error(() -> "Ingredient must contain exactly one of item or tag");
+                if (item != null) return Ingredient.CODEC.decode(ops, item).map(pair -> pair.mapFirst(LegacyEmptyIngredient::canonical));
+                if (tag != null) return ops.getStringValue(tag).flatMap(id -> Ingredient.CODEC.decode(ops, ops.createString("#" + id)))
+                    .map(pair -> pair.mapFirst(LegacyEmptyIngredient::canonical));
+            }
+            return Ingredient.CODEC.decode(ops, input).map(pair -> pair.mapFirst(LegacyEmptyIngredient::canonical));
+        }
+        @Override public <T> DataResult<T> encode(Ingredient value, DynamicOps<T> ops, T prefix) {
+            if (legacy(value)) return ops.mergeToList(prefix, List.of());
+            if (value.getCustomIngredient() instanceof CompoundIngredient compound) return CODEC_NONEMPTY.listOf().encode(compound.children(), ops, prefix);
+            if (!value.isCustom()) {
+                // 1.21.1 Value.MAP_CODEC writes item/tag objects. Reading a tag's identity must not
+                // enumerate its members: data-run named sets are deliberately still unbound here.
+                var values = value.getValues();
+                var tag = values.unwrapKey();
+                if (tag.isPresent()) return ops.mapBuilder().add("tag", ops.createString(tag.get().location().toString())).build(prefix);
+                List<T> items = values.stream().map(holder -> ops.createMap(Stream.of(Pair.of(ops.createString("item"),
+                    ops.createString(BuiltInRegistries.ITEM.getKey(holder.value()).toString()))))).toList();
+                return items.size() == 1 ? ops.mergeToMap(prefix, ops.getMap(items.getFirst()).getOrThrow()) : ops.mergeToList(prefix, items);
+            }
+            return Ingredient.CODEC.encode(value, ops, prefix);
+        }
+    };
+    public static final Codec<Ingredient> CODEC_NONEMPTY = CODEC.validate(value -> legacy(value)
+        ? DataResult.error(() -> "Empty ingredients are not allowed here") : DataResult.success(value));
+
+    public static final StreamCodec<RegistryFriendlyByteBuf, Ingredient> CONTENTS_STREAM_CODEC = new StreamCodec<>() {
+        @Override public Ingredient decode(RegistryFriendlyByteBuf buffer) { return canonical(Ingredient.CONTENTS_STREAM_CODEC.decode(buffer)); }
+        @Override public void encode(RegistryFriendlyByteBuf buffer, Ingredient value) {
+            if (legacy(value) && !buffer.getConnectionType().isNeoForge())
+                throw new IllegalArgumentException("Legacy empty ingredient sync requires the native NeoForge ingredient protocol");
+            Ingredient.CONTENTS_STREAM_CODEC.encode(buffer, value);
+        }
+    };
+}

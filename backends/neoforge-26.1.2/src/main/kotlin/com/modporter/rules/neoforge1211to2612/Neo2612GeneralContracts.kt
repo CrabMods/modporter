@@ -1,0 +1,68 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
+import com.github.javaparser.resolution.TypeSolver
+import java.nio.file.Path
+
+/**
+ * General Minecraft/NeoForge API moves that no other family owns. Plain type moves and renames are `api-types.json`
+ * deltas; this binds the virtual renames (`overrides`) and the contracts beyond a rename, one family per file.
+ *
+ * Actions run innermost node first: a contract that moves a node into a new expression (a result offset, a helper
+ * call, an `orElseGet`) then moves an already rewritten subtree, which the lexical printer reproduces.
+ */
+class Neo2612GeneralContracts {
+    private val kindPatterns = java.util.Collections.newSetFromMap(
+        java.util.IdentityHashMap<com.github.javaparser.ast.expr.InstanceOfExpr, Boolean>())
+    /** Actual admitted entity-kind plans own their whole pattern; generic type deltas must not compete with them. */
+    fun ownsPattern(test: com.github.javaparser.ast.expr.InstanceOfExpr): Boolean = test in kindPatterns
+    private val renames = Neo2612MemberRenames()
+    private val payloads = Neo2612PayloadContracts()
+    private val nbt = Neo2612NbtValues()
+    private val catnipNbt = Neo2612CatnipNbt()
+    private val levelData = Neo2612LevelDataContracts()
+    private val gson = Neo2612GsonContracts()
+    private val states = Neo2612StateValues()
+    private val entities = Neo2612EntityData()
+    private val reloadListeners = Neo2612JsonReloadListeners()
+    private val handSlots = Neo2612HandSlots()
+    private val jeiTooltips = Neo2612JeiTooltips()
+    private val randomPatches = Neo2612RandomPatches()
+    private val propertyCopies = Neo2612BlockPropertyCopies()
+
+    fun ownsWeatherCall(call: com.github.javaparser.ast.expr.MethodCallExpr, types: TypeSolver): Boolean =
+        levelData.ownsWeatherCall(call, types)
+
+    /** [replaced]: calls another contract replaces as a whole, which no rename binds. */
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver,
+        replaced: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false }): List<() -> Unit> {
+        val entityKinds = Neo2612EntityKinds.plan(unit)
+        entityKinds.mapNotNull { it.first as? com.github.javaparser.ast.expr.InstanceOfExpr }.forEach { kindPatterns += it }
+        val planned = renames.plan(unit, types, replaced) + entityKinds + Neo2612ChunkContracts.plan(unit, types) +
+            Neo2612LoaderContracts.plan(unit, types) + payloads.plan(project, unit, types) + nbt.plan(project, unit, types) + catnipNbt.plan(project, unit, types) +
+            levelData.plan(project, unit, types) + gson.plan(project, unit, types) + states.plan(project, unit, types) +
+            entities.plan(project, unit, types) + Neo2612VillagerProfessions.plan(unit, types) + Neo2612HolderLookups.plan(unit, types) + Neo2612ContainerUsers.plan(unit) +
+            reloadListeners.plan(project, unit, types) + handSlots.plan(project, unit, types) + jeiTooltips.plan(project, unit, types) + randomPatches.plan(project, unit, types) + Neo2612BlockTagRenames.plan(unit, types) + propertyCopies.plan(project, unit, types)
+        return planned.withIndex().sortedWith(compareByDescending<IndexedValue<Pair<Node, () -> Unit>>> { depth(it.value.first) }
+            .thenBy { it.index }).map { it.value.second }
+    }
+
+    fun generated(project: Path): Map<Path, String> = payloads.generated(project) + nbt.generated(project) + catnipNbt.generated(project) + levelData.generated(project) +
+        gson.generated(project) + states.generated(project) + entities.generated(project) + reloadListeners.generated(project) + handSlots.generated(project) + jeiTooltips.generated(project) + randomPatches.generated(project) + propertyCopies.generated(project)
+
+    private fun depth(node: Node): Int {
+        var depth = 0
+        var current: Node? = node
+        while (current != null) { depth++; current = current.parentNode.orElse(null) }
+        return depth
+    }
+
+    companion object {
+        /** Source APIs these families migrate, for the per-file symbol gate. */
+        val names: List<String> = Neo2612EntityKinds.names + Neo2612ChunkContracts.names + Neo2612LoaderContracts.names +
+            Neo2612PayloadContracts.names + Neo2612NbtValues.names + Neo2612CatnipNbt.names + Neo2612LevelDataContracts.names + Neo2612GsonContracts.names +
+            Neo2612StateValues.names + Neo2612EntityData.names + Neo2612VillagerProfessions.names + Neo2612HolderLookups.names +
+            Neo2612JsonReloadListeners.names + Neo2612HandSlots.names + Neo2612JeiTooltips.names + Neo2612RandomPatches.names + Neo2612BlockTagRenames.names + Neo2612BlockPropertyCopies.names + Neo2612ContainerUsers.names
+    }
+}

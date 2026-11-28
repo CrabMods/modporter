@@ -32,12 +32,13 @@ class Neo2612VanillaItemPropertiesTest {
         val input = fixture("blocking")
         val result = pass().apply(input)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
-        val definition = Json.parseToJsonElement(input.resolve("src/main/resources/assets/example/items/display.json").readText()).jsonObject["model"]!!.jsonObject
-        assertEquals("minecraft:range_dispatch", definition["type"]!!.jsonPrimitive.content)
-        assertEquals("example:modporter_legacy_property", definition["property"]!!.jsonPrimitive.content)
-        assertEquals("minecraft:blocking", definition["id"]!!.jsonPrimitive.content)
+        val definition = legacyItemModelChild(Json.parseToJsonElement(input.resolve("src/main/resources/assets/example/items/display.json").readText()), "example:display")
+        assertEquals("example:modporter_legacy_overrides", definition["type"]!!.jsonPrimitive.content)
+        val predicate = definition["overrides"]!!.jsonArray.single().jsonObject["predicates"]!!.jsonArray.single().jsonObject
+        assertEquals("example:modporter_legacy_property", predicate["property"]!!.jsonPrimitive.content)
+        assertEquals("minecraft:blocking", predicate["id"]!!.jsonPrimitive.content)
         assertEquals("example:item/display", definition["fallback"]!!.jsonObject["model"]!!.jsonPrimitive.content)
-        assertEquals(1, definition["entries"]!!.jsonArray.single().jsonObject["threshold"]!!.jsonPrimitive.int)
+        assertEquals(1, predicate["threshold"]!!.jsonPrimitive.int)
         execute(input.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyItemVisuals.java"))
         assertEquals(0, pass().apply(input).changeCount)
     }
@@ -71,8 +72,10 @@ class Neo2612VanillaItemPropertiesTest {
                 }
             """,
             "net/minecraft/util/ExtraCodecs.java" to "package net.minecraft.util; public class ExtraCodecs { public static final com.mojang.serialization.Codec<Integer> NON_NEGATIVE_INT = new com.mojang.serialization.Codec<>(); }",
-            "net/minecraft/world/item/Item.java" to "package net.minecraft.world.item; public class Item {}",
-            "net/minecraft/world/item/Items.java" to "package net.minecraft.world.item; public class Items { public static final Item SHIELD = new Item(), OTHER = new Item(); }",
+            // The generated colour registration takes ItemLikes and rejects AIR.
+            "net/minecraft/world/level/ItemLike.java" to "package net.minecraft.world.level; public interface ItemLike { net.minecraft.world.item.Item asItem(); }",
+            "net/minecraft/world/item/Item.java" to "package net.minecraft.world.item; public class Item implements net.minecraft.world.level.ItemLike { public Item asItem() { return this; } }",
+            "net/minecraft/world/item/Items.java" to "package net.minecraft.world.item; public class Items { public static final Item SHIELD = new Item(), OTHER = new Item(), AIR = new Item(); }",
             "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public record ItemStack(Item getItem) {}",
             "net/minecraft/world/entity/ItemOwner.java" to "package net.minecraft.world.entity; public interface ItemOwner {}",
             "net/minecraft/world/entity/LivingEntity.java" to """

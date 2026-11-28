@@ -8,6 +8,7 @@ import com.modporter.core.transforms.build.CopperDataMapMigration
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -23,6 +24,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class CreateDataGenerationEvidenceTest {
+    @TempDir
+    lateinit var tempDir: Path
+
     @Test
     fun `requires generation only for the actual copper data-map rule`() {
         assertFalse(CreateDataGenerationEvidence.required(PipelineResult(emptyList(), dryRun = false)))
@@ -110,7 +114,7 @@ class CreateDataGenerationEvidenceTest {
     }
 
     private fun fixture(): Fixture {
-        val root = Files.createTempDirectory("create-data-generation-evidence")
+        val root = Files.createTempDirectory(tempDir, "create-data-generation-evidence")
         val fixture = Fixture(
             modDir = root.resolve("converted"),
             reportsDir = root.resolve("selected-run/reports")

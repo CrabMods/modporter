@@ -1,0 +1,69 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.EnumDeclaration
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+
+/** Use the pinned Catnip replacements for platform queries and the NeoForge fluid renderer. */
+internal class Neo2612CreateCatnipServices(private val enabled: Boolean) {
+    fun plan(unit: CompilationUnit): List<() -> Unit> {
+        if (!enabled) return emptyList()
+        val actions = mutableListOf<() -> Unit>()
+        val textures = unit.primaryType.orElse(null) as? EnumDeclaration
+        val textureOwner = textures?.fullyQualifiedName?.orElse(null)
+        if (textures != null && textureOwner in TEXTURE_ENUMS) {
+            val location = textures.getMethodsByName("getLocation").single()
+            val legacyImport = unit.imports.singleOrNull { it.nameAsString == "net.createmod.catnip.render.BindableTexture" }
+            actions += {
+                legacyImport?.setName("net.createmod.catnip.api.client.render.BindableTexture")
+                location.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") }
+                textures.addMember(StaticJavaParser.parseBodyDeclaration("""
+                    @Override
+                    public net.minecraft.resources.Identifier getId() { return getLocation(); }
+                """.trimIndent()))
+            }
+        }
+        if (unit.imports.any { it.nameAsString == "net.createmod.catnip.gui.UIRenderHelper" }) {
+            for (call in unit.findAll(MethodCallExpr::class.java).filter {
+                it.nameAsString in setOf("drawStretched", "drawCropped") && it.arguments.size == 7 &&
+                    it.scope.orElse(null)?.toString() == "UIRenderHelper" &&
+                    (it.getArgument(5) as? IntegerLiteralExpr)?.value == "0"
+            }) {
+                actions += { call.arguments.removeAt(5) }
+            }
+        }
+        for (imported in unit.imports.filter { !it.isAsterisk && !it.isStatic && it.nameAsString in SERVICES }) {
+            val owner = imported.nameAsString
+            val simple = owner.substringAfterLast('.')
+            val entries = unit.findAll(FieldAccessExpr::class.java).filter {
+                it.scope.toString() == simple && it.nameAsString == SERVICES.getValue(owner)
+            }
+            if (entries.isEmpty()) continue
+            actions += {
+                for (entry in entries) {
+                    if (owner == LEGACY_PLATFORM) {
+                        check(entry.replace(StaticJavaParser.parseExpression("net.createmod.catnip.api.platform.services.PlatformHelper.INSTANCE")))
+                    } else {
+                        val call = entry.parentNode.orElseThrow() as? MethodCallExpr
+                        require(call != null && call.scope.orElse(null) === entry && call.nameAsString == "renderFluidBox" &&
+                            call.arguments.size == 12) { "Create's Catnip fluid renderer call changed: $entry" }
+                        call.setScope(StaticJavaParser.parseExpression("net.createmod.catnip.api.client.render.FluidRenderHelper"))
+                    }
+                }
+                if (unit.findAll(NameExpr::class.java).none { it.nameAsString == simple }) imported.remove()
+            }
+        }
+        return actions
+    }
+
+    private companion object {
+        const val LEGACY_PLATFORM = "net.createmod.catnip.platform.CatnipServices"
+        const val LEGACY_NEOFORGE = "net.createmod.catnip.platform.NeoForgeCatnipServices"
+        val SERVICES = mapOf(LEGACY_PLATFORM to "PLATFORM", LEGACY_NEOFORGE to "FLUID_RENDERER")
+        val TEXTURE_ENUMS = setOf("com.simibubi.create.AllSpecialTextures", "com.simibubi.create.foundation.gui.AllGuiTextures")
+    }
+}

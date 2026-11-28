@@ -8,7 +8,20 @@ param(
 
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
-    [string]$OriginalSourceRoot
+    [string]$OriginalSourceRoot,
+
+    # Gradle subproject of the original source that is the mod (for example worldedit-forge); its sources are
+    # <OriginalSourceRoot>/<SourceModule>/src. Empty for a single-project mod.
+    [ValidatePattern('^$|^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$')]
+    [string]$SourceModule = '',
+
+    # The accepted 1.21.1 baseline's runGameTestServer log and its converted tree: the derived GameTest set must
+    # reproduce that run (enabled namespaces, passed count; tests only the converted tree has must be additions).
+    [string]$AcceptedGameTestLog = '',
+    [string]$AcceptedGameTestSourceRoot = '',
+
+    [ValidatePattern('(?-i)^(?:[a-z0-9][a-z0-9._-]{0,38})?$')]
+    [string]$RuntimeGroup = ''
 )
 
 Set-StrictMode -Version Latest
@@ -113,6 +126,14 @@ function Get-ValidationSourceSnapshot([string]$Root) {
 }
 
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$originalModuleRoot = if ($SourceModule) {
+    [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetFullPath($OriginalSourceRoot)) $SourceModule.Replace('/', '\')))
+} else {
+    [IO.Path]::GetFullPath($OriginalSourceRoot)
+}
+if (-not (Test-Path -LiteralPath $originalModuleRoot -PathType Container)) {
+    throw "Original source module does not exist: $originalModuleRoot"
+}
 $runtimeSessionRunner = Join-Path $PSScriptRoot (
     'Invoke-ModporterRuntimeSession.ps1')
 $runtimeInventory = Join-Path $PSScriptRoot (
@@ -146,8 +167,12 @@ $runId = '{0}-{1}-{2}' -f @(
 )
 $evidenceParent = Join-Path $projectRoot 'build\validation-evidence'
 $evidenceDirectory = Join-Path $evidenceParent $runId
-$runtimeDirectory = Join-Path $projectRoot "build\validation-runtime\$Lane"
+$runtimeRoot = Join-Path $projectRoot 'build\validation-runtime'
+if ($RuntimeGroup) { $runtimeRoot = Join-Path $runtimeRoot "groups\$RuntimeGroup" }
+$runtimeDirectory = Join-Path $runtimeRoot $Lane
 $runtimeLog = Join-Path $evidenceDirectory 'runtime.log'
+# The lane's own game log (full logger names), copied from the runtime directory after the session for the log audit.
+$gameLog = Join-Path $evidenceDirectory 'game-latest.log'
 $sessionReceipt = Join-Path $evidenceDirectory 'runtime-session.json'
 $logAuditReceipt = Join-Path $evidenceDirectory 'log-audit.json'
 $harnessReceipt = Join-Path $evidenceDirectory 'harness.json'
@@ -158,6 +183,12 @@ $sourceManifestReceipt = Join-Path $evidenceDirectory (
 $worldAuditReceipt = Join-Path $evidenceDirectory (
     'pristine-world-post-run.json')
 $runReceipt = Join-Path $evidenceDirectory 'validation-run.json'
+$expectedGameTestsReceipt = Join-Path $evidenceDirectory 'gametest-expected.json'
+$gameTestClassificationReceipt = Join-Path $evidenceDirectory (
+    'gametest-source-classification.json')
+$gameTestMode = 'smoke'
+$gameTestNamespace = ''
+$runtimeTimeoutSeconds = 900
 $expectedScenarioIds = if ($Lane -eq 'client') {
     @(
         'target-jar-origin',
@@ -179,6 +210,7 @@ if (Test-Path -LiteralPath $evidenceDirectory) {
 }
 $outputPaths = @(
     $runtimeLog,
+    $gameLog,
     $sessionReceipt,
     $logAuditReceipt,
     $harnessReceipt,
@@ -190,6 +222,9 @@ $outputPaths = @(
 if ($Lane -eq 'client') {
     $outputPaths += $worldAuditReceipt
 }
+if ($Lane -eq 'gametest') {
+    $outputPaths += @($expectedGameTestsReceipt, $gameTestClassificationReceipt)
+}
 foreach ($outputPath in $outputPaths) {
     if (Test-Path -LiteralPath $outputPath) {
         throw "Immutable validation output already exists: $outputPath"
@@ -197,9 +232,10 @@ foreach ($outputPath in $outputPaths) {
 }
 New-Item -ItemType Directory -Path $evidenceDirectory | Out-Null
 if ($Lane -eq 'gametest') {
-    # This adapter currently implements the same smoke fallback as the old strict
-    # gate. Refuse inputs with upstream tests until their real tests are adapted.
-    $sourceRoot = Join-Path ([IO.Path]::GetFullPath($OriginalSourceRoot)) 'src'
+    # Derive the expected upstream tests from the original 1.21.1 source, independently of the
+    # candidate: inputs without upstream GameTests keep the one-test smoke boundary; inputs with
+    # them run exactly their own ported tests natively.
+    $sourceRoot = Join-Path $originalModuleRoot 'src'
     if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) {
         throw "Cannot classify upstream GameTests: source directory missing: $sourceRoot"
     }
@@ -208,22 +244,102 @@ if ($Lane -eq 'gametest') {
     if ($sourceFiles.Count -eq 0) { throw 'Cannot classify an empty upstream source tree' }
     $testMarkers = @($sourceFiles | Select-String -Pattern (
         '@(?:[\w.]+\.)?GameTest\b|@(?:[\w.]+\.)?GameTestHolder\b|Registries\.TEST_(?:FUNCTION|INSTANCE)|"type"\s*:\s*"(?:minecraft:)?(?:function|block_based)"'))
-    if ($testMarkers.Count -gt 0 -or @($sourceFiles | Where-Object {
-            $_.FullName.Replace('\', '/') -match '/test_instance/' }).Count -gt 0) {
-        throw 'Upstream GameTests detected; the smoke fallback cannot replace them'
+    $testInstanceFiles = @($sourceFiles | Where-Object {
+            $_.FullName.Replace('\', '/') -match '/test_instance/' })
+    $enumerator = Join-Path $PSScriptRoot 'upstream_gametests.py'
+    $python = (Get-Command python -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
+    $acceptedArguments = @()
+    if ($AcceptedGameTestLog) {
+        $acceptedArguments = @('--accepted-log', [IO.Path]::GetFullPath($AcceptedGameTestLog))
+        if ($AcceptedGameTestSourceRoot) {
+            # The accepted converted tree has the original's layout: its mod project is the same -SourceModule.
+            $acceptedModuleRoot = if ($SourceModule) {
+                Join-Path $AcceptedGameTestSourceRoot $SourceModule.Replace('/', '\')
+            } else {
+                $AcceptedGameTestSourceRoot
+            }
+            $acceptedArguments += @('--accepted-source-root', [IO.Path]::GetFullPath($acceptedModuleRoot))
+        }
     }
-    Write-JsonImmutable (Join-Path $evidenceDirectory 'gametest-source-classification.json') ([ordered]@{
-        mode = 'smoke-only-when-upstream-has-no-gametests'
+    & $python -B -I $enumerator $originalModuleRoot $expectedGameTestsReceipt @acceptedArguments | Out-Null
+    $enumerationExitCode = $LASTEXITCODE
+    if (-not (Test-Path -LiteralPath $expectedGameTestsReceipt -PathType Leaf)) {
+        throw 'Upstream GameTest enumeration wrote no receipt'
+    }
+    $expectedGameTests = Get-Content -Raw -LiteralPath $expectedGameTestsReceipt | ConvertFrom-Json
+    if ($enumerationExitCode -ne 0 -or [bool]$expectedGameTests.refused) {
+        throw "Upstream GameTests cannot be enumerated from source: $(@($expectedGameTests.reasons) -join '; ')"
+    }
+    $expectedTests = @($expectedGameTests.tests)
+    # Markers count only in the source sets the original gameTestServer run loads, and a test the run excludes
+    # (another namespace) is accounted for by the enumerator.
+    $requiredRoots = @($expectedGameTests.requiredSourceSets | ForEach-Object {
+        [IO.Path]::GetFullPath((Join-Path $originalModuleRoot ([string]$_).Replace('/', '\'))) })
+    $explained = @(@($expectedGameTests.tests) + @($expectedGameTests.excludedTests) | ForEach-Object {
+        [IO.Path]::GetFullPath((Join-Path $originalModuleRoot ([string]$_.file).Replace('/', '\'))) })
+    $inRequiredSet = {
+        param($PathValue)
+        @($requiredRoots | Where-Object { $PathValue.StartsWith($_ + '\', [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+    }
+    $testMarkers = @($testMarkers | Where-Object { (& $inRequiredSet $_.Path) -and $_.Path -notin $explained })
+    $testInstanceFiles = @($testInstanceFiles | Where-Object { & $inRequiredSet $_.FullName })
+    if ($expectedTests.Count -eq 0) {
+        if ($testMarkers.Count -gt 0 -or $testInstanceFiles.Count -gt 0) {
+            throw 'Upstream GameTest markers were found but no upstream test could be enumerated; the smoke fallback cannot replace them'
+        }
+    } else {
+        $namespaces = @($expectedTests | ForEach-Object { ([string]$_.id).Split(':')[0] } | Sort-Object -Unique)
+        if ($namespaces.Count -ne 1) {
+            throw "Upstream GameTests span several namespaces ($($namespaces -join ', ')); one native selector cannot run exactly them"
+        }
+        if ($namespaces[0] -notmatch '^[a-z0-9_.\-]+$' -or $namespaces[0] -eq 'exact_jar_validation') {
+            throw "Upstream GameTest namespace cannot be selected natively: $($namespaces[0])"
+        }
+        $gameTestMode = 'upstream'
+        $gameTestNamespace = $namespaces[0]
+        # Batches run in sequence; bound the session by the sum of every declared timeout.
+        $totalTicks = [long]($expectedTests | Measure-Object -Property timeoutTicks -Sum).Sum
+        $runtimeTimeoutSeconds = [int][Math]::Min(7200, 900 + [Math]::Ceiling($totalTicks / 20.0))
+    }
+    Write-JsonImmutable $gameTestClassificationReceipt ([ordered]@{
+        mode = if ($gameTestMode -eq 'upstream') { 'upstream-tests-run-natively' } else { 'smoke-only-when-upstream-has-no-gametests' }
         upstreamSourceRoot = $sourceRoot
         scannedFileCount = $sourceFiles.Count
-        upstreamGameTestsDetected = $false
+        upstreamGameTestsDetected = $gameTestMode -eq 'upstream'
+        expectedTestCount = $expectedTests.Count
+        testNamespace = $gameTestNamespace
+        nativeSelector = if ($gameTestMode -eq 'upstream') { "${gameTestNamespace}:*" } else { 'exact_jar_validation:modporter_smoke' }
+        runtimeTimeoutSeconds = $runtimeTimeoutSeconds
+        expectedTests = Get-ArtifactOrNull $expectedGameTestsReceipt
         files = @($sourceFiles | Sort-Object FullName | ForEach-Object { Get-ArtifactOrNull $_.FullName })
     })
+    if ($gameTestMode -eq 'upstream') {
+        $expectedScenarioIds = @('target-jar-origin', 'native-gametest-upstream')
+        $expectedScenarioCount = $expectedScenarioIds.Count
+    }
 }
 & (Join-Path $PSScriptRoot 'Test-ExpectedContentBaseline.ps1') -TargetConfig $configPath -OriginalSourceRoot $OriginalSourceRoot -OutputPath $baselineReceipt | Out-Null
 $baselineArtifactBefore = Get-ArtifactOrNull $baselineReceipt
 if ($null -eq $baselineArtifactBefore) {
     throw "Original-source baseline receipt was not created: $baselineReceipt"
+}
+# A proven-empty manifest (noItemRegistrations) is verified by the client lane's zero-item scenario; its proof
+# must cover the same source module this lane reads.
+$baselineDocument = Get-Content -Raw -LiteralPath $baselineReceipt | ConvertFrom-Json
+$noItemRegistrations = [bool]$baselineDocument.expectedContentManifest.noItemRegistrations
+if ($noItemRegistrations -and
+        [string]$baselineDocument.expectedContentManifest.noItemRegistrationProof.module -cne $SourceModule) {
+    throw "The zero-item proof module ($($baselineDocument.expectedContentManifest.noItemRegistrationProof.module)) is not the lane's source module ($SourceModule)"
+}
+if ($Lane -eq 'client' -and $noItemRegistrations) {
+    $expectedScenarioIds = @(
+        'target-jar-origin',
+        'client-world-ready',
+        'creative-inventory-rendered',
+        'target-namespace-registers-no-items'
+    )
+    $expectedScenarioCount = $expectedScenarioIds.Count
 }
 $sourceSnapshotBefore = Get-ValidationSourceSnapshot $projectRoot
 Write-JsonImmutable $sourceManifestReceipt ([ordered]@{
@@ -237,14 +353,21 @@ Write-JsonImmutable $sourceManifestReceipt ([ordered]@{
 })
 
 $oldLane = $env:EXACT_JAR_VALIDATION_LANE
+$oldRuntimeGroup = $env:EXACT_JAR_VALIDATION_RUNTIME_GROUP
 $oldTargetConfig = $env:EXACT_JAR_VALIDATION_TARGET_CONFIG
 $oldHarnessReceipt = $env:EXACT_JAR_VALIDATION_HARNESS_RECEIPT
 $oldBaselineReceipt = $env:EXACT_JAR_VALIDATION_BASELINE_RECEIPT
+$oldGameTestMode = $env:EXACT_JAR_VALIDATION_GAMETEST_MODE
+$oldGameTestNamespace = $env:EXACT_JAR_VALIDATION_GAMETEST_NAMESPACE
+$sessionStartedUtc = [DateTime]::UtcNow
 try {
     $env:EXACT_JAR_VALIDATION_LANE = $Lane
+    $env:EXACT_JAR_VALIDATION_RUNTIME_GROUP = $RuntimeGroup
     $env:EXACT_JAR_VALIDATION_TARGET_CONFIG = $configPath
     $env:EXACT_JAR_VALIDATION_HARNESS_RECEIPT = $harnessReceipt
     $env:EXACT_JAR_VALIDATION_BASELINE_RECEIPT = $baselineReceipt
+    $env:EXACT_JAR_VALIDATION_GAMETEST_MODE = if ($Lane -eq 'gametest') { $gameTestMode } else { $null }
+    $env:EXACT_JAR_VALIDATION_GAMETEST_NAMESPACE = if ($Lane -eq 'gametest' -and $gameTestMode -eq 'upstream') { $gameTestNamespace } else { $null }
     & $pwsh `
         -NoProfile `
         -File $runtimeSessionRunner `
@@ -258,23 +381,43 @@ try {
         -ExpectedScenarioIdsCsv ($expectedScenarioIds -join '|') `
         -ExpectedProcessStartCount 1 `
         -ExpectedWorldLoadCount 1 `
-        -TimeoutSeconds 900 *> $runtimeLog
+        -TimeoutSeconds $runtimeTimeoutSeconds *> $runtimeLog
     $runtimeExitCode = $LASTEXITCODE
 } finally {
     $env:EXACT_JAR_VALIDATION_LANE = $oldLane
+    $env:EXACT_JAR_VALIDATION_RUNTIME_GROUP = $oldRuntimeGroup
     $env:EXACT_JAR_VALIDATION_TARGET_CONFIG = $oldTargetConfig
     $env:EXACT_JAR_VALIDATION_HARNESS_RECEIPT = $oldHarnessReceipt
     $env:EXACT_JAR_VALIDATION_BASELINE_RECEIPT = $oldBaselineReceipt
+    $env:EXACT_JAR_VALIDATION_GAMETEST_MODE = $oldGameTestMode
+    $env:EXACT_JAR_VALIDATION_GAMETEST_NAMESPACE = $oldGameTestNamespace
 }
 
 $auditExitCode = 0
 $auditFailure = ''
+$runtimeGameLog = Join-Path $runtimeDirectory 'logs\latest.log'
+# Only this session's game log: the runtime directory is reused, so an older latest.log is never copied.
+if ((Test-Path -LiteralPath $runtimeGameLog -PathType Leaf) -and
+        (Get-Item -LiteralPath $runtimeGameLog).LastWriteTimeUtc -ge $sessionStartedUtc) {
+    Copy-Item -LiteralPath $runtimeGameLog -Destination $gameLog
+}
 try {
-    & (Join-Path $PSScriptRoot 'Test-ValidationLogs.ps1') `
-        -Lane $Lane `
-        -LogPath $runtimeLog `
-        -HarnessReceiptPath $harnessReceipt `
-        -OutputPath $logAuditReceipt
+    $auditArguments = @{
+        Lane = $Lane
+        LogPath = $runtimeLog
+        HarnessReceiptPath = $harnessReceipt
+        OutputPath = $logAuditReceipt
+    }
+    if (Test-Path -LiteralPath $gameLog -PathType Leaf) {
+        $auditArguments.GameLogPath = $gameLog
+    }
+    if ($Lane -eq 'gametest' -and $gameTestMode -eq 'upstream') {
+        $auditArguments.ExpectedGameTestsPath = $expectedGameTestsReceipt
+    }
+    if ($Lane -eq 'client' -and $noItemRegistrations) {
+        $auditArguments.NoItemRegistrations = $true
+    }
+    & (Join-Path $PSScriptRoot 'Test-ValidationLogs.ps1') @auditArguments
 } catch {
     $auditExitCode = 1
     $auditFailure = $_.Exception.Message
@@ -319,6 +462,9 @@ Write-JsonImmutable $runReceipt ([ordered]@{
     schemaVersion = 1
     runId = $runId
     lane = $Lane
+    gameTestMode = if ($Lane -eq 'gametest') { $gameTestMode } else { $null }
+    sourceModule = $SourceModule
+    noItemRegistrations = $noItemRegistrations
     runtimeDirectory = [IO.Path]::GetFullPath($runtimeDirectory)
     targetConfig = Get-ArtifactOrNull $configPath
     exitResults = [ordered]@{
@@ -340,6 +486,7 @@ Write-JsonImmutable $runReceipt ([ordered]@{
     }
     artifacts = [ordered]@{
         runtimeLog = Get-ArtifactOrNull $runtimeLog
+        gameLog = Get-ArtifactOrNull $gameLog
         harnessSourceManifest = Get-ArtifactOrNull (
             $sourceManifestReceipt)
         stagingReceipt = Get-ArtifactOrNull $stagingReceipt
@@ -351,7 +498,10 @@ Write-JsonImmutable $runReceipt ([ordered]@{
             Get-ArtifactOrNull (Join-Path $evidenceDirectory 'gametest-results.xml')
         } else { $null }
         gameTestSourceClassification = if ($Lane -eq 'gametest') {
-            Get-ArtifactOrNull (Join-Path $evidenceDirectory 'gametest-source-classification.json')
+            Get-ArtifactOrNull $gameTestClassificationReceipt
+        } else { $null }
+        expectedUpstreamGameTests = if ($Lane -eq 'gametest') {
+            Get-ArtifactOrNull $expectedGameTestsReceipt
         } else { $null }
         pristineWorldPostRunReceipt = if ($Lane -eq 'client') {
             Get-ArtifactOrNull $worldAuditReceipt

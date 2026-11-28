@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.block.dispatch.VariantSelector;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.TriState;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ModelEvent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 chunk render layer of every block of this mod, as the pipeline state 26.1.2 renders it.
+ * 1.21.1 chose a layer per block state model: the model's NeoForge render_type, else the LeavesBlock rule,
+ * else ItemBlockRenderTypes.setRenderLayer, else solid. 26.1.2 chooses it per quad from the
+ * texture's alpha. Every quad of this mod's block models is re-stated with the 1.21.1 layer
+ * (cutout_mipped and the binary-alpha cutout as CUTOUT) and the entity render type 1.21.1 used for
+ * that layer; textures, UVs, tint, shade, light and AO are left as baked. Blocks whose
+ * getRenderShape returned ENTITYBLOCK_ANIMATED keep only their particle material, as 1.21.1
+ * never meshed their model.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyBlockLayers {
+    public enum Layer {
+        SOLID(ChunkSectionLayer.SOLID), CUTOUT_MIPPED(ChunkSectionLayer.CUTOUT), CUTOUT(ChunkSectionLayer.CUTOUT), TRANSLUCENT(ChunkSectionLayer.TRANSLUCENT);
+        final ChunkSectionLayer chunk;
+        Layer(ChunkSectionLayer chunk) { this.chunk = chunk; }
+    }
+
+    private static final String NAMESPACE = "@MODID@";
+    private static final Map<Block, Layer> BLOCKS = new ConcurrentHashMap<>();
+    /** NeoForge 1.21.1 render_type of every model of the block, inherited through parents. */
+    private static final Map<String, Layer> MODEL_LAYERS = Map.ofEntries(
+        @MODEL_LAYERS@
+    );
+    private static final Set<String> PER_QUAD_MODELS = Set.of(@PER_QUAD_MODELS@);
+    /**
+     * Blocks whose models disagree on their NeoForge 1.21.1 render_type: blockstate variant key -> the layer of that
+     * variant's model, "" when the model has none. 1.21.1 SimpleBakedModel.getRenderTypes returned the model's own
+     * render_type and fell back to ItemBlockRenderTypes.getRenderLayers(state) without one.
+     */
+    private static final Map<String, Map<String, String>> VARIANT_LAYERS = Map.ofEntries(
+        @VARIANT_LAYERS@
+    );
+    /** Classes whose source getRenderShape returned the constant ENTITYBLOCK_ANIMATED, or that inherited it from a vanilla class. */
+    private static final Set<String> ENTITY_BLOCK_ANIMATED = Set.of(@ENTITY_BLOCK_ANIMATED@);
+    /** Classes whose source getRenderShape chose its shape by state, with their 1.21.1 twin (the 1.21.1 shape's name of a state). */
+    private static final Map<String, java.util.function.Function<BlockState, String>> STATE_SHAPES = Map.ofEntries(
+        @STATE_RENDER_SHAPES@
+    );
+
+    private LegacyBlockLayers() {}
+
+    /** 1.21.1 ItemBlockRenderTypes.setRenderLayer(block, type) with a constant chunk type. */
+    public static void block(Block block, Layer layer) {
+        BLOCKS.put(block, layer);
+    }
+
+    private static final Map<net.minecraft.world.level.material.Fluid, Layer> FLUIDS = new ConcurrentHashMap<>();
+
+    /** 1.21.1 ItemBlockRenderTypes.setRenderLayer(fluid, type) with a constant solid or translucent type. */
+    public static void fluid(net.minecraft.world.level.material.Fluid fluid, Layer layer) {
+        FLUIDS.put(fluid, layer);
+    }
+
+    /**
+     * 1.21.1 ItemBlockRenderTypes.getRenderLayer(FluidState) for this mod: the layer it set for the fluid, else solid for
+     * its own fluids (1.21.1 TYPE_BY_FLUID held only water); any other fluid keeps the layer it already has.
+     */
+    public static ChunkSectionLayer fluidLayer(net.minecraft.world.level.material.Fluid fluid, ChunkSectionLayer original) {
+        Layer set = FLUIDS.get(fluid);@LINKED_FLUID_LAYER@
+        if (set != null) return set.chunk;
+        return NAMESPACE.equals(BuiltInRegistries.FLUID.getKey(fluid).getNamespace()) ? Layer.SOLID.chunk : original;
+    }
+
+    public static Layer layer(Block block, String id) {
+        Layer model = MODEL_LAYERS.get(id);
+        if (model != null) return model;
+        if (block instanceof LeavesBlock) return Layer.CUTOUT_MIPPED;
+        Layer set = BLOCKS.get(block);@LINKED_LAYER@
+        return set != null ? set : Layer.SOLID;
+    }
+
+    /** Layer candidates for a model that selects its quads per layer, or null for single-layer models. */
+    public static @Nullable Set<Layer> perQuadModelLayers(Block block, String id) {@PER_QUAD_LAYERS@
+        return null;
+    }
+
+    /**
+     * The 1.21.1 render_type layer of the model the state's blockstate variant names, or null when the block's layer
+     * ({@link #layer}) applies. Both versions refuse overlapping variant keys, so a loaded state matches exactly one key;
+     * it is matched with the selector 26.1.2 loaded the same blockstate file with.
+     */
+    static @Nullable Layer variantLayer(BlockState state, String id) {
+        Map<String, String> variants = VARIANT_LAYERS.get(id);
+        if (variants == null) return null;
+        String matched = null;
+        for (Map.Entry<String, String> variant : variants.entrySet()) {
+            if (VariantSelector.predicate(state.getBlock().getStateDefinition(), variant.getKey()).test(state)) {
+                if (matched != null) throw new IllegalStateException("Blockstate variants '" + matched + "' and '" + variant.getKey() + "' of " + id + " both match " + state);
+                matched = variant.getKey();
+            }
+        }
+        if (matched == null) return null;
+        String layer = variants.get(matched);
+        return layer.isEmpty() ? null : Layer.valueOf(layer);
+    }@LINKED_LAYERS@
+
+    /** A model whose quads already carry their 1.21.1 chunk layer (a legacy baked model bridge): not re-layered. */
+    public interface Prelayered {
+    }
+
+    /** The model under this hook's re-layering wrapper. */
+    public static BlockStateModel unwrap(BlockStateModel model) {
+        return model instanceof Layered layered ? layered.delegate : model;
+    }
+
+    /**
+     * Whether the state's 1.21.1 getRenderShape returned ENTITYBLOCK_ANIMATED (read by the legacy block renderer): the
+     * first class of the block's hierarchy declaring getRenderShape, or inheriting it from a vanilla class that returned
+     * ENTITYBLOCK_ANIMATED in 1.21.1, returned it as a constant or, by its 1.21.1 twin, for this state.
+     */
+    public static boolean entityBlockAnimated(BlockState state) {
+        for (Class<?> type = state.getBlock().getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+            if (ENTITY_BLOCK_ANIMATED.contains(type.getName())) return true;
+            for (Method method : type.getDeclaredMethods()) {
+                if (method.getName().equals("getRenderShape") && method.getParameterCount() == 1 && method.getParameterTypes()[0] == BlockState.class) {
+                    java.util.function.Function<BlockState, String> shape = STATE_SHAPES.get(type.getName());
+                    return shape != null ? shape.apply(state).equals("ENTITYBLOCK_ANIMATED") : ENTITY_BLOCK_ANIMATED.contains(type.getName());
+                }
+            }
+        }
+        return false;
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void bake(ModelEvent.ModifyBakingResult event) {
+        Map<BlockState, BlockStateModel> models = event.getBakingResult().blockStateModels();
+        for (Block block : BuiltInRegistries.BLOCK) {
+            Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+            if (!NAMESPACE.equals(id.getNamespace())) continue;
+            boolean needsPerQuadModel = PER_QUAD_MODELS.contains(id.toString());
+            for (BlockState state : block.getStateDefinition().getPossibleStates()) {
+                BlockStateModel model = models.get(state);
+                if (needsPerQuadModel && !(model instanceof Prelayered)) {
+                    throw new IllegalStateException("Missing legacy per-quad model for " + state);
+                }
+                if (model == null) continue;
+                models.put(state, entityBlockAnimated(state) ? new ParticleOnly(model) : model instanceof Prelayered ? model : new Layered(model, block, id.toString(), variantLayer(state, id.toString())));
+            }
+        }
+    }
+
+    /** 1.21.1 RenderTypeHelper.getEntityRenderType: translucent blocks drew with the translucent sheet, others with cutout. */
+    public static BakedQuad.MaterialInfo restate(BakedQuad.MaterialInfo info, Layer layer) {
+        // The atlas choice is BakedQuad.MaterialInfo.of's; only the layer decides translucency.
+        boolean blocks = info.sprite().atlasLocation().equals(TextureAtlas.LOCATION_BLOCKS);
+        RenderType item = layer == Layer.TRANSLUCENT
+            ? (blocks ? Sheets.translucentBlockItemSheet() : Sheets.translucentItemSheet())
+            : (blocks ? Sheets.cutoutBlockItemSheet() : Sheets.cutoutItemSheet());
+        if (info.layer() == layer.chunk && info.itemRenderType() == item) return info;
+        return new BakedQuad.MaterialInfo(info.sprite(), layer.chunk, item, info.tintIndex(), info.shade(), info.lightEmission(), info.ambientOcclusion());
+    }
+
+    private static final class Part implements BlockStateModelPart {
+        private final BlockStateModelPart delegate;
+        private final Layer layer;
+        private final Map<Direction, List<BakedQuad>> quads = new ConcurrentHashMap<>();
+        private volatile @Nullable List<BakedQuad> unculled;
+
+        Part(BlockStateModelPart delegate, Layer layer) {
+            this.delegate = delegate;
+            this.layer = layer;
+        }
+
+        private List<BakedQuad> restateAll(List<BakedQuad> source) {
+            List<BakedQuad> result = new ArrayList<>(source.size());
+            for (BakedQuad quad : source) {@COPY_NATIVE_CUTOUT@
+                BakedQuad.MaterialInfo info = restate(quad.materialInfo(), layer);
+                result.add(info == quad.materialInfo() ? quad : new BakedQuad(quad.position0(), quad.position1(), quad.position2(), quad.position3(),
+                    quad.packedUV0(), quad.packedUV1(), quad.packedUV2(), quad.packedUV3(), quad.direction(), info, quad.bakedNormals(), quad.bakedColors()));
+            }
+            return List.copyOf(result);
+        }
+
+        @Override
+        public List<BakedQuad> getQuads(@Nullable Direction direction) {
+            if (direction == null) {
+                List<BakedQuad> cached = unculled;
+                if (cached == null) unculled = cached = restateAll(delegate.getQuads(null));
+                return cached;
+            }
+            return quads.computeIfAbsent(direction, side -> restateAll(delegate.getQuads(side)));
+        }
+
+        @Override
+        @Deprecated
+        public boolean useAmbientOcclusion() {
+            return delegate.useAmbientOcclusion();
+        }
+
+        @Override
+        public TriState ambientOcclusion() {
+            return delegate.ambientOcclusion();
+        }
+
+        @Override
+        public Material.Baked particleMaterial() {
+            return delegate.particleMaterial();
+        }
+
+        @Override
+        public int materialFlags() {
+            int flags = delegate.materialFlags() & ~BakedQuad.FLAG_TRANSLUCENT;
+            return layer == Layer.TRANSLUCENT ? flags | BakedQuad.FLAG_TRANSLUCENT : flags;
+        }
+    }
+
+    private static final class Layered implements BlockStateModel {
+        private final BlockStateModel delegate;
+        private final Block block;
+        private final String id;
+        /** The render_type layer of this state's own 1.21.1 model, or null when the block's layer applies. */
+        private final @Nullable Layer model;
+        private final Map<BlockStateModelPart, Part> parts = Collections.synchronizedMap(new IdentityHashMap<>());
+
+        Layered(BlockStateModel delegate, Block block, String id, @Nullable Layer model) {
+            this.delegate = delegate;
+            this.block = block;
+            this.id = id;
+            this.model = model;
+        }
+
+        private Layer layer() {
+            // Qualified: JLS 15.12.1 stops the search for `layer` at this class, which declares layer() itself.
+            return model != null ? model : LegacyBlockLayers.layer(block, id);
+        }
+
+        private void restate(List<BlockStateModelPart> source, List<BlockStateModelPart> output) {
+            Layer layer = layer();
+            for (BlockStateModelPart part : source) {
+                Part restated = parts.get(part);
+                if (restated == null || restated.layer != layer) {
+                    restated = new Part(part, layer);
+                    parts.put(part, restated);
+                }
+                output.add(restated);
+            }
+        }
+
+        @Override
+        @Deprecated
+        public void collectParts(RandomSource random, List<BlockStateModelPart> output) {
+            List<BlockStateModelPart> source = new ArrayList<>();
+            delegate.collectParts(random, source);
+            restate(source, output);
+        }
+
+        @Override
+        public void collectParts(BlockAndTintGetter level, BlockPos pos, BlockState state, RandomSource random, List<BlockStateModelPart> output) {
+            List<BlockStateModelPart> source = new ArrayList<>();
+            delegate.collectParts(level, pos, state, random, source);
+            restate(source, output);
+        }
+
+        @Override
+        public @Nullable Object createGeometryKey(BlockAndTintGetter level, BlockPos pos, BlockState state, RandomSource random) {
+            return delegate.createGeometryKey(level, pos, state, random);
+        }
+
+        @Override
+        @Deprecated
+        public Material.Baked particleMaterial() {
+            return delegate.particleMaterial();
+        }
+
+        @Override
+        public Material.Baked particleMaterial(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+            return delegate.particleMaterial(level, pos, state);
+        }
+
+        private int flags(int source) {
+            int flags = source & ~BakedQuad.FLAG_TRANSLUCENT;
+            return layer() == Layer.TRANSLUCENT ? flags | BakedQuad.FLAG_TRANSLUCENT : flags;
+        }
+
+        @Override
+        @Deprecated
+        public int materialFlags() {
+            return flags(delegate.materialFlags());
+        }
+
+        @Override
+        public int materialFlags(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+            return flags(delegate.materialFlags(level, pos, state));
+        }
+    }
+
+    /** 1.21.1 never meshed an ENTITYBLOCK_ANIMATED model; only its particle material was read. */
+    private static final class ParticleOnly implements BlockStateModel {
+        private final BlockStateModel delegate;
+
+        ParticleOnly(BlockStateModel delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        @Deprecated
+        public void collectParts(RandomSource random, List<BlockStateModelPart> output) {
+        }
+
+        @Override
+        public void collectParts(BlockAndTintGetter level, BlockPos pos, BlockState state, RandomSource random, List<BlockStateModelPart> output) {
+        }
+
+        @Override
+        @Deprecated
+        public Material.Baked particleMaterial() {
+            return delegate.particleMaterial();
+        }
+
+        @Override
+        public Material.Baked particleMaterial(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+            return delegate.particleMaterial(level, pos, state);
+        }
+
+        @Override
+        @Deprecated
+        public int materialFlags() {
+            return 0;
+        }
+
+        @Override
+        public int materialFlags(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+            return 0;
+        }
+    }
+}

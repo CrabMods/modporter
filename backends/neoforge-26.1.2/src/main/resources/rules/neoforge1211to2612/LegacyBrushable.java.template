@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Direction;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.entity.BrushableBlockEntity;
+
+public final class LegacyBrushable {
+    private LegacyBrushable() {}
+
+    private static LegacyBrushableAccess access(BrushableBlockEntity receiver) {
+        if (receiver.getClass() != BrushableBlockEntity.class) {
+            throw new IllegalStateException("Untransported runtime brushable subclass: " + receiver.getClass().getName());
+        }
+        return (LegacyBrushableAccess)(Object)receiver;
+    }
+
+    public static boolean brush(BrushableBlockEntity receiver, long time, Player player, Direction direction) {
+        return access(receiver).@PREFIX@brush(time, player, direction);
+    }
+
+    public static void unpackLootTable(BrushableBlockEntity receiver, Player player) {
+        access(receiver).@PREFIX@unpack(player);
+    }
+}

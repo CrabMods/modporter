@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.ClientClockManager;
+import net.minecraft.core.Holder;
+import net.minecraft.world.clock.WorldClock;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * A legacy clock on the client reads the 1.21.1 client level day time kept by {@code LegacyClientClocks} (round 14 design D, user
+ * decision 5b) instead of the extrapolated network state (ClientClockManager.java:15-36), whose rate the server keeps at 0.
+ */
+@Mixin(ClientClockManager.class)
+public abstract class LegacyClientClockMixin {
+    @Inject(method = "getTotalTicks", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$legacyTicks(Holder<WorldClock> clock, CallbackInfoReturnable<Long> callback) {
+        if (@CLIENT_CLOCKS@.isLegacy(clock)) {
+            callback.setReturnValue(@CLIENT_CLOCKS@.dayTime());
+        }
+    }
+}

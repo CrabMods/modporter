@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "module": "top.theillusivec4.curios:curios-neoforge",
+  "sourceVersions": ["9.2.3+1.21.1"],
+  "targetCoordinate": "top.theillusivec4.curios:curios-neoforge:15.0.0+26.1.2",
+  "baseEvent": "top.theillusivec4.curios.api.event.CurioChangeEvent",
+  "concreteEvents": [
+    "top.theillusivec4.curios.api.event.CurioChangeEvent.Item",
+    "top.theillusivec4.curios.api.event.CurioChangeEvent.State"
+  ],
+  "evidence": {
+    "sourceCommit": "7de70d0d4f028fb94f6be49939c24569b4852912",
+    "sourceMainJarSha256": "c8e5e3be32863682e1084c9ee616978ab9e6aa66bd872873a79f2e668889fd40",
+    "sourceApiJarSha256": "9c4b21e035cd7691c035bbe2fa196f2c8df423569be8d54a99f0ec932dd1cf9c",
+    "sourceApiEntry": "top/theillusivec4/curios/api/event/CurioChangeEvent.java",
+    "sourceApiEntrySha256": "15bfabee24ac1658032746e485463145a8b2978201b5ad9abd392f840b44e576",
+    "sourceEventClassEntry": "top/theillusivec4/curios/api/event/CurioChangeEvent.class",
+    "sourceEventClassSha256": "8168bda8c857392118c6e4b1dd2fe93d074b05c9e6bead61d2f15af07e8abba1",
+    "sourceHandlerClassEntry": "top/theillusivec4/curios/common/event/CuriosEventHandler.class",
+    "sourceHandlerClassSha256": "bbd3169f3fd05a5319b4519706f4a6f5b21bbc2a643d7a59b650460f39e0d640",
+    "targetCommit": "8f2f1321e4c3a005e16067aa4dd1eec200946dba",
+    "targetMainJarSha256": "ea1e92cd9dbfb93d2d363e2aced406a1749a4ed3e47bf06cce463903a99fd267",
+    "targetApiJarSha256": "1184802d42c327c70d2c18aaf68f38cbbb1ead6ad4068d28335f032b85602152",
+    "targetApiEntry": "top/theillusivec4/curios/api/event/CurioChangeEvent.java",
+    "targetApiEntrySha256": "13f508379101081c526b78d7d24f7abf24204f901fcdb044da40016a38e4f3eb",
+    "targetEventClassEntry": "top/theillusivec4/curios/api/event/CurioChangeEvent.class",
+    "targetEventClassSha256": "18bb4f8147225dbf9605cc37bcbded701f5bb2c6414a37096c3b74a5e623401e",
+    "targetItemClassEntry": "top/theillusivec4/curios/api/event/CurioChangeEvent$Item.class",
+    "targetItemClassSha256": "6bb5b22bef53e9f72f3c8b2f2718224ca00211720ae63d46d0c91786670f23fa",
+    "targetStateClassEntry": "top/theillusivec4/curios/api/event/CurioChangeEvent$State.class",
+    "targetStateClassSha256": "bfd6c242436033cf3c29f68424699feaa567839b4dc92ca8683a341134eb8877",
+    "targetCommonEventsClassEntry": "top/theillusivec4/curios/common/CuriosCommonEvents.class",
+    "targetCommonEventsClassSha256": "996469de7dbab8362c4ef59af6bb97fb4f99f80a8cc3d16c3a9dbcb11a896df5",
+    "targetStacksHandlerClassEntry": "top/theillusivec4/curios/common/inventory/CurioStacksHandler.class",
+    "targetStacksHandlerClassSha256": "1a45cc7e5f7168f666c384959b592b572472212a6fd57e38c523653e4decf494",
+    "sources": [
+      "https://maven.theillusivec4.top/top/theillusivec4/curios/curios-neoforge/9.2.3+1.21.1/curios-neoforge-9.2.3+1.21.1.jar",
+      "https://github.com/TheIllusiveC4/Curios/blob/7de70d0d4f028fb94f6be49939c24569b4852912/neoforge/src/main/java/top/theillusivec4/curios/api/event/CurioChangeEvent.java",
+      "https://github.com/TheIllusiveC4/Curios/blob/7de70d0d4f028fb94f6be49939c24569b4852912/neoforge/src/main/java/top/theillusivec4/curios/common/event/CuriosEventHandler.java",
+      "https://maven.theillusivec4.top/top/theillusivec4/curios/curios-neoforge/15.0.0+26.1.2/curios-neoforge-15.0.0+26.1.2.jar",
+      "https://github.com/TheIllusiveC4/Curios/blob/8f2f1321e4c3a005e16067aa4dd1eec200946dba/src/main/java/top/theillusivec4/curios/api/event/CurioChangeEvent.java",
+      "https://github.com/TheIllusiveC4/Curios/blob/8f2f1321e4c3a005e16067aa4dd1eec200946dba/src/main/java/top/theillusivec4/curios/common/CuriosCommonEvents.java",
+      "https://github.com/TheIllusiveC4/Curios/blob/8f2f1321e4c3a005e16067aa4dd1eec200946dba/src/main/java/top/theillusivec4/curios/common/inventory/CurioStacksHandler.java"
+    ]
+  }
+}

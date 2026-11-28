@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.Consumer;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.item.component.TooltipDisplay;
+
+/**
+ * The 1.21.1 Block#appendHoverText contract of a project block: called by the generated Item mixin at the end of
+ * Item#appendHoverText for a BlockItem (not a BannerItem) of this block, where 1.21.1 BlockItem#appendHoverText called it
+ * after Item's, with the same stack, context and flag; 1.21.1 tooltip lines go to the consumer in list order.
+ */
+public interface LegacyBlockTooltip {
+    /** The 1.21.1 Block#appendHoverText body: empty. */
+    default void modporterAppendHoverText(ItemStack stack, Item.TooltipContext context, TooltipDisplay display, Consumer<Component> tooltip, TooltipFlag flag) {
+    }
+}

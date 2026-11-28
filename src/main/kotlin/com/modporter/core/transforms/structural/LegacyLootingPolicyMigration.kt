@@ -316,12 +316,20 @@ internal object LegacyLootingPolicyMigration {
         val mixinConfig = source.captureMixinConfig(countMixin)
         val graph = source.verifyCompleteConsumerGraph(policy, countMixin)
 
-        val names = GeneratedNames.allocate(snapshot, countMixin.packageName)
+        val mixinPackages = snapshot.mixinConfigs.mapNotNull { config ->
+            (config.json["package"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+        }.toSet() + countMixin.packageName
+        val sibling = countMixin.packageName.substringBeforeLast('.', "").takeIf { it.isNotBlank() }
+        val policyPackage = listOfNotNull(sibling?.let { "$it.compat.looting" }, "com.modporter.generated.looting", "modporter.generated.looting")
+            .firstOrNull { candidate -> mixinPackages.none { it.isNotBlank() && (candidate == it || candidate.startsWith("$it.")) } }
+            ?: error("Cannot place the generated looting policy outside the project's mixin packages")
+        val names = GeneratedNames.allocate(snapshot, countMixin.packageName, policyPackage)
+        val policyClass = "$policyPackage.${names.policyType}"
         source.verifyMixinPlugin(mixinConfig, countMixin.packageName, names)
         val policySource = renderTemplate(
             inputs.templates.policy,
             mapOf(
-                "PACKAGE" to countMixin.packageName,
+                "PACKAGE" to policyPackage,
                 "POLICY_TYPE" to names.policyType,
                 "KEY_IMPORTS" to "",
                 "KEY_EXPRESSION" to policy.keyExpression,
@@ -333,7 +341,7 @@ internal object LegacyLootingPolicyMigration {
             mapOf(
                 "PACKAGE" to countMixin.packageName,
                 "MOB_MIXIN_TYPE" to names.mobMixinType,
-                "POLICY_TYPE" to names.policyType,
+                "POLICY_TYPE" to policyClass,
                 "MOB_HANDLER" to names.mobHandler
             )
         )
@@ -342,7 +350,7 @@ internal object LegacyLootingPolicyMigration {
             mapOf(
                 "PACKAGE" to countMixin.packageName,
                 "HELPER_MIXIN_TYPE" to names.helperMixinType,
-                "POLICY_TYPE" to names.policyType,
+                "POLICY_TYPE" to policyClass,
                 "HELPER_HANDLER" to names.helperHandler
             )
         )
@@ -362,7 +370,7 @@ internal object LegacyLootingPolicyMigration {
         val javaRoot = countMixin.javaRoot
         val generatedPackagePath = countMixin.packageName.replace('.', '/')
         val policyPath =
-            javaRoot.resolve(generatedPackagePath).resolve("${names.policyType}.java")
+            javaRoot.resolve(policyPackage.replace('.', '/')).resolve("${names.policyType}.java")
         val mobMixinPath =
             javaRoot.resolve(generatedPackagePath).resolve("${names.mobMixinType}.java")
         val helperMixinPath =
@@ -398,7 +406,7 @@ internal object LegacyLootingPolicyMigration {
             mixin = mixinEvidence,
             artifacts = artifacts,
             generatedTypes = listOf(
-                generatedCanonical(names.policyType),
+                policyClass,
                 generatedCanonical(names.mobMixinType),
                 generatedCanonical(names.helperMixinType)
             ),
@@ -2689,23 +2697,23 @@ internal object LegacyLootingPolicyMigration {
         val helperHandler: String
     ) {
         companion object {
-            fun allocate(snapshot: ProjectSnapshot, packageName: String): GeneratedNames {
+            fun allocate(snapshot: ProjectSnapshot, packageName: String, policyPackage: String): GeneratedNames {
                 val existingTypes = snapshot.sources.flatMap { source ->
                     source.unit.findAll(ClassOrInterfaceDeclaration::class.java).map {
                         if (source.packageName.isBlank()) it.nameAsString
                         else "${source.packageName}.${it.nameAsString}"
                     }
                 }.toMutableSet()
-                fun canonical(simple: String): String =
-                    if (packageName.isBlank()) simple else "$packageName.$simple"
-                fun type(base: String): String {
+                fun canonical(owner: String, simple: String): String =
+                    if (owner.isBlank()) simple else "$owner.$simple"
+                fun type(base: String, owner: String = packageName): String {
                     var index = 1
                     var candidate = base
-                    while (canonical(candidate) in existingTypes) {
+                    while (canonical(owner, candidate) in existingTypes) {
                         index++
                         candidate = "$base$index"
                     }
-                    existingTypes += canonical(candidate)
+                    existingTypes += canonical(owner, candidate)
                     return candidate
                 }
 
@@ -2723,7 +2731,7 @@ internal object LegacyLootingPolicyMigration {
                     return candidate
                 }
                 return GeneratedNames(
-                    policyType = type("ModporterLegacyLootingPolicy"),
+                    policyType = type("ModporterLegacyLootingPolicy", policyPackage),
                     mobMixinType = type("ModporterLegacyLootingMobMixin"),
                     helperMixinType = type("ModporterLegacyLootingEnchantmentHelperMixin"),
                     mobHandler = method("modporter\$restoreLegacyLootingEquipmentRoll"),
@@ -3840,27 +3848,27 @@ internal object LegacyLootingPolicyMigration {
         import net.minecraft.world.level.storage.loot.LootContext;
         import net.minecraft.world.level.storage.loot.predicates.LootItemEntityPropertyCondition;
 
-        final class {{POLICY_TYPE}} {
+        public final class {{POLICY_TYPE}} {
             private static final int LEVEL = {{LEVEL}};
             private static final int ONE_PERCENT_BITS = Float.floatToIntBits(0.01F);
 
             private {{POLICY_TYPE}}() {}
 
-            static boolean applies(DamageSource source) {
+            public static boolean applies(DamageSource source) {
                 return source != null && source.is({{KEY_EXPRESSION}});
             }
 
-            static int level() {
+            public static int level() {
                 return LEVEL;
             }
 
-            static float adjustEquipmentRoll(float roll, DamageSource source) {
+            public static float adjustEquipmentRoll(float roll, DamageSource source) {
                 if (!applies(source))
                     return roll;
                 return Math.max(roll - LEVEL * 0.01F, 0.0F);
             }
 
-            static void verifyNativeLootingEquipmentShape(ServerLevel level) {
+            public static void verifyNativeLootingEquipmentShape(ServerLevel level) {
                 Holder<Enchantment> looting = level.registryAccess()
                     .lookupOrThrow(Registries.ENCHANTMENT)
                     .getOrThrow(Enchantments.LOOTING);

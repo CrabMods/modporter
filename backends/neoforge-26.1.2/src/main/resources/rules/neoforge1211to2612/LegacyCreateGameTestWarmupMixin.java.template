@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.modporter.generated.gametest.mixin;
+
+import com.modporter.generated.gametest.LegacyGameTestCallback;
+import net.minecraft.gametest.framework.GameTestInfo;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+
+@Mixin(GameTestInfo.class)
+public abstract class LegacyGameTestWarmupMixin {
+    @ModifyVariable(method = "startExecution(I)Lnet/minecraft/gametest/framework/GameTestInfo;",
+        at = @At("HEAD"), argsOnly = true, ordinal = 0, require = 1)
+    private int modporter$preserveLegacyInitialWarmup(int delay) {
+        return LegacyGameTestCallback.initialPlacementDelay((GameTestInfo) (Object) this, delay);
+    }
+}

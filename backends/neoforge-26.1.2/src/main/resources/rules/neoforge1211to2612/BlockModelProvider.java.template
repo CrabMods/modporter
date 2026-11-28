@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.data.CachedOutput;
+import net.minecraft.data.DataProvider;
+import net.minecraft.data.PackOutput;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
+
+/** Block model provider with the source helper API; the vanilla templates it names keep their texture slots in the target. */
+public abstract class BlockModelProvider implements DataProvider {
+    public static final String BLOCK_FOLDER = "block";
+    protected final PackOutput output;
+    protected final String modid;
+    public final ResourceManager existingFileHelper;
+    public final Map<Identifier, BlockModelBuilder> generatedModels = new LinkedHashMap<>();
+
+    public BlockModelProvider(PackOutput output, String modid, ResourceManager existingFileHelper) {
+        this.output = Objects.requireNonNull(output);
+        this.modid = Objects.requireNonNull(modid);
+        this.existingFileHelper = Objects.requireNonNull(existingFileHelper, "Block models need the datagen resource manager");
+    }
+
+    protected abstract void registerModels();
+
+    @Override
+    public String getName() {
+        return "Block Models: " + modid;
+    }
+
+    private static Identifier extendWithFolder(Identifier id) {
+        return id.getPath().contains("/") ? id : id.withPrefix(BLOCK_FOLDER + "/");
+    }
+
+    public BlockModelBuilder getBuilder(String path) {
+        Objects.requireNonNull(path, "Path must not be null");
+        Identifier location = extendWithFolder(path.contains(":") ? Identifier.parse(path) : Identifier.fromNamespaceAndPath(modid, path));
+        LegacyGeneratedResources.track(existingFileHelper, location.withPrefix("models/").withSuffix(".json"));
+        return generatedModels.computeIfAbsent(location, id -> new BlockModelBuilder(id, existingFileHelper));
+    }
+
+    public Identifier modLoc(String name) { return Identifier.fromNamespaceAndPath(modid, name); }
+    public Identifier mcLoc(String name) { return Identifier.parse(name); }
+
+    public BlockModelBuilder withExistingParent(String name, String parent) { return withExistingParent(name, mcLoc(parent)); }
+    public BlockModelBuilder withExistingParent(String name, Identifier parent) { return getBuilder(name).parent(getExistingFile(parent)); }
+
+    public ModelFile.ExistingModelFile getExistingFile(Identifier path) {
+        ModelFile.ExistingModelFile file = new ModelFile.ExistingModelFile(extendWithFolder(path), existingFileHelper);
+        file.assertExistence();
+        return file;
+    }
+
+    public BlockModelBuilder nested() {
+        return new BlockModelBuilder(Identifier.fromNamespaceAndPath("dummy", "dummy"), existingFileHelper);
+    }
+
+    public BlockModelBuilder cube(String name, Identifier down, Identifier up, Identifier north, Identifier south, Identifier east, Identifier west) {
+        return withExistingParent(name, "cube").texture("down", down).texture("up", up).texture("north", north)
+                .texture("south", south).texture("east", east).texture("west", west);
+    }
+    public BlockModelBuilder singleTexture(String name, Identifier parent, Identifier texture) { return singleTexture(name, parent, "texture", texture); }
+    public BlockModelBuilder singleTexture(String name, Identifier parent, String textureKey, Identifier texture) {
+        return withExistingParent(name, parent).texture(textureKey, texture);
+    }
+    private BlockModelBuilder template(String name, String parent, String textureKey, Identifier texture) {
+        return singleTexture(name, mcLoc(BLOCK_FOLDER + "/" + parent), textureKey, texture);
+    }
+    private BlockModelBuilder sideBottomTop(String name, String parent, Identifier side, Identifier bottom, Identifier top) {
+        return withExistingParent(name, BLOCK_FOLDER + "/" + parent).texture("side", side).texture("bottom", bottom).texture("top", top);
+    }
+    public BlockModelBuilder cubeAll(String name, Identifier texture) { return template(name, "cube_all", "all", texture); }
+    public BlockModelBuilder cubeTop(String name, Identifier side, Identifier top) {
+        return withExistingParent(name, BLOCK_FOLDER + "/cube_top").texture("side", side).texture("top", top);
+    }
+    public BlockModelBuilder cubeBottomTop(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "cube_bottom_top", side, bottom, top); }
+    public BlockModelBuilder cubeColumn(String name, Identifier side, Identifier end) {
+        return withExistingParent(name, BLOCK_FOLDER + "/cube_column").texture("side", side).texture("end", end);
+    }
+    public BlockModelBuilder cubeColumnHorizontal(String name, Identifier side, Identifier end) {
+        return withExistingParent(name, BLOCK_FOLDER + "/cube_column_horizontal").texture("side", side).texture("end", end);
+    }
+    public BlockModelBuilder orientableVertical(String name, Identifier side, Identifier front) {
+        return withExistingParent(name, BLOCK_FOLDER + "/orientable_vertical").texture("side", side).texture("front", front);
+    }
+    public BlockModelBuilder orientableWithBottom(String name, Identifier side, Identifier front, Identifier bottom, Identifier top) {
+        return withExistingParent(name, BLOCK_FOLDER + "/orientable_with_bottom").texture("side", side).texture("front", front)
+                .texture("bottom", bottom).texture("top", top);
+    }
+    public BlockModelBuilder orientable(String name, Identifier side, Identifier front, Identifier top) {
+        return withExistingParent(name, BLOCK_FOLDER + "/orientable").texture("side", side).texture("front", front).texture("top", top);
+    }
+    public BlockModelBuilder crop(String name, Identifier crop) { return template(name, "crop", "crop", crop); }
+    public BlockModelBuilder cross(String name, Identifier cross) { return template(name, "cross", "cross", cross); }
+    public BlockModelBuilder stairs(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "stairs", side, bottom, top); }
+    public BlockModelBuilder stairsOuter(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "outer_stairs", side, bottom, top); }
+    public BlockModelBuilder stairsInner(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "inner_stairs", side, bottom, top); }
+    public BlockModelBuilder slab(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "slab", side, bottom, top); }
+    public BlockModelBuilder slabTop(String name, Identifier side, Identifier bottom, Identifier top) { return sideBottomTop(name, "slab_top", side, bottom, top); }
+    public BlockModelBuilder button(String name, Identifier texture) { return template(name, "button", "texture", texture); }
+    public BlockModelBuilder buttonPressed(String name, Identifier texture) { return template(name, "button_pressed", "texture", texture); }
+    public BlockModelBuilder buttonInventory(String name, Identifier texture) { return template(name, "button_inventory", "texture", texture); }
+    public BlockModelBuilder pressurePlate(String name, Identifier texture) { return template(name, "pressure_plate_up", "texture", texture); }
+    public BlockModelBuilder pressurePlateDown(String name, Identifier texture) { return template(name, "pressure_plate_down", "texture", texture); }
+    public BlockModelBuilder sign(String name, Identifier texture) { return getBuilder(name).texture("particle", texture); }
+    public BlockModelBuilder fencePost(String name, Identifier texture) { return template(name, "fence_post", "texture", texture); }
+    public BlockModelBuilder fenceSide(String name, Identifier texture) { return template(name, "fence_side", "texture", texture); }
+    public BlockModelBuilder fenceInventory(String name, Identifier texture) { return template(name, "fence_inventory", "texture", texture); }
+    public BlockModelBuilder fenceGate(String name, Identifier texture) { return template(name, "template_fence_gate", "texture", texture); }
+    public BlockModelBuilder fenceGateOpen(String name, Identifier texture) { return template(name, "template_fence_gate_open", "texture", texture); }
+    public BlockModelBuilder fenceGateWall(String name, Identifier texture) { return template(name, "template_fence_gate_wall", "texture", texture); }
+    public BlockModelBuilder fenceGateWallOpen(String name, Identifier texture) { return template(name, "template_fence_gate_wall_open", "texture", texture); }
+    public BlockModelBuilder wallPost(String name, Identifier wall) { return template(name, "template_wall_post", "wall", wall); }
+    public BlockModelBuilder wallSide(String name, Identifier wall) { return template(name, "template_wall_side", "wall", wall); }
+    public BlockModelBuilder wallSideTall(String name, Identifier wall) { return template(name, "template_wall_side_tall", "wall", wall); }
+    public BlockModelBuilder wallInventory(String name, Identifier wall) { return template(name, "wall_inventory", "wall", wall); }
+    private BlockModelBuilder pane(String name, String parent, Identifier pane, Identifier edge) {
+        return withExistingParent(name, BLOCK_FOLDER + "/" + parent).texture("pane", pane).texture("edge", edge);
+    }
+    public BlockModelBuilder panePost(String name, Identifier pane, Identifier edge) { return pane(name, "template_glass_pane_post", pane, edge); }
+    public BlockModelBuilder paneSide(String name, Identifier pane, Identifier edge) { return pane(name, "template_glass_pane_side", pane, edge); }
+    public BlockModelBuilder paneSideAlt(String name, Identifier pane, Identifier edge) { return pane(name, "template_glass_pane_side_alt", pane, edge); }
+    public BlockModelBuilder paneNoSide(String name, Identifier pane) { return template(name, "template_glass_pane_noside", "pane", pane); }
+    public BlockModelBuilder paneNoSideAlt(String name, Identifier pane) { return template(name, "template_glass_pane_noside_alt", "pane", pane); }
+    private BlockModelBuilder door(String name, String model, Identifier bottom, Identifier top) {
+        return withExistingParent(name, BLOCK_FOLDER + "/" + model).texture("bottom", bottom).texture("top", top);
+    }
+    public BlockModelBuilder doorBottomLeft(String name, Identifier bottom, Identifier top) { return door(name, "door_bottom_left", bottom, top); }
+    public BlockModelBuilder doorBottomLeftOpen(String name, Identifier bottom, Identifier top) { return door(name, "door_bottom_left_open", bottom, top); }
+    public BlockModelBuilder doorBottomRight(String name, Identifier bottom, Identifier top) { return door(name, "door_bottom_right", bottom, top); }
+    public BlockModelBuilder doorBottomRightOpen(String name, Identifier bottom, Identifier top) { return door(name, "door_bottom_right_open", bottom, top); }
+    public BlockModelBuilder doorTopLeft(String name, Identifier bottom, Identifier top) { return door(name, "door_top_left", bottom, top); }
+    public BlockModelBuilder doorTopLeftOpen(String name, Identifier bottom, Identifier top) { return door(name, "door_top_left_open", bottom, top); }
+    public BlockModelBuilder doorTopRight(String name, Identifier bottom, Identifier top) { return door(name, "door_top_right", bottom, top); }
+    public BlockModelBuilder doorTopRightOpen(String name, Identifier bottom, Identifier top) { return door(name, "door_top_right_open", bottom, top); }
+    public BlockModelBuilder trapdoorBottom(String name, Identifier texture) { return template(name, "template_trapdoor_bottom", "texture", texture); }
+    public BlockModelBuilder trapdoorTop(String name, Identifier texture) { return template(name, "template_trapdoor_top", "texture", texture); }
+    public BlockModelBuilder trapdoorOpen(String name, Identifier texture) { return template(name, "template_trapdoor_open", "texture", texture); }
+    public BlockModelBuilder trapdoorOrientableBottom(String name, Identifier texture) { return template(name, "template_orientable_trapdoor_bottom", "texture", texture); }
+    public BlockModelBuilder trapdoorOrientableTop(String name, Identifier texture) { return template(name, "template_orientable_trapdoor_top", "texture", texture); }
+    public BlockModelBuilder trapdoorOrientableOpen(String name, Identifier texture) { return template(name, "template_orientable_trapdoor_open", "texture", texture); }
+    public BlockModelBuilder torch(String name, Identifier torch) { return template(name, "template_torch", "torch", torch); }
+    public BlockModelBuilder torchWall(String name, Identifier torch) { return template(name, "template_torch_wall", "torch", torch); }
+    public BlockModelBuilder carpet(String name, Identifier wool) { return template(name, "carpet", "wool", wool); }
+    public BlockModelBuilder leaves(String name, Identifier texture) { return template(name, "leaves", "all", texture); }
+
+    protected void clear() {
+        generatedModels.clear();
+    }
+
+    @Override
+    public CompletableFuture<?> run(CachedOutput cache) {
+        clear();
+        registerModels();
+        return generateAll(cache);
+    }
+
+    protected CompletableFuture<?> generateAll(CachedOutput cache) {
+        var paths = output.createPathProvider(PackOutput.Target.RESOURCE_PACK, "models");
+        List<CompletableFuture<?>> futures = new ArrayList<>();
+        for (BlockModelBuilder model : generatedModels.values()) {
+            LegacyCutoutMaterials materials = new LegacyCutoutMaterials(existingFileHelper, modid);
+            futures.add(DataProvider.saveStable(cache, model.toJson(generatedModels::get, materials::request), paths.json(model.getLocation())));
+            if (!materials.isEmpty()) {
+                var materialPaths = output.createPathProvider(PackOutput.Target.RESOURCE_PACK, "modporter/cutout-materials");
+                futures.add(DataProvider.saveStable(cache, materials.toJson(), materialPaths.json(model.getLocation())));
+            }
+        }
+        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
+    }
+}

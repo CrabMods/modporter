@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Util;
+import net.minecraft.util.datafix.DataFixTypes;
+import net.minecraft.world.level.storage.SavedDataStorage;
+import net.neoforged.neoforge.common.IOUtilities;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * The 1.21.1 files of this mod's 1.21.1 saved data. 26.1.2 SavedDataStorage#getDataFile (SavedDataStorage.java:65-72) places
+ * a type at {@code <data folder>/<namespace>/<path>.dat} of the 26.1.2 level folder; a type created by
+ * {@code @HELPER@} is read and written (:95-111, :228-241) at the 1.21.1 file
+ * {@code <1.21.1 dimension folder>/data/<name>.dat} (DimensionDataStorage.java:39-41) instead. After reading one, the
+ * temporary files 1.21.1 cleaned next to it (DimensionDataStorage.java:109-112, prefix {@code <name>}) are cleaned the
+ * way 26.1.2 schedules its own cleanup (:141-145).
+ */
+@Mixin(SavedDataStorage.class)
+public abstract class LegacySavedDataFileMixin {
+    @Shadow
+    @Final
+    private Path dataFolder;
+
+    @Shadow
+    @Final
+    private ServerLevel level;
+
+    @Shadow
+    private CompletableFuture<?> pendingWriteFuture;
+
+    @Inject(method = "getDataFile", at = @At("HEAD"), cancellable = true)
+    private void modporter$legacyDataFile(Identifier id, CallbackInfoReturnable<Path> result) {
+        Path file = @HELPER@.legacyFile(id, this.level, this.dataFolder);
+        if (file != null) {
+            result.setReturnValue(file);
+        }
+    }
+
+    @Inject(method = "readTagFromDisk", at = @At("RETURN"))
+    private void modporter$legacyCleanup(Path dataFile, DataFixTypes type, int newVersion, CallbackInfoReturnable<?> result) {
+        Path folder = @HELPER@.legacyFolder(this.level, this.dataFolder);
+        String name = dataFile.getFileName().toString();
+        if (!name.endsWith(".dat") || !folder.equals(dataFile.getParent()) || folder.equals(this.dataFolder)) {
+            return;
+        }
+        String prefix = name.substring(0, name.length() - ".dat".length());
+        this.pendingWriteFuture = this.pendingWriteFuture.thenRunAsync(() -> IOUtilities.tryCleanupTempFiles(folder, prefix), Util.ioPool());
+    }
+}

@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Map;
+import net.minecraft.client.Camera;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.Holder;
+import net.minecraft.world.clock.WorldClock;
+
+/**
+ * What 1.21.1 read from a client level's dimension effects and dimension type that 26.1.2 removed (round 12 lead decision 4).
+ * 1.21.1 chose a level's effects by its dimension type's {@code effects} id (DimensionSpecialEffects#forType, NeoForge
+ * DimensionSpecialEffectsManager#getForType); 26.1.2 removed the id, the effects and the fixed time value. The answers are looked
+ * up by the level's dimension type: the vanilla types with the 1.21.1 vanilla effects and fixed times (overworld and overworld_caves:
+ * OverworldEffects, the overworld clock; the_nether: NetherEffects, fixed time 18000; the_end: EndEffects, fixed time 6000), this
+ * mod's own types with the effects and fixed time their 1.21.1 definitions named, and the types of linked ModPorter libraries through
+ * the class their client-contract manifests declare. Any other type has no known 1.21.1 effects and fails with an
+ * IllegalStateException naming it.
+ */
+public final class LegacyDimensionEffects {
+    /** 1.21.1 isFoggyAt of the vanilla types and of this mod's own types, whose effects answer independently of the position. */
+    private static final Map<String, Boolean> MODPORTER_FOGGY = Map.ofEntries(@FOGGY@);
+    /** 1.21.1 fixed times (DimensionType#fixedTime) of the fixed-time types among them; the others follow their default clock. */
+    private static final Map<String, Long> MODPORTER_FIXED_TIME = Map.ofEntries(@FIXED@);
+    /** 1.21.1 DimensionSpecialEffects#skyType of their effects (OverworldEffects NORMAL, NetherEffects NONE, EndEffects END). */
+    private static final Map<String, String> MODPORTER_SKY_TYPE = Map.ofEntries(@SKY_TYPES@);
+
+    private LegacyDimensionEffects() {
+    }
+
+    /**
+     * 1.21.1 {@code level.effects().isFoggyAt(x, y)}, with the arguments 1.21.1 passed (LevelRenderer.java:952: the camera's
+     * {@code Mth.floor(x)} and {@code Mth.floor(y)}).
+     */
+    public static boolean isFoggyAt(ClientLevel level, int x, int y) {
+        String type = modporter$type(level);
+        Boolean foggy = MODPORTER_FOGGY.get(type);
+        if (foggy != null) {
+            return foggy;
+        }
+@LINKED_FOGGY@        throw modporter$unknown(type, "DimensionSpecialEffects#isFoggyAt(" + x + ", " + y + ")");
+    }
+
+    /**
+     * 1.21.1 {@code level.getTimeOfDay(partialTick)}: {@code dimensionType().timeOfDay(getDayTime())} (Level.java, DimensionType.java:168-172;
+     * 1.21.1 ignored the partial tick), the fixed time of a fixed-time type, else the day time 1.21.1 synced to the client, which is
+     * the total ticks of the type's default clock (the overworld clock carries the 1.21.1 overworld day time).
+     */
+    public static float timeOfDay(ClientLevel level, float partialTick) {
+        String type = modporter$type(level);
+        if (MODPORTER_FOGGY.containsKey(type)) {
+            Long fixed = MODPORTER_FIXED_TIME.get(type);
+            if (fixed != null) {
+                return modporter$timeOfDay(fixed);
+            }
+            Holder<WorldClock> clock = level.dimensionType().defaultClock().orElseThrow(() -> new IllegalStateException("Dimension type "
+                + type + " has no default clock carrying its 1.21.1 day time"));
+            return modporter$timeOfDay(level.clockManager().getTotalTicks(clock));
+        }
+@LINKED_TIME@        throw modporter$unknown(type, "Level#getTimeOfDay");
+    }
+
+    /**
+     * How many times this frame the level's ported 1.21.1 {@code DimensionSpecialEffects#renderSky} override runs the sky fog setup
+     * it was handed, or -1 when its effects have no renderSky override (1.21.1 LevelRenderer#renderSky then drew the sky itself).
+     */
+    public static int skyFogRuns(ClientLevel level, Camera camera, float partialTick, boolean foggy) {
+        String type = modporter$type(level);
+        if (MODPORTER_FOGGY.containsKey(type)) {
+            return -1;
+        }
+@LINKED_RUNS@        throw modporter$unknown(type, "DimensionSpecialEffects#renderSky");
+    }
+
+    /** 1.21.1 {@code level.effects().skyType()} as its name: "NONE", "NORMAL" or "END" (LevelRenderer.java:1598 tested it). */
+    public static String skyType(ClientLevel level) {
+        String type = modporter$type(level);
+        String sky = MODPORTER_SKY_TYPE.get(type);
+        if (sky != null) {
+            return sky;
+        }
+@LINKED_SKY@        throw modporter$unknown(type, "DimensionSpecialEffects#skyType");
+    }
+
+    private static String modporter$type(ClientLevel level) {
+        return level.dimensionTypeRegistration().unwrapKey().map(key -> key.identifier().toString()).orElse("[unregistered]");
+    }
+
+    /** 1.21.1 DimensionType#timeOfDay (DimensionType.java:168-172) of a day time. */
+    private static float modporter$timeOfDay(long dayTime) {
+        double scaled = (double) dayTime / 24000.0 - 0.25;
+        double d0 = scaled - Math.floor(scaled);
+        double d1 = 0.5 - Math.cos(d0 * Math.PI) / 2.0;
+        return (float) (d0 * 2.0 + d1) / 3.0F;
+    }
+
+    private static IllegalStateException modporter$unknown(String type, String read) {
+        return new IllegalStateException("Dimension type " + type + " has no known 1.21.1 dimension effects: it is not a vanilla type, not "
+            + "declared by @MODID@ and not covered by the dimensionEffects entry of a linked ModPorter library manifest, so its 1.21.1 "
+            + read + " cannot be reproduced");
+    }
+}

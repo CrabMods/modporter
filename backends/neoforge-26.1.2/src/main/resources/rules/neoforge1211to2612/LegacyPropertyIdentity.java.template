@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.level.block.state.properties.EnumProperty;
+
+/**
+ * Minecraft 1.21.1 had behavior-free {@code EnumProperty} subclasses (such as {@code DirectionProperty}, which only
+ * passed {@code Direction.class} to its parent). Minecraft 26.1.2 merged them into {@link EnumProperty} itself, so
+ * such a property is identified by its value class.
+ */
+public final class LegacyPropertyIdentity {
+    private LegacyPropertyIdentity() {}
+
+    public static boolean isEnumOf(Object property, Class<?> valueClass) {
+        return property instanceof EnumProperty<?> enumProperty && enumProperty.getValueClass() == valueClass;
+    }
+}

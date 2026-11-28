@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.DoubleSupplier;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.particle.SingleQuadParticle;
+import net.minecraft.client.particle.SpriteSet;
+
+/** Preserve the old motion distribution and per-particle sprite RNG stream. */
+public abstract class LegacyTextureSheetParticle extends SingleQuadParticle {
+    protected LegacyTextureSheetParticle(ClientLevel level, double x, double y, double z) {
+        super(level, x, y, z, null);
+    }
+
+    protected LegacyTextureSheetParticle(ClientLevel level, double x, double y, double z, double xs, double ys, double zs) {
+        this(level, x, y, z, xs, ys, zs, java.lang.Math::random);
+    }
+
+    protected LegacyTextureSheetParticle(ClientLevel level, double x, double y, double z, double xs, double ys, double zs, DoubleSupplier random) {
+        super(level, x, y, z, null);
+        this.xd = xs + (random.getAsDouble() * 2.0 - 1.0) * 0.4F;
+        this.yd = ys + (random.getAsDouble() * 2.0 - 1.0) * 0.4F;
+        this.zd = zs + (random.getAsDouble() * 2.0 - 1.0) * 0.4F;
+        double speed = (random.getAsDouble() + random.getAsDouble() + 1.0) * 0.15F;
+        double length = java.lang.Math.sqrt(this.xd * this.xd + this.yd * this.yd + this.zd * this.zd);
+        this.xd = this.xd / length * speed * 0.4F;
+        this.yd = this.yd / length * speed * 0.4F + 0.1F;
+        this.zd = this.zd / length * speed * 0.4F;
+    }
+
+    public void pickSprite(SpriteSet sprites) { setSprite(sprites.get(this.random)); }
+@SPRITE_ATLAS_LAYER@
+}

@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.Dynamic;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.ByteTag;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.util.datafix.DataFixTypes;
+import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.saveddata.maps.MapBanner;
+import net.minecraft.world.level.saveddata.maps.MapFrame;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * 1.21.1 MapItemSavedData#load(CompoundTag, Provider) and #save(CompoundTag, Provider) (MapItemSavedData.java:102-180)
+ * for project subclasses of the 26.1.2 MapItemSavedData, whose own form is the codec MapItemSavedData.CODEC
+ * (MapItemSavedData.java:49-62).
+ * <p>
+ * {@link #save} writes the 1.21.1 keys (dimension, xCenter, zCenter, scale, colors, trackingPosition,
+ * unlimitedTracking, locked, banners, frames), every one of them as 1.21.1 did, with the values of the 26.1.2 codec (a
+ * banner name is an NBT text component, 26.1.2 MapBanner.java:16-21, where 1.21.1 wrote a JSON string), and
+ * {@value #DATA_VERSION} with the current data version. {@link #load} reads a compound without that key as 1.21.1 data
+ * (version 3955): it first runs the vanilla SAVED_DATA_MAP_DATA fixer from that version, which converts 1.21.1 banner
+ * names as it does for vanilla map files, then reads every field with the 1.21.1 rules (missing or mistyped numbers
+ * 0, a missing trackingPosition byte true, colors kept only with 16384 entries, a legacy numeric dimension, banners
+ * parsed leniently with a warning, frames without a 3-int position skipped) and builds the 26.1.2 data through its
+ * codec, whose constructor (MapItemSavedData.java:97-123) then adds the banner and frame decorations as 1.21.1 load did.
+ */
+public final class LegacyMapItemSavedData {
+    private static final org.slf4j.Logger LOGGER = com.mojang.logging.LogUtils.getLogger();
+    /** The data version key of the port's saved map compounds; the project source may not name it (checked by the port). */
+    private static final String DATA_VERSION = "modporter:data_version";
+    /** 1.21.1 SharedConstants.WORLD_VERSION. */
+    private static final int LEGACY_DATA_VERSION = 3955;
+
+    private LegacyMapItemSavedData() {}
+
+    /** 1.21.1 MapItemSavedData.load(tag, registries). */
+    public static MapItemSavedData load(CompoundTag stored, HolderLookup.Provider registries) {
+        CompoundTag tag = stored.copy();
+        int version = tag.getIntOr(DATA_VERSION, LEGACY_DATA_VERSION);
+        tag.remove(DATA_VERSION);
+        int current = SharedConstants.getCurrentVersion().dataVersion().version();
+        if (version < current) {
+            CompoundTag file = new CompoundTag();
+            file.put("data", tag);
+            tag = DataFixTypes.SAVED_DATA_MAP_DATA.update(DataFixers.getDataFixer(), file, version, current).getCompoundOrEmpty("data");
+        }
+        Tag dimensionTag = tag.get("dimension");
+        ResourceKey<Level> dimension = parseLegacyDimension(dimensionTag).resultOrPartial(LOGGER::error)
+            .orElseThrow(() -> new IllegalArgumentException("Invalid map dimension: " + dimensionTag));
+        RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
+        List<MapBanner> banners = MapBanner.CODEC.listOf().parse(ops, tag.get("banners"))
+            .resultOrPartial(error -> LOGGER.warn("Failed to parse map banner: '{}'", error)).orElse(List.of());
+        ListTag frames = new ListTag();
+        Tag frameList = tag.get("frames");
+        if (frameList instanceof ListTag list && list.stream().allMatch(CompoundTag.class::isInstance)) {
+            for (Tag entry : list) {
+                CompoundTag frame = (CompoundTag) entry;
+                Optional<int[]> pos = frame.getIntArray("pos").filter(values -> values.length == 3);
+                if (pos.isPresent()) {
+                    BlockPos position = new BlockPos(pos.get()[0], pos.get()[1], pos.get()[2]);
+                    frames.add(MapFrame.CODEC.encodeStart(NbtOps.INSTANCE,
+                        new MapFrame(position, frame.getIntOr("rotation", 0), frame.getIntOr("entity_id", 0))).getOrThrow());
+                }
+            }
+        }
+        CompoundTag canonical = new CompoundTag();
+        canonical.putString("dimension", dimension.identifier().toString());
+        canonical.putInt("xCenter", tag.getIntOr("xCenter", 0));
+        canonical.putInt("zCenter", tag.getIntOr("zCenter", 0));
+        canonical.putByte("scale", tag.getByteOr("scale", (byte) 0));
+        canonical.putByteArray("colors", tag.getByteArray("colors").orElse(new byte[0]));
+        canonical.putBoolean("trackingPosition", !(tag.get("trackingPosition") instanceof ByteTag) || tag.getBooleanOr("trackingPosition", false));
+        canonical.putBoolean("unlimitedTracking", tag.getBooleanOr("unlimitedTracking", false));
+        canonical.putBoolean("locked", tag.getBooleanOr("locked", false));
+        canonical.put("banners", MapBanner.CODEC.listOf().encodeStart(ops, banners).getOrThrow());
+        canonical.put("frames", frames);
+        return MapItemSavedData.CODEC.parse(ops, canonical).getOrThrow();
+    }
+
+    /** 1.21.1 MapItemSavedData#save(tag, registries): every 1.21.1 key in its 26.1.2 value form, and the data version. */
+    public static CompoundTag save(MapItemSavedData data, CompoundTag tag, HolderLookup.Provider registries) {
+        CompoundTag encoded = (CompoundTag) MapItemSavedData.CODEC.encodeStart(registries.createSerializationContext(NbtOps.INSTANCE), data).getOrThrow();
+        // The 26.1.2 codec leaves out default values; 1.21.1 wrote every key, and its load reads a missing one differently (banners warn).
+        if (!encoded.contains("scale")) encoded.putByte("scale", (byte) 0);
+        if (!encoded.contains("trackingPosition")) encoded.putBoolean("trackingPosition", true);
+        if (!encoded.contains("unlimitedTracking")) encoded.putBoolean("unlimitedTracking", false);
+        if (!encoded.contains("locked")) encoded.putBoolean("locked", false);
+        if (!encoded.contains("banners")) encoded.put("banners", new ListTag());
+        if (!encoded.contains("frames")) encoded.put("frames", new ListTag());
+        for (String key : encoded.keySet()) {
+            tag.put(key, encoded.get(key));
+        }
+        tag.putInt(DATA_VERSION, SharedConstants.getCurrentVersion().dataVersion().version());
+        return tag;
+    }
+
+    /** 1.21.1 DimensionType#parseLegacy (DimensionType.java): -1, 0 and 1 name the vanilla dimensions, else a level id. */
+    private static DataResult<ResourceKey<Level>> parseLegacyDimension(@Nullable Tag tag) {
+        Dynamic<Tag> dynamic = new Dynamic<>(NbtOps.INSTANCE, tag);
+        Optional<Number> number = dynamic.asNumber().result();
+        if (number.isPresent()) {
+            int id = number.get().intValue();
+            if (id == -1) return DataResult.success(Level.NETHER);
+            if (id == 0) return DataResult.success(Level.OVERWORLD);
+            if (id == 1) return DataResult.success(Level.END);
+        }
+        return Level.RESOURCE_KEY_CODEC.parse(dynamic);
+    }
+}

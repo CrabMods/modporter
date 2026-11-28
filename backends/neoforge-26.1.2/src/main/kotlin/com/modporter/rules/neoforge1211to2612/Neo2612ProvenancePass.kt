@@ -11,7 +11,7 @@ import java.util.Properties
 import kotlin.io.path.*
 
 /** Retain the input port's attribution while describing this exact migration and its generated code. */
-class Neo2612ProvenancePass(private val context: MigrationContext) : ProjectScopedPass {
+class Neo2612ProvenancePass(private val context: MigrationContext, private val carriedOutputs: Neo2612CarriedOutputs = Neo2612CarriedOutputs()) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 provenance"
     override val order = 4
     private val json = Json { prettyPrint = true }
@@ -39,13 +39,15 @@ class Neo2612ProvenancePass(private val context: MigrationContext) : ProjectScop
         }
         try {
             val properties = Properties().apply { project.resolve("gradle.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
-            val modId = properties.getProperty("mod_id") ?: properties.getProperty("modid")
-            require(modId == null || modId.matches(Regex("[a-z][a-z0-9_]{1,63}"))) { "Support provenance needs a literal owning mod_id" }
-            val support = if (modId != null) project.resolve("src/main/java/com/modporter/generated/$modId/v2612") else null
+            // The mod's own Gradle project (a subproject of a multi-project build such as WorldEdit's worldedit-forge):
+            // generated support sources live in it and the acceptance runner reads the record from it.
+            val module = GradleModLayout.modModule(project)
+            val modId = Neo2612ModMetadata.supportOwner(module)
+            val support = if (modId != null) module.resolve("src/main/java/com/modporter/generated/$modId/v2612") else null
             val files = if (support?.isDirectory() == true) Files.walk(support).use { paths -> paths.filter { it.isRegularFile() && it.extension == "java" }.sorted().toList() } else emptyList()
             val records = buildJsonArray { for (file in files) add(buildJsonObject {
                 require(file.readText().contains("SPDX-License-Identifier: Apache-2.0")) { "Generated support source has no declared license: ${file.name}" }
-                put("path", project.relativize(file).toString().replace('\\', '/')); put("sha256", sha(file)); put("license", "Apache-2.0")
+                put("path", module.relativize(file).toString().replace('\\', '/')); put("sha256", sha(file)); put("license", "Apache-2.0")
             }) }
             if (files.isNotEmpty()) {
                 val license = project.resolve("MODPORTER-LICENSES/neoforge-26.1.2/Apache-2.0.txt")
@@ -54,12 +56,64 @@ class Neo2612ProvenancePass(private val context: MigrationContext) : ProjectScop
                 require(!license.exists() || license.readText() == text) { "Support license conflicts with an input file" }
                 update(license, text)
             }
-            val metadata = project.resolve("MODPORTER-PROVENANCE.json")
-            if (metadata.exists()) {
+            val metadata = module.resolve("MODPORTER-PROVENANCE.json")
+            val tool = Path.of(Neo2612ProvenancePass::class.java.protectionDomain.codeSource.location.toURI())
+            fun generator() = buildJsonObject {
+                put("name", AppInfo.name); put("version", AppInfo.version); put("repository", "https://github.com/CrabMods/modporter"); put("license", "Apache-2.0")
+                if (tool.isRegularFile()) { put("jarFile", tool.name); put("jarSha256", sha(tool)); put("distribution", "development") }
+                else put("distribution", "development classes")
+            }
+            fun migration() = buildJsonObject {
+                put("from", context.source.platform); put("to", context.target.platform); put("targetLoaderVersion", context.target.loaderVersion)
+                put("rulePack", "neoforge1211-neoforge2612"); put("validation", "separate exact-artifact strict receipts")
+                val inventory = project.resolve(".modporter/source-sdk/inventory-current.json")
+                if (inventory.isRegularFile()) put("sourceSdkInventorySha256", sha(inventory))
+            }
+            // Carried data generator outputs (Neo2612CarriedOutputs): each converted file with its accepted 1.21.1 source
+            // and the statement skipped at 26.1.2.
+            val carried = carriedOutputs.outputs(project)
+            val carriedRoot = GradleModLayout.modModule(project).resolve(Neo2612CarriedOutputs.ROOT)
+            val carriedRecord: JsonElement = if (carried.isEmpty()) JsonNull else buildJsonObject {
+                put("root", project.relativize(carriedRoot).toString().replace('\\', '/'))
+                put("rule", Neo2612CarriedOutputs.RULE)
+                put("reason", "accepted 1.21.1 outputs of data generator statements skipped because they need an optional integration without a NeoForge 26.1.2 build; each keeps its neoforge:mod_loaded condition")
+                putJsonArray("files") {
+                    for (output in carried) add(buildJsonObject {
+                        val file = carriedRoot.resolve(output.path)
+                        put("path", output.path); put("sha256", if (file.isRegularFile()) sha(file) else output.sourceSha256)
+                        put("recipe", output.recipe); put("statement", output.statement); put("integration", output.integration)
+                        put("acceptedOutput", project.relativize(output.source).toString().replace('\\', '/')); put("acceptedSha256", output.sourceSha256)
+                    })
+                }
+            }
+            if (!metadata.exists()) {
+                // An input without a ModPorter record (a 1.21.1 project ported by the CLI, not an exported candidate):
+                // this migration starts the record. It names the producer JAR, the migration and every generated file;
+                // the input itself is identified by the acceptance runner's pinned original source and input tree.
+                val version = Neo2612Packaging.literalProjectVersion(module) ?: Neo2612Packaging.literalProjectVersion(project) ?: properties.getProperty("mod_version")
+                val candidate = buildJsonObject {
+                    Neo2612ModMetadata.modIdOrNull(module)?.let { put("modId", it) }
+                    if (version != null) put("version", version)
+                    put("kind", "generated port of a NeoForge 1.21.1 source project without a ModPorter input record")
+                }
+                val output = buildJsonObject {
+                    put("schemaVersion", 2)
+                    put("generator", generator())
+                    put("candidate", candidate)
+                    put("inputPort", JsonNull)
+                    put("migration", migration())
+                    put("generatedSupportSources", records)
+                    put("supportLicense", if (files.isEmpty()) JsonNull else JsonPrimitive("Apache-2.0"))
+                    putJsonObject("policy") { put("metadataAndPackagingEditsOnly", false); put("modLogicHandPatches", false) }
+                    if (carried.isNotEmpty()) put("carriedDataOutputs", carriedRecord)
+                }
+                update(metadata, json.encodeToString(JsonObject.serializer(), output) + "\n")
+            } else {
                 val input = json.parseToJsonElement(metadata.readText()).jsonObject
                 val priorMigration = input["migration"]?.jsonObject
                 if (priorMigration?.get("to")?.jsonPrimitive?.content == context.target.platform) {
-                    require(priorMigration["from"]?.jsonPrimitive?.content == context.source.platform && input["generatedSupportSources"] == records) {
+                    require(priorMigration["from"]?.jsonPrimitive?.content == context.source.platform && input["generatedSupportSources"] == records &&
+                        (input["carriedDataOutputs"] ?: JsonNull) == carriedRecord) {
                         "Previously migrated provenance no longer matches its source-bound generated files"
                     }
                 } else {
@@ -69,22 +123,13 @@ class Neo2612ProvenancePass(private val context: MigrationContext) : ProjectScop
                     val version = Neo2612Packaging.literalProjectVersion(project) ?: properties.getProperty("mod_version")
                         ?: throw IllegalArgumentException("A prior candidate needs a literal target project version or mod_version")
                     val candidate = input.getValue("candidate").jsonObject
-                    val tool = Path.of(Neo2612ProvenancePass::class.java.protectionDomain.codeSource.location.toURI())
-                    val generator = buildJsonObject {
-                        put("name", AppInfo.name); put("version", AppInfo.version); put("repository", "https://github.com/CrabMods/modporter"); put("license", "Apache-2.0")
-                        if (tool.isRegularFile()) { put("jarFile", tool.name); put("jarSha256", sha(tool)); put("distribution", "development") }
-                        else put("distribution", "development classes")
-                    }
-                    val migration = buildJsonObject {
-                        put("from", context.source.platform); put("to", context.target.platform); put("targetLoaderVersion", context.target.loaderVersion)
-                        put("rulePack", "neoforge1211-neoforge2612"); put("validation", "separate exact-artifact strict receipts")
-                        val inventory = project.resolve(".modporter/source-sdk/inventory-current.json")
-                        if (inventory.isRegularFile()) put("sourceSdkInventorySha256", sha(inventory))
-                    }
+                    val generator = generator()
+                    val migration = migration()
                     val policy = input["policy"]?.jsonObject.orEmpty() + mapOf("metadataAndPackagingEditsOnly" to JsonPrimitive(false), "modLogicHandPatches" to JsonPrimitive(false))
                     val output = JsonObject(input + mapOf("schemaVersion" to JsonPrimitive(2), "inputPort" to input, "generator" to generator,
                         "candidate" to JsonObject(candidate + ("version" to JsonPrimitive(version))), "migration" to migration,
-                        "generatedSupportSources" to records, "supportLicense" to if (files.isEmpty()) JsonNull else JsonPrimitive("Apache-2.0"), "policy" to JsonObject(policy)))
+                        "generatedSupportSources" to records, "supportLicense" to if (files.isEmpty()) JsonNull else JsonPrimitive("Apache-2.0"), "policy" to JsonObject(policy)) +
+                        if (carried.isEmpty()) emptyMap() else mapOf("carriedDataOutputs" to carriedRecord))
                     update(metadata, json.encodeToString(JsonObject.serializer(), output) + "\n")
                     val notice = project.resolve("MODPORTER-NOTICE")
                     if (notice.exists()) {

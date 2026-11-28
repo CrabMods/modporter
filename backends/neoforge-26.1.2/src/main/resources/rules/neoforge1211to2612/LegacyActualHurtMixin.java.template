@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @FRAMES@;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import java.util.Stack;
+import net.minecraft.advancements.criterion.EntityHurtPlayerTrigger;
+import net.minecraft.advancements.criterion.PlayerHurtEntityTrigger;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.neoforged.neoforge.common.damagesource.DamageContainer;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+
+/**
+ * Restores the 1.21.1 outer hurt bookkeeping consumed by a source-owned actuallyHurt body. Activation is performed by
+ * the migrated source entry, so an inherited marker alone never changes a descendant override which does not call super.
+ */
+@Mixin(LivingEntity.class)
+public abstract class LegacyActualHurtMixin {
+    @Shadow
+    protected Stack<DamageContainer> damageContainers;
+
+    @WrapMethod(method = "hurtServer(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z")
+    private boolean @PREFIX@$frame(ServerLevel level, DamageSource source, float damage, Operation<Boolean> original) {
+        LivingEntity entity = (LivingEntity) (Object) this;
+        LegacyActualHurtFrames.Frame frame = LegacyActualHurtFrames.open(entity);
+        try {
+            return original.call(level, source, damage);
+        } finally {
+            LegacyActualHurtFrames.close(frame);
+        }
+    }
+
+    @WrapOperation(method = "hurtServer(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;applyItemBlocking(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)F"), require = 1)
+    private float @PREFIX@$preBlock(LivingEntity entity, ServerLevel level, DamageSource source, float damage,
+                                     Operation<Float> original) {
+        LegacyActualHurtFrames.capturePreBlock(entity, damage);
+        return original.call(entity, level, source, damage);
+    }
+
+    // The target stores lastHurt from the pre-reduction local before this point. Reload only for later effects/criteria.
+    @ModifyVariable(method = "hurtServer(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;resolveMobResponsibleForDamage(Lnet/minecraft/world/damagesource/DamageSource;)V", shift = At.Shift.BEFORE),
+        index = 3, require = 1)
+    private float @PREFIX@$finalDamage(float nativeDamage) {
+        LivingEntity entity = (LivingEntity) (Object) this;
+        DamageContainer container = this.damageContainers.peek();
+        return LegacyActualHurtFrames.finalDamage(entity, container, nativeDamage);
+    }
+
+    @WrapOperation(method = "hurtServer(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/advancements/criterion/EntityHurtPlayerTrigger;trigger(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/damagesource/DamageSource;FFZ)V"), require = 1)
+    private void @PREFIX@$entityCriterion(EntityHurtPlayerTrigger trigger, ServerPlayer player, DamageSource source,
+                                            float nativeOriginal, float nativeFinal, boolean blocked, Operation<Void> original) {
+        LivingEntity entity = (LivingEntity) (Object) this;
+        DamageContainer container = this.damageContainers.peek();
+        original.call(trigger, player, source,
+            LegacyActualHurtFrames.criterionOriginal(entity, container, nativeOriginal),
+            LegacyActualHurtFrames.criterionFinal(entity, container, nativeFinal), blocked);
+    }
+
+    @WrapOperation(method = "hurtServer(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/advancements/criterion/PlayerHurtEntityTrigger;trigger(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/damagesource/DamageSource;FFZ)V"), require = 1)
+    private void @PREFIX@$playerCriterion(PlayerHurtEntityTrigger trigger, ServerPlayer player, Entity victim,
+                                            DamageSource source, float nativeOriginal, float nativeFinal, boolean blocked,
+                                            Operation<Void> original) {
+        LivingEntity entity = (LivingEntity) (Object) this;
+        DamageContainer container = this.damageContainers.peek();
+        original.call(trigger, player, victim, source,
+            LegacyActualHurtFrames.criterionOriginal(entity, container, nativeOriginal),
+            LegacyActualHurtFrames.criterionFinal(entity, container, nativeFinal), blocked);
+    }
+
+    @WrapOperation(method = "hurtServer(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;onDamageTaken(Lnet/neoforged/neoforge/common/damagesource/DamageContainer;)V"), require = 1)
+    private void @PREFIX@$onDamageTaken(LivingEntity entity, DamageContainer container, Operation<Void> original) {
+        if (!LegacyActualHurtFrames.active(entity, container)) {
+            original.call(entity, container);
+        }
+    }
+
+    @WrapOperation(method = "hurtServer(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+        at = @At(value = "INVOKE", target = "Lnet/neoforged/neoforge/common/CommonHooks;onLivingDamagePost(Lnet/minecraft/world/entity/LivingEntity;Lnet/neoforged/neoforge/common/damagesource/DamageContainer;)V"), require = 1)
+    private void @PREFIX@$post(LivingEntity entity, DamageContainer container, Operation<Void> original) {
+        if (!LegacyActualHurtFrames.active(entity, container)) {
+            original.call(entity, container);
+        }
+    }
+}

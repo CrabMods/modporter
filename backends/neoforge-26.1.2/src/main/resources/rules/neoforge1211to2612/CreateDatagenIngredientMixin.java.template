@@ -1,0 +1,27 @@
+package com.simibubi.create.foundation.mixin;
+
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import com.mojang.serialization.Codec;
+import com.simibubi.create.foundation.data.SimpleDatagenIngredient;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.neoforged.neoforge.data.loading.DatagenModLoader;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(Ingredient.class)
+public abstract class ModporterDatagenIngredientValueMixin {
+    @ModifyExpressionValue(method = "<clinit>", at = @At(value = "INVOKE",
+        target = "Lnet/neoforged/neoforge/common/crafting/IngredientCodecs;codec(Lcom/mojang/serialization/Codec;)Lcom/mojang/serialization/Codec;"))
+    private static Codec<Ingredient> modporter$includeDatagenIngredient(Codec<Ingredient> original) {
+        return SimpleDatagenIngredient.encodeNames(original);
+    }
+
+    @Inject(method = "isEmpty", at = @At("HEAD"), cancellable = true)
+    private void modporter$namedIngredientIsPresent(CallbackInfoReturnable<Boolean> callback) {
+        if (DatagenModLoader.isRunningDataGen() && ((Ingredient) (Object) this).getCustomIngredient() instanceof SimpleDatagenIngredient) {
+            callback.setReturnValue(false);
+        }
+    }
+}

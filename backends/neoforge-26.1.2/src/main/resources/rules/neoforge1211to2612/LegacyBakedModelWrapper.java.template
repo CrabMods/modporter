@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.List;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.cuboid.ItemTransforms;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.TriState;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.model.data.ModelData;
+import org.jspecify.annotations.Nullable;
+
+/** NeoForge 21.1 BakedModelWrapper: every method forwards to the wrapped model. */
+public abstract class LegacyBakedModelWrapper<T extends LegacyBakedModel> implements LegacyBakedModel {
+    protected final T originalModel;
+
+    public LegacyBakedModelWrapper(T originalModel) {
+        this.originalModel = originalModel;
+    }
+
+    @Override
+    @Deprecated
+    public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random) {
+        return this.originalModel.getQuads(state, side, random);
+    }
+
+    @Override
+    public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random, ModelData data, @Nullable RenderType renderType) {
+        return this.originalModel.getQuads(state, side, random, data, renderType);
+    }
+
+    @Override
+    public boolean useAmbientOcclusion() {
+        return this.originalModel.useAmbientOcclusion();
+    }
+
+    @Override
+    public TriState useAmbientOcclusion(BlockState state, ModelData data, RenderType renderType) {
+        return this.originalModel.useAmbientOcclusion(state, data, renderType);
+    }
+
+    @Override
+    public boolean isGui3d() {
+        return this.originalModel.isGui3d();
+    }
+
+    @Override
+    public boolean usesBlockLight() {
+        return this.originalModel.usesBlockLight();
+    }
+
+    @Override
+    public boolean isCustomRenderer() {
+        return this.originalModel.isCustomRenderer();
+    }
+
+    @Override
+    @Deprecated
+    public TextureAtlasSprite getParticleIcon() {
+        return this.originalModel.getParticleIcon();
+    }
+
+    @Override
+    public TextureAtlasSprite getParticleIcon(ModelData data) {
+        return this.originalModel.getParticleIcon(data);
+    }
+
+    @Override
+    @Deprecated
+    public ItemTransforms getTransforms() {
+        return this.originalModel.getTransforms();
+    }
+
+    @Override
+    public LegacyItemOverrides getOverrides() {
+        return this.originalModel.getOverrides();
+    }
+
+    @Override
+    public LegacyBakedModel applyTransform(ItemDisplayContext displayContext, PoseStack poseStack, boolean leftHand) {
+        return this.originalModel.applyTransform(displayContext, poseStack, leftHand);
+    }
+
+    @Override
+    public ModelData getModelData(BlockAndTintGetter level, BlockPos pos, BlockState state, ModelData modelData) {
+        return this.originalModel.getModelData(level, pos, state, modelData);
+    }
+
+    @Override
+    public LegacyChunkRenderTypeSet getRenderTypes(BlockState state, RandomSource random, ModelData data) {
+        return this.originalModel.getRenderTypes(state, random, data);
+    }
+
+    @Override
+    public List<RenderType> getRenderTypes(ItemStack stack, boolean fabulous) {
+        return this.originalModel.getRenderTypes(stack, fabulous);
+    }
+
+    @Override
+    public List<LegacyBakedModel> getRenderPasses(ItemStack stack, boolean fabulous) {
+        return this.originalModel.getRenderPasses(stack, fabulous);
+    }
+}

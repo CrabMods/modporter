@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.level.storage.loot.LootTable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+
+@Mixin(EntityType.class)
+public abstract class LegacyEntityLootTypeMixin implements @SUPPORT@.LegacyEntityLootTypeAccess {
+    @Unique private ResourceKey<LootTable> @PREFIX@cachedKey;
+    @Override public ResourceKey<LootTable> @PREFIX@defaultKey() {
+        if (this.@PREFIX@cachedKey == null) {
+            var name = BuiltInRegistries.ENTITY_TYPE.getKey((EntityType<?>) (Object) this);
+            this.@PREFIX@cachedKey = ResourceKey.create(Registries.LOOT_TABLE, name.withPrefix("entities/"));
+        }
+        return this.@PREFIX@cachedKey;
+    }
+}

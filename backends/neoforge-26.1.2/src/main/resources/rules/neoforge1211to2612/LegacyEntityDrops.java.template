@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ItemLike;
+import org.jspecify.annotations.Nullable;
+
+/** Source Entity drops: preserve the stack identity, receiver/argument evaluation, level reads and captureDrops path. */
+public final class LegacyEntityDrops {
+    private LegacyEntityDrops() {}
+    public static @Nullable ItemEntity spawnAtLocation(Entity entity, ItemLike item) {
+        Objects.requireNonNull(entity);
+        return spawnAtLocation(entity,item,0);
+    }
+    public static @Nullable ItemEntity spawnAtLocation(Entity entity, ItemLike item, int offset) {
+        Objects.requireNonNull(entity);
+        return spawnAtLocation(entity,new ItemStack(item),(float)offset);
+    }
+    public static @Nullable ItemEntity spawnAtLocation(Entity entity, ItemStack stack) {
+        Objects.requireNonNull(entity);
+        return spawnAtLocation(entity,stack,0.0F);
+    }
+    public static @Nullable ItemEntity spawnAtLocation(Entity entity, ItemStack stack, float offset) {
+        Objects.requireNonNull(entity);
+        if(stack.isEmpty())return null;
+        if(entity.level().isClientSide())return null;
+        ItemEntity dropped=new ItemEntity(entity.level(),entity.getX(),entity.getY()+(double)offset,entity.getZ(),stack);
+        dropped.setDefaultPickUpDelay();
+        if(entity.captureDrops()!=null)entity.captureDrops().add(dropped);
+        else entity.level().addFreshEntity(dropped);
+        return dropped;
+    }
+}

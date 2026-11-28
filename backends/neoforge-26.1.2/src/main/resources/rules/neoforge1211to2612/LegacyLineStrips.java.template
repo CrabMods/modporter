@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+
+/** Converts one proven 1.21.1 POSITION_COLOR_NORMAL line strip into independent 26.1.2 thick lines. */
+public final class LegacyLineStrips {
+    private LegacyLineStrips() {}
+
+    /** A fresh adapter is required for every source getBuffer call so unrelated strips never join. */
+    public static VertexConsumer begin(MultiBufferSource buffers) {
+        float width = Minecraft.getInstance().getWindow().getAppropriateLineWidth();
+        return new Strip(buffers.getBuffer(RenderTypes.lines()), width);
+    }
+
+    private static final class Strip implements VertexConsumer {
+        private final VertexConsumer target;
+        private final float width;
+        private Vertex previous;
+        private Vertex current;
+
+        private Strip(VertexConsumer target, float width) {
+            this.target = target;
+            this.width = width;
+        }
+
+        @Override
+        public VertexConsumer addVertex(float x, float y, float z) {
+            if (this.current != null && !this.current.complete) {
+                throw new IllegalStateException("A legacy line-strip vertex ended without both color and normal");
+            }
+            this.current = new Vertex(x, y, z);
+            return this;
+        }
+
+        private Vertex mutableCurrent(String element) {
+            if (this.current == null) throw new IllegalStateException("Line-strip " + element + " before addVertex");
+            if (this.current.complete) throw new IllegalStateException("Line-strip " + element + " after vertex completion");
+            return this.current;
+        }
+
+        @Override
+        public VertexConsumer setColor(int red, int green, int blue, int alpha) {
+            return this.setColor((alpha & 255) << 24 | (red & 255) << 16 | (green & 255) << 8 | blue & 255);
+        }
+
+        @Override
+        public VertexConsumer setColor(int color) {
+            Vertex vertex = this.mutableCurrent("color");
+            if (vertex.hasColor) throw new IllegalStateException("Duplicate line-strip color");
+            vertex.color = color;
+            vertex.hasColor = true;
+            this.tryComplete(vertex);
+            return this;
+        }
+
+        @Override public VertexConsumer setUv(float u, float v) { throw unsupported("uv"); }
+        @Override public VertexConsumer setUv1(int u, int v) { throw unsupported("overlay"); }
+        @Override public VertexConsumer setUv2(int u, int v) { throw unsupported("light"); }
+        @Override public VertexConsumer setLineWidth(float width) { throw unsupported("source line width"); }
+
+        @Override
+        public VertexConsumer setNormal(float x, float y, float z) {
+            Vertex vertex = this.mutableCurrent("normal");
+            if (vertex.hasNormal) throw new IllegalStateException("Duplicate line-strip normal");
+            vertex.nx = x;
+            vertex.ny = y;
+            vertex.nz = z;
+            vertex.hasNormal = true;
+            this.tryComplete(vertex);
+            return this;
+        }
+
+        private void tryComplete(Vertex vertex) {
+            if (!vertex.hasColor || !vertex.hasNormal) return;
+            vertex.complete = true;
+            if (this.previous != null) {
+                this.emit(this.previous);
+                this.emit(vertex);
+            }
+            this.previous = vertex;
+        }
+
+        private IllegalStateException unsupported(String element) {
+            return new IllegalStateException("Unsupported " + element + " in a proven POSITION_COLOR_NORMAL legacy line strip");
+        }
+
+        private void emit(Vertex vertex) {
+            this.target.addVertex(vertex.x, vertex.y, vertex.z)
+                .setColor(vertex.color)
+                .setNormal(vertex.nx, vertex.ny, vertex.nz)
+                .setLineWidth(this.width);
+        }
+    }
+
+    private static final class Vertex {
+        final float x, y, z;
+        int color;
+        float nx, ny, nz;
+        boolean hasColor, hasNormal, complete;
+
+        Vertex(float x, float y, float z) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+    }
+}

@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.particles.ItemParticleOption;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.animal.armadillo.Armadillo;
+import net.minecraft.world.entity.animal.fox.Fox;
+import net.minecraft.world.entity.animal.goat.Goat;
+import net.minecraft.world.entity.animal.sniffer.Sniffer;
+import net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.item.ItemUseAnimation;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * The 1.21.1 use effects of a {@link LegacyUseEffectItem}, run by the generated LegacyUseEffects mixins where 1.21.1
+ * LivingEntity ran them: per use tick in #updateUsingItem (3079-3081, after the item's use tick and before the
+ * countdown) and once in #completeUsingItem (3201, before the stack is copied and finished). 26.1.2 has neither call;
+ * the mixins also keep the CONSUMABLE component of these items from playing its own effects (ItemStack#onUseTick
+ * 1186-1187, Consumable#onConsume), which 1.21.1 never played for them. Every value and random draw is the 1.21.1 one.
+ */
+public final class LegacyUseEffects {
+    private LegacyUseEffects() {}
+
+    /** Whether [stack] is an item whose use effects are the 1.21.1 ones. */
+    public static boolean owns(ItemStack stack) {
+        return stack.getItem() instanceof LegacyUseEffectItem;
+    }
+
+    /**
+     * 1.21.1 LivingEntity#shouldTriggerItemUseEffects (3089-3094). A project mixin handler of that method runs at its
+     * 1.21.1 injection point (LegacyUseEffectHooks).
+     */
+    public static boolean shouldTrigger(LivingEntity user) {
+@SHOULD_TRIGGER_HEAD@        ItemStack useItem = user.getUseItem();
+        int used = useItem.getUseDuration(user) - user.getUseItemRemainingTicks();
+        int wait = (int)((float)useItem.getUseDuration(user) * 0.21875F);
+        return used > wait && user.getUseItemRemainingTicks() % 4 == 0;
+    }
+
+    /**
+     * 1.21.1 LivingEntity#triggerItemUseEffects (3164-3179); each getUseAnimation call is the 1.21.1 one of the same
+     * ordinal. A project mixin handler of that method runs at its 1.21.1 injection point (LegacyUseEffectHooks).
+     */
+    public static void trigger(LivingEntity user, ItemStack stack, int count) {
+@TRIGGER_HEAD@        if (!stack.isEmpty() && user.isUsingItem()) {
+@TRIGGER_DRINK@            if (stack.getUseAnimation() == ItemUseAnimation.DRINK) {
+                user.playSound(drinkingSound(user, stack), 0.5F, user.level().getRandom().nextFloat() * 0.1F + 0.9F);
+            }
+
+@TRIGGER_EAT@            if (stack.getUseAnimation() == ItemUseAnimation.EAT) {
+                spawnItemParticles(user, stack, count);
+                RandomSource random = user.getRandom();
+                user.playSound(eatingSound(user, stack), 0.5F + 0.5F * (float)random.nextInt(2), (random.nextFloat() - random.nextFloat()) * 0.2F + 1.0F);
+            }
+        }
+    }
+
+    /**
+     * 1.21.1 LivingEntity#spawnItemParticles (3181-3193). The particle names the stack through the 26.1.2
+     * ItemParticleOption, which carries an ItemStackTemplate of the same item and components.
+     */
+    static void spawnItemParticles(LivingEntity user, ItemStack stack, int count) {
+        RandomSource random = user.getRandom();
+        for (int i = 0; i < count; i++) {
+            Vec3 vec3 = new Vec3(((double)random.nextFloat() - 0.5) * 0.1, Math.random() * 0.1 + 0.1, 0.0);
+            vec3 = vec3.xRot(-user.getXRot() * (float) (Math.PI / 180.0));
+            vec3 = vec3.yRot(-user.getYRot() * (float) (Math.PI / 180.0));
+            double d0 = (double)(-random.nextFloat()) * 0.6 - 0.3;
+            Vec3 vec31 = new Vec3(((double)random.nextFloat() - 0.5) * 0.3, d0, 0.6);
+            vec31 = vec31.xRot(-user.getXRot() * (float) (Math.PI / 180.0));
+            vec31 = vec31.yRot(-user.getYRot() * (float) (Math.PI / 180.0));
+            vec31 = vec31.add(user.getX(), user.getEyeY(), user.getZ());
+            user.level().addParticle(new ItemParticleOption(ParticleTypes.ITEM, ItemStackTemplate.fromNonEmptyStack(stack)),
+                vec31.x, vec31.y, vec31.z, vec3.x, vec3.y + 0.05, vec3.z);
+        }
+    }
+
+    /**
+     * 1.21.1 LivingEntity#getEatingSound(ItemStack) (1565-1567) with the vanilla overrides of Armadillo (347), Fox (188),
+     * Goat (206) and Sniffer (391); otherwise the item's 1.21.1 eating sound.
+     */
+    public static SoundEvent eatingSound(LivingEntity user, ItemStack stack) {
+        if (user instanceof Armadillo) {
+            return SoundEvents.ARMADILLO_EAT;
+        }
+        if (user instanceof Fox) {
+            return SoundEvents.FOX_EAT;
+        }
+        if (user instanceof Goat goat) {
+            return goat.isScreamingGoat() ? SoundEvents.GOAT_SCREAMING_EAT : SoundEvents.GOAT_EAT;
+        }
+        if (user instanceof Sniffer) {
+            return SoundEvents.SNIFFER_EAT;
+        }
+        return stack.getItem() instanceof LegacyUseEffectItem item ? item.getEatingSound() : SoundEvents.GENERIC_EAT.value();
+    }
+
+    /** 1.21.1 LivingEntity#getDrinkingSound(ItemStack) (1561-1563) with the WanderingTrader override (211); otherwise the item's. */
+    public static SoundEvent drinkingSound(LivingEntity user, ItemStack stack) {
+        if (user instanceof WanderingTrader) {
+            return stack.is(Items.MILK_BUCKET) ? SoundEvents.WANDERING_TRADER_DRINK_MILK : SoundEvents.WANDERING_TRADER_DRINK_POTION;
+        }
+        return stack.getItem() instanceof LegacyUseEffectItem item ? item.getDrinkingSound() : SoundEvents.GENERIC_DRINK.value();
+    }
+}

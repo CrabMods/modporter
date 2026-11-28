@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.MapCodec;
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.LeavesBlock;
+
+/**
+ * The 1.21.1 plain LeavesBlock (LeavesBlock.java:27-49) on 26.1.2, where LeavesBlock is abstract (:29). 1.21.1 leaves
+ * spawned no falling-leaf particles: the chance is 0.0F, so 26.1.2 LeavesBlock#makeFallingLeavesParticles (:162-168)
+ * never reaches spawnFallingLeavesParticle. The codec decodes Properties into a plain leaves block, as 1.21.1
+ * LeavesBlock.CODEC did (:28).
+ */
+public class LegacyLeavesBlock extends LeavesBlock {
+    public static final MapCodec<LegacyLeavesBlock> CODEC = simpleCodec(LegacyLeavesBlock::new);
+
+    public LegacyLeavesBlock(Properties properties) {
+        super(0.0F, properties);
+    }
+
+    @Override
+    public MapCodec<? extends LeavesBlock> codec() {
+        return CODEC;
+    }
+
+    @Override
+    protected void spawnFallingLeavesParticle(Level level, BlockPos pos, RandomSource random) {
+    }
+}

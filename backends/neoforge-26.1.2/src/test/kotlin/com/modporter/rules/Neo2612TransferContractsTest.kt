@@ -1,12 +1,15 @@
 package com.modporter.rules
 
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612CreatePackagerTransfers
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -16,6 +19,90 @@ import kotlin.test.*
 class Neo2612TransferContractsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value) }
+
+    @Test fun `the unpacking API prints and reparses its default transactional method`() {
+        val owner = "com.simibubi.create.api.packager.unpacking.UnpackingHandler"
+        val unit = LexicalPreservingPrinter.setup(StaticJavaParser.parse("""
+            package com.simibubi.create.api.packager.unpacking;
+            public interface UnpackingHandler {
+                boolean unpack(boolean simulate);
+            }
+        """.trimIndent()))
+        val type = unit.getInterfaceByName("UnpackingHandler").orElseThrow()
+        Neo2612CreatePackagerTransfers.plan(type, owner, "com.modporter.generated.create.v2612.transfer").invoke()
+
+        val target = StaticJavaParser.parse(LexicalPreservingPrinter.print(unit))
+            .getInterfaceByName("UnpackingHandler").orElseThrow()
+        val method = target.getMethodsByName("unpackTransactional").single()
+        assertTrue(method.isDefault)
+        assertEquals("return false;", method.body.orElseThrow().statements.single().toString())
+        assertTrue(target.getMethodsByName("unpack").single().body.isEmpty)
+    }
+
+    @Test fun `a combined index override routes native operations into transactional children`() {
+        val source = temp.resolve("input").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("api")
+        put(api, "net/neoforged/neoforge/items/IItemHandler.java",
+            "package net.neoforged.neoforge.items; public interface IItemHandler { int getSlots(); }")
+        put(api, "net/neoforged/neoforge/items/IItemHandlerModifiable.java",
+            "package net.neoforged.neoforge.items; public interface IItemHandlerModifiable extends IItemHandler {}")
+        put(api, "net/neoforged/neoforge/items/wrapper/CombinedInvWrapper.java", """
+            package net.neoforged.neoforge.items.wrapper;
+            import net.neoforged.neoforge.items.IItemHandlerModifiable;
+            public class CombinedInvWrapper implements IItemHandlerModifiable {
+                public CombinedInvWrapper(IItemHandlerModifiable... children) {}
+                public int getSlots() { return 0; }
+                protected int getIndexForSlot(int slot) { return -1; }
+            }
+        """.trimIndent())
+        val input = """
+            package example;
+            import net.neoforged.neoforge.items.IItemHandlerModifiable;
+            import net.neoforged.neoforge.items.wrapper.CombinedInvWrapper;
+            final class Offset extends CombinedInvWrapper {
+                private final int groupSize;
+                private Offset(int groupSize, IItemHandlerModifiable... children) {
+                    super(children);
+                    this.groupSize = groupSize;
+                }
+                static CombinedInvWrapper make(int size, IItemHandlerModifiable... children) {
+                    return size == 0 ? new CombinedInvWrapper(children) : new Offset(size, children);
+                }
+                @Override protected int getIndexForSlot(int slot) {
+                    if (slot < 0) return -1;
+                    return slot / groupSize;
+                }
+            }
+        """.trimIndent()
+        val file = put(source, "src/main/java/example/Offset.java", input)
+        fun migrate(): com.modporter.core.pipeline.PassResult {
+            val solver = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+            val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+            return Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+        }
+        val stateful = input.replace("return slot / groupSize;", "return choose(slot);")
+            .replace("    @Override protected", "    private int choose(int slot) { return slot; }\n    @Override protected")
+        file.writeText(stateful)
+        val refused = migrate()
+        assertTrue(refused.errors.any { "transactional snapshot ownership" in it }, refused.errors.joinToString())
+        assertEquals(stateful, file.readText())
+
+        file.writeText(input)
+        val result = migrate()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        val adapter = "com.modporter.generated.example.v2612.transfer.LegacyCombinedItemHandler"
+        assertContains(output, "extends $adapter")
+        assertContains(output, "new $adapter(children)")
+        assertContains(output, "return slot / groupSize;")
+        val generated = source.resolve("src/main/java/${adapter.replace('.', '/')}.java").readText()
+        assertContains(generated, "child(index).insert(getSlotFromIndex(slot, index), resource, amount, transaction)")
+        assertContains(generated, "child(index).extract(getSlotFromIndex(slot, index), resource, amount, transaction)")
+    }
+
     @Test fun `item handler query preserves single stack evaluation and rejects provider implementations`() {
         val source = temp.resolve("input").createDirectories()
         put(source, "gradle.properties", "mod_id=example\n")
@@ -73,5 +160,64 @@ class Neo2612TransferContractsTest {
         assertTrue(file.readText().contains("import net.neoforged.neoforge.items.IItemHandler;"))
         assertFalse(file.readText().contains("Capabilities.ItemHandler.ITEM"))
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/transfer/LegacyItemHandler.java").exists())
+    }
+
+    @Test fun `a modifiable wrapper keeps its verified delegate for native and legacy operations`() {
+        val source = temp.resolve("input").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("api")
+        put(api, "net/minecraft/world/item/ItemStack.java", "package net.minecraft.world.item; public class ItemStack {}")
+        put(api, "net/neoforged/neoforge/items/IItemHandler.java", """
+            package net.neoforged.neoforge.items;
+            import net.minecraft.world.item.ItemStack;
+            public interface IItemHandler {
+                int getSlots();
+                ItemStack getStackInSlot(int slot);
+                int getSlotLimit(int slot);
+                boolean isItemValid(int slot, ItemStack stack);
+                ItemStack insertItem(int slot, ItemStack stack, boolean simulate);
+                ItemStack extractItem(int slot, int amount, boolean simulate);
+            }
+        """.trimIndent())
+        put(api, "net/neoforged/neoforge/items/IItemHandlerModifiable.java", """
+            package net.neoforged.neoforge.items;
+            import net.minecraft.world.item.ItemStack;
+            public interface IItemHandlerModifiable extends IItemHandler { void setStackInSlot(int slot, ItemStack stack); }
+        """.trimIndent())
+        val wrapper = """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.neoforged.neoforge.items.IItemHandlerModifiable;
+            class Wrapper implements IItemHandlerModifiable {
+                private IItemHandlerModifiable child;
+                Wrapper(IItemHandlerModifiable child) { this.child = child; }
+                public int getSlots() { return child.getSlots(); }
+                public ItemStack getStackInSlot(int slot) { return child.getStackInSlot(slot); }
+                public int getSlotLimit(int slot) { return child.getSlotLimit(slot); }
+                public boolean isItemValid(int slot, ItemStack stack) { return child.isItemValid(slot, stack); }
+                public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) { return child.insertItem(slot, stack, simulate); }
+                public ItemStack extractItem(int slot, int amount, boolean simulate) { return child.extractItem(slot, amount, simulate); }
+                public void setStackInSlot(int slot, ItemStack stack) { child.setStackInSlot(slot, stack); }
+            }
+        """.trimIndent()
+        val file = put(source, "src/main/java/example/Wrapper.java", wrapper)
+        fun run(): com.modporter.core.pipeline.PassResult {
+            val solver = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+            val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+            return Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+        }
+        val rebound = wrapper.replace("child.setStackInSlot(slot, stack);", "child = null;")
+        file.writeText(rebound)
+        val refused = run()
+        assertTrue(refused.errors.any { "transactional delegate is reassigned" in it }, refused.errors.joinToString())
+        assertEquals(rebound, file.readText())
+        file.writeText(wrapper)
+        val result = run()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertContains(output, "LegacyItemHandler.nativeOf(this.child);")
+        assertContains(output, "child.setStackInSlot(slot, stack);")
     }
 }

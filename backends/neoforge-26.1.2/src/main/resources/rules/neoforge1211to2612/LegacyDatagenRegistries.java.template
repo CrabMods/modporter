@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.RegistrySetBuilder;
+import net.minecraft.data.registries.RegistryPatchGenerator;
+
+/** Source-proven canonical static registry values for datagen; original data providers own all generated files. */
+public final class LegacyDatagenRegistries {
+    private LegacyDatagenRegistries() {}
+
+    public static CompletableFuture<HolderLookup.Provider> enrich(CompletableFuture<HolderLookup.Provider> lookup) {
+        RegistrySetBuilder builder = new RegistrySetBuilder();
+@REGISTRATIONS@
+        return RegistryPatchGenerator.createLookup(lookup, builder).thenApply(RegistrySetBuilder.PatchedRegistries::full);
+    }
+
+@BOOTSTRAPS@
+}

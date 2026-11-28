@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+/**
+ * Implemented by every 26.1.2 {@code BaseCommandBlock} through the generated {@code LegacyCommandBlockSourceMixin}: the
+ * command block entity or command block minecart that owns it, bound by the generated owner mixins when the owner is
+ * constructed (null for any other subclass).
+ */
+public interface LegacyCommandBlockOwner {
+    Object modporter$owner();
+
+    void modporter$bindOwner(Object owner);
+}

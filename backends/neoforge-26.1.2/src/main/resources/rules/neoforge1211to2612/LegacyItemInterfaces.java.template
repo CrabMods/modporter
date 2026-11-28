@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.util.Unit;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.equipment.Equippable;
+
+/** Exact component transport for removed 1.21.1 item interfaces. */
+public final class LegacyItemInterfaces {
+    private LegacyItemInterfaces() {}
+
+    /**
+     * An arbitrary 1.21.1 Equipable exposed its slot and generic equip sound. It did not acquire Item#use swapping,
+     * dispenser-equipping or ArmorItem's hurt damage solely by implementing that interface.
+     */
+    public static Item.Properties equipable(Item.Properties properties, EquipmentSlot slot) {
+        return properties.component(
+            DataComponents.EQUIPPABLE,
+            Equippable.builder(slot)
+                .setDispensable(false)
+                .setSwappable(false)
+                .setDamageOnHurt(false)
+                .build()
+        );
+    }
+
+    /** Marks a source-owned legacy elytra callback item without changing its source durability. */
+    public static Item.Properties glider(Item.Properties properties) {
+        return properties.component(DataComponents.GLIDER, Unit.INSTANCE);
+    }
+}
