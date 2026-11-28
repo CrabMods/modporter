@@ -4,6 +4,7 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
+import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.rules.neoforge1211to2612.Neo2612CreateCatnipServices
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
@@ -24,7 +25,7 @@ class Neo2612CreateCatnipServicesTest {
         """.trimIndent())
         LexicalPreservingPrinter.setup(unit)
         val guiBox = unit.findAll(MethodCallExpr::class.java).first()
-        val fallback = Neo2612CreateCatnipServices(true).plan(unit) { it === guiBox }
+        val fallback = Neo2612CreateCatnipServices(true) { emptyList() }.plan(unit, ReflectionTypeSolver()) { it === guiBox }
 
         guiBox.setScope(NameExpr("modporterBlockBatch")).setName("fluidBox")
         guiBox.arguments.removeAt(8)

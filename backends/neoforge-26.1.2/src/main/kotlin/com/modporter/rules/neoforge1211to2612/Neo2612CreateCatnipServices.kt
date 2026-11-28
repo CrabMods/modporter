@@ -10,13 +10,30 @@ import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.resolution.TypeSolver
+import com.modporter.platforms.neoforge.ResolvedSourceModule
 
 /** Use the pinned Catnip replacements for platform queries and the NeoForge fluid renderer. */
-internal class Neo2612CreateCatnipServices(private val enabled: Boolean) {
-    fun plan(unit: CompilationUnit, guiOwnsFluidBox: (MethodCallExpr) -> Boolean): List<() -> Unit> {
+internal class Neo2612CreateCatnipServices(private val enabled: Boolean, sourceModules: () -> List<ResolvedSourceModule>) {
+    private val renderElementBound by lazy {
+        Neo2612CreateSourceSnapshot.matchesSourcePonderClass(sourceModules(), RENDER_ELEMENT,
+            "3113dcfc5b37c42245fbe8544886528dc5edc5232119dc326ab94cac3da6be71")
+    }
+
+    fun plan(unit: CompilationUnit, types: TypeSolver, guiOwnsFluidBox: (MethodCallExpr) -> Boolean): List<() -> Unit> {
         if (!enabled) return emptyList()
         val actions = mutableListOf<() -> Unit>()
         val ownerName = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
+        if (unit.primaryType.orElse(null)?.nameAsString in GUI_SUBMISSIONS) {
+            require(renderElementBound) { "Create's old Catnip RenderElement differs from the reviewed API" }
+            for (draw in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "render" && it.arguments.size == 1 }) {
+                val signature = runCatching { Neo2612Resolution.method(draw, types).qualifiedSignature }.getOrNull()
+                if (signature == RENDER_ELEMENT + ".render(net.minecraft.client.gui.GuiGraphics)" ||
+                    signature == null && ownerName == FILTER_SCREEN && draw.toString() == FILTER_PREVIEW) {
+                    actions += { draw.setName("submit") }
+                }
+            }
+        }
         if (ownerName == "com.simibubi.create.foundation.mixin.CustomItemUseEffectsMixin") {
             val guarded = unit.findAll(IfStmt::class.java).single { it.condition.toString() == "result != TriState.DEFAULT" }
             val read = guarded.thenStmt.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getValue" &&
@@ -88,6 +105,16 @@ internal class Neo2612CreateCatnipServices(private val enabled: Boolean) {
     }
 
     private companion object {
+        const val RENDER_ELEMENT = "net.createmod.catnip.gui.element.RenderElement"
+        const val FILTER_SCREEN = "com.simibubi.create.content.logistics.filter.AbstractFilterScreen"
+        // The pinned screen's menu type parameter extends AbstractFilterMenu, which inherits the ItemStack
+        // content holder through HeldItemGhostItemMenu. The solver cannot follow that inherited generic field.
+        const val FILTER_PREVIEW = "GuiGameElement.of(menu.contentHolder).<GuiGameElement.GuiRenderBuilder>" +
+            "at(x + background.getWidth() + 8, y + background.getHeight() - 52, -200).scale(4).render(graphics)"
+        val GUI_SUBMISSIONS = setOf("AnimatedMillstone", "PolishingCategory", "ElevatorContactScreen", "GoggleConfigScreen",
+            "SymmetryWandScreen", "ZapperScreen", "SequencedGearshiftScreen", "AbstractFilterScreen", "PackagePortScreen",
+            "StockKeeperCategoryScreen", "LinkedControllerScreen", "ThresholdSwitchScreen", "SchematicannonScreen",
+            "SchematicEditScreen", "SchematicPromptScreen", "SchematicTableScreen")
         const val VALUE_SETTINGS = "com.simibubi.create.foundation.blockEntity.behaviour.ValueSettingsScreen"
         const val LEGACY_PLATFORM = "net.createmod.catnip.platform.CatnipServices"
         const val LEGACY_NEOFORGE = "net.createmod.catnip.platform.NeoForgeCatnipServices"

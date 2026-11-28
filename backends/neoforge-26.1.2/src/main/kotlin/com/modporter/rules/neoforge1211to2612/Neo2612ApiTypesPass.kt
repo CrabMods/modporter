@@ -153,7 +153,8 @@ class Neo2612ApiTypesPass(
     /** Library classes the pinned 26.1.2 library no longer ships, replicated from their hash-bound 1.21.1 classes. */
     private val libraryReplicas: Neo2612LibraryReplicas = Neo2612LibraryReplicas(),
     private val targetPonderPinned: Boolean = false,
-    private val targetFtbTrainMapPinned: Boolean = false
+    private val targetFtbTrainMapPinned: Boolean = false,
+    private val targetComputerDetailsPinned: Boolean = false
 ) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
@@ -623,7 +624,8 @@ class Neo2612ApiTypesPass(
         val createConfigSpec = Neo2612CreateConfigSpec(project, pinnedCreate && targetPonderPinned)
         val createGoggleText = Neo2612CreateGoggleText(project, pinnedCreate && targetPonderPinned)
         val createPlacementHelpers = Neo2612CreatePlacementHelpers(project, pinnedCreate && targetPonderPinned)
-        val createCatnipServices = Neo2612CreateCatnipServices(pinnedCreate && targetPonderPinned)
+        val createCatnipServices = Neo2612CreateCatnipServices(pinnedCreate && targetPonderPinned, sourceModules)
+        val createComputerDetails = Neo2612CreateComputerDetails(pinnedCreate && targetComputerDetailsPinned, sourceModules)
         val createWorldHooks = Neo2612CreateWorldHooks(pinnedCreate)
         val createJeiCallbacks = Neo2612CreateJeiCallbacks(pinnedCreate)
         val createScreenInput = Neo2612CreateScreenInput(pinnedCreate && targetPonderPinned)
@@ -1285,7 +1287,8 @@ class Neo2612ApiTypesPass(
                     actions += createConfigSpec.plan(unit)
                     actions += createGoggleText.plan(unit, types())
                     actions += createPlacementHelpers.plan(unit)
-                    actions += createCatnipServices.plan(unit, gui::ownsFluidBox)
+                    actions += createCatnipServices.plan(unit, types(), gui::ownsFluidBox)
+                    actions += createComputerDetails.plan(unit, types())
                     actions += createRecipeIdentity.plan(unit)
                     actions += createMinecartFactories.plan(unit)
                     actions += createMinecartRails.plan(unit)

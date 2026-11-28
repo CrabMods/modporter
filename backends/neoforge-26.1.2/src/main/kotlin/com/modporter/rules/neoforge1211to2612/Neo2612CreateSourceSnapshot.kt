@@ -40,10 +40,13 @@ internal class Neo2612CreateSourceSnapshot {
         const val PONDER_MODULE = "net.createmod.ponder:ponder-neoforge"
         const val TARGET_PONDER = "$PONDER_MODULE:1.0.52+mc26.1.2"
 
-        fun matchesSourcePonderClass(modules: List<ResolvedSourceModule>, owner: String, sha256: String): Boolean {
-            val ponder = modules.filter { it.key == PONDER_MODULE }
-            val jar = ponder.map { it.file }.distinct().singleOrNull() ?: return false
-            if (ponder.any { it.version != "1.0.87+mc1.21.1" }) return false
+        fun matchesSourcePonderClass(modules: List<ResolvedSourceModule>, owner: String, sha256: String): Boolean =
+            matchesSourceClass(modules, PONDER_MODULE, "1.0.87+mc1.21.1", owner, sha256)
+
+        fun matchesSourceClass(modules: List<ResolvedSourceModule>, key: String, version: String, owner: String, sha256: String): Boolean {
+            val matches = modules.filter { it.key == key }
+            val jar = matches.map { it.file }.distinct().singleOrNull() ?: return false
+            if (matches.any { it.version != version }) return false
             return runCatching {
                 ZipFile(jar.toFile()).use { artifact ->
                     val entry = artifact.getEntry(owner.replace('.', '/') + ".class") ?: return@use false

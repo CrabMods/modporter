@@ -46,7 +46,9 @@ object Neo2612Rules {
                 gameRuleFunctions = gameRuleFunctions, sourceModules = { symbols.modules }, libraryReplicas = Neo2612LibraryReplicas({ symbols.modules }), spawnEggs = spawnEggs,
                 targetPonderPinned = dependencyEvidence.selectsUpstream(Neo2612CreateSourceSnapshot.PONDER_MODULE, Neo2612CreateSourceSnapshot.TARGET_PONDER),
                 targetFtbTrainMapPinned = dependencyEvidence.selectsUpstream(Neo2612CreateTrainMapOverlay.FTB_CHUNKS, Neo2612CreateTrainMapOverlay.TARGET_CHUNKS) &&
-                    dependencyEvidence.selectsUpstream(Neo2612CreateTrainMapOverlay.FTB_LIBRARY, Neo2612CreateTrainMapOverlay.TARGET_LIBRARY)),
+                    dependencyEvidence.selectsUpstream(Neo2612CreateTrainMapOverlay.FTB_LIBRARY, Neo2612CreateTrainMapOverlay.TARGET_LIBRARY),
+                targetComputerDetailsPinned = dependencyEvidence.selectsUpstream(Neo2612CreateComputerDetails.SOURCE_API,
+                    Neo2612CreateComputerDetails.TARGET_API)),
             // Same order as the API pass and after it: annotation uses of removed 1.21.1 annotation types.
             Neo2612RemovedAnnotationsPass(),
             Neo2612AccessTransformerPass(sourceArtifacts = { symbols.artifacts }, widenings = widenings),
