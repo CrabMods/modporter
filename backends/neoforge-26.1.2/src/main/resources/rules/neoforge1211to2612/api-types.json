@@ -4,6 +4,12 @@
   "targetLoaderVersion": "26.1.2.126",
   "types": [
     {
+      "from": "net.minecraft.world.inventory.ClickType",
+      "to": "net.minecraft.world.inventory.ContainerInput",
+      "targetSource": "net/minecraft/world/inventory/ContainerInput.java",
+      "targetSourceSha256": "07666535fe6e14e0bf4b90bd9ec9bc5cf8d34db07b8999c6f539b258de5e7ca3"
+    },
+    {
       "from": "net.createmod.catnip.math.BlockFace",
       "to": "net.createmod.catnip.api.math.BlockFace",
       "targetSource": "net/createmod/catnip/api/math/BlockFace.java",

@@ -677,6 +677,7 @@ class Neo2612Datagen {
         for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString !in setOf("of", "shaped", "shapeless", "smelting", "generic", "fromValues", "smithingTrim")) continue
             if (!mayBelongTo(call, lookupOwners)) continue
+            if (builders.tagLookup(call) != null) continue
             val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
             val owner = try { declaringOwner(call) } catch (failure: RuntimeException) {
                 // A static receiver named by a type that resolves nowhere cannot be a lookup owner, which all resolve.
@@ -1740,7 +1741,7 @@ class Neo2612Datagen {
             }
             if (owner == "net.minecraft.world.item.crafting.Ingredient" && call.nameAsString == "of" && call.arguments.size == 1 &&
                 Neo2612Resolution.type(call.getArgument(0), sourceTypes).describe().startsWith("net.minecraft.tags.TagKey<")) {
-                val registry = lookupFor() ?: continue
+                val registry = createBuilders?.tagLookup(call) ?: lookupFor() ?: continue
                 actions += {
                     val holderSet = MethodCallExpr(StaticJavaParser.parseExpression(registry), "getOrThrow").addArgument(call.getArgument(0).clone())
                     call.setArgument(0, holderSet)

@@ -6,6 +6,7 @@ import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
@@ -56,6 +57,20 @@ internal class Neo2612CreateDatagenBuilders(private val project: Path) {
         val method = creation.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
         return method.nameAsString == "createRecipes" && method.findAncestor(ClassOrInterfaceDeclaration::class.java)
             .flatMap { it.fullyQualifiedName }.orElse(null) == FAKE_STRIPPING && source.matches(project)
+    }
+
+    /** The fluent tag overload already has the context of its recipe provider, or the live game registry. */
+    fun tagLookup(call: MethodCallExpr): String? {
+        if (call.nameAsString != "of" || call.scope.orElse(null)?.toString() != "Ingredient") return null
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        val tag = method.parameters.singleOrNull() ?: return null
+        if (method.nameAsString != "require" || tag.typeAsString != "TagKey<Item>" ||
+            (call.arguments.singleOrNull() as? NameExpr)?.nameAsString != tag.nameAsString) return null
+        val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java)
+            .flatMap { it.fullyQualifiedName }.orElse(null)
+        if (owner !in setOf(PROCESSING_BUILDER, ASSEMBLY_BUILDER) || !source.matches(project)) return null
+        return "(this.$CONTEXT == null ? net.minecraft.core.registries.BuiltInRegistries.ITEM : " +
+            "this.$CONTEXT.lookupOrThrow(net.minecraft.core.registries.Registries.ITEM))"
     }
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {

@@ -39,6 +39,14 @@ class Neo2612NbtContracts {
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, units: List<CompilationUnit> = listOf(unit)): List<() -> Unit> {
         val actions = mutableListOf<Pair<MethodCallExpr, () -> Unit>>()
+        // In 26.1.2 Registry already implements RegistryLookup, including the built-in block registry.
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "asLookup" || call.arguments.isNotEmpty()) continue
+            val receiver = call.scope.orElse(null) ?: continue
+            if (runCatching { field(receiver, "net.minecraft.core.registries.BuiltInRegistries", "BLOCK") }.getOrDefault(false)) {
+                actions += call to { check(call.replace(receiver.clone())) }
+            }
+        }
         val shulker = Neo2612CreateShulkerFilter.reader(unit)?.takeIf { createSnapshot.matches(project) }
         for (call in unit.findAll(MethodCallExpr::class.java).filter { CATNIP_ID_ARITIES[it.nameAsString] == it.arguments.size }) {
             val resolved = try {
