@@ -189,6 +189,9 @@ namespace Modporter.RuntimeInventory
         private static extern bool ReadProcessMemory(
             ProcessHandle process, IntPtr baseAddress, [Out] byte[] buffer, IntPtr size, out IntPtr bytesRead);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern uint GetLongPathNameW(string shortPath, [Out] StringBuilder longPath, uint bufferLength);
+
         [DllImport("ntdll.dll")]
         private static extern int NtQueryInformationProcess(
             ProcessHandle process, int informationClass, out ProcessBasicInformation information,
@@ -214,7 +217,7 @@ namespace Modporter.RuntimeInventory
                         "the inspecting process is not a 64-bit process on 64-bit Windows; only the x64 PEB layout is read");
                 }
                 string read = ReadUnverified(Environment.ProcessId).CurrentDirectory;
-                string expected = Directory.GetCurrentDirectory();
+                string expected = ExpandExistingDirectory(Directory.GetCurrentDirectory());
                 if (!string.Equals(
                         Path.TrimEndingDirectorySeparator(read),
                         Path.TrimEndingDirectorySeparator(expected),
@@ -295,7 +298,7 @@ namespace Modporter.RuntimeInventory
                     throw new InvalidOperationException(
                         "the current directory of process " + processId + " changed while it was read");
                 }
-                return new ProcessLaunchStateV1(commandLine, currentDirectory);
+                return new ProcessLaunchStateV1(commandLine, ExpandExistingDirectory(currentDirectory));
             }
         }
 
@@ -327,6 +330,19 @@ namespace Modporter.RuntimeInventory
                 throw Failure("ReadProcessMemory(" + field + ")", processId, Marshal.GetLastWin32Error());
             }
             return buffer;
+        }
+
+        private static string ExpandExistingDirectory(string directory)
+        {
+            if (!Path.IsPathFullyQualified(directory))
+            {
+                return directory;
+            }
+            // Windows can place an 8.3 alias in the PEB even when GetCurrentDirectoryW uses the long spelling.
+            directory = Path.TrimEndingDirectorySeparator(directory);
+            var buffer = new StringBuilder(32768);
+            uint length = GetLongPathNameW(directory, buffer, (uint)buffer.Capacity);
+            return length > 0 && length < (uint)buffer.Capacity ? buffer.ToString() : directory;
         }
 
         private static Exception Failure(string operation, int processId, int error)

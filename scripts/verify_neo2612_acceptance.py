@@ -481,8 +481,9 @@ def module_directory(project, source_module):
         return project
     require(re.fullmatch(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*", source_module) and ".." not in source_module.split("/"),
             f"Source module is not a plain project path: {source_module}")
-    module = (project / source_module).resolve(strict=True)
-    require(module.is_dir() and module.is_relative_to(project), f"Source module escapes the candidate: {source_module}")
+    canonical_project = Path(project).resolve(strict=True)
+    module = (canonical_project / source_module).resolve(strict=True)
+    require(module.is_dir() and module.is_relative_to(canonical_project), f"Source module escapes the candidate: {source_module}")
     return module
 
 

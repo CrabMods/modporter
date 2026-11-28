@@ -300,7 +300,7 @@ class Neo2612StaticFoodsTest {
         val dynamicGenerated = plan.dynamic.generated(); val staticGenerated = plan.rule.generated()
         for ((path, source) in dynamicGenerated + staticGenerated) {
             if (path.fileName.toString() in setOf("LegacyFoodProperties.java", "LegacyFoodItem.java", "LegacyFoodValues.java", "LegacyEntityEats.java")) {
-                put(sources, path.toString().substringAfter("src\\main\\java\\").replace('\\', '/'), source)
+                put(sources, plan.root.resolve("src/main/java").relativize(path).toString(), source)
             }
         }
         runtimeApi().forEach { (name, source) -> put(sources, name, source) }
