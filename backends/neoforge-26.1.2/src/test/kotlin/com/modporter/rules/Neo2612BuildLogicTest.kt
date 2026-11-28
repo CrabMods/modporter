@@ -17,6 +17,28 @@ class Neo2612BuildLogicTest {
     private fun context() = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent() + "\n") }
 
+    @Test fun `Xaero compiler support coexists with the generated archive contract on repeated migration`() {
+        for (name in listOf("build.gradle", "build.gradle.kts")) {
+            val root = temp.resolve(name).createDirectories()
+            val script = put(root, name, """
+                plugins { id("java") }
+                dependencies {
+                    compileOnly("curse.maven:xaeros-world-map-317780:6212636")
+                }
+            """)
+            val pass = Neo2612BuildPass(context(), sourceLoaderVersion = { "21.1.230" })
+            val first = pass.apply(root)
+            assertEquals(emptyList(), first.errors)
+            val migrated = script.readText()
+            val xaero = migrated.indexOf("gradle/modporter-xaero-compile.gradle")
+            assertTrue(xaero >= 0 && xaero < migrated.indexOf("// modporter-neo2612-packaging-v1"), migrated)
+            val second = pass.apply(root)
+            assertEquals(emptyList(), second.errors)
+            assertEquals(0, second.changeCount)
+            assertEquals(migrated, script.readText())
+        }
+    }
+
     @Test fun `build plugins move to Gradle 9 successors and platform literals and release parameters follow the target`() {
         val root = temp.resolve("build").createDirectories()
         put(root, "settings.gradle.kts", """rootProject.name = "example"""")

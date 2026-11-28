@@ -37,6 +37,15 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
             }
         }
         when (owner.nameAsString) {
+            "AbstractContraptionEntity" -> {
+                val reset = calls.single { it.nameAsString == "lerpTo" && it.scope.orElse(null)?.toString() == "living" }
+                require(reset.arguments.size == 6 && reset.arguments.all { it.isIntegerLiteralExpr && it.asIntegerLiteralExpr().value == "0" } &&
+                    Neo2612Resolution.method(reset, types).declaringType().qualifiedName == "net.minecraft.world.entity.LivingEntity") {
+                    "Create's contraption passenger interpolation reset changed"
+                }
+                // A zero-step 1.21.1 LivingEntity lerp left the entity in place and cleared the pending movement.
+                actions += { check(reset.replace(StaticJavaParser.parseExpression("living.getInterpolation().cancel()"))) }
+            }
             "BlueprintEntity", "PackageEntity" -> {
                 val method = owner.getMethodsByName("getPickedResult").single()
                 val ignored = method.parameters.single()

@@ -33,7 +33,7 @@ internal object Neo2612Packaging {
             result = result.replaceRange(requireNotNull(match.groups[3]).range, "26.1.2")
         }
         val file = if (kotlinDsl) "packaging.gradle.kts.template" else "packaging.gradle.template"
-        val block = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$file")).bufferedReader().use { it.readText() }.trimEnd()
+        val block = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$file")).bufferedReader().use { it.readText() }.replace("\r\n", "\n").trimEnd()
         val normalized = result.replace("\r\n", "\n")
         val marker = "// modporter-neo2612-packaging-v1"
         if (normalized.contains(marker)) {

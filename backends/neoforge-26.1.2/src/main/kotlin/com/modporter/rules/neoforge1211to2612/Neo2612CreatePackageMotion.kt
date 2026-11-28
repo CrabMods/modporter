@@ -2,7 +2,12 @@ package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import java.nio.file.Path
 
 /** Transport the legacy pre-spawn-data motion assignments using the target packet's decoded vector. */
@@ -36,9 +41,25 @@ internal class Neo2612CreatePackageMotion(private val project: Path) {
                 this.modporterLegacySpawnMotionZ = rawZ / 8000.0;
             }
         """.trimIndent())
+        val motion = owner.getMethodsByName("lerpMotion").single()
+        val blend = motion.findAll(MethodCallExpr::class.java).single { it.nameAsString == "add" }
+        val deferred = owner.getMethodsByName("readSpawnData").single().findAll(MethodCallExpr::class.java)
+            .single { it.nameAsString == "lerpMotion" }
+        require(motion.parameters.map { it.typeAsString } == listOf("double", "double", "double") &&
+            blend.arguments.map { it.toString() } == motion.parameters.map { it.nameAsString } &&
+            deferred.arguments.map { it.toString() } == listOf(
+                "this.modporterLegacySpawnMotionX", "this.modporterLegacySpawnMotionY", "this.modporterLegacySpawnMotionZ")) {
+            "Create package motion no longer uses its three component blend"
+        }
         return listOf({
             check(replaced.first().replace(replacement))
             replaced.drop(1).forEach { check(it.remove()) }
+            motion.parameters.clear()
+            motion.addParameter("net.minecraft.world.phys.Vec3", "motion")
+            blend.setArguments(NodeList<Expression>(NameExpr("motion")))
+            val vector = ObjectCreationExpr(null, StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.phys.Vec3"),
+                NodeList(deferred.arguments.map { it.clone() }))
+            deferred.setArguments(NodeList<Expression>(vector))
         })
     }
 }

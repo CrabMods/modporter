@@ -154,7 +154,8 @@ class Neo2612ApiTypesPass(
     private val libraryReplicas: Neo2612LibraryReplicas = Neo2612LibraryReplicas(),
     private val targetPonderPinned: Boolean = false,
     private val targetFtbTrainMapPinned: Boolean = false,
-    private val targetComputerDetailsPinned: Boolean = false
+    private val targetComputerDetailsPinned: Boolean = false,
+    private val targetXaeroWorldMapPinned: Boolean = false
 ) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
@@ -636,6 +637,7 @@ class Neo2612ApiTypesPass(
         val createClipboard = Neo2612CreateClipboard(pinnedCreate)
         val createChatEvents = Neo2612CreateChatEvents(pinnedCreate)
         val createReloadListeners = Neo2612CreateReloadListeners(pinnedCreate)
+        val createStageListeners = Neo2612CreateStageListeners(pinnedCreate)
         val createPotionProjectiles = Neo2612CreatePotionProjectiles(pinnedCreate)
         val createFluidEnvironment = Neo2612CreateFluidEnvironment(pinnedCreate)
         val createRenderTypes = Neo2612CreateRenderTypes(project, pinnedCreate)
@@ -1187,6 +1189,8 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612PlayerContracts.plan(unit, types())
                     actions += Neo2612ButtonContracts.plan(unit, types())
                     actions += gui.plan(unit)
+                    actions += createStageListeners.plan(unit)
+                    actions += Neo2612XaeroWorldMap.plan(unit, pinnedCreate && targetXaeroWorldMapPinned)
                     actions += createJeiCallbacks.plan(unit)
                     actions += createMenuSupport.plan(unit)
                     actions += createCachedBuffers.plan(unit, types())

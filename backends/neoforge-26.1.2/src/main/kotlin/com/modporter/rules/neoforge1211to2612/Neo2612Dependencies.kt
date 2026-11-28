@@ -660,6 +660,16 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
 
     // ---- Script migration ------------------------------------------------------------------------
 
+    fun needsXaeroCompileView(source: String, blocks: List<IntRange>, kotlinDsl: Boolean, plan: Plan): Boolean {
+        val pin = (plan.decisions[Neo2612XaeroWorldMap.MODULE] as? Pinned)?.pin ?: return false
+        if (pin.candidate || pin.coordinate != Neo2612XaeroWorldMap.TARGET) return false
+        return declarations(source, blocks, kotlinDsl).any { declaration ->
+            module(declaration.parts, plan.sourceProperties) == Neo2612XaeroWorldMap.MODULE &&
+                declaration.configurations.any { it in setOf("compileOnly", "implementation", "api", "compileOnlyApi") } &&
+                !selectsExtension(declaration, plan.sourceProperties)
+        }
+    }
+
     /** Apply [plan] to one build script: pin, drop, and add the pins' repositories. */
     fun migrate(source: String, dependencyBlocks: List<IntRange>, kotlinDsl: Boolean, plan: Plan): String {
         val repositories = linkedSetOf<String>()

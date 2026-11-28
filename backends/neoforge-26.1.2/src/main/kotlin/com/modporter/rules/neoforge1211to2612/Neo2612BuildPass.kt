@@ -87,6 +87,19 @@ class Neo2612BuildPass(
             val apply = if (kotlinDsl) "apply(from = file(\"$scriptPath\"))" else "apply from: file('$scriptPath')"
             return if (script.lineSequence().any { it.trim() == apply }) script else script.trimEnd() + "\n\n$apply\n"
         }
+        fun wireXaeroCompileView(dir: Path, script: String, kotlinDsl: Boolean): String {
+            val scriptPath = Neo2612XaeroWorldMap.BUILD_SCRIPT
+            val file = dir.resolve(scriptPath)
+            val text = Neo2612XaeroWorldMap.buildScript()
+            require(!file.exists() || file.readText() == text) { "Xaero compile input support conflicts with input: $file" }
+            if (!file.exists() && file !in edits) {
+                edits[file] = text
+                changes += Change(file, 1, "Expose the pinned nested XaeroLib to javac", "", text,
+                    Confidence.HIGH, "neo2612-xaero-compile")
+            }
+            val apply = if (kotlinDsl) "apply(from = file(\"$scriptPath\"))" else "apply from: file('$scriptPath')"
+            return if (script.lineSequence().any { it.trim() == apply }) script else script.trimEnd() + "\n\n$apply\n"
+        }
         try {
             val modules = listOf(root, GradleModLayout.modModule(root)).distinct()
             require(modules.any { dir -> listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).exists() } }) {
@@ -102,7 +115,10 @@ class Neo2612BuildPass(
                         val migrated = migrateScript(script, name.endsWith(".kts"), dependencyPlan)
                         if (!name.startsWith("build.")) migrated else {
                             val kotlinDsl = name.endsWith(".kts")
-                            wireNeoGradleRuntime(dir, Neo2612Packaging.migrate(migrated, kotlinDsl), kotlinDsl)
+                            val build = if (dependencies.needsXaeroCompileView(script, blocks(script, listOf("dependencies")), kotlinDsl, dependencyPlan))
+                                wireXaeroCompileView(dir, migrated, kotlinDsl)
+                            else migrated
+                            wireNeoGradleRuntime(dir, Neo2612Packaging.migrate(build, kotlinDsl), kotlinDsl)
                         }
                     }
                 }
