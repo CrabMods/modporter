@@ -8,7 +8,7 @@ import kotlin.io.path.*
 object ProjectCopy {
     fun copy(source: Path, destination: Path) {
         val root = source.toRealPath()
-        val target = destination.toAbsolutePath().normalize()
+        val target = resolveDestination(destination)
         require(!target.startsWith(root)) { "Output must not be inside the source project" }
         require(!target.exists() || Files.list(target).use { it.findAny().isEmpty }) { "Output directory must be empty: $target" }
         val generated = setOf(".git", ".gradle", "build", "out", "run", "run-client", "run-server", "runs")
@@ -28,5 +28,16 @@ object ProjectCopy {
                 return FileVisitResult.CONTINUE
             }
         })
+    }
+
+    private fun resolveDestination(destination: Path): Path {
+        val absolute = destination.toAbsolutePath().normalize()
+        // A new output can still be reached through a Windows short name, junction, or symlink.
+        // Resolve the existing prefix before checking whether the output is inside the source.
+        var existing = absolute
+        while (!Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+            existing = requireNotNull(existing.parent) { "Cannot resolve output directory: $absolute" }
+        }
+        return existing.toRealPath().resolve(existing.relativize(absolute))
     }
 }
