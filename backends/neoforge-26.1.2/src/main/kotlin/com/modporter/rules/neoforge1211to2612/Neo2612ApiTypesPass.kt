@@ -1257,6 +1257,7 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612ClientBoundaries.plan(unit, delta.types.filter { it.from != it.to }.map { it.from }.toSet(),
                         projectUnits, project, clientReflection, armour::layeredClientParameters, armour.layeredClaims)
                     actions += Neo2612LegacyFluidTint.plan(project, unit)
+                    actions += Neo2612LegacyPotionUtils.plan(project, unit)
                     actions += weatherData.plan(unit)
                     actions += guiHeartState.plan(unit)
                     actions += createDatagenIngredient.plan(unit)

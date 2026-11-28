@@ -183,12 +183,19 @@ class Neo2612NbtContracts {
                 call.nameAsString == "loadAllItems" && current -> "loadAllCurrentItems"
                 else -> call.nameAsString
             }
+            val numericTag = if (owner == "net.minecraft.nbt.CompoundTag" && call.nameAsString == "contains") {
+                val type = call.getArgument(1) as? FieldAccessExpr
+                val scope = type?.scope?.toString()
+                type != null && scope in setOf("Tag", "net.minecraft.nbt.Tag") && field(type, "net.minecraft.nbt.Tag", "TAG_ANY_NUMERIC") &&
+                    !JavaParserFactory.getContext(type, types).solveSymbol(type.scope.toString().substringBefore('.')).isSolved
+            } else false
             actions += call to {
                 val arguments = NodeList<com.github.javaparser.ast.expr.Expression>()
                 if (stack != null) arguments.add(stack.clone())
                 else {
                     if (instance) arguments.add(call.scope.orElseThrow().clone())
                     call.arguments.forEach { arguments.add(it.clone()) }
+                    if (numericTag) arguments[2] = StaticJavaParser.parseExpression("$helper.ANY_NUMERIC_TAG")
                     if (version != null) arguments.add(MethodCallExpr(StaticJavaParser.parseExpression(helper), "blockEntityDataVersion", NodeList(version.clone())))
                 }
                 call.setScope(StaticJavaParser.parseExpression(helper))

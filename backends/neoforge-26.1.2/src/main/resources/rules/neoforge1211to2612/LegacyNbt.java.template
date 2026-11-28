@@ -65,10 +65,13 @@ public final class LegacyNbt {
             new com.mojang.serialization.Dynamic<>(NbtOps.INSTANCE, (Tag) copy), version, current).getValue();
     }
 
+    /** The 1.21.1 Tag.TAG_ANY_NUMERIC sentinel accepted by CompoundTag.contains. */
+    public static final int ANY_NUMERIC_TAG = 99;
+
     public static boolean contains(CompoundTag tag, String key, int requestedType) {
         Tag value = tag.get(key);
         int actualType = value == null ? 0 : value.getId();
-        return actualType == requestedType || requestedType == 99 && actualType >= 1 && actualType <= 6;
+        return actualType == requestedType || requestedType == ANY_NUMERIC_TAG && actualType >= 1 && actualType <= 6;
     }
 
     public static ListTag getList(CompoundTag tag, String key, int elementType) {
