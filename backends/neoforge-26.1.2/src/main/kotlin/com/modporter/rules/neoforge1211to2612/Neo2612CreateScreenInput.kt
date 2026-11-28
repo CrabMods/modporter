@@ -115,7 +115,48 @@ internal class Neo2612CreateScreenInput(private val enabled: Boolean) {
             }
             actions += { adaptHandler(handler) }
         }
+        if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) == Neo2612CreateClipboard.OWNER) {
+            actions += bindClipboardEditing(unit, handlers)
+        }
         return Plan(handlers.keys, calls, actions)
+    }
+
+    private fun bindClipboardEditing(unit: CompilationUnit, handlers: Map<MethodDeclaration, Handler>): () -> Unit {
+        val screen = unit.primaryType.orElseThrow()
+        val entry = screen.getMethodsByName("keyPressed").single()
+        val handler = handlers.getValue(entry)
+        val editor = screen.getMethodsByName("keyPressedWhileEditing").single()
+        val dispatch = entry.findAll(MethodCallExpr::class.java).single { it.nameAsString == editor.nameAsString }
+        require(editor.isPrivate && editor.parameters.map { it.typeAsString } == KEY && handler.forwards(dispatch.arguments, Input.KEY_DOWN))
+        val code = editor.getParameter(0).nameAsString
+        val redundant = editor.parameters.drop(1).map { it.nameAsString }.toSet()
+        require(editor.findAll(NameExpr::class.java).none { it.nameAsString in redundant })
+        val methods = setOf("isSelectAll", "isCopy", "isPaste", "isCut")
+        val shortcuts = editor.findAll(MethodCallExpr::class.java).filter { it.nameAsString in methods }
+        require(shortcuts.size == 4 && shortcuts.map { it.nameAsString }.toSet() == methods && shortcuts.all { shortcut ->
+            shortcut.arguments.map(Any::toString) == listOf(code) &&
+                shortcut.resolve().declaringType().qualifiedName == "net.minecraft.client.gui.screens.Screen"
+        }) { "Create clipboard shortcuts no longer use the source Screen key tests" }
+        val event = unusedName(editor.findAll(SimpleName::class.java).mapTo(mutableSetOf()) { it.identifier }, "modporterKey")
+        return {
+            dispatch.setArguments(NodeList<Expression>(NameExpr(handler.eventName)))
+            editor.setParameters(NodeList(StaticJavaParser.parseParameter("${Input.KEY_DOWN.eventType} $event")))
+            editor.body.orElseThrow().addStatement(0, StaticJavaParser.parseStatement("int $code = $event.key();"))
+            for (shortcut in shortcuts) {
+                shortcut.setScope(NameExpr(event))
+                shortcut.arguments.clear()
+            }
+            val locals = entry.body.orElseThrow().statements
+            val oldParams = handler.parameters.drop(1)
+            val oldNames = oldParams.map { it.nameAsString }.toSet()
+            check(entry.findAll(NameExpr::class.java).none { it.nameAsString in oldNames })
+            val oldForwarders = oldParams.zip(Input.KEY_DOWN.accessors.drop(1)).map { (param, accessor) ->
+                "int ${param.nameAsString} = ${handler.eventName}.$accessor();"
+            }
+            val obsolete = locals.filter { it.toString() in oldForwarders }
+            check(obsolete.size == oldForwarders.size)
+            obsolete.forEach { check(it.remove()) }
+        }
     }
 
     private fun adaptHandler(handler: Handler) {
