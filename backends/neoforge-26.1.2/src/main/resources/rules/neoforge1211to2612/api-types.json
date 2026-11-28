@@ -1122,6 +1122,12 @@
       "targetSourceSha256": "deb0d6056b570fdb8ce12b1eef339e8afa1e0fea3885b1270beefd328f462a84"
     },
     {
+      "from": "net.neoforged.neoforge.client.model.data.ModelData.Builder",
+      "to": "net.neoforged.neoforge.model.data.ModelData.Builder",
+      "targetSource": "net/neoforged/neoforge/model/data/ModelData.java",
+      "targetSourceSha256": "deb0d6056b570fdb8ce12b1eef339e8afa1e0fea3885b1270beefd328f462a84"
+    },
+    {
       "from": "net.neoforged.neoforge.client.model.data.ModelDataManager",
       "to": "net.neoforged.neoforge.model.data.ModelDataManager",
       "targetSource": "net/neoforged/neoforge/model/data/ModelDataManager.java",

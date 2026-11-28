@@ -143,8 +143,15 @@ internal class Neo2612CreateBlockConsumers(
                 is ReturnStmt -> return runCatching {
                     parent.findAncestor(MethodDeclaration::class.java).orElseThrow().type.resolve().describe()
                 }.getOrNull() == BAKED_MODEL
-                is MethodCallExpr -> return parent.arguments.firstOrNull() === value && parent.nameAsString in PARTIAL_DRAWS &&
-                    runCatching { Neo2612Resolution.method(parent, types).declaringType().qualifiedName }.getOrNull() == PARTIAL_ITEM_RENDERER
+                is MethodCallExpr -> {
+                    val expectedOwner = when {
+                        parent.scope.orElse(null) === value && parent.nameAsString == "getQuads" && parent.arguments.size == 5 ->
+                            "net.neoforged.neoforge.client.extensions.IBakedModelExtension"
+                        parent.arguments.firstOrNull() === value && parent.nameAsString in PARTIAL_DRAWS -> PARTIAL_ITEM_RENDERER
+                        else -> return false
+                    }
+                    return runCatching { Neo2612Resolution.method(parent, types).declaringType().qualifiedName }.getOrNull() == expectedOwner
+                }
                 else -> return false
             }
         }
@@ -193,7 +200,8 @@ internal class Neo2612CreateBlockConsumers(
         private val PARTIAL_DRAWS = setOf("render", "renderSolid", "renderGlowing", "renderSolidGlowing")
         private val PARTIAL_OWNERS = setOf("BeltModel", "WaterWheelRenderer", "SymmetryHandler", "SymmetryWandItemRenderer",
             "ExtendoGripItemRenderer", "PotatoCannonItemRenderer", "CardboardSwordItemRenderer", "WrenchItemRenderer",
-            "WorldshaperItemRenderer", "LinkedControllerItemRenderer")
+            "WorldshaperItemRenderer", "LinkedControllerItemRenderer", "ConnectedGirderModel", "FactoryPanelModel",
+            "PipeAttachmentModel", "TableClothModel")
         private const val NEOFORGE_VERTEX = "net.neoforged.neoforge.client.extensions.IVertexConsumerExtension"
         private const val CONTRAPTION = "com.simibubi.create.content.contraptions.render.ContraptionEntityRenderer"
         private const val SYMMETRY_WAND = "com.simibubi.create.content.equipment.symmetryWand.SymmetryHandler"

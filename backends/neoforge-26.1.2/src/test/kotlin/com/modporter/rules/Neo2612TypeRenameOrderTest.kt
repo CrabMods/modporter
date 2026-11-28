@@ -78,6 +78,36 @@ class Neo2612TypeRenameOrderTest {
         assertTrue(out.contains("insideOf()") && out.contains("all()") && out.contains("instance()"), out)
     }
 
+    @Test fun `the model data builder keeps both nested type spellings after the package move`() {
+        val root = temp.resolve("model-data").createDirectories()
+        val api = temp.resolve("model-data-api")
+        put(root, "gradle.properties", "mod_id=example\n")
+        val oldPackage = "net.neoforged.neoforge.client.model.data"
+        val newPackage = "net.neoforged.neoforge.model.data"
+        put(api, "${oldPackage.replace('.', '/')}/ModelData.java", """
+            package $oldPackage;
+            public class ModelData { public static class Builder {} }
+        """)
+        val file = put(root, "src/main/java/example/Models.java", """
+            package example;
+            import $oldPackage.ModelData;
+            import $oldPackage.ModelData.Builder;
+            public class Models {
+                public ModelData.Builder model(Builder builder) { return builder; }
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(root.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }).apply(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue(output.contains("import $newPackage.ModelData.Builder;"), output)
+        assertTrue(output.contains("$newPackage.ModelData.Builder model($newPackage.ModelData.Builder builder)"), output)
+        assertFalse(output.contains(oldPackage), output)
+    }
+
     @Test fun `a renamed anonymous class creation keeps the comments and layout of its body`() {
         val root = temp.resolve("anonymous").createDirectories()
         val api = temp.resolve("anonymous-api")
