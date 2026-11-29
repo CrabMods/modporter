@@ -10,7 +10,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 
-/** Move Create's station marker quad and label onto the native map render submission path. */
+/** Keep Create's station markers in the native map codec and render submission. */
 internal class Neo2612CreateStationMarkers(private val enabled: Boolean) {
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         if (!enabled) return emptyList()
@@ -19,7 +19,65 @@ internal class Neo2612CreateStationMarkers(private val enabled: Boolean) {
             "com.simibubi.create.ModPorterMapDecorationRenderers" -> listOf(adapter(unit, owner))
             "com.simibubi.create.foundation.map.CustomRenderedMapDecoration" -> listOf(contract(unit, owner.getMethodsByName("render").single()))
             "com.simibubi.create.content.trains.station.StationMarker" -> listOf(marker(unit, owner))
+            "com.simibubi.create.content.trains.station.StationMapData" -> listOf(stationData(owner))
+            "com.simibubi.create.foundation.mixin.MapItemSavedDataMixin" -> listOf(mapPersistence(unit, owner))
             else -> emptyList()
+        }
+    }
+
+    private fun stationData(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        require(owner.getMethodsByName("addStationMarker").size == 1)
+        val tags = StaticJavaParser.parseMethodDeclaration("net.minecraft.nbt.ListTag modporter\$stationMarkerTags();")
+        return { owner.addMember(tags) }
+    }
+
+    private fun mapPersistence(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val load = owner.getMethodsByName("create\$onLoad").single()
+        val save = owner.getMethodsByName("create\$onSave").single()
+        require(load.isStatic && !save.isStatic && listOf(load, save).all {
+            it.parameters.size == 3 && it.getParameter(0).typeAsString == "CompoundTag" && it.isAnnotationPresent("Inject")
+        })
+        val loadReturn = load.body.orElseThrow().statements.first()
+        val saveOutput = save.body.orElseThrow().statements.last()
+        require(loadReturn.toString() == "MapItemSavedData mapData = cir.getReturnValue();" &&
+            saveOutput.toString() == "compound.put(STATION_MARKERS_KEY, listTag);")
+        val shadow = StaticJavaParser.parseBodyDeclaration("""
+    @Shadow @Final @org.spongepowered.asm.mixin.Mutable
+    public static com.mojang.serialization.Codec<MapItemSavedData> CODEC;
+        """.trimIndent())
+        val codec = StaticJavaParser.parseMethodDeclaration("""
+            @Inject(method = "<clinit>", at = @At("TAIL"))
+            private static void create${'$'}stationMarkerCodec(CallbackInfo ci) {
+                CODEC = com.mojang.serialization.Codec.mapPair(
+                    com.mojang.serialization.MapCodec.assumeMapUnsafe(CODEC),
+                    com.mojang.serialization.Codec.PASSTHROUGH.optionalFieldOf(STATION_MARKERS_KEY))
+                    .xmap(pair -> {
+                        MapItemSavedData data = pair.getFirst();
+                        pair.getSecond().ifPresent(markers -> {
+                            CompoundTag compound = new CompoundTag();
+                            compound.put(STATION_MARKERS_KEY, markers.convert(net.minecraft.nbt.NbtOps.INSTANCE).getValue());
+                            create${'$'}onLoad(data, compound);
+                        });
+                        return data;
+                    }, data -> com.mojang.datafixers.util.Pair.of(data,
+                        java.util.Optional.of(new com.mojang.serialization.Dynamic<>(net.minecraft.nbt.NbtOps.INSTANCE,
+                            ((StationMapData) data).modporter${'$'}stationMarkerTags()))))
+                    .codec();
+            }
+        """.trimIndent())
+        return {
+            check(load.getAnnotationByName("Inject").orElseThrow().remove())
+            check(save.getAnnotationByName("Inject").orElseThrow().remove())
+            check(loadReturn.remove())
+            load.parameters.clear()
+            load.addParameter("MapItemSavedData", "mapData")
+            load.addParameter("CompoundTag", "compound")
+            save.setName("modporter\$stationMarkerTags").setType("ListTag").parameters.clear()
+            save.addMarkerAnnotation("Override")
+            check(saveOutput.replace(StaticJavaParser.parseStatement("return listTag;")))
+            owner.addMember(shadow)
+            owner.addMember(codec)
+            unit.imports.removeIf { it.nameAsString == "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable" }
         }
     }
 
