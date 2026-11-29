@@ -3,6 +3,7 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -19,6 +20,7 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
         val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
         return when (owner.fullyQualifiedName.orElse("")) {
             "com.simibubi.create.content.kinetics.crafter.MechanicalCraftingRecipe" -> listOf(mechanical(owner))
+            "com.simibubi.create.content.processing.recipe.ProcessingOutput" -> listOf(deferProcessingOutput(owner))
             "com.simibubi.create.content.processing.recipe.ProcessingRecipe" -> listOf(processingRegistry(owner))
             "com.simibubi.create.foundation.recipe.DummyCraftingContainer" -> listOf(dummyContents(unit, owner))
             "com.simibubi.create.api.data.recipe.CrushingRecipeGen" -> listOf(crushingConditions(owner))
@@ -29,6 +31,68 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
             "com.simibubi.create.compat.jei.category.BlockCuttingCategory" -> listOf(condensed(owner))
             "com.simibubi.create.foundation.data.recipe.LogStrippingFakeRecipes" -> listOf(stripping(owner))
             else -> emptyList()
+        }
+    }
+
+    private fun deferProcessingOutput(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val stack = owner.getFieldByName("stack").orElseThrow().variables.single()
+        val assignments = owner.constructors.map { constructor ->
+            constructor.findAll(AssignExpr::class.java).single { it.target.toString() == "this.stack" }
+        }
+        val getter = owner.getMethodsByName("getStack").single().body.orElseThrow()
+        val deserialize = owner.getMethodsByName("deserialize").single()
+        require(stack.typeAsString == "ItemStack" && assignments.map { it.value.toString() } == listOf("stack", "ItemStack.EMPTY") &&
+            getter.statements.single().toString() == "return stack;" && deserialize.parameters.single().toString() == "JsonElement je" &&
+            deserialize.body.orElseThrow().statements.last().toString() == "return new ProcessingOutput(itemstack, chance);")
+        val readers = listOf("rollOutput", "serialize").map { owner.getMethodsByName(it).single().body.orElseThrow() }
+        val supplier = "java.util.function.Supplier<ItemStack>"
+        val deferred = StaticJavaParser.parseBodyDeclaration("""
+            private ProcessingOutput($supplier deferredStack, float chance) {
+                this.stack = com.google.common.base.Suppliers.memoize(deferredStack::get);
+                this.chance = chance;
+            }
+        """.trimIndent())
+        val body = StaticJavaParser.parseBlock("""
+            {
+                if (!je.isJsonObject())
+                    throw new JsonSyntaxException("ProcessingOutput must be a json object");
+                JsonObject json = je.getAsJsonObject();
+                String itemId = GsonHelper.getAsString(json, "item");
+                int count = GsonHelper.getAsInt(json, "count", 1);
+                float chance = GsonHelper.isValidNode(json, "chance") ? GsonHelper.getAsFloat(json, "chance") : 1;
+                var item = BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.parse(itemId));
+                net.minecraft.nbt.CompoundTag parsedTag = null;
+                boolean updateCustomData = false;
+                if (GsonHelper.isValidNode(json, "nbt")) {
+                    try {
+                        JsonElement element = json.get("nbt");
+                        parsedTag = com.modporter.generated.create.v2612.nbt.LegacyRecipeSnbt.parseTag(
+                            element.isJsonObject() ? Create.GSON.toJson(element) : GsonHelper.convertToString(element, "nbt"));
+                        updateCustomData = true;
+                    } catch (CommandSyntaxException e) {
+                        e.printStackTrace();
+                    }
+                }
+                var tag = parsedTag;
+                boolean applyCustomData = updateCustomData;
+                return new ProcessingOutput(() -> {
+                    ItemStack output = new ItemStack(item, count);
+                    if (applyCustomData) {
+                        if (tag == null) output.remove(DataComponents.CUSTOM_DATA);
+                        else output.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));
+                    }
+                    return output;
+                }, chance);
+            }
+        """.trimIndent())
+        return {
+            // Recipe data is read before defaults bind. Keep the JSON checks eager and materialize the same stack on first use.
+            stack.setType(supplier)
+            assignments.forEach { it.setValue(expression("() -> ${it.value}")) }
+            getter.setStatement(0, StaticJavaParser.parseStatement("return stack.get();"))
+            readers.forEach { it.statements.addFirst(StaticJavaParser.parseStatement("ItemStack stack = getStack();")) }
+            deserialize.setBody(body)
+            owner.addMember(deferred)
         }
     }
 
