@@ -4,6 +4,7 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
@@ -39,6 +40,58 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
             }
         }
         when (owner.nameAsString) {
+            "ContraptionMatrices" -> {
+                val clear = owner.getMethodsByName("clearStack").single().findAll(MethodCallExpr::class.java).single {
+                    it.nameAsString == "clear" && it.scope.orElse(null)?.toString() == "ms" && it.arguments.isEmpty()
+                }
+                require(clear.resolve().declaringType().qualifiedName == "com.mojang.blaze3d.vertex.PoseStack")
+                actions += { clear.setName("isEmpty") }
+            }
+            "AllSoundEvents" -> {
+                val location = calls.single { it.nameAsString == "getLocation" && it.scope.orElse(null)?.toString() == "event.event().get()" }
+                require(Neo2612Resolution.method(location, types).declaringType().qualifiedName == "net.minecraft.sounds.SoundEvent")
+                actions += { location.setName("location") }
+            }
+            "CuckooClockBlockEntity" -> {
+                val event = owner.findAll(FieldAccessExpr::class.java).single {
+                    it.nameAsString == "PIG_AMBIENT" && it.scope.toString() == "SoundEvents"
+                }
+                val play = event.parentNode.orElseThrow() as MethodCallExpr
+                require(play.nameAsString == "playSound" && play.getArgument(0) === event)
+                actions += {
+                    play.setArgument(0, StaticJavaParser.parseExpression(
+                        "SoundEvents.PIG_SOUNDS.get(net.minecraft.world.entity.animal.pig.PigSoundVariants.SoundSet.CLASSIC)" +
+                            ".adultSounds().ambientSound().value()"))
+                }
+            }
+            "ItemRequirement" -> {
+                val equipment = calls.single { it.nameAsString == "getAllSlots" && it.scope.orElse(null)?.toString() == "armorStand" }
+                require(equipment.arguments.isEmpty())
+                actions += {
+                    val slots = listOf("MAINHAND", "OFFHAND", "FEET", "LEGS", "CHEST", "HEAD")
+                        .joinToString(", ") { "net.minecraft.world.entity.EquipmentSlot.$it" }
+                    check(equipment.replace(StaticJavaParser.parseExpression(
+                        "java.util.stream.Stream.of($slots).map(armorStand::getItemBySlot)")))
+                }
+            }
+            "NoGravMagicalDohickyItem" -> {
+                val flash = owner.findAll(FieldAccessExpr::class.java).single {
+                    it.nameAsString == "FLASH" && it.scope.toString() == "ParticleTypes"
+                }
+                val spawn = flash.parentNode.orElseThrow() as MethodCallExpr
+                require(spawn.nameAsString == "addParticle" && spawn.getArgument(0) === flash)
+                actions += {
+                    spawn.setArgument(0, StaticJavaParser.parseExpression(
+                        "net.minecraft.core.particles.ColorParticleOption.create(ParticleTypes.FLASH, 0xFFFFFFFF)"))
+                }
+            }
+            "ShadowSteelItem" -> {
+                val drop = owner.getMethodsByName("onCreated").single().findAll(FieldAccessExpr::class.java).single {
+                    it.nameAsString == "fallDistance" && it.scope.toString() == "entity"
+                }
+                require(drop.resolve().asField().type.describe() == "float")
+                actions += { check(drop.replace(StaticJavaParser.parseExpression("((float) entity.fallDistance)"))) }
+            }
             "AbstractContraptionEntity" -> {
                 val reset = calls.single { it.nameAsString == "lerpTo" && it.scope.orElse(null)?.toString() == "living" }
                 require(reset.arguments.size == 6 && reset.arguments.all { it.isIntegerLiteralExpr && it.asIntegerLiteralExpr().value == "0" } &&

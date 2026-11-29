@@ -24,6 +24,8 @@ internal class Neo2612CreateGuiFinish(private val project: Path, private val ena
             "OpenCreateMenuButton" -> listOf(openMenuButton(unit, owner))
             "SchematicEditScreen" -> listOf(paste(owner))
             "ValueSettingsScreen" -> listOf(mouseRelease(owner))
+            "HeldItemGhostItemMenu" -> listOf(heldItem(owner))
+            "LinkedControllerClientHandler" -> listOf(linkedTooltip(owner))
             else -> TOOLTIP_CONTENT[owner.nameAsString]?.let { tooltip(owner, it) }.orEmpty()
         }
     }
@@ -112,6 +114,28 @@ internal class Neo2612CreateGuiFinish(private val project: Path, private val ena
                 it.arguments.map(Any::toString) == listOf("pButton")
         }
         return { call.setArgument(0, NameExpr("modporterInput")) }
+    }
+
+    private fun heldItem(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val selected = owner.getMethodsByName("stillValid").single().findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "getSelected" && it.scope.orElse(null)?.toString() == "playerInventory" && it.arguments.isEmpty()
+        }
+        require(selected.resolve().declaringType().qualifiedName == "net.minecraft.world.entity.player.Inventory")
+        return {
+            val read = StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>(
+                "(net.minecraft.world.entity.player.Inventory.isHotbarSlot(playerInventory.getSelectedSlot()) " +
+                    "? playerInventory.getSelectedItem() : net.minecraft.world.item.ItemStack.EMPTY)")
+            check(selected.replace(read))
+        }
+    }
+
+    private fun linkedTooltip(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val init = owner.getMethodsByName("renderOverlay").single().findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "init" && it.scope.orElse(null)?.toString() == "tooltipScreen"
+        }
+        require(init.arguments.map(Any::toString) == listOf("mc", "width1", "height1") &&
+            init.resolve().declaringType().qualifiedName == "net.minecraft.client.gui.screens.Screen")
+        return { init.arguments.removeAt(0) }
     }
 
     fun generated(): Map<Path, String> = if (used) mapOf(

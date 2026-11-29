@@ -3,6 +3,7 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -13,6 +14,7 @@ internal class Neo2612CreateFluidEnvironment(private val enabled: Boolean) {
         if (!enabled) return emptyList()
         val owner = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
         if (owner == "com.simibubi.create.content.fluids.tank.FluidTankBlock") return listOf(planTankComparison(unit))
+        if (owner == "com.simibubi.create.content.fluids.FluidMesh") return listOf(planAtlasInset(unit))
         if (owner == "com.simibubi.create.content.equipment.armor.RemainingAirOverlay") return listOf(planEyeFluid(unit))
         val locations = POSITIONS[owner] ?: return emptyList()
         val queries = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "ultraWarm" }.map { call ->
@@ -31,6 +33,27 @@ internal class Neo2612CreateFluidEnvironment(private val enabled: Boolean) {
         require(queries.map { it.second }.toSet() == locations.keys && queries.size == locations.size)
         return queries.map { (call, _, pos) ->
             { check(call.replace(StaticJavaParser.parseExpression("world.environmentAttributes().getValue($WATER_EVAPORATES, $pos)"))) }
+        }
+    }
+
+    private fun planAtlasInset(unit: CompilationUnit): () -> Unit {
+        val owner = unit.primaryType.orElseThrow() as ClassOrInterfaceDeclaration
+        val sites = owner.findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString == "uvShrinkRatio" && it.scope.orElse(null)?.toString() == "texture" && it.arguments.isEmpty()
+        }
+        require(sites.size == 2 && sites.all { it.resolve().declaringType().qualifiedName == "net.minecraft.client.renderer.texture.TextureAtlasSprite" })
+        return {
+            for (call in sites) {
+                call.removeScope()
+                call.setName("modporterUvShrinkRatio").addArgument("texture")
+            }
+            owner.addMember(StaticJavaParser.parseMethodDeclaration("""
+                private static float modporterUvShrinkRatio(net.minecraft.client.renderer.texture.TextureAtlasSprite sprite) {
+                    float width = (float) sprite.contents().width() / (sprite.getU1() - sprite.getU0());
+                    float height = (float) sprite.contents().height() / (sprite.getV1() - sprite.getV0());
+                    return 4.0F / Math.max(height, width);
+                }
+            """.trimIndent()))
         }
     }
 
