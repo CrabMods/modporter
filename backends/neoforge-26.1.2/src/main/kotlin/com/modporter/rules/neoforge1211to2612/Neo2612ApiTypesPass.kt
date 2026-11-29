@@ -652,6 +652,7 @@ class Neo2612ApiTypesPass(
         val createFluidRecipes = Neo2612CreateFluidRecipes(pinnedCreate)
         val createMinecartFactories = Neo2612CreateMinecartFactories(pinnedCreate)
         val createMinecartRails = Neo2612CreateMinecartRails(project, pinnedCreate, mixins)
+        val createItemFrustum = Neo2612CreateItemFrustum(project, pinnedCreate, mixins)
         val createNoShadowFont = Neo2612CreateNoShadowFont(project, pinnedCreate, mixins)
         val createClipboard = Neo2612CreateClipboard(pinnedCreate)
         val createChatEvents = Neo2612CreateChatEvents(pinnedCreate)
@@ -691,6 +692,12 @@ class Neo2612ApiTypesPass(
                         retirements.add(file)
                         changes += Change(file, 1, "Use the target Font provider directly", before, "",
                             Confidence.MEDIUM, "neo2612-create-no-shadow-font")
+                        continue
+                    }
+                    if (createItemFrustum.retires(unit)) {
+                        retirements.add(file)
+                        changes += Change(file, 1, "Use the target camera's public frustum methods", before, "",
+                            Confidence.MEDIUM, "neo2612-create-item-frustum")
                         continue
                     }
                     val gameTestReplacement = gameTests.replacement(unit)
@@ -1334,6 +1341,7 @@ class Neo2612ApiTypesPass(
                     actions += createFluidRecipes.plan(unit)
                     actions += createMinecartFactories.plan(unit)
                     actions += createMinecartRails.plan(unit)
+                    actions += createItemFrustum.plan(unit)
                     actions += createNoShadowFont.plan(unit)
                     actions += createClipboard.plan(unit)
                     actions += createChatEvents.plan(unit)

@@ -28,6 +28,11 @@ class Neo2612TransferContracts {
         if (unitOwner in CREATE_LEGACY_CAPABILITY_CLASSES && createSnapshot.matches(project)) {
             actions += planCreateEnergyDispatch(unit)
         }
+        if (unitOwner in Neo2612CreateCargoTransfers.storageOwners && createSnapshot.matches(project)) {
+            actions += Neo2612CreateCargoTransfers.planExternalStorage(unit, transferPackage(project))
+            combinedUsed = true
+            used = true
+        }
         val old = "net.neoforged.neoforge.items.IItemHandler"
         if (unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "ItemStackHandler" &&
                 it.resolve().asReferenceType().qualifiedName == "net.neoforged.neoforge.items.ItemStackHandler" }) used = true
