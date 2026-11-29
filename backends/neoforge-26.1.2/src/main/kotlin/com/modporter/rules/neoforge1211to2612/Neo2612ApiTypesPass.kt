@@ -1323,6 +1323,7 @@ class Neo2612ApiTypesPass(
                     actions += createChatEvents.plan(unit)
                     actions += createReloadListeners.plan(unit, types())
                     actions += createPotionProjectiles.plan(unit)
+                    if (pinnedCreate) actions += Neo2612CreateWorldActions.plan(unit)
                     actions += createFluidEnvironment.plan(unit)
                     actions += createRenderTypes.plan(unit)
                     actions += createSimpleActions.plan(unit)
