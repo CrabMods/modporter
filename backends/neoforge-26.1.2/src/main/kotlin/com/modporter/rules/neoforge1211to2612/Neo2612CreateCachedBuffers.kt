@@ -14,6 +14,8 @@ internal class Neo2612CreateCachedBuffers(private val project: Path, private val
 
     fun plan(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
         if (!enabled) return emptyList()
+        if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) ==
+            "com.simibubi.create.infrastructure.command.ClearBufferCacheCommand") return listOf(invalidatePonder(unit))
         val edits = mutableListOf<() -> Unit>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val scope = call.scope.orElse(null)?.toString()
@@ -34,6 +36,19 @@ internal class Neo2612CreateCachedBuffers(private val project: Path, private val
         }
         if (edits.isNotEmpty()) used = true
         return edits
+    }
+
+    private fun invalidatePonder(unit: CompilationUnit): () -> Unit {
+        val legacy = unit.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "invalidateRenderers" && it.scope.orElse(null)?.toString() == "PonderClient" && it.arguments.isEmpty()
+        }
+        require(unit.imports.any { it.nameAsString == "net.createmod.ponder.PonderClient" })
+        return {
+            legacy.setScope(StaticJavaParser.parseExpression(
+                "net.createmod.catnip.api.client.render.SuperByteBufferCache.getInstance()")).setName("invalidate")
+            unit.imports.removeIf { it.nameAsString in setOf("net.createmod.ponder.PonderClient",
+                "net.createmod.ponder.impl.client.PonderClient") }
+        }
     }
 
     fun generated(): Map<Path, String> {

@@ -1397,6 +1397,12 @@
   ],
   "methods": [
     {
+      "owner": "net.neoforged.neoforge.fluids.FluidStack",
+      "name": "getTranslationKey",
+      "parameters": [],
+      "targetName": "getDescriptionId"
+    },
+    {
       "owner": "net.minecraft.world.entity.Entity",
       "name": "startRiding",
       "parameters": [
@@ -3184,6 +3190,14 @@
     }
   ],
   "fields": [
+    {
+      "owner": "net.minecraft.network.protocol.game.ClientboundGameEventPacket",
+      "name": "ARROW_HIT_PLAYER",
+      "targetName": "PLAY_ARROW_HIT_SOUND",
+      "targetSource": "net/minecraft/network/protocol/game/ClientboundGameEventPacket.java",
+      "targetSourceSha256": "007665e3cab14b544eb232e03dab66f4fe16fe654e99175a167c0684c4683b19",
+      "evidence": "Both packet constants have wire ID 6 and the client handles it with the same ARROW_HIT_PLAYER sound."
+    },
     {
       "owner": "net.minecraft.world.level.block.WallBlock",
       "name": "NORTH_WALL",

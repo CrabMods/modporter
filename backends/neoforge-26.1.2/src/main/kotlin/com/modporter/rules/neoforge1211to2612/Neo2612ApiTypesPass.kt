@@ -1189,6 +1189,10 @@ class Neo2612ApiTypesPass(
                     actions += blockEntityRenderers.plan(unit)
                     reprintExpressions += blockEntityRenderers.reprints(unit)
                     actions += fuseBlockRenderers.plan(unit)
+                    // The hat layer and stock keeper preview copy their draw bodies. Bind their buffer
+                    // operations before those copies so the removed Catnip calls cannot survive in them.
+                    actions += createCachedBuffers.plan(unit, types())
+                    actions += createBufferTransforms.plan(unit, types())
                     actions += entityRendering.plan(unit)
                     actions += livingRenderHeads.plan(unit)
                     actions += curioChangeListeners.plan(unit)
@@ -1207,10 +1211,8 @@ class Neo2612ApiTypesPass(
                     actions += createJeiCallbacks.plan(unit)
                     actions += createMenuSupport.plan(unit)
                     actions += createGuiFinish.plan(unit)
-                    if (pinnedCreate && targetPonderPinned) actions += Neo2612CreateBuilderDatagen.plan(unit)
-                    actions += createCachedBuffers.plan(unit, types())
+                    if (pinnedCreate) actions += Neo2612CreateBuilderDatagen.plan(unit, targetPonderPinned)
                     actions += createAnimationClock.plan(unit, types())
-                    actions += createBufferTransforms.plan(unit, types())
                     actions += createGlyphs.plan(unit)
                     actions += createPackageMotion.plan(unit)
                     actions += spawnEggs.plan(project, unit, visuals)
