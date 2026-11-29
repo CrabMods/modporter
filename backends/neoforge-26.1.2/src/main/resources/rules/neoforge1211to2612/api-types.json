@@ -1397,6 +1397,20 @@
   ],
   "methods": [
     {
+      "owner": "net.minecraft.world.entity.Entity",
+      "name": "startRiding",
+      "parameters": [
+        "net.minecraft.world.entity.Entity",
+        "boolean"
+      ],
+      "targetName": "startRiding",
+      "appendArguments": [
+        "true"
+      ],
+      "targetSource": "net/minecraft/world/entity/Entity.java",
+      "targetSourceSha256": "c5873ee0ae7b40b137a415299ce2988059064df9332d0f8877544213ec8c608b"
+    },
+    {
       "owner": "net.neoforged.neoforge.fluids.FluidStack",
       "name": "getDisplayName",
       "parameters": [],

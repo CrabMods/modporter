@@ -5,6 +5,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
@@ -15,25 +16,34 @@ internal class Neo2612CreateEntityCallbacks(private val project: Path, private v
     private val pkg by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.entity" }
     private val handler get() = "$pkg.LegacyPackageInterpolation"
 
-    fun blueprintLerp(unit: CompilationUnit): MethodDeclaration? {
-        if (!enabled || unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) != BLUEPRINT) return null
-        val method = unit.primaryType.orElseThrow().getMethodsByName("lerpTo").single()
+    fun sourceLerp(unit: CompilationUnit): MethodDeclaration? {
+        if (!enabled) return null
+        val owner = unit.primaryType.orElse(null) ?: return null
+        val qualified = owner.fullyQualifiedName.orElse("")
+        if (qualified != BLUEPRINT && qualified !in CONTRAPTION_POSITIONS) return null
+        val method = owner.getMethodsByName("lerpTo").single()
         require(method.parameters.map { it.typeAsString } == listOf("double", "double", "double", "float", "float", "int") &&
-            method.annotations.any { it.toString() == "@OnlyIn(Dist.CLIENT)" } &&
-            method.body.orElseThrow().statements.map(Any::toString) == listOf(
+            method.annotations.any { it.toString() == "@OnlyIn(Dist.CLIENT)" }) {
+            "Create position callback signature changed: $qualified"
+        }
+        val statements = method.body.orElseThrow().statements.map(Any::toString)
+        require(statements == if (qualified == BLUEPRINT) listOf(
                 "BlockPos blockpos = this.pos.offset(BlockPos.containing(p_180426_1_ - this.getX(), p_180426_3_ - this.getY(), p_180426_5_ - this.getZ()));",
                 "this.setPos((double) blockpos.getX(), (double) blockpos.getY(), (double) blockpos.getZ());"
-            )) { "Create blueprint position callback changed" }
+            ) else emptyList()) { "Create position callback body changed: $qualified" }
         return method
     }
 
-    fun plan(unit: CompilationUnit, legacyBlueprintLerp: MethodDeclaration?): List<() -> Unit> {
+    fun plan(unit: CompilationUnit, sourceLerp: MethodDeclaration?): List<() -> Unit> {
         if (!enabled) return emptyList()
         val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
         return when (owner.fullyQualifiedName.orElse("")) {
             PACKAGE -> listOf(packageMotion(owner), interaction(owner, forward = true))
             GLUE -> listOf(glueTick(owner), interaction(owner, forward = false))
-            BLUEPRINT -> listOf(blueprint(unit, owner, requireNotNull(legacyBlueprintLerp)))
+            BLUEPRINT -> listOf(blueprint(unit, owner, requireNotNull(sourceLerp)))
+            in CONTRAPTION_POSITIONS -> listOf(contraptionPosition(unit, owner, requireNotNull(sourceLerp)))
+            ORIENTED -> listOf(cachedMotion(owner))
+            EJECTOR -> listOf(glider(unit, owner))
             else -> emptyList()
         }
     }
@@ -139,6 +149,68 @@ internal class Neo2612CreateEntityCallbacks(private val project: Path, private v
         }
     }
 
+    private fun contraptionPosition(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, old: MethodDeclaration): () -> Unit {
+        require(owner.getMethodsByName("getInterpolation").isEmpty())
+        val type = owner.nameAsString
+        return {
+            check(old.remove())
+            // These client-side contraptions are driven by their own movement. The old dedicated-server
+            // fallback was Entity#lerpTo, which set the coordinates and rotation immediately.
+            member(owner, """
+                private final net.minecraft.world.entity.InterpolationHandler modporterContraptionMotion =
+                    new net.minecraft.world.entity.InterpolationHandler(this) {
+                        @Override public void interpolateTo($VEC target, float yaw, float pitch) {
+                            if (net.neoforged.fml.loading.FMLLoader.getCurrent().getDist() == net.neoforged.api.distmarker.Dist.CLIENT)
+                                return;
+                            $type.this.setPos(target.x, target.y, target.z);
+                            $type.this.setRot(yaw, pitch);
+                        }
+                    };
+            """.trimIndent())
+            member(owner, """
+                @Override public net.minecraft.world.entity.InterpolationHandler getInterpolation() {
+                    return modporterContraptionMotion;
+                }
+            """.trimIndent())
+            val clientMarkers = setOf("net.neoforged.api.distmarker.OnlyIn", "net.neoforged.api.distmarker.Dist")
+            unit.imports.removeIf { imported ->
+                imported.nameAsString in clientMarkers && unit.findAll(com.github.javaparser.ast.expr.SimpleName::class.java)
+                    .none { it.identifier == imported.nameAsString.substringAfterLast('.') }
+            }
+        }
+    }
+
+    private fun cachedMotion(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val save = owner.getMethodsByName("writeAdditional").single()
+        val list = save.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "newDoubleList" && it.scope.isEmpty &&
+                it.arguments.map(Any::toString) == listOf("motionBeforeStall.x", "motionBeforeStall.y", "motionBeforeStall.z")
+        }
+        return {
+            list.setName("modporterCachedMotion")
+            member(owner, """
+                private static net.minecraft.nbt.ListTag modporterCachedMotion(double x, double y, double z) {
+                    var list = new net.minecraft.nbt.ListTag(3);
+                    list.add(net.minecraft.nbt.DoubleTag.valueOf(x));
+                    list.add(net.minecraft.nbt.DoubleTag.valueOf(y));
+                    list.add(net.minecraft.nbt.DoubleTag.valueOf(z));
+                    return list;
+                }
+            """.trimIndent())
+        }
+    }
+
+    private fun glider(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val test = owner.findAll(InstanceOfExpr::class.java).single { it.type.asString() == "ElytraItem" }
+        require(test.type.resolve().describe() == "net.minecraft.world.item.ElytraItem" && test.pattern.isEmpty &&
+            test.expression.toString() == "playerEntity.getItemBySlot(EquipmentSlot.CHEST).getItem()")
+        val imported = unit.imports.single { it.nameAsString == "net.minecraft.world.item.ElytraItem" }
+        return {
+            check(test.replace(expression("playerEntity.getItemBySlot(EquipmentSlot.CHEST).has(net.minecraft.core.component.DataComponents.GLIDER)")))
+            check(imported.remove())
+        }
+    }
+
     private fun member(owner: ClassOrInterfaceDeclaration, source: String) {
         owner.addMember(StaticJavaParser.parseBodyDeclaration(source))
     }
@@ -150,5 +222,11 @@ internal class Neo2612CreateEntityCallbacks(private val project: Path, private v
         const val PACKAGE = "com.simibubi.create.content.logistics.box.PackageEntity"
         const val BLUEPRINT = "com.simibubi.create.content.equipment.blueprint.BlueprintEntity"
         const val GLUE = "com.simibubi.create.content.contraptions.glue.SuperGlueEntity"
+        const val ORIENTED = "com.simibubi.create.content.contraptions.OrientedContraptionEntity"
+        const val EJECTOR = "com.simibubi.create.content.logistics.depot.EjectorBlockEntity"
+        val CONTRAPTION_POSITIONS = setOf(
+            "com.simibubi.create.content.contraptions.ControlledContraptionEntity",
+            "com.simibubi.create.content.contraptions.gantry.GantryContraptionEntity"
+        )
     }
 }
