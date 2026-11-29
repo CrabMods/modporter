@@ -25,6 +25,7 @@ class Neo2612NbtContracts {
     private var catnipIdentifiers: String? = null
     private var catnipItemListsUsed = false
     private val createSnapshot = Neo2612CreateSourceSnapshot()
+    private val recipeSnbt = Neo2612RecipeSnbt()
     /** Per-site item data provenance of the reads (lead decision: unmarked = 1.21.1 only where proven). */
     private var provenance: Neo2612ItemProvenance? = null
     private var provenanceUnits: List<CompilationUnit>? = null
@@ -40,6 +41,7 @@ class Neo2612NbtContracts {
     }
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, units: List<CompilationUnit> = listOf(unit)): List<() -> Unit> {
+        val textParsers = recipeSnbt.plan(project, unit, types)
         val actions = mutableListOf<Pair<MethodCallExpr, () -> Unit>>()
         // In 26.1.2 Registry already implements RegistryLookup, including the built-in block registry.
         for (call in unit.findAll(MethodCallExpr::class.java)) {
@@ -297,7 +299,7 @@ class Neo2612NbtContracts {
         unit.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).firstOrNull { it.nameAsString == "COMPOUND_TAG" && serializerField(it) }?.let {
             throw IllegalArgumentException("A statically imported EntityDataSerializers.COMPOUND_TAG needs its import rewritten with it: $it")
         }
-        val edits = (actions + removed).sortedByDescending { (node, _) -> node.ancestorsDepth() }.map { it.second }
+        val edits = textParsers + (actions + removed).sortedByDescending { (node, _) -> node.ancestorsDepth() }.map { it.second }
         if (shulker == null) return edits
         val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
         val nbt = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"
@@ -396,5 +398,5 @@ class Neo2612NbtContracts {
                 .replace("@MODID@", qualified.split('.')[3])
                 .replace("@CATNIP_ITEM_LIST_METHODS@", itemLists)
             project.resolve("src/main/java/${qualified.replace('.', '/')}.java") to source
-        }
+        } + recipeSnbt.generated(project)
 }

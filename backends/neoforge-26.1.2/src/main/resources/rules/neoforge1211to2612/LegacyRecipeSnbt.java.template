@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.brigadier.StringReader;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.nbt.ByteArrayTag;
+import net.minecraft.nbt.ByteTag;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.DoubleTag;
+import net.minecraft.nbt.FloatTag;
+import net.minecraft.nbt.IntArrayTag;
+import net.minecraft.nbt.IntTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.LongArrayTag;
+import net.minecraft.nbt.LongTag;
+import net.minecraft.nbt.ShortTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
+
+/** Decode existing recipe SNBT using the grammar that wrote it. */
+public final class LegacyRecipeSnbt {
+    private static final LegacySnbtGrammar.Tags<Tag, CompoundTag> TAGS = new LegacySnbtGrammar.Tags<>() {
+        @Override public Tag byteTag(byte value) { return ByteTag.valueOf(value); }
+        @Override public Tag shortTag(short value) { return ShortTag.valueOf(value); }
+        @Override public Tag intTag(int value) { return IntTag.valueOf(value); }
+        @Override public Tag longTag(long value) { return LongTag.valueOf(value); }
+        @Override public Tag floatTag(float value) { return FloatTag.valueOf(value); }
+        @Override public Tag doubleTag(double value) { return DoubleTag.valueOf(value); }
+        @Override public Tag stringTag(String value) { return StringTag.valueOf(value); }
+
+        @Override public Tag list(List<Tag> values) {
+            var output = new ListTag(values.size());
+            for (Tag value : values) output.addTag(output.size(), value);
+            return output;
+        }
+
+        @Override public CompoundTag compound(Map<String, Tag> entries) {
+            var output = new CompoundTag();
+            entries.forEach(output::put);
+            return output;
+        }
+
+        @Override public Tag byteArray(List<Tag> values) {
+            var output = new byte[values.size()];
+            for (int index = 0; index < output.length; index++) output[index] = ((ByteTag) values.get(index)).byteValue();
+            return new ByteArrayTag(output);
+        }
+
+        @Override public Tag intArray(List<Tag> values) {
+            var output = new int[values.size()];
+            for (int index = 0; index < output.length; index++) output[index] = ((IntTag) values.get(index)).intValue();
+            return new IntArrayTag(output);
+        }
+
+        @Override public Tag longArray(List<Tag> values) {
+            var output = new long[values.size()];
+            for (int index = 0; index < output.length; index++) output[index] = ((LongTag) values.get(index)).longValue();
+            return new LongArrayTag(output);
+        }
+    };
+
+    private LegacyRecipeSnbt() {}
+
+    public static CompoundTag parseTag(String text) throws CommandSyntaxException {
+        try {
+            return LegacySnbtGrammar.parseCompound(text, TAGS);
+        } catch (LegacySnbtGrammar.SyntaxError error) {
+            var cursor = new StringReader(text);
+            cursor.setCursor(error.cursor());
+            throw new SimpleCommandExceptionType(Component.literal(error.detail())).createWithContext(cursor);
+        }
+    }
+}

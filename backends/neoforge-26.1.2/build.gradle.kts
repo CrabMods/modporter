@@ -30,6 +30,10 @@ tasks.processResources {
     from("validation/scripts/runtime_process_inventory.ps1") {
         into("rules/neoforge1211to2612/public-runtime")
     }
+    from("src/main/java/com/modporter/rules/neoforge1211to2612/snbt/LegacySnbtGrammar.java") {
+        into("rules/neoforge1211to2612")
+        rename { "$it.template" }
+    }
 }
 tasks.withType<Jar>().configureEach {
     isPreserveFileTimestamps = false

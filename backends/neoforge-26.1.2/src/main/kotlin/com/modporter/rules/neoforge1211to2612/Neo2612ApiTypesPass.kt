@@ -1850,6 +1850,8 @@ class Neo2612ApiTypesPass(
                     // Neo2612GameTests
                     "net.minecraft.gametest.framework.GameTest", "net.neoforged.neoforge.gametest.GameTestHolder",
                     "net.minecraft.gametest.framework.GameTestAssertException",
+                    // Neo2612NbtContracts
+                    "net.minecraft.nbt.TagParser", "parseTag",
                     // Neo2612ItemRecipeContracts
                     "net.minecraft.world.item.crafting.RecipeHolder", "net.minecraft.world.item.ItemStack",
                     "net.neoforged.neoforge.common.loot.LootModifier", "net.minecraft.world.food.FoodProperties",

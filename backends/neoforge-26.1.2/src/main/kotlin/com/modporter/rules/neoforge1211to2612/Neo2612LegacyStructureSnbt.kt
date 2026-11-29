@@ -1,5 +1,6 @@
 package com.modporter.rules.neoforge1211to2612
 
+import com.modporter.rules.neoforge1211to2612.snbt.LegacySnbtGrammar
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.util.zip.GZIPOutputStream
@@ -30,150 +31,22 @@ internal object Neo2612LegacyStructureSnbt {
     class LongArrayTag(val value: LongArray) : Tag { override val id = 12 }
 
     /** The binary resource for one 1.21.1 test-structure SNBT file. */
-    fun convert(snbt: String): ByteArray = write(unpackStructureTemplate(Parser(snbt).readSingleStruct()))
+    fun convert(snbt: String): ByteArray =
+        write(unpackStructureTemplate(LegacySnbtGrammar.parseCompound(snbt, StructureTags)))
 
-    // --- TagParser (1.21.1) over Brigadier StringReader semantics -------------------------------------------------
-    private val doubleNoSuffix = Regex("[-+]?(?:[0-9]+[.]|[0-9]*[.][0-9]+)(?:e[-+]?[0-9]+)?", RegexOption.IGNORE_CASE)
-    private val doublePattern = Regex("[-+]?(?:[0-9]+[.]?|[0-9]*[.][0-9]+)(?:e[-+]?[0-9]+)?d", RegexOption.IGNORE_CASE)
-    private val floatPattern = Regex("[-+]?(?:[0-9]+[.]?|[0-9]*[.][0-9]+)(?:e[-+]?[0-9]+)?f", RegexOption.IGNORE_CASE)
-    private val bytePattern = Regex("[-+]?(?:0|[1-9][0-9]*)b", RegexOption.IGNORE_CASE)
-    private val longPattern = Regex("[-+]?(?:0|[1-9][0-9]*)l", RegexOption.IGNORE_CASE)
-    private val shortPattern = Regex("[-+]?(?:0|[1-9][0-9]*)s", RegexOption.IGNORE_CASE)
-    private val intPattern = Regex("[-+]?(?:0|[1-9][0-9]*)")
-
-    private class Parser(private val text: String) {
-        private var cursor = 0
-        private fun canRead(length: Int = 1) = cursor + length <= text.length
-        private fun peek(offset: Int = 0) = text[cursor + offset]
-        private fun fail(message: String): Nothing = throw IllegalArgumentException("$message at character $cursor")
-        private fun skipWhitespace() { while (canRead() && Character.isWhitespace(peek())) cursor++ }
-        private fun quoted(c: Char) = c == '"' || c == '\''
-        private fun unquotedChar(c: Char) = c in '0'..'9' || c in 'A'..'Z' || c in 'a'..'z' || c == '_' || c == '-' || c == '.' || c == '+'
-        private fun readUnquoted(): String { val start = cursor; while (canRead() && unquotedChar(peek())) cursor++; return text.substring(start, cursor) }
-        private fun readUntil(terminator: Char): String {
-            val result = StringBuilder(); var escaped = false
-            while (canRead()) {
-                val c = text[cursor++]
-                if (escaped) {
-                    if (c == terminator || c == '\\') { result.append(c); escaped = false } else { cursor--; fail("Invalid escape sequence '$c' in quoted string") }
-                } else if (c == '\\') escaped = true
-                else if (c == terminator) return result.toString()
-                else result.append(c)
-            }
-            fail("Unclosed quoted string")
-        }
-        private fun readString(): String {
-            if (!canRead()) return ""
-            val next = peek()
-            if (quoted(next)) { cursor++; return readUntil(next) }
-            return readUnquoted()
-        }
-        private fun expect(c: Char) { skipWhitespace(); if (!canRead() || peek() != c) fail("Expected '$c'"); cursor++ }
-        private fun hasElementSeparator(): Boolean {
-            skipWhitespace()
-            if (canRead() && peek() == ',') { cursor++; skipWhitespace(); return true }
-            return false
-        }
-
-        fun readSingleStruct(): CompoundTag {
-            val result = readStruct()
-            skipWhitespace()
-            if (canRead()) fail("Trailing data")
-            return result
-        }
-
-        private fun readStruct(): CompoundTag {
-            expect('{')
-            val compound = CompoundTag()
-            skipWhitespace()
-            while (canRead() && peek() != '}') {
-                skipWhitespace()
-                if (!canRead()) fail("Expected key")
-                val key = readString()
-                if (key.isEmpty()) fail("Expected key")
-                expect(':')
-                compound.entries[key] = readValue()
-                if (!hasElementSeparator()) break
-                if (!canRead()) fail("Expected key")
-            }
-            expect('}')
-            return compound
-        }
-
-        private fun readValue(): Tag {
-            skipWhitespace()
-            if (!canRead()) fail("Expected value")
-            return when (peek()) {
-                '{' -> readStruct()
-                '[' -> if (canRead(3) && !quoted(peek(1)) && peek(2) == ';') readArray() else readList()
-                else -> readTypedValue()
-            }
-        }
-
-        private fun readTypedValue(): Tag {
-            skipWhitespace()
-            if (quoted(peek())) { val q = peek(); cursor++; return StringTag(readUntil(q)) }
-            val value = readUnquoted()
-            if (value.isEmpty()) fail("Expected value")
-            return type(value)
-        }
-
-        private fun readList(): Tag {
-            expect('[')
-            skipWhitespace()
-            if (!canRead()) fail("Expected value")
-            val list = ListTag()
-            var type = -1
-            while (peek() != ']') {
-                val tag = readValue()
-                if (type == -1) type = tag.id else if (tag.id != type) fail("Can't insert tag type ${tag.id} into list of ${type}")
-                list.values += tag
-                if (!hasElementSeparator()) break
-                if (!canRead()) fail("Expected value")
-            }
-            expect(']')
-            return list
-        }
-
-        private fun readArray(): Tag {
-            expect('[')
-            val kind = text[cursor++]
-            cursor++
-            skipWhitespace()
-            if (!canRead()) fail("Expected value")
-            val elementId = when (kind) { 'B' -> 1; 'L' -> 4; 'I' -> 3; else -> fail("Invalid array type '$kind'") }
-            val values = mutableListOf<Tag>()
-            while (peek() != ']') {
-                val tag = readValue()
-                if (tag.id != elementId) fail("Can't insert tag type ${tag.id} into array of $elementId")
-                values += tag
-                if (!hasElementSeparator()) break
-                if (!canRead()) fail("Expected value")
-            }
-            expect(']')
-            return when (kind) {
-                'B' -> ByteArrayTag(values.map { (it as ByteTag).value }.toByteArray())
-                'L' -> LongArrayTag(values.map { (it as LongTag).value }.toLongArray())
-                else -> IntArrayTag(values.map { (it as IntTag).value }.toIntArray())
-            }
-        }
-    }
-
-    /** TagParser#type: the first matching pattern wins; a NumberFormatException keeps the unquoted string. */
-    private fun type(value: String): Tag {
-        try {
-            if (floatPattern.matches(value)) return FloatTag(java.lang.Float.parseFloat(value.dropLast(1)))
-            if (bytePattern.matches(value)) return ByteTag(java.lang.Byte.parseByte(value.dropLast(1)))
-            if (longPattern.matches(value)) return LongTag(java.lang.Long.parseLong(value.dropLast(1)))
-            if (shortPattern.matches(value)) return ShortTag(java.lang.Short.parseShort(value.dropLast(1)))
-            if (intPattern.matches(value)) return IntTag(java.lang.Integer.parseInt(value))
-            if (doublePattern.matches(value)) return DoubleTag(java.lang.Double.parseDouble(value.dropLast(1)))
-            if (doubleNoSuffix.matches(value)) return DoubleTag(java.lang.Double.parseDouble(value))
-            if (value.equals("true", ignoreCase = true)) return ByteTag(1)
-            if (value.equals("false", ignoreCase = true)) return ByteTag(0)
-        } catch (_: NumberFormatException) {
-        }
-        return StringTag(value)
+    private object StructureTags : LegacySnbtGrammar.Tags<Tag, CompoundTag> {
+        override fun byteTag(value: Byte) = ByteTag(value)
+        override fun shortTag(value: Short) = ShortTag(value)
+        override fun intTag(value: Int) = IntTag(value)
+        override fun longTag(value: Long) = LongTag(value)
+        override fun floatTag(value: Float) = FloatTag(value)
+        override fun doubleTag(value: Double) = DoubleTag(value)
+        override fun stringTag(value: String) = StringTag(value)
+        override fun list(values: List<Tag>) = ListTag(values.toMutableList())
+        override fun compound(entries: Map<String, Tag>) = CompoundTag(LinkedHashMap(entries))
+        override fun byteArray(values: List<Tag>) = ByteArrayTag(values.map { (it as ByteTag).value }.toByteArray())
+        override fun intArray(values: List<Tag>) = IntArrayTag(values.map { (it as IntTag).value }.toIntArray())
+        override fun longArray(values: List<Tag>) = LongArrayTag(values.map { (it as LongTag).value }.toLongArray())
     }
 
     // --- NbtUtils#unpackStructureTemplate (1.21.1) ------------------------------------------------------------------
