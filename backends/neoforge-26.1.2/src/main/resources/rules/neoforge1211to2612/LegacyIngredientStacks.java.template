@@ -26,8 +26,12 @@ public final class LegacyIngredientStacks {
 
     public static Ingredient of(ItemStack stack) {
         if (stack.isEmpty()) return LegacyEmptyIngredient.EMPTY;
-        Ingredient item = Ingredient.of(stack.getItem());
-        return CustomDisplayIngredient.of(item, new SlotDisplay.ItemStackSlotDisplay(ItemStackTemplate.fromNonEmptyStack(stack)));
+        return ofTemplate(ItemStackTemplate.fromNonEmptyStack(stack));
+    }
+
+    public static Ingredient ofTemplate(ItemStackTemplate stack) {
+        Ingredient item = Ingredient.of(stack.item().value());
+        return CustomDisplayIngredient.of(item, new SlotDisplay.ItemStackSlotDisplay(stack));
     }
 
     public static ItemStack[] getItems(Ingredient ingredient) {

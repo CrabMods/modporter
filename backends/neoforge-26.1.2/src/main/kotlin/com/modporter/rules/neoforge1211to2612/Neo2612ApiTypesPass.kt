@@ -649,6 +649,7 @@ class Neo2612ApiTypesPass(
         val createScreenInput = Neo2612CreateScreenInput(pinnedCreate && targetPonderPinned)
         val createRecipeIdentity = Neo2612CreateRecipeIdentity(pinnedCreate)
         val createCraftingRecipes = Neo2612CreateCraftingRecipes(pinnedCreate)
+        val createFluidRecipes = Neo2612CreateFluidRecipes(pinnedCreate)
         val createMinecartFactories = Neo2612CreateMinecartFactories(pinnedCreate)
         val createMinecartRails = Neo2612CreateMinecartRails(project, pinnedCreate, mixins)
         val createNoShadowFont = Neo2612CreateNoShadowFont(project, pinnedCreate, mixins)
@@ -1330,6 +1331,7 @@ class Neo2612ApiTypesPass(
                     actions += createComputerDetails.plan(unit, types())
                     actions += createRecipeIdentity.plan(unit)
                     actions += createCraftingRecipes.plan(unit)
+                    actions += createFluidRecipes.plan(unit)
                     actions += createMinecartFactories.plan(unit)
                     actions += createMinecartRails.plan(unit)
                     actions += createNoShadowFont.plan(unit)
@@ -1585,7 +1587,7 @@ class Neo2612ApiTypesPass(
                 createMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls) + general.generated(project) +
                 serverInternals.generated() + serverCommands.generated(project) + entityDrops.generated() + lootTables.generated() + effectCallbacks.generated() + villagerTradeFiles + tagStrings.generated() + itemCooldowns.generated() + attributeComputations.generated() + bookEnchanting.generated() + actualHurt.generated() + clientDamageAmount.generated() + itemHitTransport.generated() + mixins.javaSources(project) + library.generated(project) + armour.generated() + spawnEggs.generated(project) +
                 clientFluids.generated(project) + viewportEvents.generated(project) + dimensionEffects.generated(project) + replicas.generated() + gui.generated() + createTrainMapRenderer.generated() + createAddresses.generated() + createMenuSupport.generated() + createCachedBuffers.generated() + createAnimationClock.generated() + createBufferTransforms.generated() + createConfigSpec.generated() + createGoggleText.generated() + unitCodecs.generated() +
-                createPlacementHelpers.generated() + createSimpleActions.generated() + lightCoords.generated() + createTagAppenders.generated() + containerOpeners.generated() + blockCallbacks.generated() + blockClones.generated() + ownership.generated() + renderContracts.generated() + projectileConstructors.generated() + itemInterfaces.generated() + entityQueries.generated() + entityLootQueries.generated() + toolDropQueries.generated() + brushableBlocks.generated() + entityTypeTags.generated() + entityReferences.generated() + notifySounds.generated() + entityAi.generated() + fuseBlockRenderers.generated() + soundConstants.generated() + modFilePacks.generated() + itemBaseDescriptions.generated() + weatherData.generated()) {
+                createFluidRecipes.generated(project) + createPlacementHelpers.generated() + createSimpleActions.generated() + lightCoords.generated() + createTagAppenders.generated() + containerOpeners.generated() + blockCallbacks.generated() + blockClones.generated() + ownership.generated() + renderContracts.generated() + projectileConstructors.generated() + itemInterfaces.generated() + entityQueries.generated() + entityLootQueries.generated() + toolDropQueries.generated() + brushableBlocks.generated() + entityTypeTags.generated() + entityReferences.generated() + notifySounds.generated() + entityAi.generated() + fuseBlockRenderers.generated() + soundConstants.generated() + modFilePacks.generated() + itemBaseDescriptions.generated() + weatherData.generated()) {
             require(!file.exists() || file.readText() == content) { "Generated item visual helper conflicts with an input file: $file" }
             // Generated data (repair tags) is JSON; only Java helpers are parsed as target source.
             if (file.extension == "java") require(targetParser.parse(content).isSuccessful)

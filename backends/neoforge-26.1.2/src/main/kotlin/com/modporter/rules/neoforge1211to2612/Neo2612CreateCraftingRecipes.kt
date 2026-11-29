@@ -3,6 +3,7 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.Expression
@@ -21,6 +22,7 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
         return when (owner.fullyQualifiedName.orElse("")) {
             "com.simibubi.create.content.kinetics.crafter.MechanicalCraftingRecipe" -> listOf(mechanical(owner))
             "com.simibubi.create.content.processing.recipe.ProcessingOutput" -> listOf(deferProcessingOutput(owner))
+            "com.simibubi.create.content.processing.sequenced.SequencedRecipe" -> listOf(transitionalIngredient(owner))
             "com.simibubi.create.content.processing.recipe.ProcessingRecipe" -> listOf(processingRegistry(owner))
             "com.simibubi.create.foundation.recipe.DummyCraftingContainer" -> listOf(dummyContents(unit, owner))
             "com.simibubi.create.api.data.recipe.CrushingRecipeGen" -> listOf(crushingConditions(owner))
@@ -36,7 +38,8 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
 
     private fun deferProcessingOutput(owner: ClassOrInterfaceDeclaration): () -> Unit {
         val stack = owner.getFieldByName("stack").orElseThrow().variables.single()
-        val assignments = owner.constructors.map { constructor ->
+        val constructors = owner.constructors.toList()
+        val assignments = constructors.map { constructor ->
             constructor.findAll(AssignExpr::class.java).single { it.target.toString() == "this.stack" }
         }
         val getter = owner.getMethodsByName("getStack").single().body.orElseThrow()
@@ -47,9 +50,42 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
         val readers = listOf("rollOutput", "serialize").map { owner.getMethodsByName(it).single().body.orElseThrow() }
         val supplier = "java.util.function.Supplier<ItemStack>"
         val deferred = StaticJavaParser.parseBodyDeclaration("""
-            private ProcessingOutput($supplier deferredStack, float chance) {
-                this.stack = com.google.common.base.Suppliers.memoize(deferredStack::get);
+            private ProcessingOutput(DecodedOutput decoded, float chance) {
+                this.decoded = decoded;
+                this.stack = com.google.common.base.Suppliers.memoize(decoded::materialize);
                 this.chance = chance;
+            }
+        """.trimIndent())
+        val decoded = StaticJavaParser.parseBodyDeclaration("""
+            private record DecodedOutput(net.minecraft.world.item.Item item, int count, boolean applyCustomData,
+                                         net.minecraft.nbt.CompoundTag tag) {
+                ItemStack materialize() {
+                    ItemStack output = new ItemStack(item, count);
+                    if (applyCustomData) {
+                        if (tag == null) output.remove(DataComponents.CUSTOM_DATA);
+                        else output.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));
+                    }
+                    return output;
+                }
+
+                net.minecraft.world.item.crafting.Ingredient ingredient() {
+                    if (item == net.minecraft.world.item.Items.AIR || count <= 0)
+                        return com.modporter.generated.create.v2612.recipes.LegacyEmptyIngredient.EMPTY;
+                    var patch = net.minecraft.core.component.DataComponentPatch.builder();
+                    if (applyCustomData) {
+                        if (tag == null) patch.remove(DataComponents.CUSTOM_DATA);
+                        else patch.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));
+                    }
+                    var template = new $TEMPLATE(item, count, patch.build());
+                    return com.modporter.generated.create.v2612.recipes.LegacyIngredientStacks.ofTemplate(template);
+                }
+            }
+        """.trimIndent())
+        val ingredient = StaticJavaParser.parseMethodDeclaration("""
+            public net.minecraft.world.item.crafting.Ingredient modporterTransitionalIngredient() {
+                return decoded == null
+                    ? com.modporter.generated.create.v2612.recipes.LegacyIngredientStacks.of(getStack())
+                    : decoded.ingredient();
             }
         """.trimIndent())
         val body = StaticJavaParser.parseBlock("""
@@ -73,26 +109,31 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
                         e.printStackTrace();
                     }
                 }
-                var tag = parsedTag;
-                boolean applyCustomData = updateCustomData;
-                return new ProcessingOutput(() -> {
-                    ItemStack output = new ItemStack(item, count);
-                    if (applyCustomData) {
-                        if (tag == null) output.remove(DataComponents.CUSTOM_DATA);
-                        else output.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));
-                    }
-                    return output;
-                }, chance);
+                return new ProcessingOutput(new DecodedOutput(item, count, updateCustomData, parsedTag), chance);
             }
         """.trimIndent())
         return {
             // Recipe data is read before defaults bind. Keep the JSON checks eager and materialize the same stack on first use.
             stack.setType(supplier)
             assignments.forEach { it.setValue(expression("() -> ${it.value}")) }
+            constructors.forEach { it.body.addStatement("this.decoded = null;") }
             getter.setStatement(0, StaticJavaParser.parseStatement("return stack.get();"))
             readers.forEach { it.statements.addFirst(StaticJavaParser.parseStatement("ItemStack stack = getStack();")) }
             deserialize.setBody(body)
+            owner.addMember(StaticJavaParser.parseBodyDeclaration("private final DecodedOutput decoded;"))
             owner.addMember(deferred)
+            owner.addMember(ingredient)
+            owner.addMember(decoded)
+        }
+    }
+
+    private fun transitionalIngredient(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val transit = owner.getMethodsByName("fromJson").single().findAll(VariableDeclarator::class.java)
+            .single { it.nameAsString == "transit" }
+        require(transit.initializer.orElseThrow().toString() == "Ingredient.of(parent.getTransitionalItem())")
+        return {
+            // The nested recipe is assembled during reload, before a real transitional stack can exist.
+            transit.setInitializer(expression("parent.transitionalItem.modporterTransitionalIngredient()"))
         }
     }
 
