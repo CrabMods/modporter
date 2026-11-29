@@ -619,6 +619,7 @@ class Neo2612ApiTypesPass(
         val createTrainMapRenderer = Neo2612CreateTrainMapRenderer(project, targetPonderPinned)
         val createAddresses = Neo2612CreateAddresses(project, targetPonderPinned, mixins)
         val createMenuSupport = Neo2612CreateMenuSupport(project, sourceUnits.values.map { it.second }, targetPonderPinned, mixins)
+        val createGuiFinish = Neo2612CreateGuiFinish(project, pinnedCreate)
         val createCachedBuffers = Neo2612CreateCachedBuffers(project, pinnedCreate && targetPonderPinned)
         val createAnimationClock = Neo2612CreateAnimationClock(project, pinnedCreate && targetPonderPinned)
         val createBufferTransforms = Neo2612CreateBufferTransforms(project, pinnedCreate && targetPonderPinned)
@@ -1205,6 +1206,7 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612XaeroWorldMap.plan(unit, pinnedCreate && targetXaeroWorldMapPinned)
                     actions += createJeiCallbacks.plan(unit)
                     actions += createMenuSupport.plan(unit)
+                    actions += createGuiFinish.plan(unit)
                     actions += createCachedBuffers.plan(unit, types())
                     actions += createAnimationClock.plan(unit, types())
                     actions += createBufferTransforms.plan(unit, types())
@@ -1543,7 +1545,7 @@ class Neo2612ApiTypesPass(
         }
         val serverCommandFiles = if (errors.isEmpty()) (serverCommands.generated(project) + mixins.javaSources(project)).keys else emptySet()
         val villagerTradeFiles = if (errors.isEmpty()) villagerTrades.generated() else emptyMap()
-        if (errors.isEmpty()) for ((file, content) in createDeployerHandler.generated() + createCuriosSlots.generated() +
+        if (errors.isEmpty()) for ((file, content) in createGuiFinish.generated() + createDeployerHandler.generated() + createCuriosSlots.generated() +
                 createEntityCallbacks.generated() + createPersistence.generated() + createNeighborOrigins.generated() +
                 visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +

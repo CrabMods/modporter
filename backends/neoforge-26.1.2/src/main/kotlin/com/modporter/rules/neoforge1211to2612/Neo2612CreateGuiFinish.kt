@@ -1,0 +1,112 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.stmt.ForEachStmt
+import java.nio.file.Path
+
+/** Finish the callback, tooltip and input contracts of the audited Create screens. */
+internal class Neo2612CreateGuiFinish(private val project: Path, private val enabled: Boolean) {
+    private val pkg by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.gui" }
+    private val helper get() = "$pkg.LegacyCreateTooltips"
+    private var used = false
+
+    fun plan(unit: CompilationUnit): List<() -> Unit> {
+        if (!enabled) return emptyList()
+        val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
+        val qualified = owner.fullyQualifiedName.orElse("")
+        if (!qualified.startsWith("com.simibubi.create.")) return emptyList()
+        return when (owner.nameAsString) {
+            "CreateMainMenuScreen" -> listOf(menu(unit, owner))
+            "SchematicEditScreen" -> listOf(paste(owner))
+            "ValueSettingsScreen" -> listOf(mouseRelease(owner))
+            else -> TOOLTIP_CONTENT[owner.nameAsString]?.let { tooltip(owner, it) }.orEmpty()
+        }
+    }
+
+    private fun menu(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val parent = owner.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "render" && it.scope.orElse(null)?.isSuperExpr == true &&
+                it.arguments.map(Any::toString) == listOf("graphics", "mouseX", "mouseY", "partialTicks")
+        }
+        val sides = owner.findAll(ForEachStmt::class.java).single { it.iterable.toString() == "Iterate.positiveAndNegative" }
+        val tip = owner.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "cutTextComponent" && it.scope.orElse(null)?.toString() == "FontHelper" &&
+                it.arguments.map(Any::toString) == listOf("CreateLang.translateDirect(\"menu.only_ingame\")", "Palette.ALL_GRAY")
+        }
+        val icon = owner.members.filterIsInstance<ClassOrInterfaceDeclaration>().single { it.nameAsString == "PlatformIconButton" }
+        val contents = icon.methods.single { it.nameAsString in setOf("renderWidget", "extractWidgetRenderState") }
+        val oldChrome = contents.body.orElseThrow().statements.first().asExpressionStmt().expression.asMethodCallExpr()
+        require(oldChrome.scope.orElse(null)?.isSuperExpr == true && oldChrome.nameAsString == contents.nameAsString &&
+            oldChrome.arguments.map(Any::toString) == listOf("graphics", "pMouseX", "pMouseY", "pt"))
+        used = true
+        return {
+            parent.setName("extractRenderState")
+            sides.setIterable(StaticJavaParser.parseExpression("new int[] { 1, -1 }"))
+            tip.setScope(StaticJavaParser.parseExpression(helper)).setName("gray")
+            tip.arguments.removeAt(1)
+            contents.setName("extractContents")
+            val body = contents.body.orElseThrow()
+            body.statements[0] = StaticJavaParser.parseStatement("this.extractDefaultSprite(graphics);")
+            body.addStatement(1, StaticJavaParser.parseStatement("this.extractDefaultLabel(graphics.textRendererForWidget(" +
+                "this, net.minecraft.client.gui.GuiGraphicsExtractor.HoveredTextEffects.NONE));"))
+            unit.imports.removeIf { it.nameAsString in MENU_IMPORTS }
+        }
+    }
+
+    private fun tooltip(owner: ClassOrInterfaceDeclaration, contents: List<String>): List<() -> Unit> {
+        val calls = owner.findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString == "renderTooltip" && it.scope.orElse(null)?.toString() == "graphics" &&
+                it.arguments.size in 4..5 && it.getArgument(0).toString() == "font" &&
+                it.getArgument(1).toString() in contents
+        }
+        require(calls.map { it.getArgument(1).toString() }.sorted() == contents.sorted())
+        used = true
+        return calls.map { call ->
+            {
+                val receiver = call.scope.orElseThrow()
+                call.setScope(StaticJavaParser.parseExpression(helper)).setName("render")
+                call.arguments.addFirst(receiver)
+            }
+        }
+    }
+
+    private fun paste(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val call = owner.getMethodsByName("keyPressed").single().findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "isPaste" && it.scope.isEmpty && it.arguments.map(Any::toString) == listOf("code")
+        }
+        return {
+            call.setScope(NameExpr("modporterInput"))
+            call.arguments.clear()
+        }
+    }
+
+    private fun mouseRelease(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val call = owner.getMethodsByName("mouseReleased").single().findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "matchesMouse" && it.scope.orElse(null)?.toString() == "minecraft.options.keyUse" &&
+                it.arguments.map(Any::toString) == listOf("pButton")
+        }
+        return { call.setArgument(0, NameExpr("modporterInput")) }
+    }
+
+    fun generated(): Map<Path, String> = if (used) mapOf(
+        project.resolve("src/main/java/${helper.replace('.', '/')}.java") to
+            requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyCreateTooltips.java.template"))
+                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
+    ) else emptyMap()
+
+    private companion object {
+        val MENU_IMPORTS = setOf("net.createmod.catnip.data.Iterate", "net.createmod.catnip.lang.FontHelper",
+            "net.createmod.catnip.lang.FontHelper.Palette")
+        val TOOLTIP_CONTENT = mapOf(
+            "StockKeeperRequestScreen" to listOf("entry.stack"),
+            "AttributeFilterScreen" to listOf("this.hoveredSlot.getItem()"),
+            "StockKeeperCategoryScreen" to listOf("tooltip"),
+            "ScheduleScreen" to listOf("tooltip"),
+            "SchematicannonScreen" to listOf("be.missingItem", "listPrinter")
+        )
+    }
+}
