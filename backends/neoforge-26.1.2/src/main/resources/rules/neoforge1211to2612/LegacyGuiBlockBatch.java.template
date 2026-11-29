@@ -12,6 +12,8 @@ import dev.engine_room.flywheel.lib.model.baked.PartialModel;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import net.createmod.catnip.api.client.gui.ILightingSettings;
+import net.createmod.catnip.api.client.gui.element.GuiGameElement.GuiRenderBuilder;
 import net.createmod.catnip.api.client.level.SinglePosVirtualBlockGetter;
 import net.createmod.catnip.api.client.render.FluidRenderHelper;
 import net.createmod.catnip.api.client.render.SpriteShiftEntry;
@@ -32,7 +34,9 @@ import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.state.gui.pip.PictureInPictureRenderState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.ARGB;
 import net.minecraft.util.LightCoordsUtil;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.block.BaseFireBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
@@ -45,6 +49,7 @@ import net.neoforged.neoforge.client.event.RegisterPictureInPictureRenderersEven
 import net.neoforged.neoforge.fluids.FluidStack;
 import org.joml.Matrix3x2f;
 import org.joml.Matrix4f;
+import org.joml.Vector2f;
 import org.joml.Vector3f;
 import org.lwjgl.system.MemoryStack;
 
@@ -54,6 +59,7 @@ public final class LegacyGuiBlockBatch {
     private final GuiGraphicsExtractor graphics;
     private final Matrix3x2f guiPose;
     private final Lighting.Entry previewLighting;
+    private final ILightingSettings customLighting;
     private final PoseStack modelPose = new PoseStack();
     private final List<Piece> pieces = new ArrayList<>();
     private Capture fluidVertices;
@@ -65,9 +71,14 @@ public final class LegacyGuiBlockBatch {
     }
 
     private LegacyGuiBlockBatch(GuiGraphicsExtractor graphics, Lighting.Entry previewLighting) {
+        this(graphics, previewLighting, null);
+    }
+
+    private LegacyGuiBlockBatch(GuiGraphicsExtractor graphics, Lighting.Entry previewLighting, ILightingSettings customLighting) {
         this.graphics = graphics;
         this.guiPose = new Matrix3x2f(graphics.pose());
         this.previewLighting = previewLighting;
+        this.customLighting = customLighting;
     }
 
     /** The source GuiGameElement previews have vanilla three-dimensional item lighting. */
@@ -110,13 +121,73 @@ public final class LegacyGuiBlockBatch {
         return new Model(partial.get(), Blocks.AIR.defaultBlockState(), false);
     }
 
+    /** A standalone source preview keeps Catnip's fluent builder, including the original partial model. */
+    public static GuiRenderBuilder preview(BlockState state) {
+        var model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
+        return new RetainedPreview(model, state, true);
+    }
+
+    public static GuiRenderBuilder preview(PartialModel partial) {
+        return new RetainedPreview(partial.get(), Blocks.AIR.defaultBlockState(), false);
+    }
+
+    private static final Vec3 BLOCK_CENTER = new Vec3(0.5, 0.5, 0.5);
+
+    private static final class RetainedPreview extends GuiRenderBuilder {
+        private final BlockStateModel renderedModel;
+        private final BlockState state;
+        private final boolean includeFluid;
+        private Vec3 pivot = Vec3.ZERO;
+
+        private RetainedPreview(BlockStateModel renderedModel, BlockState state, boolean includeFluid) {
+            this.renderedModel = renderedModel;
+            this.state = state;
+            this.includeFluid = includeFluid;
+        }
+
+        @Override
+        public GuiRenderBuilder rotateBlock(double x, double y, double z) {
+            pivot = BLOCK_CENTER;
+            return rotate(x, y, z);
+        }
+
+        @Override
+        public GuiRenderBuilder withRotationOffset(Vector2f offset) {
+            pivot = new Vec3(offset.x, offset.y, 0);
+            return this;
+        }
+
+        @Override
+        public void submit(GuiGraphicsExtractor graphics) {
+            var gui = graphics.pose();
+            gui.pushMatrix();
+            try {
+                gui.translate(x, y);
+                var lighting = customLighting == null ? ILightingSettings.ITEMS_3D : customLighting;
+                var batch = new LegacyGuiBlockBatch(graphics, null, lighting);
+                batch.pose().translate(0, 0, z);
+                boolean fullFluid = includeFluid && !(state.getBlock() instanceof BaseFireBlock) && !state.getFluidState().isEmpty();
+                var model = batch.new Model(renderedModel, state, fullFluid);
+                model.atLocal(xLocal, yLocal, zLocal).rotate(xRot, yRot, zRot).scale(scale);
+                model.rotationPivot = pivot;
+                // The 1.21.1 block builder multiplied only the RGB channels of block vertices.
+                model.blockTint = ARGB.color(255, color);
+                model.draw();
+                batch.submit();
+            } finally {
+                gui.popMatrix();
+            }
+        }
+    }
+
     public final class Model {
         private final BlockStateModel model;
         private final BlockState state;
         private final boolean fullFluid;
         private double localX, localY, localZ;
         private float angleX, angleY, angleZ, size = 1;
-        private boolean rotateAboutCenter;
+        private Vec3 rotationPivot = Vec3.ZERO;
+        private int blockTint = -1;
 
         private Model(BlockStateModel model, BlockState state, boolean fullFluid) {
             this.model = model;
@@ -135,7 +206,7 @@ public final class LegacyGuiBlockBatch {
         }
 
         public Model rotateBlock(double x, double y, double z) {
-            rotateAboutCenter = true;
+            rotationPivot = BLOCK_CENTER;
             return rotate(x, y, z);
         }
 
@@ -150,12 +221,11 @@ public final class LegacyGuiBlockBatch {
                 modelPose.scale(size, size, size);
                 modelPose.translate(localX, localY, localZ);
                 modelPose.mulPose(new Matrix4f().scaling(1, -1, 1));
-                float pivot = rotateAboutCenter ? 0.5F : 0;
-                modelPose.translate(pivot, pivot, pivot);
+                modelPose.translate(rotationPivot.x, rotationPivot.y, rotationPivot.z);
                 modelPose.mulPose(Axis.ZP.rotationDegrees(angleZ));
                 modelPose.mulPose(Axis.XP.rotationDegrees(angleX));
                 modelPose.mulPose(Axis.YP.rotationDegrees(angleY));
-                modelPose.translate(-pivot, -pivot, -pivot);
+                modelPose.translate(-rotationPivot.x, -rotationPivot.y, -rotationPivot.z);
 
                 var layers = new LinkedHashMap<Boolean, Capture>();
                 var level = SinglePosVirtualBlockGetter.createFullBright().blockState(state);
@@ -163,8 +233,11 @@ public final class LegacyGuiBlockBatch {
                     (ShadeSeparatedBufferSource) (layer, shade) -> layers.computeIfAbsent(layer == ChunkSectionLayer.TRANSLUCENT, ignored -> new Capture()));
                 List<Layer> piece = new ArrayList<>();
                 layers.forEach((translucent, capture) -> {
-                    if (!capture.vertices.isEmpty()) piece.add(new Layer(
-                        translucent ? Sheets.translucentBlockItemSheet() : Sheets.cutoutBlockSheet(), List.copyOf(capture.vertices)));
+                    if (!capture.vertices.isEmpty()) {
+                        if (blockTint != -1) capture.vertices.forEach(vertex -> vertex.color = ARGB.multiply(vertex.color, blockTint));
+                        piece.add(new Layer(translucent ? Sheets.translucentBlockItemSheet() : Sheets.cutoutBlockSheet(),
+                            List.copyOf(capture.vertices)));
+                    }
                 });
                 if (!piece.isEmpty()) pieces.add(new Piece(List.copyOf(piece), state.getBlock() instanceof BaseFireBlock));
                 if (fullFluid) {
@@ -219,7 +292,7 @@ public final class LegacyGuiBlockBatch {
         ScreenRectangle scissor = graphics.peekScissorStack();
         ScreenRectangle bounds = new ScreenRectangle(x0, y0, x1 - x0, y1 - y0).transformMaxBounds(guiPose);
         if (scissor != null) bounds = bounds.intersection(scissor);
-        if (bounds != null) graphics.submitPictureInPictureRenderState(new Scene(List.copyOf(pieces), guiPose, previewLighting, x0, y0, x1, y1, scissor, bounds));
+        if (bounds != null) graphics.submitPictureInPictureRenderState(new Scene(List.copyOf(pieces), guiPose, previewLighting, customLighting, x0, y0, x1, y1, scissor, bounds));
     }
 
     private static final class Vertex {
@@ -251,7 +324,8 @@ public final class LegacyGuiBlockBatch {
 
     private record Layer(RenderType type, List<Vertex> vertices) {}
     private record Piece(List<Layer> layers, boolean flatLighting) {}
-    private record Scene(List<Piece> pieces, Matrix3x2f pose, Lighting.Entry previewLighting, int x0, int y0, int x1, int y1,
+    private record Scene(List<Piece> pieces, Matrix3x2f pose, Lighting.Entry previewLighting, ILightingSettings customLighting,
+                         int x0, int y0, int x1, int y1,
                          ScreenRectangle scissorArea, ScreenRectangle bounds) implements PictureInPictureRenderState {
         @Override public float scale() { return 1; }
     }
@@ -277,6 +351,7 @@ public final class LegacyGuiBlockBatch {
                 for (Piece piece : scene.pieces()) {
                     if (scene.previewLighting() != null) Minecraft.getInstance().gameRenderer.getLighting().setupFor(scene.previewLighting());
                     else if (piece.flatLighting()) Minecraft.getInstance().gameRenderer.getLighting().setupFor(Lighting.Entry.ITEMS_FLAT);
+                    else if (scene.customLighting() != null) scene.customLighting().apply();
                     else RenderSystem.setShaderLights(lights().slice());
                     for (Layer layer : piece.layers()) {
                         VertexConsumer out = bufferSource.getBuffer(layer.type());
