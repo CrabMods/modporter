@@ -648,7 +648,7 @@ class Neo2612ApiTypesPass(
         val createClipboard = Neo2612CreateClipboard(pinnedCreate)
         val createChatEvents = Neo2612CreateChatEvents(pinnedCreate)
         val createReloadListeners = Neo2612CreateReloadListeners(pinnedCreate)
-        val createStageListeners = Neo2612CreateStageListeners(pinnedCreate)
+        val createStageListeners = Neo2612CreateStageListeners(pinnedCreate, targetPonderPinned)
         val createFlywheelModels = Neo2612CreateFlywheelModels(pinnedCreate && targetFlywheelModelsPinned)
         val createPotionProjectiles = Neo2612CreatePotionProjectiles(pinnedCreate)
         val createFluidEnvironment = Neo2612CreateFluidEnvironment(pinnedCreate)

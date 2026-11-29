@@ -41,7 +41,7 @@ internal class Neo2612CreateVirtualBlockEntities(private val project: Path) {
             call.arguments.removeLast() // No breaking overlay in the source virtual render.
             call.arguments.addFirst(NameExpr("renderer"))
             check(translate.replace(StaticJavaParser.parseExpression("ms.translate(pos.getX(), pos.getY(), pos.getZ())")))
-            lightReads.forEach { it.setName("getLightCoords") }
+            // Neo2612LightCoords already owns both packed-light calls.
 
             val scoped = StaticJavaParser.parseStatement("try (var virtualRender = $bridge.open(buffer)) {} finally {}").asTryStmt()
             check(loop.replace(scoped))

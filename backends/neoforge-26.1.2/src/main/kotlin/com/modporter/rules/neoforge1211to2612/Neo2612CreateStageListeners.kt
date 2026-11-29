@@ -5,16 +5,18 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 
 /** Bind the two Create AFTER_PARTICLES subscribers and its opt-in transparency warning. */
-internal class Neo2612CreateStageListeners(private val enabled: Boolean) {
+internal class Neo2612CreateStageListeners(private val enabled: Boolean, private val targetPonderPinned: Boolean) {
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         if (!enabled) return emptyList()
         val owner = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
         return when (owner) {
-            "com.simibubi.create.foundation.events.ClientEvents",
+            "com.simibubi.create.foundation.events.ClientEvents" ->
+                if (targetPonderPinned) planStage(unit) + planClientEvents(unit) else planStage(unit)
             "com.simibubi.create.content.equipment.symmetryWand.SymmetryHandler" -> planStage(unit)
             "com.simibubi.create.CreateClient" -> planWarning(unit)
             "com.simibubi.create.infrastructure.debugInfo.DebugInformation" -> planGraphicsReport(unit)
@@ -39,6 +41,30 @@ internal class Neo2612CreateStageListeners(private val enabled: Boolean) {
                 stageImport.remove()
             }
         })
+    }
+
+    private fun planClientEvents(unit: CompilationUnit): () -> Unit {
+        val owner = unit.primaryType.orElseThrow()
+        val tick = owner.getMethodsByName("onTick").single { method ->
+            method.parameters.singleOrNull()?.typeAsString == "net.neoforged.neoforge.client.event.ClientTickEvent.Post"
+        }
+        val ponder = tick.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "tick" && it.scope.orElse(null)?.toString() == "PonderTooltipHandler" && it.arguments.isEmpty()
+        }
+        require(ponder.resolve().declaringType().qualifiedName == "net.createmod.ponder.foundation.PonderTooltipHandler")
+        val ponderStatement = ponder.parentNode.orElseThrow() as ExpressionStmt
+        val stage = owner.getMethodsByName("onRenderWorld").single().body.orElseThrow()
+        val cull = stage.statements.single { it.toString() == "RenderSystem.enableCull();" }
+        val position = stage.statements.indexOf(cull)
+        require(stage.statements[position - 1].toString() == "buffer.draw();" &&
+            stage.statements[position + 1].toString() == "ms.popPose();")
+        return {
+            // The pinned target Ponder subscribes its tooltip tick during client initialization.
+            check(ponderStatement.remove())
+            // The target buffer draws use per-pipeline culling, with no global state to restore.
+            check(cull.remove())
+            unit.imports.removeIf { it.nameAsString in REPLACED_CLIENT_IMPORTS }
+        }
     }
 
     private fun planWarning(unit: CompilationUnit): List<() -> Unit> {
@@ -79,5 +105,7 @@ internal class Neo2612CreateStageListeners(private val enabled: Boolean) {
 
     private companion object {
         const val EVENT = "net.neoforged.neoforge.client.event.RenderLevelStageEvent"
+        val REPLACED_CLIENT_IMPORTS = setOf("com.mojang.blaze3d.systems.RenderSystem",
+            "net.createmod.ponder.foundation.PonderTooltipHandler", "net.createmod.ponder.impl.client.tooltip.PonderTooltipHandler")
     }
 }

@@ -31,6 +31,21 @@ internal object Neo2612ItemContracts {
     private fun itemUse(method: MethodDeclaration): Boolean = method.nameAsString == "use" && interactionParameters(method) &&
         method.resolve().declaringType().allAncestors.any { it.qualifiedName == ITEM }
 
+    /** ItemStack#getTags queried the Item's registry holder, including for an empty stack. */
+    private fun stackTags(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> =
+        unit.findAll(MethodCallExpr::class.java).filter { call ->
+            call.nameAsString == "getTags" && call.arguments.isEmpty() &&
+                runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() == ITEM_STACK
+        }.map { call ->
+            {
+                val receiver = call.scope.orElseThrow()
+                call.removeScope()
+                val holder = MethodCallExpr(MethodCallExpr(receiver, "getItem"), "builtInRegistryHolder")
+                call.setName("tags").setScope(holder)
+                Unit
+            }
+        }
+
     /** These Create helpers return a holder to use(), while useOn() reads its result alone. */
     fun retainedCreateProducers(project: Path, units: List<CompilationUnit>): Set<String> {
         val names = mapOf("com.simibubi.create.content.logistics.box.PackageItem" to "open",
@@ -252,6 +267,7 @@ internal object Neo2612ItemContracts {
         /** Holder type references that the planned actions replace (return types, creations, consumer variables). */
         val replaced: MutableSet<com.github.javaparser.ast.Node> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
         consumers(unit, producers, results, actions, replaced)
+        actions += stackTags(unit, types)
         actions += results.portedLocals(unit)
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.nameAsString !in setOf("use", "appendHoverText") &&

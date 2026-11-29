@@ -1397,6 +1397,20 @@
   ],
   "methods": [
     {
+      "owner": "net.minecraft.world.entity.WalkAnimationState",
+      "name": "update",
+      "parameters": [
+        "float",
+        "float"
+      ],
+      "targetName": "update",
+      "appendArguments": [
+        "1.0F"
+      ],
+      "targetSource": "net/minecraft/world/entity/WalkAnimationState.java",
+      "targetSourceSha256": "3c51adbcd2bc246d37048b324cf3f1c00daba719c041ef5dbc73c1a76036a067"
+    },
+    {
       "owner": "net.minecraft.world.level.block.state.properties.RailShape",
       "name": "isAscending",
       "parameters": [],
@@ -3150,6 +3164,38 @@
     }
   ],
   "fields": [
+    {
+      "owner": "net.minecraft.world.level.block.WallBlock",
+      "name": "NORTH_WALL",
+      "targetName": "NORTH",
+      "targetSource": "net/minecraft/world/level/block/WallBlock.java",
+      "targetSourceSha256": "a57ed22d1a3bac7e732f7f671375b523abc071fdf2c2c96e1b9c28619954fad1",
+      "evidence": "Both WallBlock fields alias BlockStateProperties.NORTH_WALL in their respective versions."
+    },
+    {
+      "owner": "net.minecraft.world.level.block.WallBlock",
+      "name": "EAST_WALL",
+      "targetName": "EAST",
+      "targetSource": "net/minecraft/world/level/block/WallBlock.java",
+      "targetSourceSha256": "a57ed22d1a3bac7e732f7f671375b523abc071fdf2c2c96e1b9c28619954fad1",
+      "evidence": "Both WallBlock fields alias BlockStateProperties.EAST_WALL in their respective versions."
+    },
+    {
+      "owner": "net.minecraft.world.level.block.WallBlock",
+      "name": "SOUTH_WALL",
+      "targetName": "SOUTH",
+      "targetSource": "net/minecraft/world/level/block/WallBlock.java",
+      "targetSourceSha256": "a57ed22d1a3bac7e732f7f671375b523abc071fdf2c2c96e1b9c28619954fad1",
+      "evidence": "Both WallBlock fields alias BlockStateProperties.SOUTH_WALL in their respective versions."
+    },
+    {
+      "owner": "net.minecraft.world.level.block.WallBlock",
+      "name": "WEST_WALL",
+      "targetName": "WEST",
+      "targetSource": "net/minecraft/world/level/block/WallBlock.java",
+      "targetSourceSha256": "a57ed22d1a3bac7e732f7f671375b523abc071fdf2c2c96e1b9c28619954fad1",
+      "evidence": "Both WallBlock fields alias BlockStateProperties.WEST_WALL in their respective versions."
+    },
     {
       "owner": "net.minecraft.world.level.Level",
       "name": "random",

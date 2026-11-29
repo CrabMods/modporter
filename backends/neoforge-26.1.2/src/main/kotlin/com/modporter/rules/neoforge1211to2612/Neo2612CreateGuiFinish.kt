@@ -21,6 +21,7 @@ internal class Neo2612CreateGuiFinish(private val project: Path, private val ena
         if (!qualified.startsWith("com.simibubi.create.")) return emptyList()
         return when (owner.nameAsString) {
             "CreateMainMenuScreen" -> listOf(menu(unit, owner))
+            "OpenCreateMenuButton" -> listOf(openMenuButton(unit, owner))
             "SchematicEditScreen" -> listOf(paste(owner))
             "ValueSettingsScreen" -> listOf(mouseRelease(owner))
             else -> TOOLTIP_CONTENT[owner.nameAsString]?.let { tooltip(owner, it) }.orEmpty()
@@ -54,6 +55,27 @@ internal class Neo2612CreateGuiFinish(private val project: Path, private val ena
             body.addStatement(1, StaticJavaParser.parseStatement("this.extractDefaultLabel(graphics.textRendererForWidget(" +
                 "this, net.minecraft.client.gui.GuiGraphicsExtractor.HoveredTextEffects.NONE));"))
             unit.imports.removeIf { it.nameAsString in MENU_IMPORTS }
+        }
+    }
+
+    private fun openMenuButton(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): () -> Unit {
+        require(owner.fullyQualifiedName.orElseThrow() == "com.simibubi.create.infrastructure.gui.OpenCreateMenuButton")
+        val label = owner.getMethodsByName("renderString").single()
+        val body = label.body.orElseThrow()
+        require(label.parameters.map { it.nameAsString } == listOf("graphics", "pFont", "pColor") &&
+            body.findAll(MethodCallExpr::class.java).any {
+                it.nameAsString == "renderItem" && it.scope.orElse(null)?.toString() == "graphics" &&
+                    it.arguments.map(Any::toString) == listOf("icon", "getX() + 2", "getY() + 2")
+            })
+        return {
+            label.setName("extractContents")
+            label.parameters.removeLast()
+            label.parameters.removeLast()
+            label.addParameter("int", "mouseX")
+            label.addParameter("int", "mouseY")
+            label.addParameter("float", "partialTick")
+            body.addStatement(0, StaticJavaParser.parseStatement("this.extractDefaultSprite(graphics);"))
+            unit.imports.removeIf { it.nameAsString == "net.minecraft.client.gui.Font" }
         }
     }
 
