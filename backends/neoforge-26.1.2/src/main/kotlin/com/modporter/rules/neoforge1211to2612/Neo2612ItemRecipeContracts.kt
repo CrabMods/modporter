@@ -50,7 +50,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     private val mixins: Neo2612GeneratedMixins = Neo2612GeneratedMixins(), private val types: com.github.javaparser.resolution.TypeSolver? = null,
     private val hitTransport: Neo2612ItemHitTransport = Neo2612ItemHitTransport(project, mixins)) {
     private val crossUnit = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
-    private val createBlueprintSnapshot = Neo2612CreateSourceSnapshot()
+    private val createSnapshot = Neo2612CreateSourceSnapshot()
     private val projectileFoodCodecs = Neo2612ProjectileFoodCodecs(project)
     private val descriptionPlans = IdentityHashMap<CompilationUnit, List<() -> Unit>>()
     private val descriptionClaims = java.util.Collections.newSetFromMap(IdentityHashMap<MethodDeclaration, Boolean>())
@@ -155,7 +155,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         actions += projectileFood?.edits.orEmpty()
         foods(unit, actions, projectileFood?.replacedCodec)
         if (unit.types.singleOrNull()?.fullyQualifiedName?.orElse(null) == Neo2612CreateBlueprintIngredients.OWNER &&
-            createBlueprintSnapshot.matches(project)) {
+            createSnapshot.matches(project)) {
             late.getOrPut(unit) { mutableListOf() } += Neo2612CreateBlueprintIngredients.plan(unit, Neo2612Datagen().modId(project))
         } else ingredientValues(unit, actions)
         tools(unit, actions)
@@ -527,15 +527,26 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 accepted += creation
                 Triple(creation, tag, operand === stack)
             }
+            val deferredTrack = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) ==
+                "com.simibubi.create.content.trains.track.TrackMaterialFactory" &&
+                (call.parentNode.orElse(null) as? VariableDeclarator)?.nameAsString == "railsIngredient" &&
+                createSnapshot.matches(project)
+            if (deferredTrack) {
+                require(children.all { it.second } && children.map { it.first.getArgument(0).toString() } ==
+                    listOf("CommonMetal.IRON.nuggets", "CommonMetal.ZINC.nuggets"))
+                helpers += "LegacyTrackTags"
+            }
             val lookup = ingredientValueLookup(call) ?: "net.minecraft.core.registries.BuiltInRegistries.ITEM"
             actions += {
                 val compound = MethodCallExpr(StaticJavaParser.parseExpression(unionHelper), "union")
                 call.replace(compound)
                 for ((creation, tag, inlineStack) in children) {
                     val operand = creation.getArgument(0)
-                    val child = MethodCallExpr(StaticJavaParser.parseExpression(INGREDIENT), "of")
+                    val factory = if (deferredTrack) "$helperPackage.LegacyTrackTags" else INGREDIENT
+                    val child = MethodCallExpr(StaticJavaParser.parseExpression(factory), "of")
                     compound.addArgument(child)
                     child.addArgument(when {
+                        deferredTrack -> operand.clone()
                         tag -> MethodCallExpr(StaticJavaParser.parseExpression(lookup), "getOrThrow").addArgument(operand.clone())
                         inlineStack -> (operand as ObjectCreationExpr).getArgument(0).clone()
                         else -> MethodCallExpr(operand.clone(), "getItem")

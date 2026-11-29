@@ -1,0 +1,99 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+package @PACKAGE@;
+
+import com.mojang.datafixers.util.Either;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.WeakHashMap;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderOwner;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.TagsUpdatedEvent;
+
+/** A track ingredient may name a tag before the item registry has loaded its tags. */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyTrackTags {
+    private static final Set<DeferredTag> OBSERVED = Collections.newSetFromMap(new WeakHashMap<>());
+
+    private LegacyTrackTags() {}
+
+    public static Ingredient of(TagKey<Item> key) {
+        return Ingredient.of(new DeferredTag(key));
+    }
+
+    @SubscribeEvent
+    public static void tagsUpdated(TagsUpdatedEvent event) {
+        if (!event.shouldUpdateStaticData()) {
+            return;
+        }
+        List<Runnable> callbacks = new ArrayList<>();
+        synchronized (OBSERVED) {
+            for (DeferredTag tag : OBSERVED) {
+                callbacks.addAll(tag.callbacks);
+            }
+        }
+        callbacks.forEach(Runnable::run);
+    }
+
+    private static final class DeferredTag extends HolderSet.ListBacked<Item> {
+        private final TagKey<Item> key;
+        private final List<Runnable> callbacks = new ArrayList<>();
+
+        private DeferredTag(TagKey<Item> key) {
+            this.key = key;
+        }
+
+        @Override
+        protected List<Holder<Item>> contents() {
+            return BuiltInRegistries.ITEM.get(this.key).filter(HolderSet::isBound)
+                .map(HolderSet.Named::contents).orElseGet(List::of);
+        }
+
+        @Override
+        public boolean isBound() {
+            return BuiltInRegistries.ITEM.get(this.key).map(HolderSet::isBound).orElse(false);
+        }
+
+        @Override
+        public boolean isImmediatelyResolvable() {
+            return false;
+        }
+
+        @Override
+        public Either<TagKey<Item>, List<Holder<Item>>> unwrap() {
+            return Either.left(this.key);
+        }
+
+        @Override
+        public Optional<TagKey<Item>> unwrapKey() {
+            return Optional.of(this.key);
+        }
+
+        @Override
+        public boolean contains(Holder<Item> value) {
+            return value.is(this.key);
+        }
+
+        @Override
+        public boolean canSerializeIn(HolderOwner<Item> owner) {
+            return BuiltInRegistries.ITEM.canSerializeIn(owner);
+        }
+
+        @Override
+        public void addInvalidationListener(Runnable callback) {
+            synchronized (OBSERVED) {
+                this.callbacks.add(callback);
+                OBSERVED.add(this);
+            }
+        }
+    }
+}

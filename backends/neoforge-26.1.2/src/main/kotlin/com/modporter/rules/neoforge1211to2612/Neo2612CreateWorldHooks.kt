@@ -5,6 +5,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -159,6 +160,34 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                 actions += {
                     check(star.replace(StaticJavaParser.parseExpression("stack.getItem() == net.minecraft.world.item.Items.FIREWORK_STAR")))
                     unit.imports.removeIf { it.nameAsString == starType }
+                }
+            }
+            "SchematicHandler" -> {
+                val constructor = owner.constructors.single()
+                val assignment = constructor.findAll(AssignExpr::class.java).single {
+                    it.target.toString() == "selectionScreen"
+                }
+                val initial = assignment.value.asObjectCreationExpr()
+                require(initial.type.nameAsString == "ToolSelectionScreen" &&
+                    initial.arguments.map(Any::toString) == listOf("ImmutableList.of(ToolType.DEPLOY)", "this::equip"))
+                val references = owner.findAll(NameExpr::class.java).filter { it.nameAsString == "selectionScreen" }
+                val reads = references.filter { reference ->
+                    (reference.parentNode.orElse(null) as? AssignExpr)?.target !== reference
+                }
+                require(references.size == 14 && reads.size == 10)
+                val statement = assignment.parentNode.orElseThrow() as ExpressionStmt
+                val lazy = StaticJavaParser.parseMethodDeclaration("""
+                    private ToolSelectionScreen modporterToolSelectionScreen() {
+                        if (selectionScreen == null) {
+                            selectionScreen = $initial;
+                        }
+                        return selectionScreen;
+                    }
+                """.trimIndent())
+                actions += {
+                    check(statement.remove())
+                    reads.forEach { check(it.replace(MethodCallExpr("modporterToolSelectionScreen"))) }
+                    owner.addMember(lazy)
                 }
             }
             "SmithingMenuMixin" -> {
