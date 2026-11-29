@@ -55,7 +55,23 @@ internal class Neo2612CreateCatnipServices(private val enabled: Boolean, sourceM
                 """.trimIndent()))
             }
         }
-        if (unit.imports.any { it.nameAsString == "net.createmod.catnip.gui.UIRenderHelper" }) {
+        if (ownerName == "com.simibubi.create.foundation.gui.AllGuiTextures") {
+            val colored = unit.findAll(MethodCallExpr::class.java).single {
+                it.nameAsString == "drawColoredTexture" && it.scope.orElse(null)?.toString() == "UIRenderHelper"
+            }
+            val body = colored.findAncestor(MethodDeclaration::class.java).orElseThrow().body.orElseThrow()
+            val bind = body.statements.first().asExpressionStmt()
+            val texture = bind.expression.asMethodCallExpr()
+            require(texture.toString() == "bind()" &&
+                colored.arguments.map(Any::toString) == listOf("graphics", "c", "x", "y", "startX", "startY", "width", "height"))
+            actions += {
+                check(bind.remove())
+                colored.arguments.add(1, texture)
+            }
+        }
+        // ScheduleScreen transports every stretch and its depth together with the editor's strata.
+        if (ownerName != "com.simibubi.create.content.trains.schedule.ScheduleScreen" &&
+            unit.imports.any { it.nameAsString == "net.createmod.catnip.gui.UIRenderHelper" }) {
             for (call in unit.findAll(MethodCallExpr::class.java).filter {
                 it.nameAsString in setOf("drawStretched", "drawCropped") && it.arguments.size == 7 &&
                     it.scope.orElse(null)?.toString() == "UIRenderHelper"

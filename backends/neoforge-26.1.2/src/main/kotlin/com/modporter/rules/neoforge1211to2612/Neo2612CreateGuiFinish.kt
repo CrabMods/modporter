@@ -3,9 +3,11 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import java.nio.file.Path
 
 /** Finish the callback, tooltip and input contracts of the audited Create screens. */
@@ -13,6 +15,13 @@ internal class Neo2612CreateGuiFinish(private val project: Path, private val ena
     private val pkg by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.gui" }
     private val helper get() = "$pkg.LegacyCreateTooltips"
     private var used = false
+
+    fun iconBind(unit: CompilationUnit): MethodDeclaration? {
+        if (!enabled || unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) != ICONS) return null
+        val method = unit.primaryType.orElseThrow().getMethodsByName("bind").single()
+        require(method.parameters.isEmpty() && method.body.orElseThrow().statements.single().toString() == "RenderSystem.setShaderTexture(0, ICON_ATLAS);")
+        return method
+    }
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         if (!enabled) return emptyList()
@@ -27,6 +36,11 @@ internal class Neo2612CreateGuiFinish(private val project: Path, private val ena
             "HeldItemGhostItemMenu" -> listOf(heldItem(owner))
             "LinkedControllerClientHandler" -> listOf(linkedTooltip(owner))
             "FactoryPanelScreen" -> listOf(panelRecipe(owner))
+            "AllIcons" -> listOf(iconTexture(unit, owner))
+            "DisplayLinkScreen" -> listOf(displayWidgets(owner))
+            "ItemIcon" -> listOf(depthRestore(unit, owner, "draw"))
+            "SchematicHotbarSlotOverlay" -> listOf(depthRestore(unit, owner, "renderOn"))
+            "ToolboxHandlerClient" -> listOf(depthRestore(unit, owner, "renderOverlay"), toolboxPick(owner))
             else -> TOOLTIP_CONTENT[owner.nameAsString]?.let { tooltip(owner, it) }.orEmpty()
         }
     }
@@ -154,6 +168,60 @@ internal class Neo2612CreateGuiFinish(private val project: Path, private val ena
         }
     }
 
+    private fun iconTexture(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val bind = requireNotNull(iconBind(unit))
+        val text = owner.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "text" && it.scope.orElse(null)?.toString() == "RenderType" &&
+                it.arguments.map(Any::toString) == listOf("ICON_ATLAS")
+        }
+        return {
+            check(bind.remove())
+            owner.addImplementedType("net.createmod.catnip.api.client.render.BindableTexture")
+            owner.addMember(StaticJavaParser.parseMethodDeclaration(
+                "@Override public net.minecraft.resources.Identifier getId() { return ICON_ATLAS; }"))
+            text.setScope(StaticJavaParser.parseExpression("net.minecraft.client.renderer.rendertype.RenderTypes"))
+            unit.imports.removeIf { it.nameAsString in setOf("com.mojang.blaze3d.systems.RenderSystem",
+                "net.minecraft.client.renderer.RenderType", "net.minecraft.client.renderer.rendertype.RenderType") }
+        }
+    }
+
+    private fun displayWidgets(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val icons = owner.findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString == "of" && it.scope.orElse(null)?.toString() == "GuiGameElement" &&
+                it.arguments.singleOrNull()?.toString() in setOf("sourceIcon", "targetIcon")
+        }
+        require(icons.map { it.arguments.single().toString() } == listOf("sourceIcon", "targetIcon") &&
+            icons.all { (it.parentNode.orElse(null) as? MethodCallExpr)?.nameAsString == "showingElement" })
+        return {
+            icons.forEach { it.setScope(StaticJavaParser.parseExpression("net.createmod.catnip.api.client.gui.element.GuiGameElement")) }
+        }
+    }
+
+    private fun depthRestore(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, method: String): () -> Unit {
+        val depth = owner.getMethodsByName(method).single().findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "enableDepthTest" && it.scope.orElse(null)?.toString() == "RenderSystem" && it.arguments.isEmpty()
+        }
+        val statement = depth.parentNode.orElseThrow() as ExpressionStmt
+        return {
+            // GUI extraction applies depth state on each draw's native pipeline.
+            check(statement.remove())
+            if (unit.findAll(NameExpr::class.java).none { it.nameAsString == "RenderSystem" })
+                unit.imports.removeIf { it.nameAsString == "com.mojang.blaze3d.systems.RenderSystem" }
+        }
+    }
+
+    private fun toolboxPick(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val pick = owner.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "getCloneItemStack" && it.scope.orElse(null)?.toString() == "state" &&
+                it.arguments.map(Any::toString) == listOf("hitResult", "level", "pos", "player")
+        }
+        return {
+            // The old default block-pick path used the same state/position without copying block entity data.
+            pick.arguments.removeAt(0)
+            pick.setArgument(2, StaticJavaParser.parseExpression("false"))
+        }
+    }
+
     fun generated(): Map<Path, String> = if (used) mapOf(
         project.resolve("src/main/java/${helper.replace('.', '/')}.java") to
             requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyCreateTooltips.java.template"))
@@ -161,6 +229,7 @@ internal class Neo2612CreateGuiFinish(private val project: Path, private val ena
     ) else emptyMap()
 
     private companion object {
+        const val ICONS = "com.simibubi.create.foundation.gui.AllIcons"
         val MENU_IMPORTS = setOf("net.createmod.catnip.data.Iterate", "net.createmod.catnip.lang.FontHelper",
             "net.createmod.catnip.lang.FontHelper.Palette")
         val TOOLTIP_CONTENT = mapOf(

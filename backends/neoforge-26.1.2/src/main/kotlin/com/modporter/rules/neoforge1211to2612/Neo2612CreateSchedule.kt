@@ -102,6 +102,13 @@ internal class Neo2612CreateSchedule(private val project: Path, private val targ
         val list = owner.getMethodsByName("renderSchedule").single().body.orElseThrow()
         val fadedEdges = list.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "fillGradient" }
         require(fadedEdges.size == 2 && fadedEdges.all { it.arguments.size == 7 && it.getArgument(4).toString() == "zLevel" })
+        val conditionFades = owner.findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString == "fillGradient" && it.arguments.size == 7 && !list.isAncestorOf(it)
+        }
+        require(conditionFades.size == 2 && conditionFades.all { it.arguments.size == 7 && it.getArgument(4).toString() == "zLevel" })
+        val conditionDepth = conditionFades.first().findAncestor(BlockStmt::class.java).orElseThrow()
+            .findAll(VariableDeclarator::class.java).single { it.nameAsString == "zLevel" }
+            .findAncestor(ExpressionStmt::class.java).orElseThrow()
         val stretches = owner.findAll(MethodCallExpr::class.java).filter {
             it.nameAsString == "drawStretched" && it.scope.orElse(null)?.toString() == "UIRenderHelper"
         }
@@ -128,6 +135,9 @@ internal class Neo2612CreateSchedule(private val project: Path, private val targ
             uiHelper.setName("net.createmod.catnip.api.client.gui.UIRenderHelper")
             stretches.forEach { it.arguments.removeAt(5) }
             fadedEdges.forEach { it.arguments.removeAt(4) }
+            // These fades follow the fields within the same card, so painter's order replaces their Z offset.
+            conditionFades.forEach { it.arguments.removeAt(4) }
+            require(conditionDepth.remove())
             require(rail.remove() && fadeDepth.remove())
             val highlights = StaticJavaParser.parseMethodDeclaration("private void extractScheduleHighlights($GRAPHICS graphics) {}")
             val highlightsBody = highlights.body.orElseThrow()

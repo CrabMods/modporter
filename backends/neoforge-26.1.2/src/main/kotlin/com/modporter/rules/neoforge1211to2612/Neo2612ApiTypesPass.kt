@@ -1303,7 +1303,8 @@ class Neo2612ApiTypesPass(
                     actions += visualActions
                     val nativePositionCallback = createEntityCallbacks.sourceLerp(unit)
                     actions += Neo2612ClientBoundaries.plan(unit, delta.types.filter { it.from != it.to }.map { it.from }.toSet(),
-                        projectUnits, project, clientReflection, armour::layeredClientParameters, armour.layeredClaims, nativePositionCallback)
+                        projectUnits, project, clientReflection, armour::layeredClientParameters, armour.layeredClaims,
+                        nativePositionCallback ?: createGuiFinish.iconBind(unit))
                     actions += createEntityCallbacks.plan(unit, nativePositionCallback)
                     actions += Neo2612LegacyFluidTint.plan(project, unit)
                     actions += Neo2612LegacyPotionUtils.plan(project, unit)

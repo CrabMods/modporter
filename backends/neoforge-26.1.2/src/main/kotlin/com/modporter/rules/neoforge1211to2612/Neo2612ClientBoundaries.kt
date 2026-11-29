@@ -150,14 +150,14 @@ internal object Neo2612ClientBoundaries {
              project: java.nio.file.Path? = null, reflection: ReflectionSites = ReflectionSites(projectUnits.ifEmpty { listOf(unit) }),
              layeredClientParameters: (MethodDeclaration) -> Map<Int, String> = { emptyMap() },
              layeredClaims: Set<com.github.javaparser.ast.Node> = emptySet(),
-             nativePositionCallback: MethodDeclaration? = null): List<() -> Unit> {
+             nativeClientMethod: MethodDeclaration? = null): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         val copycatAppearance = Neo2612CopycatAppearance.plan(unit) { project != null && createSnapshot.matches(project) }
         actions += copycatAppearance
         trackOverlayCall(unit, project)?.let(actions::add)
         var replacesSpriteProvider = false
         for (annotation in unit.findAll(AnnotationExpr::class.java).filter { it.name.identifier == "OnlyIn" }) {
-            if (nativePositionCallback != null && annotation.parentNode.orElse(null) === nativePositionCallback) continue
+            if (nativeClientMethod != null && annotation.parentNode.orElse(null) === nativeClientMethod) continue
             if (annotation.resolve().qualifiedName != "net.neoforged.api.distmarker.OnlyIn") continue
             require(annotationMarksClient(annotation)) {
                 "OnlyIn side needs an explicit target dispatch contract: $annotation"
