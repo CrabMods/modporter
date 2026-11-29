@@ -1,5 +1,6 @@
 package com.modporter.rules
 
+import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
@@ -9,6 +10,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612CreateCargoTransfers
 import com.modporter.rules.neoforge1211to2612.Neo2612CreatePackagerTransfers
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -19,6 +21,35 @@ import kotlin.test.*
 class Neo2612TransferContractsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value) }
+
+    @Test fun `the mounted inventory constructor prints and reparses the full native wrapper type`() {
+        val api = temp.resolve("api")
+        put(api, "net/neoforged/neoforge/items/wrapper/CombinedInvWrapper.java", """
+            package net.neoforged.neoforge.items.wrapper;
+            public class CombinedInvWrapper {
+                public CombinedInvWrapper(Object[] children) {}
+            }
+        """.trimIndent())
+        val solver = JavaParserTypeSolver(api)
+        val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver)))
+        val unit = LexicalPreservingPrinter.setup(parser.parse("""
+            package com.simibubi.create.content.contraptions;
+            import net.neoforged.neoforge.items.wrapper.CombinedInvWrapper;
+            class MountedStorageManager {
+                private CombinedInvWrapper allItems;
+                void attachExternal(Object[] all) {
+                    this.allItems = new CombinedInvWrapper(all);
+                }
+            }
+        """.trimIndent()).result.orElseThrow())
+        val pkg = "com.modporter.generated.create.v2612.transfer"
+
+        Neo2612CreateCargoTransfers.planExternalStorage(unit, pkg).invoke()
+
+        val output = LexicalPreservingPrinter.print(unit)
+        assertTrue(parser.parse(output).isSuccessful, output)
+        assertContains(output, "this.allItems = new $pkg.LegacyCombinedItemHandler(all);")
+    }
 
     @Test fun `the unpacking API prints and reparses its default transactional method`() {
         val owner = "com.simibubi.create.api.packager.unpacking.UnpackingHandler"

@@ -19,7 +19,11 @@ internal object Neo2612CreateCargoTransfers {
             val combined = owner.getMethodsByName("attachExternal").single().findAll(ObjectCreationExpr::class.java)
                 .single { it.toString() == "new CombinedInvWrapper(all)" }
             require(combined.type.resolve().describe() == Neo2612ItemHandlerProviders.COMBINED)
-            return { combined.setType("$pkg.LegacyCombinedItemHandler") }
+            return {
+                check(combined.replace(StaticJavaParser.parseExpression<ObjectCreationExpr>(
+                    "new $pkg.LegacyCombinedItemHandler(all)"
+                )))
+            }
         }
         val attachment = owner.getMethodsByName("addExtraInventories").single().findAll(MethodCallExpr::class.java)
             .single { it.toString() == "storage.attachExternal(new InvWrapper(container))" }
