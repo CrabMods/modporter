@@ -631,6 +631,9 @@ class Neo2612ApiTypesPass(
         val createWorldHooks = Neo2612CreateWorldHooks(pinnedCreate)
         val createPersistence = Neo2612CreatePersistence(project, pinnedCreate)
         val createEntityCallbacks = Neo2612CreateEntityCallbacks(project, pinnedCreate)
+        val createDeployer = Neo2612CreateDeployer(project, pinnedCreate, mixins)
+        val createDynamicPacks = Neo2612CreateDynamicPacks(pinnedCreate)
+        val createStationMarkers = Neo2612CreateStationMarkers(pinnedCreate)
         val createNeighborOrigins = Neo2612CreateNeighborOrigins(project, pinnedCreate, mixins)
         val createJeiCallbacks = Neo2612CreateJeiCallbacks(pinnedCreate)
         val createScreenInput = Neo2612CreateScreenInput(pinnedCreate && targetPonderPinned)
@@ -1319,6 +1322,9 @@ class Neo2612ApiTypesPass(
                     actions += createSimpleActions.plan(unit)
                     actions += createWorldHooks.plan(unit, types())
                     actions += createPersistence.plan(unit)
+                    actions += createDeployer.plan(unit)
+                    actions += createDynamicPacks.plan(unit)
+                    actions += createStationMarkers.plan(unit)
                     actions += Neo2612CreateBlueprintDirection.plan(unit, pinnedCreate)
                     val semanticTransport = earlyRenderActions.isNotEmpty() || actions.size > apiActionCount
                     boundUnits += BoundJavaUnit(file, before, unit, actions, reprintExpressions,
