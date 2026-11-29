@@ -616,10 +616,11 @@ class Neo2612BakedModelsTest {
         assertTrue(output.contains("$pkg.LegacyBlockRenderer.renderModelLists(model, item, 15, 0, stack, $pkg.LegacyBlockRenderer.target(buffers, Sheets.cutoutBlockSheet()));"), output)
         assertTrue(output.contains("return $pkg.LegacyBakedModels.itemModel(item, level, null, 7).isGui3d() ? scale : 0.0F;"), output)
         assertTrue(output.contains("return $pkg.LegacyBakedModels.itemModel(item, null, null, 0);"), output)
-        // A model only handed to render (local Minecraft form) is drawn natively for items the project does not own.
+        // The pass-through renderer can use migrated native item definitions for authored overrides.
         assertTrue(output.contains("skinModel = $pkg.LegacyBakedModels.itemModelForRender(item, null, null, 0);"), output)
         assertTrue(output.contains("$pkg.LegacyBlockRenderer.render(item, ItemDisplayContext.GUI, false, stack, buffers, 15, 0, skinModel);"), output)
-        assertTrue(result.notes.any { it.text.contains("only reaches ItemRenderer#render") }, result.notes.joinToString())
+        assertTrue(result.notes.any { it.text.contains("render, light and depth reads use the 26.1.2 model") &&
+            it.text.contains("this project's items with migrated JSON overrides") }, result.notes.joinToString())
         assertFalse(output.contains("ItemRenderer renderer"), output)
         assertTrue(output.contains("ModelEvent.RegisterStandalone event"), output)
         assertTrue(output.contains("$pkg.LegacyBakedModels.registerStandalone(event, SHIELD);"), output)
