@@ -2,10 +2,14 @@
 package com.modporter.generated.gametest.mixin;
 
 import com.modporter.generated.gametest.LegacyGameTestCallback;
+import com.modporter.generated.create.v2612.gametest.LegacyCreateGameTests;
+import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestInfo;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(GameTestInfo.class)
 public abstract class LegacyGameTestWarmupMixin {
@@ -13,5 +17,13 @@ public abstract class LegacyGameTestWarmupMixin {
         at = @At("HEAD"), argsOnly = true, ordinal = 0, require = 1)
     private int modporter$preserveLegacyInitialWarmup(int delay) {
         return LegacyGameTestCallback.initialPlacementDelay((GameTestInfo) (Object) this, delay);
+    }
+
+    @Inject(method = "getTestOrigin", at = @At("RETURN"), cancellable = true, require = 1)
+    private void modporter$preserveLegacyCoordinates(CallbackInfoReturnable<BlockPos> callback) {
+        // 1.21.1 GameTestHelper uses the structure block, one Y below the rotated template start corner.
+        if (LegacyCreateGameTests.isLegacy((GameTestInfo) (Object) this)) {
+            callback.setReturnValue(callback.getReturnValue().below());
+        }
     }
 }
