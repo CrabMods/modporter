@@ -6,6 +6,7 @@ import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -28,6 +29,7 @@ internal class Neo2612CreateWrenchMenu(
     fun plan(unit: CompilationUnit): List<() -> Unit>? {
         val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
         if (owner.fullyQualifiedName.orElse(null) != OWNER || !targetPonderPinned || !snapshot.matches(project)) return null
+        val scroll = owner.findAll(FieldAccessExpr::class.java).single { it.toString() == "PonderGuiTextures.ICON_SCROLL" }
         val window = window(owner.getMethodsByName("renderWindow").single().body.orElseThrow())
         val sectors = sectors(owner.getMethodsByName("renderRadialSectors").single().body.orElseThrow())
         val direction = owner.getMethodsByName("renderDirectionIndicator").single()
@@ -49,6 +51,10 @@ internal class Neo2612CreateWrenchMenu(
         ))
         used = true
         return listOf({
+            // Catnip ships the same scroll tile at the same indices in its widgets texture.
+            scroll.setScope(StaticJavaParser.parseExpression("net.createmod.catnip.api.client.gui.texture.CatnipGuiTextures"))
+            unit.imports.removeIf { it.nameAsString in setOf("net.createmod.ponder.enums.PonderGuiTextures",
+                "net.createmod.ponder.impl.client.gui.element.PonderGuiTextures") }
             window()
             sectors()
             direction.setBody(StaticJavaParser.parseBlock("{ $helper.indicator(graphics, theta, innerRadius); }"))

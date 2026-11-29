@@ -3,6 +3,7 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 
 /** Copycat connectivity uses a light view and reads model data from the backing client level. */
@@ -48,7 +49,20 @@ internal object Neo2612CopycatAppearance {
                 }
             """.trimIndent())
         }
+        val tint = owner.getMembers().filterIsInstance<ClassOrInterfaceDeclaration>()
+            .singleOrNull { it.nameAsString == "WrappedBlockColor" }?.let { wrapper ->
+                val color = wrapper.getMethodsByName("getColor").single()
+                color.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getColor" }.also { lookup ->
+                    require(lookup.scope.orElseThrow().toString() == "Minecraft.getInstance().getBlockColors()" &&
+                        lookup.arguments.map(Any::toString) == listOf("getMaterial(pLevel, pPos)", "pLevel", "pPos", "pTintIndex"))
+                }
+            }
         return {
+            tint?.let { lookup ->
+                val colors = lookup.scope.orElseThrow()
+                lookup.setScope(StaticJavaParser.parseExpression("com.modporter.generated.create.v2612.client.LegacyBlockTints"))
+                lookup.setName("colorInWorld").arguments.addFirst(colors)
+            }
             if (enchantPower != null) {
                 enchantPower.getParameter(1).setType("BlockGetter")
                 enchantPower.setBody(requireNotNull(enchantPowerBody))

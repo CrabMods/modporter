@@ -136,6 +136,16 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                     unit.imports.removeIf { it.nameAsString == "java.util.UUID" }
                 }
             }
+            "ClientEvents" -> {
+                val anchor = owner.findAll(FieldAccessExpr::class.java).single {
+                    it.toString() == "VanillaGuiLayers.EXPERIENCE_BAR"
+                }
+                val register = anchor.parentNode.orElseThrow() as MethodCallExpr
+                require(register.nameAsString == "registerAbove" && register.getArgument(0) === anchor &&
+                    register.getArgument(2).toString() == "TrainHUD.OVERLAY")
+                // The contextual bar now extracts the experience progress layer.
+                actions += { anchor.setName("CONTEXTUAL_INFO_BAR") }
+            }
             "DivingHelmetItem" -> {
                 val level = owner.getMethodsByName("getEnchantmentLevel").single()
                 val stack = level.getParameter(0)

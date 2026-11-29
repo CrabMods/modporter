@@ -4,6 +4,7 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.EnumDeclaration
 import com.github.javaparser.ast.body.InitializerDeclaration
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import java.nio.file.Path
@@ -16,6 +17,20 @@ internal class Neo2612CreateSimpleActions(private val project: Path, private val
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         if (!enabled) return emptyList()
         val imports = unit.imports.filter { !it.isStatic && !it.isAsterisk }
+        val owner = unit.primaryType.orElse(null)
+        if (owner?.fullyQualifiedName?.orElse(null) == "com.simibubi.create.infrastructure.command.SimpleCreateActions") {
+            val method = owner.getMethodsByName("experimentalLighting").single()
+            val call = method.findAll(MethodCallExpr::class.java).single { it.nameAsString == "set" }
+            val field = call.scope.orElseThrow().asFieldAccessExpr()
+            require(field.toString() == "NeoForgeConfig.CLIENT.experimentalForgeLightPipelineEnabled" &&
+                call.arguments.single().toString() == "true")
+            val oldConfig = imports.single { it.nameAsString == "net.neoforged.neoforge.common.NeoForgeConfig" }
+            return listOf({
+                field.setScope(StaticJavaParser.parseExpression<FieldAccessExpr>("net.neoforged.neoforge.client.config.NeoForgeClientConfig.INSTANCE"))
+                field.setName("enhancedLighting")
+                oldConfig.remove()
+            })
+        }
         val packetImport = imports.singleOrNull { it.nameAsString == LEGACY_PACKET }
         if (packetImport != null) {
             val packets = unit.primaryType.orElseThrow() as EnumDeclaration

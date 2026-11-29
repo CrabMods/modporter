@@ -218,6 +218,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
         if (pinnedCreate) {
             bindCreateBlockExtensions(units)
             bindCreateCustomRenderedItems(units)
+            bindCreateValueBoxItem(units)
         }
         val createMethods = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
         createBuffers.mapTo(createMethods) { it.parentNode.orElseThrow() }
@@ -601,6 +602,27 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
         actions.getOrPut(unit) { mutableListOf() } += {
             orientation.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBlockEntityRenderer"))
             orientation.addArgument(NameExpr(buffer.nameAsString))
+        }
+    }
+
+    private fun bindCreateValueBoxItem(units: List<CompilationUnit>) {
+        val unit = units.single {
+            it.primaryType.orElse(null)?.fullyQualifiedName?.orElse(null) ==
+                "com.simibubi.create.foundation.blockEntity.behaviour.ValueBoxRenderer"
+        }
+        val method = unit.primaryType.orElseThrow().getMethodsByName("renderFlatItemIntoValueBox").single()
+        val draw = method.findAll(MethodCallExpr::class.java).single { it.nameAsString == "renderStatic" }
+        val renderer = draw.scope.orElseThrow().asMethodCallExpr()
+        require(renderer.toString() == "mc.getItemRenderer()" && renderer.resolve().declaringType().qualifiedName ==
+            "net.minecraft.client.Minecraft" && draw.resolve().declaringType().qualifiedName == ITEM_RENDERER &&
+            draw.arguments.map(Any::toString) == listOf("filter", "ItemDisplayContext.GUI", "itemLight",
+                "OverlayTexture.NO_OVERLAY", "squashedMS", "buffer", "mc.level", "0") &&
+            parameterOf(draw.getArgument(5)) === method.getParameter(2))
+        // FilteringRenderer is reached from SmartBlockEntityRenderer.render and forwards its submission buffer.
+        transportedStaticItemCalls += draw
+        items = true
+        actions.getOrPut(unit) { mutableListOf() } += {
+            draw.setScope(StaticJavaParser.parseExpression("$pkg.LegacyItemRenderer.instance()"))
         }
     }
 
