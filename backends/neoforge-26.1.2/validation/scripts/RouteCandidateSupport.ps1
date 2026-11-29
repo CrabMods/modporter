@@ -230,6 +230,10 @@ function Get-CandidateArchive([string]$ExportPath, [string]$ModuleRoot, [string]
     }
     if ((Get-Sha256 $archive) -cne [string]$record.archive.sha256) { throw "Archive changed after the build recorded it: $archive" }
     if ($null -eq $record.PSObject.Properties['excludedLintTasks']) { throw 'Archive record does not list the excluded lint tasks' }
+    $inherited = if ($null -eq $record.PSObject.Properties['inheritedExcludedTasks']) { @() } else {
+        @($record.inheritedExcludedTasks | ForEach-Object { [ordered]@{ path = [string]$_.path; type = [string]$_.type } })
+    }
     return [ordered]@{ path = $archive; task = [string]$record.archiveTask
-        excludedLintTasks = @($record.excludedLintTasks | ForEach-Object { [ordered]@{ path = [string]$_.path; type = [string]$_.type } }) }
+        excludedLintTasks = @($record.excludedLintTasks | ForEach-Object { [ordered]@{ path = [string]$_.path; type = [string]$_.type } })
+        inheritedExcludedTasks = $inherited }
 }

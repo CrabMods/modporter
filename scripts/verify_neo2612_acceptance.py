@@ -495,6 +495,22 @@ LINT_TASK_TYPES = frozenset({
     "net.minecrell.gradle.licenser.tasks.LicenseCheck", "com.diffplug.gradle.spotless.SpotlessCheck",
 })
 LINT_EXCLUSION_REASON = "source-format lint is outside the accepted 1.21.1 baseline's build standard"
+INHERITED_TASK_FAILURE_REASON = (
+    "non-compile, non-archive, non-test task also fails on the accepted 1.21.1 input while its 1.21.1 assemble passes"
+)
+FORBIDDEN_INHERITED_TASK_NAMES = frozenset({
+    "assemble", "jar", "shadowJar", "modporterRouteArchive", "classes", "testClasses",
+    "processResources", "processTestResources", "compileJava", "compileTestJava",
+    "compileKotlin", "compileTestKotlin", "test", "modDevApiElements",
+})
+FORBIDDEN_INHERITED_TASK_TYPES = frozenset({
+    *LINT_TASK_TYPES,
+    "org.gradle.api.tasks.testing.Test",
+    "org.gradle.api.tasks.compile.AbstractCompile",
+    "org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompileTool",
+    "org.gradle.language.jvm.tasks.ProcessResources",
+    "org.gradle.api.tasks.bundling.AbstractArchiveTask",
+})
 
 
 def module_directory(project, source_module):
@@ -785,6 +801,46 @@ def excluded_lint_tasks(export, build_log):
         records.append(dict(path=task["path"], type=task["type"], reason=LINT_EXCLUSION_REASON))
     require(len({record["path"] for record in records}) == len(records), "Excluded lint tasks repeat")
     return records
+
+def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, input_module, source_module):
+    """Non-core build tasks skipped only when proven to also fail on the accepted 1.21.1 input."""
+    excluded = export.get("inheritedExcludedTasks") or []
+    require(isinstance(excluded, list), "Archive record has malformed inheritedExcludedTasks")
+    if not excluded:
+        require(proof_path is None, "Inherited build tasks proof provided without excluded tasks")
+        return []
+    require(proof_path is not None, "Excluded non-lint build tasks require --inherited-build-tasks proof")
+    proof = read(proof_path)
+    require(proof.get("schema") == "modporter.inherited-1211-build-tasks.v1", "Wrong inherited build tasks schema")
+    verify_records(proof)
+    require(same_path(proof["inputRoot"], input_root) and proof.get("sourceModule") == gradle_path(source_module),
+            "Inherited build tasks proof names another input or module")
+    build_script = Path(proof["inputBuildScript"]["path"]).resolve()
+    require(build_script.parent == input_module and build_script.name in ("build.gradle", "build.gradle.kts"),
+            "Inherited build tasks proof names another build script")
+    assemble_log = Path(proof["assembleLog"]["path"]).read_text(encoding="utf-8-sig")
+    require("BUILD SUCCESSFUL" in assemble_log and not re.search(r"(?m)^> Task .* FAILED\s*$", assemble_log),
+            "Accepted 1.21.1 input assemble did not pass in inherited build tasks proof")
+    tasks_log = Path(proof["tasksLog"]["path"]).read_text(encoding="utf-8-sig")
+    records = []
+    seen = set()
+    for task in excluded:
+        path = task.get("path", "")
+        task_type = task.get("type", "")
+        require(re.fullmatch(r":[A-Za-z0-9._:-]*", path), f"Inherited excluded task path is not literal: {task}")
+        require(path.rsplit(":", 1)[-1] not in FORBIDDEN_INHERITED_TASK_NAMES
+                and task_type not in FORBIDDEN_INHERITED_TASK_TYPES,
+                f"Task is not eligible for inherited 1.21.1 exclusion: {task}")
+        require(path not in seen, f"Inherited excluded tasks repeat: {path}")
+        seen.add(path)
+        require(re.search(rf"(?m)^> Task {re.escape(path)} FAILED\s*$", tasks_log),
+                f"Inherited excluded task did not fail on accepted 1.21.1 input: {path}")
+        require(re.search(rf"(?m)^> Task {re.escape(path)} SKIPPED\s*$", build_log),
+                f"Inherited excluded task was not skipped in candidate build: {path}")
+        records.append(dict(path=path, type=task_type, reason=INHERITED_TASK_FAILURE_REASON))
+    require(set(proof.get("tasks") or []) == seen, "Inherited build tasks proof task set differs from archive record")
+    return records
+
 
 def candidate_archive(export_path, module, source_module):
     """The archive the mod project's build ships, named by its route-archive.init.gradle record."""
@@ -1237,6 +1293,7 @@ def main():
     parser.add_argument("--datagen-equivalence", type=Path)
     # No-root-license carry-over evidence: the 1.21.1 build output archive, and the pinned upstream checkout and commit.
     parser.add_argument("--input-archive", type=Path)
+    parser.add_argument("--inherited-build-tasks", type=Path)
     parser.add_argument("--upstream-source", type=Path)
     parser.add_argument("--upstream-commit")
     args = parser.parse_args()
@@ -1255,6 +1312,10 @@ def main():
             and (not canonical or "modporter_build=passed profile=public command=build" in build_log),
             "Canonical candidate build did not pass")
     excluded_lint = excluded_lint_tasks(export, build_log)
+    inherited_excluded = inherited_excluded_build_tasks(
+        export, args.inherited_build_tasks, build_log, args.input.resolve(strict=True),
+        module_directory(args.input.resolve(strict=True), args.source_module), args.source_module,
+    )
     classes, _ = tree_manifest(module / "build/classes/java/main")
     resources, _ = tree_manifest(module / "build/resources/main")
     require(not any('.cache' in Path(n).parts for n in resources), "Datagen cache packaged")
@@ -1338,6 +1399,7 @@ def main():
                   target="neoforge@26.1.2", modId=mod_id, candidate=artifact(jar),
                   sourceModule=gradle_path(args.source_module), archiveTask=export["archiveTask"],
                   excludedBuildTasks=excluded_lint,
+                  inheritedExcludedBuildTasks=inherited_excluded,
                   archiveRecord=artifact(args.archive_export), archiveAccounting=accounting,
                   baselineArchiveComparison=baseline_comparison,
                   inputLicenses=licenses, rootLicenseFiles=root_licenses, licenseCarryOver=license_carry_over,

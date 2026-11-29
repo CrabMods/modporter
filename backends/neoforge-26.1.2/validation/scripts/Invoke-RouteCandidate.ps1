@@ -596,6 +596,7 @@ if (-not [string]::IsNullOrEmpty($DatagenBaseline)) {
 $buildLog = Join-Path $evidenceRoot 'build.log'
 $archiveExport = Join-Path $evidenceRoot 'route-archive.json'
 $libraryGateDirectory = Join-Path $evidenceRoot 'library-gate'
+$inheritedBuildTasksPath = Join-Path $evidenceRoot 'inherited-1211-build-tasks.json'
 $jar = if ($LibraryGate) {
     Invoke-Step 'build' {
         # The library JAR, its test mod JAR and the exact runtime classpath, from one hidden Gradle invocation.
@@ -626,20 +627,112 @@ $jar = if ($LibraryGate) {
     # the mod project's build ships and, for a Shadow archive, every input it was assembled from. Source-format lint
     # tasks are disabled by type and recorded: the accepted 1.21.1 baseline's standard is compile, jar, unit tests
     # and the runtime lanes.
-    $arguments = @('build', 'modporterRouteArchive', '--init-script', (Join-Path $PSScriptRoot 'route-archive.init.gradle'),
+    $pwshPath = if (Test-Path -LiteralPath $entry -PathType Leaf) {
+        (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    } else { $null }
+    function Invoke-CandidateGradle([string[]]$GradleArgs, [string]$OutLog) {
+        if ($pwshPath) {
+            return Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry) + $GradleArgs) $ProjectRoot $OutLog (Get-BuildEnvironment)
+        } else {
+            return Invoke-HiddenProcess (Join-Path $ProjectRoot 'gradlew.bat') $GradleArgs $ProjectRoot $OutLog (Get-BuildEnvironment)
+        }
+    }
+    $baseArguments = @('build', 'modporterRouteArchive', '--init-script', (Join-Path $PSScriptRoot 'route-archive.init.gradle'),
         '--project-prop', "modporterArchiveProject=$gradleProjectPath",
         '--project-prop', "modporterArchiveExport=$(Get-PortablePath $archiveExport)",
         '--no-configuration-cache', '--no-daemon', '--console=plain')
-    $exit = if (Test-Path -LiteralPath $entry -PathType Leaf) {
-        $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry) + $arguments) $ProjectRoot $buildLog (Get-BuildEnvironment)
-    } else {
-        Invoke-HiddenProcess (Join-Path $ProjectRoot 'gradlew.bat') $arguments $ProjectRoot $buildLog (Get-BuildEnvironment)
+    $exit = Invoke-CandidateGradle $baseArguments $buildLog
+    $inheritedTasksRecord = $null
+    if ($exit -ne 0) {
+        # General-purpose inherited 1.21.1 failure proof: if build only fails on non-compile/non-archive/non-test tasks
+        # that also fail identically on a fresh build of the accepted 1.21.1 InputRoot while its assemble passes, exclude them.
+        $probeLog = Join-Path $evidenceRoot 'build-failure-probe.log'
+        [void](Invoke-CandidateGradle @('build', '--continue', '--init-script', (Join-Path $PSScriptRoot 'route-archive.init.gradle'),
+            '--project-prop', "modporterArchiveProject=$gradleProjectPath",
+            '--project-prop', "modporterArchiveExport=$(Get-PortablePath $archiveExport)",
+            '--no-configuration-cache', '--no-daemon', '--console=plain') $probeLog)
+        $probeText = Get-Content -Raw -LiteralPath $probeLog
+        $failedTasks = @([regex]::Matches($probeText, '(?m)^> Task (:[A-Za-z0-9._:-]+) FAILED\s*$') |
+            ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+        $forbiddenLeaf = @('assemble', 'jar', 'shadowJar', 'modporterRouteArchive', 'classes', 'testClasses',
+            'processResources', 'processTestResources', 'compileJava', 'compileTestJava', 'compileKotlin', 'compileTestKotlin', 'test')
+        $coreFailed = @($failedTasks | Where-Object { ($_.Split(':')[-1]) -in $forbiddenLeaf })
+        if ($failedTasks.Count -eq 0 -or $coreFailed.Count -gt 0) {
+            throw "Candidate build failed with exit code $exit; see $probeLog"
+        }
+        if ([string]::IsNullOrWhiteSpace($RecycleHelper)) {
+            throw "Candidate build failed ($exit) on $($failedTasks -join ', '); pass -RecycleHelper so inherited 1.21.1 build proof can clean its temporary input copy"
+        }
+        $jdk21 = if (-not [string]::IsNullOrWhiteSpace($env:MODPORTER_JAVA21_HOME)) { $env:MODPORTER_JAVA21_HOME } else { 'C:\Program Files\Java\jdk-21' }
+        if (-not (Test-Path -LiteralPath (Join-Path $jdk21 'bin\java.exe') -PathType Leaf)) {
+            throw "JDK 21 is required to verify inherited 1.21.1 build task failures: missing $jdk21\bin\java.exe"
+        }
+        $inputProbeDir = Join-Path $evidenceRoot 'inherited-1211-probe'
+        $robocopyLog = & robocopy $InputRoot $inputProbeDir /E /NFL /NDL /NJH /NJS /NC /NS /NP /XD .gradle build 2>&1
+        if ($LASTEXITCODE -gt 7) {
+            throw "Failed copying 1.21.1 input for inherited build task proof (robocopy $LASTEXITCODE): $($robocopyLog -join ' ')"
+        }
+        $inputEnv = @{
+            JAVA_HOME = $jdk21
+            PATH = (Join-Path $jdk21 'bin') + [IO.Path]::PathSeparator + $env:PATH
+            JAVA_TOOL_OPTIONS = '-Duser.language=en -Duser.country=US'
+            TEMP = $env:TEMP
+            TMP = $env:TMP
+        }
+        $inheritedAssembleLog = Join-Path $evidenceRoot 'inherited-1211-assemble.log'
+        $assembleExit = Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') @('assemble', '--no-daemon', '--console=plain') `
+            $inputProbeDir $inheritedAssembleLog $inputEnv
+        if ($assembleExit -ne 0) {
+            throw "1.21.1 input assemble failed ($assembleExit), so candidate failure cannot be proven inherited; see $inheritedAssembleLog"
+        }
+        $inheritedTasksLog = Join-Path $evidenceRoot 'inherited-1211-tasks.log'
+        [void](Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') ($failedTasks + @('--continue', '--no-daemon', '--console=plain')) `
+            $inputProbeDir $inheritedTasksLog $inputEnv)
+        $inheritedTasksText = Get-Content -Raw -LiteralPath $inheritedTasksLog
+        $unreproduced = @($failedTasks | Where-Object { $inheritedTasksText -notmatch "(?m)^> Task $([regex]::Escape($_)) FAILED\s*$" })
+        if ($unreproduced.Count -gt 0) {
+            throw "Candidate build failed ($exit) on tasks that did NOT fail on the 1.21.1 input ($($unreproduced -join ', ')); see $probeLog and $inheritedTasksLog"
+        }
+        $probeAudit = & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $evidenceRoot -LiteralPath $inputProbeDir -AuditOnly
+        if ($LASTEXITCODE -ne 0) { throw "Recycle audit failed for ${inputProbeDir}: $probeAudit" }
+        $probeSha = (($probeAudit | Select-Object -Last 1) | ConvertFrom-Json).TreeSha256
+        & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $evidenceRoot -LiteralPath $inputProbeDir -ExpectedTreeSha256 $probeSha | Out-Null
+        if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $inputProbeDir)) { throw "Failed recycling $inputProbeDir" }
+        if (Test-Path -LiteralPath $libs) {
+            foreach ($partial in @(Get-ChildItem -LiteralPath $libs -Filter *.jar -File)) {
+                $jarAudit = & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $libs -LiteralPath $partial.FullName -AuditOnly
+                if ($LASTEXITCODE -ne 0) { throw "Recycle audit failed for $($partial.FullName): $jarAudit" }
+                $pSha = (($jarAudit | Select-Object -Last 1) | ConvertFrom-Json).TreeSha256
+                & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $libs -LiteralPath $partial.FullName -ExpectedTreeSha256 $pSha | Out-Null
+                if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $partial.FullName)) { throw "Failed recycling partial JAR $($partial.FullName)" }
+            }
+        }
+        $inputModuleDir = Get-CandidateModuleRoot $InputRoot $SourceModule
+        $inputBuildScript = if (Test-Path -LiteralPath (Join-Path $inputModuleDir 'build.gradle') -PathType Leaf) {
+            Join-Path $inputModuleDir 'build.gradle'
+        } else {
+            Join-Path $inputModuleDir 'build.gradle.kts'
+        }
+        Write-JsonOnce $inheritedBuildTasksPath ([ordered]@{
+            schema = 'modporter.inherited-1211-build-tasks.v1'
+            inputRoot = $InputRoot
+            sourceModule = $gradleProjectPath
+            inputBuildScript = Get-Artifact $inputBuildScript
+            probeLog = Get-Artifact $probeLog
+            assembleLog = Get-Artifact $inheritedAssembleLog
+            tasksLog = Get-Artifact $inheritedTasksLog
+            tasks = @($failedTasks)
+        })
+        $inheritedTasksRecord = Get-Artifact $inheritedBuildTasksPath
+        $retryArguments = $baseArguments + @('--project-prop', "modporterInheritedExcludedTasks=$($failedTasks -join ',')")
+        $exit = Invoke-CandidateGradle $retryArguments $buildLog
     }
     if ($exit -ne 0) { throw "Candidate build failed with exit code $exit; see $buildLog" }
     $archive = Get-CandidateArchive $archiveExport $ModuleRoot $gradleProjectPath
     [ordered]@{ jar = Get-Artifact $archive.path; archiveTask = $archive.task; archiveExport = Get-Artifact $archiveExport
         excludedLintTasks = $archive.excludedLintTasks
+        inheritedExcludedTasks = $archive.inheritedExcludedTasks
+        inheritedBuildTasksProof = $inheritedTasksRecord
         builtArchives = @(Get-ChildItem -LiteralPath $libs -Filter *.jar -File | Sort-Object Name | ForEach-Object { Get-Artifact $_.FullName })
         buildLog = Get-Artifact $buildLog }
     }
@@ -743,6 +836,9 @@ Invoke-Step 'acceptance' {
                 Copy-Item -LiteralPath $InputArchive -Destination $inputArchiveCopy
                 if ((Get-Sha256 $inputArchiveCopy) -cne $InputArchiveSha256) { throw 'Input archive copy differs' }
                 '--input-archive'; $inputArchiveCopy
+            }) +
+            @(if (Test-Path -LiteralPath $inheritedBuildTasksPath -PathType Leaf) {
+                '--inherited-build-tasks'; $inheritedBuildTasksPath
             })
     })
     & $python -B $Verifier --candidate $ProjectRoot --input $InputRoot --producer $Producer --build-log $buildLog `

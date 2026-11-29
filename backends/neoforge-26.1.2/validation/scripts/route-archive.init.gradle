@@ -28,20 +28,85 @@ def lintType = { task ->
     }
     null
 }
+def undecoratedType = { task ->
+    def type = task.class
+    while (type != null && type.name.endsWith('_Decorated')) {
+        type = type.superclass
+    }
+    type != null ? type.name : task.class.name
+}
+def forbiddenInheritedTypes = ['org.gradle.api.tasks.testing.Test',
+                               'org.gradle.api.tasks.compile.AbstractCompile',
+                               'org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompileTool',
+                               'org.gradle.language.jvm.tasks.ProcessResources',
+                               'org.gradle.api.tasks.bundling.AbstractArchiveTask'] as Set
+def forbiddenInheritedNames = ['assemble', 'jar', 'shadowJar', 'modporterRouteArchive', 'classes', 'testClasses',
+                               'processResources', 'processTestResources', 'compileJava', 'compileTestJava',
+                               'compileKotlin', 'compileTestKotlin', 'test', 'modDevApiElements'] as Set
+def forbiddenInheritedType = { task ->
+    for (def type = task.class; type != null; type = type.superclass) {
+        if (forbiddenInheritedTypes.contains(type.name)) {
+            return type.name
+        }
+    }
+    null
+}
 def excludedLint = []
+def inheritedExcluded = []
+def requestedInherited = [] as Set
+def archiveProj = null
 gradle.taskGraph.whenReady { graph ->
+    def closure = [] as Set
+    if (archiveProj != null) {
+        def seeds = [archiveProj.tasks.findByName('assemble'), archiveProj.tasks.findByName('jar'),
+                     archiveProj.tasks.findByName('shadowJar'), archiveProj.tasks.findByName('modporterRouteArchive')]
+                .findAll { it != null }
+        def queue = new ArrayList(seeds)
+        while (!queue.isEmpty()) {
+            def current = queue.remove(0)
+            if (!closure.add(current)) continue
+            current.taskDependencies.getDependencies(current).each { dep ->
+                if (!closure.contains(dep)) queue << dep
+            }
+        }
+    }
     graph.allTasks.each { task ->
         def type = lintType(task)
         if (type != null) {
             excludedLint << [path: task.path, type: type]
         }
+        if (requestedInherited.contains(task.path)) {
+            if (closure.contains(task)) {
+                throw new GradleException("Inherited excluded task ${task.path} is part of the archive assembly closure")
+            }
+            if (type != null) {
+                throw new GradleException("Lint task ${task.path} must use excludedLintTasks, not inherited exclusion")
+            }
+            def bad = forbiddenInheritedType(task)
+            if (bad != null || forbiddenInheritedNames.contains(task.name)) {
+                throw new GradleException("Task ${task.path} (${undecoratedType(task)}) is not eligible for inherited 1.21.1 exclusion")
+            }
+            inheritedExcluded << [path: task.path, type: undecoratedType(task)]
+        }
+    }
+    def missing = requestedInherited - (inheritedExcluded.collect { it.path } as Set)
+    if (!missing.isEmpty()) {
+        throw new GradleException("Requested inherited excluded tasks were not part of the build graph: ${missing.sort().join(', ')}")
     }
     excludedLint.sort { it.path }
+    inheritedExcluded.sort { it.path }
 }
 gradle.projectsEvaluated { g ->
+    def rawInherited = g.rootProject.providers.gradleProperty('modporterInheritedExcludedTasks').getOrElse('')
+    rawInherited.split(',').collect { it.trim() }.findAll { !it.isEmpty() }.each { requestedInherited << it }
     g.rootProject.allprojects { project ->
         project.tasks.configureEach { task ->
             if (lintType(task) != null) {
+                task.enabled = false
+            } else if (requestedInherited.contains(task.path)) {
+                if (forbiddenInheritedType(task) != null || forbiddenInheritedNames.contains(task.name)) {
+                    throw new GradleException("Task ${task.path} (${undecoratedType(task)}) is not eligible for inherited 1.21.1 exclusion")
+                }
                 task.enabled = false
             }
         }
@@ -52,6 +117,7 @@ gradle.projectsEvaluated { g ->
     if (p == null) {
         throw new GradleException("Route archive project ${path} is not part of the candidate build")
     }
+    archiveProj = p
     p.tasks.register('modporterRouteArchive') { task ->
         // The archive task itself as well: not every Shadow version wires shadowJar into assemble.
         dependsOn(p.tasks.named('assemble'), p.tasks.named(p.tasks.findByName('shadowJar') != null ? 'shadowJar' : 'jar'))
@@ -185,6 +251,7 @@ gradle.projectsEvaluated { g ->
                               resolved == null ? [:] : [(k.toString()): resolved.toString()]
                           },
                           excludedLintTasks: excludedLint,
+                          inheritedExcludedTasks: inheritedExcluded,
                           resourceExcludes: resourceExcludes,
                           excludedGeneratedResources: excludedGeneratedResources,
                           shadow: null]

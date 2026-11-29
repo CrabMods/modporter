@@ -369,6 +369,9 @@ class Neo2612BuildPass(
 
     private companion object {
         const val CATNIP_SCRIPT = "gradle/modporter-catnip-sides.gradle"
+        private val BENCHMARK_SYSTEM_PROPERTY = Regex(
+            """(?m)^[ \t]*systemProperty(?:\s+['"]|\(['"])(?:modporter\.benchmark\.|modporter\.strictSpawn\.|modporter\.strictStation\.|modporter\.clientWorldValidation\.|modporter\.capabilityProbe\.)[^'"\r\n]+['"][^\r\n]*(?:\r?\n|$)"""
+        )
     }
 
     /** Gradle properties this build profile rewrites, with their target values (null: removed). */
@@ -412,6 +415,10 @@ class Neo2612BuildPass(
             }
         }
         result = migrateJavaLevel(result)
+        val activeForProps = SourceMask.mask(result, literals = false)
+        for (match in BENCHMARK_SYSTEM_PROPERTY.findAll(activeForProps).toList().asReversed()) {
+            result = result.removeRange(match.range)
+        }
         replaceActive(Regex("""(?m)^(\s*)archivesBaseName(\s*=)""")) { "${it.groupValues[1]}base.archivesName${it.groupValues[2]}" }
         replaceActive(Regex("""\barchivesBaseName\b""")) { "base.archivesName.get()" }
         // Remove only the named configuration block. Strings/comments do not contribute braces.

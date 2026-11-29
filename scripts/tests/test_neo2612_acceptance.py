@@ -548,6 +548,54 @@ class ExcludedLintTests(unittest.TestCase):
             audit.excluded_lint_tasks({"excludedLintTasks": self.TASKS + self.TASKS[:1]}, self.LOG)
 
 
+class InheritedExcludedBuildTaskTests(unittest.TestCase):
+    """Non-lint, non-core tasks may be excluded only with a verified 1.21.1 failure proof."""
+
+    def test_proven_inherited_failure_passes_and_unproven_or_core_tasks_fail_closed(self):
+        import json
+        with tempfile.TemporaryDirectory(prefix="modporter-inherited-tasks-") as directory:
+            root = Path(directory)
+            input_root = root / "input"
+            input_root.mkdir()
+            build_gradle = input_root / "build.gradle"
+            build_gradle.write_text("plugins { id 'java' }\n", encoding="utf-8")
+            assemble_log = root / "assemble.log"
+            assemble_log.write_text("> Task :assemble\nBUILD SUCCESSFUL\n", encoding="utf-8")
+            tasks_log = root / "tasks.log"
+            tasks_log.write_text("> Task :customCheck FAILED\nFAILURE: Build failed\n", encoding="utf-8")
+            candidate_log = "> Task :compileJava\n> Task :customCheck SKIPPED\n> Task :test\nBUILD SUCCESSFUL\n"
+            proof = root / "proof.json"
+            proof.write_text(json.dumps({
+                "schema": "modporter.inherited-1211-build-tasks.v1",
+                "inputRoot": str(input_root),
+                "sourceModule": ":",
+                "inputBuildScript": audit.artifact(build_gradle),
+                "assembleLog": audit.artifact(assemble_log),
+                "tasksLog": audit.artifact(tasks_log),
+                "tasks": [":customCheck"],
+            }), encoding="utf-8")
+            export = {"inheritedExcludedTasks": [{"path": ":customCheck", "type": "org.gradle.api.DefaultTask"}]}
+            records = audit.inherited_excluded_build_tasks(export, proof, candidate_log, input_root, input_root, "")
+            self.assertEqual([r["path"] for r in records], [":customCheck"])
+
+            with self.assertRaisesRegex(ValueError, "without excluded tasks"):
+                audit.inherited_excluded_build_tasks({"inheritedExcludedTasks": []}, proof, candidate_log, input_root, input_root, "")
+            with self.assertRaisesRegex(ValueError, "require --inherited-build-tasks"):
+                audit.inherited_excluded_build_tasks(export, None, candidate_log, input_root, input_root, "")
+            with self.assertRaisesRegex(ValueError, "not eligible"):
+                audit.inherited_excluded_build_tasks(
+                    {"inheritedExcludedTasks": [{"path": ":test", "type": "org.gradle.api.tasks.testing.Test"}]},
+                    proof, "> Task :test SKIPPED\n", input_root, input_root, ""
+                )
+            tasks_log.write_text("> Task :customCheck UP-TO-DATE\nBUILD SUCCESSFUL\n", encoding="utf-8")
+            proof.write_text(json.dumps({
+                **json.loads(proof.read_text(encoding="utf-8")),
+                "tasksLog": audit.artifact(tasks_log),
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "did not fail on accepted 1.21.1 input"):
+                audit.inherited_excluded_build_tasks(export, proof, candidate_log, input_root, input_root, "")
+
+
 class BaselineArchiveComparisonTests(unittest.TestCase):
     """The candidate archive matches the accepted 1.21.1 archive minus platform entries, every difference explained."""
     RELOCATION = {"type": "com.github.jengelman.gradle.plugins.shadow.relocation.SimpleRelocator", "pattern": "org.example",

@@ -129,6 +129,44 @@ sourceSets.main {
             self.assertIn('data/example/recipe/a.json', names)
             self.assertNotIn('data/example/.wiki/info.json', names)
 
+    def test_inherited_excluded_tasks_disable_custom_checks_and_refuse_core_or_lint_tasks(self):
+        with tempfile.TemporaryDirectory(prefix='modporter-route-archive-inherited-') as directory:
+            project = Path(directory) / 'inheritedprobe'
+            (project / 'src/main/java/probe').mkdir(parents=True)
+            (project / 'settings.gradle').write_text("rootProject.name = 'inheritedprobe'\n", encoding='utf-8')
+            build = BUILD + '''
+def customCheck = tasks.register('customCheck') {
+    doLast { throw new GradleException('inherited 1.21.1 failure') }
+}
+tasks.named('check') { dependsOn(customCheck) }
+'''
+            (project / 'build.gradle').write_text(build, encoding='utf-8')
+            (project / 'src/main/java/probe/Probe.java').write_text('package probe; public class Probe {}\n', encoding='utf-8')
+            record = Path(directory) / 'route-archive.json'
+            environment = dict(os.environ, JAVA_HOME=str(JDK), TEMP=directory, TMP=directory)
+            ok = subprocess.run(
+                [str(GRADLE), 'build', 'modporterRouteArchive', '--init-script', str(INIT),
+                 '--project-prop', 'modporterArchiveProject=:',
+                 '--project-prop', f'modporterArchiveExport={record.as_posix()}',
+                 '--project-prop', 'modporterInheritedExcludedTasks=:customCheck',
+                 '--offline', '--no-configuration-cache', '--no-daemon', '--console=plain', '--no-scan'],
+                cwd=project, env=environment, capture_output=True, text=True,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(ok.returncode, 0, ok.stdout[-4000:] + ok.stderr[-4000:])
+            exported = json.loads(record.read_text(encoding='utf-8'))
+            self.assertEqual([t['path'] for t in exported['inheritedExcludedTasks']], [':customCheck'])
+            self.assertIn('> Task :customCheck SKIPPED', ok.stdout)
+            for forbidden in (':test', ':compileJava', ':jar', ':checkstyleMain'):
+                bad = subprocess.run(
+                    [str(GRADLE), 'build', 'modporterRouteArchive', '--init-script', str(INIT),
+                     '--project-prop', 'modporterArchiveProject=:',
+                     '--project-prop', f'modporterArchiveExport={record.as_posix()}',
+                     '--project-prop', f'modporterInheritedExcludedTasks={forbidden}',
+                     '--offline', '--no-configuration-cache', '--no-daemon', '--console=plain', '--no-scan'],
+                    cwd=project, env=environment, capture_output=True, text=True,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                self.assertNotEqual(bad.returncode, 0, forbidden)
+
 
 if __name__ == '__main__':
     unittest.main()

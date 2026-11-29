@@ -3,6 +3,7 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.modporter.core.pipeline.*
+import com.modporter.platforms.SourceMask
 import com.modporter.routes.MigrationContext
 import com.modporter.registry.PipelineOptions
 import com.modporter.platforms.neoforge.NeoForgeSourceClasspath
@@ -33,7 +34,7 @@ object Neo2612Rules {
         val dimensionTypes = Neo2612DimensionTypes()
         val gameRuleFunctions = Neo2612GameRuleFunctions()
         val targetRuntime = { project: Path -> Neo2612TargetRuntime.resolve(project, options.offline || !options.resolveDeps) }
-        return listOf(Neo1211SyntaxGate(), symbols, Neo2612BuildPass(context, options.portCandidates, { symbols.loaderVersion }, { symbols.modules }, carried),
+        return listOf(Neo1211SyntaxGate(), Neo2612BenchmarkScaffoldingPass(), symbols, Neo2612BuildPass(context, options.portCandidates, { symbols.loaderVersion }, { symbols.modules }, carried),
             // Same order as the build pass and after it: the coremod proofs need only the resolved 1.21.1 closure.
             Neo2612CoremodPass(coremods, { symbols.modules }, { symbols.artifacts }),
             Neo2612ApiTypesPass(context, { symbols.parserConfiguration() }, { requireNotNull(symbols.solver) }, visuals,
@@ -69,6 +70,94 @@ object Neo2612Rules {
     }
 }
 
+/**
+ * Unstages ModPorter's own 1.21.1 benchmark validation harnesses (`ModPorterBenchmarkGameTests`,
+ * `ModPorterClientWorldHarness`, etc.) when porting a kept 1.21.1 benchmark worktree into 26.1.2.
+ * Those classes call 1.21.1 test-only signatures and are never part of the mod's own sources; the 26.1.2
+ * native validation lanes supply their own exact-JAR runtime harness.
+ */
+internal class Neo2612BenchmarkScaffoldingPass : ProjectScopedPass {
+    override val name = "NeoForge 1.21.1 benchmark scaffolding"
+    override val order = -2
+    override fun finishProject(projectDir: Path) = Unit
+    override fun analyze(projectDir: Path) = process(projectDir, write = false)
+    override fun apply(projectDir: Path) = process(projectDir, write = true)
+
+    private fun process(project: Path, write: Boolean): PassResult {
+        val targets = findTargets(project)
+        val changes = targets.map { file ->
+            Change(file, 1, "Unstage ModPorter 1.21.1 benchmark scaffolding before 26.1.2 migration",
+                file.readText(), "", Confidence.HIGH, RULE_ID)
+        }
+        if (write) {
+            for (file in targets) {
+                file.deleteIfExists()
+                pruneEmptyParents(project, file.parent)
+            }
+        }
+        return PassResult(name, changes)
+    }
+
+    private fun pruneEmptyParents(project: Path, start: Path?) {
+        var dir = start
+        val root = project.toAbsolutePath().normalize()
+        while (dir != null) {
+            val normalized = dir.toAbsolutePath().normalize()
+            if (normalized == root || normalized.fileName?.toString() in STOP_DIRS) break
+            val empty = dir.isDirectory() && Files.list(dir).use { !it.findFirst().isPresent }
+            if (!empty) break
+            dir.deleteIfExists()
+            dir = dir.parent
+        }
+    }
+
+    internal companion object {
+        const val RULE_ID = "neo2612-unstage-benchmark-harness"
+        private val HARNESS_FILES = setOf(
+            "ModPorterBenchmarkGameTests.java",
+            "ModPorterClientWorldHarness.java",
+            "ModPorterStrictSpawnHarness.java",
+            "ModPorterStrictStationMapHarness.java",
+            "ModPorterLegacyCapabilityNativeHarness.java"
+        )
+        private val BENCHMARK_PACKAGE = Regex("""(?m)^\s*package\s+com\.modporter\.generated\.[A-Za-z0-9_.]+\.benchmark\s*;""")
+        private val STOP_DIRS = setOf("src", "main", "java", "generated", "modporter", "com")
+
+        fun isBenchmarkHarness(project: Path, file: Path): Boolean {
+            if (!file.isRegularFile()) return false
+            val modules = listOf(project, GradleModLayout.modModule(project)).map { it.toAbsolutePath().normalize() }.distinct()
+            val normalized = file.toAbsolutePath().normalize()
+            return modules.any { mod ->
+                val rel = runCatching { mod.relativize(normalized).toString().replace('\\', '/') }.getOrNull() ?: return@any false
+                when {
+                    rel == "run/gameteststructures/modporter_benchmark_empty.snbt" -> true
+                    normalized.fileName.toString() in HARNESS_FILES &&
+                        rel.startsWith("src/main/java/com/modporter/generated/") &&
+                        rel.endsWith("/benchmark/${normalized.fileName}") ->
+                        BENCHMARK_PACKAGE.containsMatchIn(SourceMask.mask(normalized.readText(), literals = false))
+                    else -> false
+                }
+            }
+        }
+
+        fun findTargets(project: Path): List<Path> {
+            val modules = listOf(project, GradleModLayout.modModule(project)).map { it.toAbsolutePath().normalize() }.distinct()
+            val found = linkedSetOf<Path>()
+            for (mod in modules) {
+                val generated = mod.resolve("src/main/java/com/modporter/generated")
+                if (generated.isDirectory()) {
+                    Files.walk(generated).use { paths ->
+                        paths.filter { it.isRegularFile() && isBenchmarkHarness(project, it) }.sorted().forEach { found.add(it) }
+                    }
+                }
+                val emptyStruct = mod.resolve("run/gameteststructures/modporter_benchmark_empty.snbt")
+                if (isBenchmarkHarness(project, emptyStruct)) found.add(emptyStruct.toAbsolutePath().normalize())
+            }
+            return found.toList()
+        }
+    }
+}
+
 /** Reject broken source before build/source writes; the target compiler owns API compatibility. */
 private class Neo1211SyntaxGate : ProjectScopedPass {
     override val name = "NeoForge 1.21.1 source syntax"
@@ -81,6 +170,7 @@ private class Neo1211SyntaxGate : ProjectScopedPass {
         val errors = mutableListOf<String>()
         // Every source set's Java is migrated, so every source set must parse.
         for (file in Neo2612SourceSets.conventionalJavaRoots(project).flatMap { Neo2612SourceSets.javaFiles(it) }) {
+            if (Neo2612BenchmarkScaffoldingPass.isBenchmarkHarness(project, file)) continue
             val result = parser.parse(file)
             if (!result.isSuccessful) errors += "$file: ${result.problems.joinToString()}"
         }
