@@ -39,6 +39,7 @@ internal class Neo2612CreateSourceSnapshot {
     companion object {
         const val PONDER_MODULE = "net.createmod.ponder:ponder-neoforge"
         const val TARGET_PONDER = "$PONDER_MODULE:1.0.52+mc26.1.2"
+        const val TARGET_CATNIP = "net.createmod.catnip:catnip-neoforge:1.0.52+mc26.1.2"
 
         fun matchesSourcePonderClass(modules: List<ResolvedSourceModule>, owner: String, sha256: String): Boolean =
             matchesSourceClass(modules, PONDER_MODULE, "1.0.87+mc1.21.1", owner, sha256)

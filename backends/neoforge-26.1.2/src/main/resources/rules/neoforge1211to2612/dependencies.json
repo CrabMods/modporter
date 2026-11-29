@@ -290,6 +290,13 @@
       "note": "Named mc26.1.2; compile dependency catnip-neoforge 1.0.52+mc26.1.2. The repository's latest tag still names the 1.21.1 line, so the version is exact."
     },
     {
+      "module": "net.createmod.catnip:catnip-neoforge",
+      "coordinate": "net.createmod.catnip:catnip-neoforge:1.0.52+mc26.1.2",
+      "repository": "https://maven.createmod.net",
+      "evidence": "https://maven.createmod.net/net/createmod/ponder/ponder-neoforge/1.0.52%2Bmc26.1.2/ponder-neoforge-1.0.52%2Bmc26.1.2.module",
+      "note": "The required mod and exact version from the target Ponder JAR's neoforge.mods.toml."
+    },
+    {
       "module": "curse.maven:jeed-532286",
       "coordinate": "curse.maven:jeed-532286:9079460",
       "repository": "https://www.cursemaven.com",

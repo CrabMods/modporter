@@ -625,13 +625,17 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             }
             results.use()
             val holder = holderOf(scope)
-            val useLevel = createResult == CreateResultContext.LEVEL && holder == null
+            val useLevel = holder == null && (createResult == CreateResultContext.LEVEL || createResult == CreateResultContext.BASIN_CLIENT_LEVEL)
             if (useLevel) {
                 used = true
                 results.requireLevelResult()
             }
             actions += {
-                val argument = if (useLevel) call.getArgument(0).asMethodCallExpr().scope.orElseThrow() else call.getArgument(0)
+                val argument = when {
+                    useLevel && createResult == CreateResultContext.BASIN_CLIENT_LEVEL -> basinClientLevel(unit)
+                    useLevel -> call.getArgument(0).asMethodCallExpr().scope.orElseThrow()
+                    else -> call.getArgument(0)
+                }
                 val replacement = MethodCallExpr(StaticJavaParser.parseExpression(results.helper),
                     if (useLevel) "getResultItemInLevel" else "getResultItem")
                 call.replace(replacement)
@@ -641,7 +645,20 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         }
     }
 
-    private enum class CreateResultContext { DIRECT, LEVEL }
+    private enum class CreateResultContext { DIRECT, LEVEL, BASIN_CLIENT_LEVEL }
+
+    private fun basinClientLevel(unit: CompilationUnit): Expression {
+        val basin = unit.primaryType.orElseThrow().asClassOrInterfaceDeclaration()
+        // Keep the client field descriptor out of the common recipe class's verifier path on dedicated servers.
+        basin.addMember(StaticJavaParser.parseBodyDeclaration("""
+            private static final class ModPorterClientBasin {
+                private static net.minecraft.world.level.Level level() {
+                    return Minecraft.getInstance().level;
+                }
+            }
+        """.trimIndent()))
+        return StaticJavaParser.parseExpression("ModPorterClientBasin.level()")
+    }
 
     private fun adaptCreateIngredientLists(unit: CompilationUnit, actions: MutableList<() -> Unit>, replaced: (MethodCallExpr) -> Boolean) {
         val reads = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getIngredients" && it.arguments.isEmpty() }
@@ -784,6 +801,10 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         val registries = call.getArgument(0).asMethodCallExpr()
         require(registries.nameAsString == "registryAccess" && registries.arguments.isEmpty() && registries.scope.isPresent) {
             "The Create legacy result needs the level that owns its recipes: $call"
+        }
+        if (type == "com.simibubi.create.content.processing.basin.BasinRecipe" && methodName == "convertShapeless") {
+            require(registries.scope.orElseThrow().toString() == "Minecraft.getInstance().level")
+            return CreateResultContext.BASIN_CLIENT_LEVEL
         }
         return CreateResultContext.LEVEL
     }

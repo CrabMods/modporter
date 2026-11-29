@@ -39,6 +39,15 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
             listOf("recipeWidthIn", "recipeHeightIn", "recipeItemsIn", "java.util.Optional.empty()"))
         val constructor = owner.findAll(ExplicitConstructorInvocationStmt::class.java).single { !it.isThis }
         require(constructor.arguments.map(Any::toString) == listOf("groupIn", "category", "pattern", "recipeOutputIn"))
+        val native = owner.constructors.single { it.body.statements.first() === constructor }
+        require(native.getParameter(3).toString() == "ItemStack recipeOutputIn")
+        val compatible = StaticJavaParser.parseBodyDeclaration("""
+            public MechanicalCraftingRecipe(${native.parameters.joinToString(", ")}) {
+                this(groupIn, category, pattern, $TEMPLATE.fromNonEmptyStack(recipeOutputIn), acceptMirrored);
+            }
+        """.trimIndent())
+        val decode = owner.getMethodsByName("fromShaped").single().findAll(ObjectCreationExpr::class.java).single()
+        require(decode.getArgument(3).toString() == "recipe.getResultItem(null)")
         val group = owner.findAll(MethodCallExpr::class.java).single {
             it.nameAsString == "getGroup" && it.scope.orElseThrow().toString() == "recipe"
         }
@@ -54,7 +63,10 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
                 "? java.util.Optional.<Ingredient>empty() : java.util.Optional.of(ingredient)).toList()"))
             constructor.setArgument(0, expression("new $CRAFTING.Recipe.CommonInfo(true)"))
             constructor.setArgument(1, expression("new $CRAFTING.CraftingRecipe.CraftingBookInfo(category, groupIn)"))
-            constructor.setArgument(3, expression("$TEMPLATE.fromNonEmptyStack(recipeOutputIn)"))
+            native.setPublic(false).setPrivate(true).getParameter(3).setType(TEMPLATE)
+            // Recipe reload decodes before the item components bind. Transport the template without creating a stack.
+            decode.setArgument(3, expression("((com.modporter.generated.create.v2612.mixin.LegacyShapedRecipeResult) (Object) recipe).modporter${'$'}result()"))
+            owner.addMember(compatible)
             group.setName("group")
             owner.getMethodsByName("getType").single().setType("RecipeType<$CRAFTING.CraftingRecipe>")
             // The erased method still returns Create's registered serializer, while the native base fixes its generic bound.

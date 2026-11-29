@@ -9,6 +9,8 @@ import java.nio.file.Path
 import kotlin.io.path.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** NeoGradle userdev builds keep their plugin; the data names the version and DSL changes that build 26.1.2. */
 @Serializable
@@ -101,6 +103,19 @@ class Neo2612BuildPass(
             val apply = if (kotlinDsl) "apply(from = file(\"$scriptPath\"))" else "apply from: file('$scriptPath')"
             return if (script.lineSequence().any { it.trim() == apply }) script else script.trimEnd() + "\n\n$apply\n"
         }
+        fun wireCreateCatnip(dir: Path, script: String, ponderVersion: String?): String {
+            val build = bundleCreateCatnip(dir, script, ponderVersion)
+            if (build == script) return script
+            val file = dir.resolve(CATNIP_SCRIPT)
+            val content = catnipSideScript()
+            require(!file.exists() || file.readText() == content) { "Catnip mixin packaging conflicts with input: $file" }
+            if (!file.exists()) {
+                edits[file] = content
+                changes += Change(file, 1, "Package Ponder's pinned Catnip dependency with client mixin sides", "", content,
+                    Confidence.HIGH, "neo2612-create-catnip-bundle")
+            }
+            return build
+        }
         try {
             val modules = listOf(root, GradleModLayout.modModule(root)).distinct()
             require(modules.any { dir -> listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).exists() } }) {
@@ -120,8 +135,12 @@ class Neo2612BuildPass(
                             val build = if (dependencies.needsXaeroCompileView(script, blocks(script, listOf("dependencies")), kotlinDsl, dependencyPlan))
                                 wireXaeroCompileView(dir, migrated, kotlinDsl)
                             else migrated
-                            val runClasspath = if (!kotlinDsl) scopeCreateVanillin(dir, build) else build
-                            wireNeoGradleRuntime(dir, Neo2612Packaging.migrate(runClasspath, kotlinDsl), kotlinDsl)
+                            val nativeBuild = if (!kotlinDsl) {
+                                val devRuns = scopeCreateVanillin(dir, build)
+                                val slimArchive = retireCreateSlimRefmap(dir, devRuns)
+                                wireCreateCatnip(dir, slimArchive, dependencyPlan.finalProperties["ponder_version"])
+                            } else build
+                            wireNeoGradleRuntime(dir, Neo2612Packaging.migrate(nativeBuild, kotlinDsl), kotlinDsl)
                         }
                     }
                 }
@@ -295,6 +314,61 @@ class Neo2612BuildPass(
         val newline = if ("\r\n" in script) "\r\n" else "\n"
         return script.replaceRange(declaration.range, "add(modporterVanillinRuntime.name, $coordinate)")
             .replaceRange(dependenciesStart, dependenciesStart, configuration.replace("\n", newline) + newline + newline)
+    }
+
+    /** The converted Create build has no refmap producer, but its slim archive still references the null provider. */
+    private fun retireCreateSlimRefmap(project: Path, script: String): String {
+        if ("from(refmap)" !in script || !createSources.matches(project)) return script
+        val code = SourceMask.mask(script)
+        val declaration = Regex("""(?m)^Provider<RegularFile> refmap[ \t]*\r?\n""").findAll(code).single()
+        val archiveInput = Regex("""(?m)^[ \t]+from\(refmap\)[ \t]*\r?\n""").findAll(code).single()
+        require(declaration.range.last < archiveInput.range.first && Regex("""\brefmap\b""").findAll(code).count() == 2) {
+            "Create's legacy refmap is assigned or used outside the slim archive; its producer needs an explicit migration"
+        }
+        return script.removeRange(archiveInput.range).removeRange(declaration.range)
+    }
+
+    /** Ponder 26.1.2 declares Catnip as a required mod. ModDev's Jar-in-Jar does not package its Gradle transitives. */
+    private fun bundleCreateCatnip(project: Path, script: String, ponderVersion: String?): String {
+        val ponder = "jarJar(implementation(\"${Neo2612CreateSourceSnapshot.PONDER_MODULE}:\${ponder_version}\"))"
+        if (ponder !in script || !createSources.matches(project)) return script
+        require("${Neo2612CreateSourceSnapshot.PONDER_MODULE}:$ponderVersion" == Neo2612CreateSourceSnapshot.TARGET_PONDER) {
+            "The pinned Create Catnip bundle needs the audited target Ponder version"
+        }
+        val coordinate = Neo2612CreateSourceSnapshot.TARGET_CATNIP
+        require(dependencies.selectsUpstream(coordinate.substringBeforeLast(':'), coordinate)) {
+            "The pinned Create Catnip bundle needs Ponder's audited Catnip version"
+        }
+        val code = SourceMask.mask(script)
+        val line = Regex("(?m)^([ \\t]*)${Regex.escape(ponder)}[ \\t]*(?=\\r?$)").findAll(script)
+            .single { code.startsWith("jarJar(implementation(", it.range.first + it.groupValues[1].length) }
+        val dependenciesStart = blocks(script, listOf("dependencies")).single { line.range.first in it }.first
+        val replacement = """
+            jarJar(implementation(project.modporterCatnip))
+            jarJar(implementation("${Neo2612CreateSourceSnapshot.PONDER_MODULE}:${'$'}{ponder_version}") {
+                exclude group: "net.createmod.catnip", module: "catnip-neoforge"
+            })
+        """.trimIndent()
+        val newline = if ("\r\n" in script) "\r\n" else "\n"
+        val scoped = replacement.lineSequence().joinToString(newline) { line.groupValues[1] + it }
+        return script.replaceRange(line.range, scoped).replaceRange(dependenciesStart, dependenciesStart,
+            "apply from: file('$CATNIP_SCRIPT')" + newline + newline)
+    }
+
+    private fun catnipSideScript(): String {
+        fun resource(name: String) = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name"))
+            .bufferedReader().use { it.readText() }
+        val coordinate = Neo2612CreateSourceSnapshot.TARGET_CATNIP
+        val evidence = Json.parseToJsonElement(resource("create-ponder-catnip-type-relocations.json")).jsonObject
+        val hash = evidence.getValue("targetModules").jsonObject.getValue(coordinate.substringBeforeLast(':')).jsonPrimitive.content
+        val version = coordinate.substringAfterLast(':')
+        require(hash.matches(Regex("[0-9a-f]{64}")) && evidence.getValue("targetVersion").jsonPrimitive.content == version)
+        return resource("create-catnip-sides.gradle.template").replace("@CATNIP_COORDINATE@", coordinate)
+            .replace("@CATNIP_VERSION@", version).replace("@CATNIP_SHA256@", hash)
+    }
+
+    private companion object {
+        const val CATNIP_SCRIPT = "gradle/modporter-catnip-sides.gradle"
     }
 
     /** Gradle properties this build profile rewrites, with their target values (null: removed). */

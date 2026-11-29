@@ -6,11 +6,12 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import java.nio.file.Path
 
-/** The Create projectile data serializes the whole source food, including fields absent from target Foods. */
+/** Preserve Create's projectile registry payloads, including values Minecraft must bind after registry decoding. */
 internal class Neo2612ProjectileFoodCodecs(private val project: Path) {
     private val snapshot = Neo2612CreateSourceSnapshot()
 
@@ -18,13 +19,47 @@ internal class Neo2612ProjectileFoodCodecs(private val project: Path) {
 
     fun plan(unit: CompilationUnit): Plan? {
         val owner = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
-        if (owner !in setOf(CODECS, HIT_ACTIONS, TYPES, HELPER) || !snapshot.matches(project)) return null
+        if (owner !in setOf(CODECS, HIT_ACTIONS, TYPES, HELPER, PROJECTILE_TYPE) || !snapshot.matches(project)) return null
         return when (owner) {
             CODECS -> codec(unit)
             HIT_ACTIONS -> Plan(null, hitActions(unit) + defaultFoods(unit))
             TYPES -> Plan(null, defaultFoods(unit))
+            PROJECTILE_TYPE -> Plan(null, listOf(dropTemplate(unit)))
             HELPER -> Plan(null, listOf(replaceHelper(unit)))
             else -> null
+        }
+    }
+
+    private fun dropTemplate(unit: CompilationUnit): () -> Unit {
+        val type = unit.primaryType.orElseThrow().asRecordDeclaration()
+        val drop = type.parameters.single { it.nameAsString == "dropStack" }
+        val codec = type.findAll(MethodCallExpr::class.java).single {
+            it.toString() == "ItemStack.CODEC.optionalFieldOf(\"drop_stack\", ItemStack.EMPTY)"
+        }
+        val getter = (codec.parentNode.orElseThrow() as MethodCallExpr).getArgument(0).asMethodReferenceExpr()
+        val copy = type.getMethodsByName("dropStack").single()
+        require(drop.typeAsString == "ItemStack" && getter.toString() == "PotatoCannonProjectileType::dropStack" &&
+            copy.body.orElseThrow().statements.single().toString() == "return dropStack.copy();")
+        val template = "net.minecraft.world.item.ItemStackTemplate"
+        val arguments = type.parameters.joinToString(", ") { parameter ->
+            if (parameter === drop) "dropStack.isEmpty() ? Optional.empty() : Optional.of($template.fromNonEmptyStack(dropStack))"
+            else parameter.nameAsString
+        }
+        val oldConstructor = StaticJavaParser.parseBodyDeclaration("""
+            public PotatoCannonProjectileType(${type.parameters.joinToString(", ")}) {
+                this($arguments);
+            }
+        """.trimIndent())
+        return {
+            // This registry decodes before item components bind. Build the stack when the projectile drops it.
+            drop.setName("dropTemplate").setType("Optional<$template>")
+            codec.setScope(StaticJavaParser.parseExpression("$template.CODEC"))
+            codec.arguments.removeLast()
+            getter.setIdentifier("dropTemplate")
+            copy.body.orElseThrow().setStatement(0, StaticJavaParser.parseStatement(
+                "return dropTemplate.map($template::create).orElse(ItemStack.EMPTY);"
+            ))
+            type.addMember(oldConstructor)
         }
     }
 
@@ -81,6 +116,7 @@ internal class Neo2612ProjectileFoodCodecs(private val project: Path) {
         const val CODECS = "com.simibubi.create.foundation.utility.CreateCodecs"
         const val HIT_ACTIONS = "$PROJECTILES.AllPotatoProjectileEntityHitActions"
         const val TYPES = "$PROJECTILES.AllPotatoProjectileTypes"
+        const val PROJECTILE_TYPE = "com.simibubi.create.api.equipment.potatoCannon.PotatoCannonProjectileType"
         const val HELPER = "com.modporter.generated.create.compat.LegacyFoodPropertiesCodec"
         const val FOOD = "$HELPER.ProjectileFood"
         val VANILLA = setOf("GOLDEN_APPLE", "ENCHANTED_GOLDEN_APPLE", "PUFFERFISH")
