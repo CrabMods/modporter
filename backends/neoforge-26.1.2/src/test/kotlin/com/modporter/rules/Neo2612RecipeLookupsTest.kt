@@ -66,9 +66,19 @@ class Neo2612RecipeLookupsTest {
             package net.minecraft.client.multiplayer;
             public class ClientLevel extends net.minecraft.world.level.Level { @Override public net.minecraft.world.item.crafting.RecipeManager getRecipeManager() { return null; } }
         """)
+        put(api, "net/minecraft/client/multiplayer/ClientPacketListener.java", """
+            package net.minecraft.client.multiplayer;
+            public class ClientPacketListener {
+                public net.minecraft.world.item.crafting.RecipeManager getRecipeManager() { return null; }
+            }
+        """)
         put(api, "net/minecraft/client/Minecraft.java", """
             package net.minecraft.client;
-            public class Minecraft { public net.minecraft.client.multiplayer.ClientLevel level; public static Minecraft getInstance() { return null; } }
+            public class Minecraft {
+                public net.minecraft.client.multiplayer.ClientLevel level;
+                public static Minecraft getInstance() { return null; }
+                public net.minecraft.client.multiplayer.ClientPacketListener getConnection() { return null; }
+            }
         """)
         put(api, "net/minecraft/server/MinecraftServer.java", """
             package net.minecraft.server;
@@ -598,6 +608,35 @@ class Neo2612RecipeLookupsTest {
         val before = snapshot(reassigned)
         assertTrue(apply(reassigned, reassignedApi).errors.any { "escapes the supported recipe lookups" in it })
         assertEquals(before, snapshot(reassigned))
+    }
+
+    @Test fun `connection queries use the client recipe snapshot before a level exists`() {
+        val (source, api) = fixture("connection-recipes")
+        val probe = put(source, "src/main/java/example/Probe.java", """
+            package example;
+            import net.minecraft.client.Minecraft;
+            class Probe {
+                Object all() {
+                    return Minecraft.getInstance()
+                        .getConnection()
+                        .getRecipeManager()
+                        .getRecipes();
+                }
+
+                Object typed() {
+                    return Minecraft.getInstance()
+                        .getConnection()
+                        .getRecipeManager()
+                        .getAllRecipesFor(Types.COOKING.get());
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = probe.readText().replace(Regex("\\s+"), "")
+        val connection = "com.modporter.generated.example.v2612.recipes.LegacyClientRecipeLookup.of(Minecraft.getInstance().getConnection())"
+        assertContains(output, "$connection.getRecipes()")
+        assertContains(output, "$connection.getAllRecipesFor(Types.COOKING.get())")
     }
 
     @Test fun `client recipe lookups refuse a project without synced registry content`() {

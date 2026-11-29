@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -45,9 +46,16 @@ public final class LegacyClientRecipeLookup {
         if (!(level instanceof ClientLevel)) {
             throw new IllegalStateException("1.21.1 Level#getRecipeManager on client-side " + level.getClass().getName() + " has no 26.1.2 recipe source");
         }
+        return lookupConnection(Minecraft.getInstance().getConnection());
+    }
+
+    public static LegacyRecipeLookup of(ClientPacketListener connection) {
+        return lookupConnection(Objects.requireNonNull(connection));
+    }
+
+    private static LegacyRecipeLookup lookupConnection(@Nullable ClientPacketListener connection) {
         Snapshot snapshot = current;
-        ClientPacketListener connection = Minecraft.getInstance().getConnection();
-        if (snapshot == null || connection == null || snapshot.connection() != connection) {
+        if (snapshot == null || snapshot.connection() != connection) {
             return new LegacyRecipeLookup(RecipeMap.EMPTY, null);
         }
         return new LegacyRecipeLookup(snapshot.recipes(), snapshot.types(), snapshot.values());

@@ -1,5 +1,6 @@
 package com.modporter.rules
 
+import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
@@ -7,6 +8,9 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612InputContracts
+import com.modporter.rules.neoforge1211to2612.Neo2612PrintedSource
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -81,6 +85,36 @@ class Neo2612PlayerInputContractsTest {
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/inventory/LegacyInventoryLists.java").isRegularFile())
         assertEquals(2, Regex("net.neoforged.neoforge.event.level.block.BreakBlockEvent").findAll(output).count())
     }
+    @Test fun `Create registers its key category on the client and keeps the first active modifier`() {
+        val parser = JavaParser()
+        val unit = parser.parse("""
+            package com.simibubi.create;
+            enum AllKeys {
+                TOOL_MENU;
+                static void register(RegisterKeyMappingsEvent event) {
+                    for (AllKeys key : values()) {
+                        new KeyMapping(key.description, key.key, Create.NAME);
+                    }
+                }
+                static void provideLang(java.util.function.BiConsumer<String, String> consumer) {}
+                boolean doesModifierAndCodeMatch(int code) {
+                    return modifier.equals(KeyModifier.getActiveModifier());
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        LexicalPreservingPrinter.setup(unit)
+        Neo2612InputContracts.planCreateKeys(unit).forEach { it() }
+        val output = Neo2612PrintedSource.printVerified(unit, parser) { LexicalPreservingPrinter.print(unit) }.source
+        val register = output.indexOf("event.registerCategory(category);")
+        assertTrue(register >= 0 && register < output.indexOf("new KeyMapping(key.description, key.key, category)"), output)
+        assertContains(output, "new KeyMapping.Category(Create.asResource(\"controls\"))")
+        assertContains(output, "KeyModifier.getActiveModifiers().stream().findFirst().orElse(KeyModifier.NONE)")
+        assertContains(output, "consumer.accept(\"key.category.create.controls\", Create.NAME);")
+        val language = Neo2612InputContracts.createCategoryLanguage("""{"create.keyinfo.toolmenu":"Focus Schematic Overlay"}""")
+        assertContains(language, """"key.category.create.controls": "Create"""")
+        assertEquals(language, Neo2612InputContracts.createCategoryLanguage(language))
+    }
+
     @Test fun `a player message in a record vararg stream still binds to the player member`() {
         val (source, api) = fixture()
         val file = put(source, "src/main/java/example/Status.java", """

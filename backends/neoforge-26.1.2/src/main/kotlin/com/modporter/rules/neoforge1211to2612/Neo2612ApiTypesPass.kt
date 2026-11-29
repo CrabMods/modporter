@@ -1203,6 +1203,7 @@ class Neo2612ApiTypesPass(
                     actions += viewportEvents.plan(project, unit)
                     actions += lightCoords.plan(unit, reprintExpressions)
                     actions += Neo2612InputContracts.plan(unit, types())
+                    if (pinnedCreate) actions += Neo2612InputContracts.planCreateKeys(unit)
                     actions += Neo2612PlayerContracts.plan(unit, types())
                     actions += Neo2612ButtonContracts.plan(unit, types())
                     actions += gui.plan(unit)
@@ -1532,6 +1533,18 @@ class Neo2612ApiTypesPass(
                 } catch (failure: Exception) {
                     errors += "Cannot print bound API contracts in ${bound.file}: ${failure.message}"
                 }
+        }
+        if (errors.isEmpty() && pinnedCreate) try {
+            val language = project.resolve(Neo2612InputContracts.CREATE_ENGLISH_LANG)
+            val before = language.readText()
+            val after = Neo2612InputContracts.createCategoryLanguage(before)
+            if (before != after) {
+                updates[language] = after
+                changes += Change(language, 1, "Preserve the Create controls category label", before, after,
+                    Confidence.HIGH, "neo2612-key-mapping-category")
+            }
+        } catch (failure: Exception) {
+            errors += "Cannot migrate the Create controls category label: ${failure.message}"
         }
         if (errors.isEmpty() && patternRenames.isNotEmpty()) errors += "Not every deferred pattern type migration reached its final source reprint"
         if (errors.isEmpty() && patternOperandGetters.isNotEmpty()) errors += "Not every deferred pattern operand migration reached its final source reprint"

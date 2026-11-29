@@ -25,7 +25,7 @@ import java.nio.file.Path
 import java.util.IdentityHashMap
 
 /**
- * 1.21.1 `Level#getRecipeManager()` lookups, including those on a client level.
+ * 1.21.1 recipe manager lookups from levels, the server, and the active client connection.
  *
  * Evidence (1.21.1 = NeoForge 21.1 sourcesAndCompiled; 26.1.2 = minecraft-patched-26.1.2.126 and NeoForge
  * 26.1.2.126 sources):
@@ -137,9 +137,16 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             val bound = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
             val declaring = if (bound in levelDelegates) LEVEL else bound
             val either = declaring == LEVEL || declaring == CLIENT_LEVEL
-            if (!either && declaring != SERVER_LEVEL && declaring != MINECRAFT_SERVER) continue
+            val connection = declaring == CLIENT_PACKET_LISTENER
+            if (!either && !connection && declaring != SERVER_LEVEL && declaring != MINECRAFT_SERVER) continue
             val query = (call.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === call }
-            if (!either) {
+            if (connection) {
+                val receiver = call.scope.orElse(null) as? MethodCallExpr
+                require(receiver?.nameAsString == "getConnection" && receiver.arguments.isEmpty() &&
+                    receiver.resolve().declaringType().qualifiedName == "net.minecraft.client.Minecraft" && query != null) {
+                    "1.21.1 client recipe lookup needs a direct query on the active Minecraft connection: ${call.parentNode.orElse(call)}"
+                }
+            } else if (!either) {
                 // 26.1.2 RecipeManager keeps getRecipeFor and byKey for the server; only the removed queries move.
                 if (query == null || query.nameAsString !in setOf("getAllRecipesFor", "getRecipesFor", "getRemainingItemsFor")) continue
             } else {
@@ -261,7 +268,8 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             }
             used = true
             actions += {
-                attach(MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyRecipeLookup"), "of"))
+                val helper = if (declaring == CLIENT_PACKET_LISTENER) "LegacyClientRecipeLookup" else "LegacyRecipeLookup"
+                attach(MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.$helper"), "of"))
                 names[query]?.let { (recipe, second) ->
                     val result = when {
                         query.nameAsString == "getRemainingItemsFor" -> "$recipe.getRemainingItems($second)"
@@ -1420,6 +1428,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         const val CREATE_PROCESSING_RECIPE = "com.simibubi.create.content.processing.recipe.ProcessingRecipe"
         const val LEVEL = "net.minecraft.world.level.Level"
         const val CLIENT_LEVEL = "net.minecraft.client.multiplayer.ClientLevel"
+        const val CLIENT_PACKET_LISTENER = "net.minecraft.client.multiplayer.ClientPacketListener"
         const val SERVER_LEVEL = "net.minecraft.server.level.ServerLevel"
         const val MINECRAFT_SERVER = "net.minecraft.server.MinecraftServer"
         const val RECIPE_MANAGER = "net.minecraft.world.item.crafting.RecipeManager"
