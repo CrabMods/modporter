@@ -6,6 +6,7 @@ import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
@@ -28,6 +29,8 @@ internal class Neo2612CreateDatagenBuilders(private val project: Path) {
         const val ASSEMBLY_BUILDER = CREATE + "content.processing.sequenced.SequencedAssemblyRecipeBuilder"
         const val PROCESSING_PROVIDER = CREATE + "api.data.recipe.ProcessingRecipeGen"
         const val ASSEMBLY_PROVIDER = CREATE + "api.data.recipe.SequencedAssemblyRecipeGen"
+        const val MECHANICAL_BUILDER = CREATE + "api.data.recipe.MechanicalCraftingRecipeBuilder"
+        const val MECHANICAL_PROVIDER = CREATE + "api.data.recipe.MechanicalCraftingRecipeGen"
         const val FAKE_STRIPPING = CREATE + "foundation.data.recipe.LogStrippingFakeRecipes"
         const val PROVIDER = "net.minecraft.core.HolderLookup.Provider"
         const val CONTEXT = "modporterOutputRegistries"
@@ -76,14 +79,43 @@ internal class Neo2612CreateDatagenBuilders(private val project: Path) {
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return emptyList()
         val type = owner.fullyQualifiedName.orElse(null)
-        if (type !in setOf(PROCESSING_BUILDER, ASSEMBLY_BUILDER, PROCESSING_PROVIDER, ASSEMBLY_PROVIDER) ||
+        if (type !in setOf(PROCESSING_BUILDER, ASSEMBLY_BUILDER, PROCESSING_PROVIDER, ASSEMBLY_PROVIDER, MECHANICAL_BUILDER, MECHANICAL_PROVIDER) ||
             !source.matches(project)) return emptyList()
 
         used = true
         return when (type) {
             PROCESSING_PROVIDER -> providerBuilders(owner, "ProcessingRecipeBuilder", 2)
             ASSEMBLY_PROVIDER -> providerBuilders(owner, "SequencedAssemblyRecipeBuilder", 1)
+            MECHANICAL_PROVIDER -> listOf(mechanicalProvider(owner))
+            MECHANICAL_BUILDER -> listOf(mechanicalBuild(owner))
             else -> recipeBuilder(owner, type == ASSEMBLY_BUILDER)
+        }
+    }
+
+    private fun mechanicalProvider(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val build = owner.findAll(MethodCallExpr::class.java).single { it.toString() == "b.build(consumer, location)" }
+        require(build.findAncestor(LambdaExpr::class.java).isPresent)
+        val context = if (Neo2612LibraryDatagen.dataProviderIdentity(owner.resolve(), project))
+            "MechanicalCraftingRecipeGen.this.modporterCurrentRegistries()" else "MechanicalCraftingRecipeGen.this.registries"
+        return { build.addArgument(StaticJavaParser.parseExpression(context)) }
+    }
+
+    private fun mechanicalBuild(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val build = owner.getMethodsByName("build").single {
+            it.parameters.map(Any::toString) == listOf("RecipeOutput out", "ResourceLocation id")
+        }
+        val result = build.findAll(ObjectCreationExpr::class.java).single {
+            it.toString() == "new net.minecraft.world.item.ItemStack(result, count)"
+        }
+        val game = StaticJavaParser.parseMethodDeclaration("""
+            public void build(RecipeOutput out, net.minecraft.resources.Identifier id) {
+                this.build(out, id, null);
+            }
+        """.trimIndent())
+        return {
+            build.addParameter(PROVIDER, CONTEXT)
+            check(result.replace(StaticJavaParser.parseExpression("$CONTEXT == null ? $result : $defaults.stack($CONTEXT, result, count)")))
+            owner.addMember(game)
         }
     }
 
