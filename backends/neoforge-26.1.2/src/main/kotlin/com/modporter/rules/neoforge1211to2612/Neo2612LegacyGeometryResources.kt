@@ -117,13 +117,15 @@ class Neo2612LegacyGeometryResources {
     fun reaches(roots: List<Path>, spec: Spec, id: String, seen: Set<String> = emptySet()): Boolean {
         if (id in seen) return false
         val loader = loader(roots, id) ?: return false
-        if (loader in spec.loaders) return true
+        if (loader in spec.loaders || loader == spec.compositeLoader) return true
         if (loader !in PARENTS) return false
         val (owner, content) = chain(roots, id).first { "loader" in it.second }
-        if (!legacyChildren(roots, spec, content, seen + id)) return false
+        val childReaches = legacyChildren(roots, spec, content, seen + id)
         if (loader != COMPOSITE) {
+            if (!childReaches) return false
             throw IllegalArgumentException("Model $id is a $loader model with a child reaching 1.21.1 custom geometry; its dynamic 1.21.1 model has no transport in this port yet")
         }
+        if (!childReaches && builtins.compositeDifference(roots, owner, content) == null) return false
         requireCompositeLoader(spec, owner)
         legacyComposite(owner, content)
         return true

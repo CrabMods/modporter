@@ -43,9 +43,12 @@ public class LegacyFaceBakery {
         if (uv.uvs == null) throw new NullPointerException("uvs");
         CuboidFace.UVs uvs = new CuboidFace.UVs(uv.uvs[0], uv.uvs[1], uv.uvs[2], uv.uvs[3]);
         ExtraFaceData data = face.faceData().target();
-        // FaceBakery.computeMaterialTransparency (:20-30): the transparency of the sprite region the face samples.
-        var transparency = sprite.contents().computeTransparency(Math.min(uvs.minU(), uvs.maxU()) / 16.0F, Math.min(uvs.minV(), uvs.maxV()) / 16.0F,
-            Math.max(uvs.minU(), uvs.maxU()) / 16.0F, Math.max(uvs.minV(), uvs.maxV()) / 16.0F);
+        // FaceBakery.computeMaterialTransparency (:20-30): clamp out-of-bounds UVs to [0, 1] before NativeImage bounds checks.
+        float minU = Math.clamp(Math.min(uvs.minU(), uvs.maxU()) / 16.0F, 0.0F, 1.0F);
+        float minV = Math.clamp(Math.min(uvs.minV(), uvs.maxV()) / 16.0F, 0.0F, 1.0F);
+        float maxU = Math.clamp(Math.max(uvs.minU(), uvs.maxU()) / 16.0F, 0.0F, 1.0F);
+        float maxV = Math.clamp(Math.max(uvs.minV(), uvs.maxV()) / 16.0F, 0.0F, 1.0F);
+        var transparency = sprite.contents().computeTransparency(minU, minV, maxU, maxV);
         BakedQuad.MaterialInfo info = BakedQuad.MaterialInfo.of(new Material.Baked(sprite, false), transparency, face.tintIndex(), shade,
             data.lightEmission(), data.ambientOcclusion());
         BakedQuad quad = FaceBakery.bakeQuad(KEEP, from, to, uvs, Quadrant.parseJson(uv.rotation), info, facing, target(modelState),

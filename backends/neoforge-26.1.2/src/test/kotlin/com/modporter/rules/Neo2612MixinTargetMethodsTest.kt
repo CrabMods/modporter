@@ -148,4 +148,65 @@ class Neo2612MixinTargetMethodsTest {
         assertContains(printed.replace(Regex("\\s+"), ""), "gameMode=((net.minecraft.client.multiplayer.MultiPlayerGameMode)(Object)this).getPlayerMode();")
         assertContains(printed, "return gameMode.isCreative();")
     }
+
+    @Test fun `FlowingFluid veto-only canPassThrough injector retargets to canMaybePassThrough and refuses unsafe shapes`() {
+        val stubs = linkedMapOf(
+            "net/minecraft/world/level/BlockGetter.java" to "package net.minecraft.world.level; public interface BlockGetter {}",
+            "net/minecraft/core/BlockPos.java" to "package net.minecraft.core; public class BlockPos {}",
+            "net/minecraft/core/Direction.java" to "package net.minecraft.core; public enum Direction { UP; }",
+            "net/minecraft/world/level/block/state/BlockState.java" to "package net.minecraft.world.level.block.state; public class BlockState {}",
+            "net/minecraft/world/level/material/Fluid.java" to "package net.minecraft.world.level.material; public class Fluid {}",
+            "net/minecraft/world/level/material/FluidState.java" to "package net.minecraft.world.level.material; public class FluidState {}",
+            "net/minecraft/world/level/material/FlowingFluid.java" to "package net.minecraft.world.level.material; public abstract class FlowingFluid extends Fluid {}"
+        )
+        fun mixinSource(body: String = "if (dir == Direction.UP) return; cir.setReturnValue(false);") = """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.Direction;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.material.FlowingFluid;
+            import net.minecraft.world.level.material.Fluid;
+            import net.minecraft.world.level.material.FluidState;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+            @Mixin(FlowingFluid.class)
+            public class SpreadMixin {
+                @Inject(method = "canPassThrough(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/world/level/material/Fluid;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/Direction;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/material/FluidState;)Z", at = @At("HEAD"), cancellable = true)
+                protected void blockSpread(BlockGetter level, Fluid fluid, BlockPos fromPos, BlockState fromState,
+                        Direction dir, BlockPos toPos, BlockState toState, FluidState fluidState,
+                        CallbackInfoReturnable<Boolean> cir) {
+                    $body
+                }
+            }
+        """.trimIndent()
+
+        val fixture = blockMigrationFixture(temp, "flowing-ok", stubs + ("example/SpreadMixin.java" to mixinSource()))
+        val unit = fixture.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" }
+        val planner = Neo2612MixinTargetMethods()
+        planner.plan(unit).single().invoke()
+        val printed = fixture.printed().single { "SpreadMixin" in it }
+        assertPrintMatches(unit, printed)
+        assertContains(printed, "canMaybePassThrough(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/Direction;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/material/FluidState;)Z")
+        assertTrue("Fluid fluid" !in printed, printed)
+        assertTrue("import net.minecraft.world.level.material.Fluid;" !in printed, printed)
+        assertEquals(1, planner.notes().size)
+        // Idempotent rerun stays byte-stable.
+        val rerun = Neo2612MixinTargetMethods()
+        assertTrue(rerun.plan(unit).isEmpty())
+        assertEquals(printed, fixture.printed().single { "SpreadMixin" in it })
+
+        // Reading Fluid parameter refuses before mutating.
+        val readFluid = blockMigrationFixture(temp, "flowing-read-fluid", stubs + ("example/SpreadMixin.java" to mixinSource("if (fluid != null) cir.setReturnValue(false);")))
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612MixinTargetMethods().plan(readFluid.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" })
+        }
+        // Returning true refuses before mutating.
+        val returnTrue = blockMigrationFixture(temp, "flowing-true", stubs + ("example/SpreadMixin.java" to mixinSource("cir.setReturnValue(true);")))
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612MixinTargetMethods().plan(returnTrue.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" })
+        }
+    }
 }

@@ -75,7 +75,7 @@ public final class LegacyItemModelBridge implements ItemModel {
             transform = recording.applied.isEmpty() ? ItemTransform.NO_TRANSFORM : recording.applied.getFirst();
         }
         if (transformed.isCustomRenderer()) {
-            custom(output, item, displayContext, transform, resolved);
+            custom(output, item, displayContext, transform, resolved, transformed);
             return;
         }
         boolean fabulous;
@@ -115,7 +115,8 @@ public final class LegacyItemModelBridge implements ItemModel {
     }
 
     /** 1.21.1 ItemRenderer.render (:154): a custom-renderer model drew through the item's client extension renderer. */
-    private static void custom(ItemStackRenderState output, ItemStack item, ItemDisplayContext displayContext, ItemTransform transform, LegacyBakedModel resolved) {
+    private static void custom(ItemStackRenderState output, ItemStack item, ItemDisplayContext displayContext, ItemTransform transform,
+                               LegacyBakedModel resolved, LegacyBakedModel transformed) {
         @CUSTOM_RENDERER@
     }
 

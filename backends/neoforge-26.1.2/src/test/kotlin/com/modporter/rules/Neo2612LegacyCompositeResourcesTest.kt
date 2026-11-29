@@ -61,6 +61,10 @@ class Neo2612LegacyCompositeResourcesTest {
         assertEquals("example:modporter_legacy_geometry", state["variants"]!!.jsonObject[""]!!.jsonObject["type"]?.jsonPrimitive?.content)
         // A composite without legacy children is task 5's (26.1.2 neoforge:composite or the legacy composite by proof), not rewritten here.
         assertFalse(updates.keys.any { it.name == "plain_composite.json" }, updates.keys.joinToString())
+        // A composite whose children have mixed render types reaches legacy geometry even with empty custom Java loaders.
+        val mixed = project("mixed-loaderless", frame.replace("\"parent\": \"example:block/door\", ", ""))
+        val mixedGeo = Neo2612LegacyGeometryResources()
+        assertTrue(withLoader(loader) { mixedGeo.reaches(listOf(mixed.resolve("src/main/resources")), Neo2612LegacyGeometryResources.Spec("example", emptySet()), "example:block/frame") })
     }
 
     @Test fun `the legacy composite fails closed without the baked loader and for JSON 1_21_1 could not read`() {

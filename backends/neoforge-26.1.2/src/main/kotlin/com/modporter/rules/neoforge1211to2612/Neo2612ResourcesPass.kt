@@ -381,8 +381,11 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             errors += "Cannot add the legacy cutout sprite source to the blocks atlas: ${error.message}"
         }
         if (errors.isEmpty()) try {
+            val standaloneAliases = if (Neo2612BlockModelAtlases.hasStandaloneUsers(project)) {
+                Neo2612BlockModelAtlases.standaloneItemAliases(project, roots) { file -> updates[file] ?: file.readText() }
+            } else emptyMap()
             itemNotes += Neo2612BlockModelAtlases.migrate(project, roots, { file -> updates[file] ?: file.readText() },
-                { file -> file in updates || file.isRegularFile() }, cutoutAtlas) { file, text -> update(file, text, Neo2612BlockModelAtlases.RULE) }
+                { file -> file in updates || file.isRegularFile() }, cutoutAtlas, standaloneAliases) { file, text -> update(file, text, Neo2612BlockModelAtlases.RULE) }
         } catch (error: IllegalArgumentException) {
             errors += "Cannot transport block model texture atlases: ${error.message}"
         }

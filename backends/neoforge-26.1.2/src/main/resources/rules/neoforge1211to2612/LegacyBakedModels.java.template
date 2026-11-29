@@ -589,8 +589,12 @@ public final class LegacyBakedModels {
             for (ResolvedModel current = resolved; current != null; current = current.parent()) {
                 if (current.wrapped() instanceof ItemModelGenerator) generated = true;
             }
+            Material particleSlot = slots.getMaterial("particle");
+            TextureAtlasSprite particleSprite = particleSlot != null
+                ? baker.materials().get(particleSlot, resolved).sprite()
+                : baker.materials().get(new Material(net.minecraft.client.renderer.texture.MissingTextureAtlasSprite.getLocation()), resolved).sprite();
             return new JsonModel(quads, resolved.getTopAmbientOcclusion(), !generated, resolved.getTopGuiLight().lightLikeBlock(),
-                resolved.resolveParticleMaterial(slots, baker).sprite(), resolved.getTopTransforms(), id, hint, overrides);
+                particleSprite, resolved.getTopTransforms(), id, hint, overrides);
         }
 
         @Override

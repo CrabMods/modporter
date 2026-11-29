@@ -1395,6 +1395,8 @@ class Neo2612ApiTypesPass(
         }
         if (errors.isEmpty()) try {
             layers.fluidMixin(project)?.let { mixins.register(project, it) }
+            Neo2612OutOfBoundsModelUvs.registerIfNeeded(project, mixins)
+            Neo2612BlockModelAtlases.registerStandaloneMixinIfNeeded(project, mixins)
         } catch (failure: Exception) {
             errors += "Cannot prove fluid layer runtime ownership: ${failure.message}"
         }

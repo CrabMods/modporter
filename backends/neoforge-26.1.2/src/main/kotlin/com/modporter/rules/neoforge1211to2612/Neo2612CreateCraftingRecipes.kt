@@ -1,8 +1,12 @@
 package com.modporter.rules.neoforge1211to2612
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.BodyDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.CastExpr
@@ -12,6 +16,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 
 /** Native recipe constructors, codecs, and displays for the audited Create snapshot. */
@@ -49,14 +54,14 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
             deserialize.body.orElseThrow().statements.last().toString() == "return new ProcessingOutput(itemstack, chance);")
         val readers = listOf("rollOutput", "serialize").map { owner.getMethodsByName(it).single().body.orElseThrow() }
         val supplier = "java.util.function.Supplier<ItemStack>"
-        val deferred = StaticJavaParser.parseBodyDeclaration("""
+        val deferred = bodyDeclaration("""
             private ProcessingOutput(DecodedOutput decoded, float chance) {
                 this.decoded = decoded;
                 this.stack = com.google.common.base.Suppliers.memoize(decoded::materialize);
                 this.chance = chance;
             }
         """.trimIndent())
-        val decoded = StaticJavaParser.parseBodyDeclaration("""
+        val decoded = bodyDeclaration("""
             private record DecodedOutput(net.minecraft.world.item.Item item, int count, boolean applyCustomData,
                                          net.minecraft.nbt.CompoundTag tag) {
                 ItemStack materialize() {
@@ -81,14 +86,14 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
                 }
             }
         """.trimIndent())
-        val ingredient = StaticJavaParser.parseMethodDeclaration("""
+        val ingredient = methodDeclaration("""
             public net.minecraft.world.item.crafting.Ingredient modporterTransitionalIngredient() {
                 return decoded == null
                     ? com.modporter.generated.create.v2612.recipes.LegacyIngredientStacks.of(getStack())
                     : decoded.ingredient();
             }
         """.trimIndent())
-        val body = StaticJavaParser.parseBlock("""
+        val body = block("""
             {
                 if (!je.isJsonObject())
                     throw new JsonSyntaxException("ProcessingOutput must be a json object");
@@ -120,7 +125,7 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
             getter.setStatement(0, StaticJavaParser.parseStatement("return stack.get();"))
             readers.forEach { it.statements.addFirst(StaticJavaParser.parseStatement("ItemStack stack = getStack();")) }
             deserialize.setBody(body)
-            owner.addMember(StaticJavaParser.parseBodyDeclaration("private final DecodedOutput decoded;"))
+            owner.addMember(bodyDeclaration("private final DecodedOutput decoded;"))
             owner.addMember(deferred)
             owner.addMember(ingredient)
             owner.addMember(decoded)
@@ -146,7 +151,7 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
         require(constructor.arguments.map(Any::toString) == listOf("groupIn", "category", "pattern", "recipeOutputIn"))
         val native = owner.constructors.single { it.body.statements.first() === constructor }
         require(native.getParameter(3).toString() == "ItemStack recipeOutputIn")
-        val compatible = StaticJavaParser.parseBodyDeclaration("""
+        val compatible = bodyDeclaration("""
             public MechanicalCraftingRecipe(${native.parameters.joinToString(", ")}) {
                 this(groupIn, category, pattern, $TEMPLATE.fromNonEmptyStack(recipeOutputIn), acceptMirrored);
             }
@@ -258,7 +263,7 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
             place.scope.orElseThrow().toString() == "campfireBE" &&
             place.arguments.map(Any::toString) == listOf("null", "remainder", "recipe.get().getCookingTime()"))
         return {
-            insert.setBody(StaticJavaParser.parseBlock("""
+            insert.setBody(block("""
                 {
                     BlockEntity blockEntity = level.getBlockEntity(pos);
                     if (!(blockEntity instanceof CampfireBlockEntity))
@@ -314,9 +319,9 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
             constructor.setArgument(0, expression("new $CRAFTING.Recipe.CommonInfo(true)"))
             // This JEI-only grouping has multiple previews and an empty single result.
             constructor.setArgument(2, NullLiteralExpr())
-            display.addMember(StaticJavaParser.parseMethodDeclaration(
+            display.addMember(methodDeclaration(
                 "@Override public ItemStack assemble($CRAFTING.SingleRecipeInput input) { return ItemStack.EMPTY; }"))
-            display.addMember(StaticJavaParser.parseMethodDeclaration(
+            display.addMember(methodDeclaration(
                 "@Override public $CRAFTING.display.SlotDisplay resultDisplay() { return $CRAFTING.display.SlotDisplay.Empty.INSTANCE; }"))
         }
     }
@@ -333,6 +338,17 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
                 "net.minecraft.world.item.component.TooltipDisplay.DEFAULT).withHidden(DataComponents.ATTRIBUTE_MODIFIERS, true)"))
         }
     }
+
+    private val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25))
+
+    private fun bodyDeclaration(source: String): BodyDeclaration<*> =
+        parser.parseBodyDeclaration<BodyDeclaration<*>>(source).also { check(it.isSuccessful) { it.problems.joinToString("\n") } }.result.orElseThrow()
+
+    private fun methodDeclaration(source: String): MethodDeclaration =
+        parser.parseMethodDeclaration(source).also { check(it.isSuccessful) { it.problems.joinToString("\n") } }.result.orElseThrow()
+
+    private fun block(source: String): BlockStmt =
+        parser.parseBlock(source).also { check(it.isSuccessful) { it.problems.joinToString("\n") } }.result.orElseThrow()
 
     private fun expression(source: String): Expression = StaticJavaParser.parseExpression(source)
 

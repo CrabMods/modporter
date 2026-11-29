@@ -1245,4 +1245,118 @@ class Neo2612BakedModelsTest {
         val result = run(root)
         assertTrue(result.errors.any { it.contains("linked contract") }, result.errors.joinToString())
     }
+
+    @Test fun `a project without Java geometry loaders still gets legacy composite runtime and bridge mixins for mixed composites`() {
+        val root = project("loaderless-composite", "package example; import net.minecraft.resources.ResourceLocation; class Plain { ResourceLocation id; }", "Plain.java", blocks = false)
+        put(root, "gradle.properties", "mod_id=example\n")
+        put(root, "src/main/resources/assets/example/blockstates/display.json", """{"variants": {"": {"model": "example:block/display"}}}""")
+        put(root, "src/main/resources/assets/example/models/item/display.json", """{"parent": "example:block/display"}""")
+        put(root, "src/main/resources/assets/example/models/block/display.json", """
+            {"loader": "neoforge:composite", "parent": "block/block",
+             "textures": {"particle": "example:block/mount"},
+             "children": {
+               "base": {"render_type": "minecraft:cutout_mipped", "textures": {"0": "example:block/mount"}, "elements": []},
+               "bulb": {"render_type": "minecraft:translucent", "textures": {"1": "example:block/bulb"}, "elements": []}
+             }}
+        """)
+        val (api, resources) = runWithResources(root)
+        assertTrue(api.errors.isEmpty(), api.errors.joinToString())
+        assertTrue(resources.errors.isEmpty(), resources.errors.joinToString())
+        val generated = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/model")
+        assertTrue(generated.resolve("LegacyGeometries.java").isRegularFile())
+        assertTrue(generated.resolve("LegacyCompositeModel.java").isRegularFile())
+        val geometries = generated.resolve("LegacyGeometries.java").readText()
+        assertTrue(geometries.contains("\"example:block/display\", \"\""), geometries)
+        assertTrue(geometries.contains("\"example:item/display\", \"\""), geometries)
+        val mixinDir = root.resolve("src/main/java/com/modporter/generated/example/v2612/mixin")
+        assertTrue(mixinDir.resolve("LegacyGeometryVariantRootMixin.java").isRegularFile())
+        assertTrue(mixinDir.resolve("LegacyGeometryCuboidItemMixin.java").isRegularFile())
+        val model = Json.parseToJsonElement(root.resolve("src/main/resources/assets/example/models/block/display.json").readText()).jsonObject
+        assertEquals("example:modporter_legacy_composite", model["loader"]!!.jsonPrimitive.content)
+        val state = Json.parseToJsonElement(root.resolve("src/main/resources/assets/example/blockstates/display.json").readText()).jsonObject
+        assertEquals("example:modporter_legacy_geometry", state["variants"]!!.jsonObject[""]!!.jsonObject["type"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `models with out-of-bounds cuboid UVs register FaceBakery UV bounds mixin and in-bounds models do not`() {
+        val clean = project("uv-clean", "package example; import net.minecraft.resources.ResourceLocation; class Clean { ResourceLocation id; }", "Clean.java")
+        assertTrue(run(clean).errors.isEmpty())
+        assertFalse(clean.resolve("src/main/java/com/modporter/generated/example/v2612/mixin/LegacyFaceBakeryUvBoundsMixin.java").exists())
+
+        val oob = project("uv-oob", "package example; import net.minecraft.resources.ResourceLocation; class Oob { ResourceLocation id; }", "Oob.java")
+        put(oob, "src/main/resources/assets/example/models/block/motor.json", """
+            {"parent": "block/block", "textures": {"0": "example:block/motor", "particle": "#0"},
+             "elements": [{"from": [0,0,0], "to": [16,16,16], "faces": {"north": {"uv": [14, 4, 20, 10], "texture": "#0"}}}]}
+        """)
+        val res = run(oob)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString())
+        val mixin = oob.resolve("src/main/java/com/modporter/generated/example/v2612/mixin/LegacyFaceBakeryUvBoundsMixin.java")
+        assertTrue(mixin.isRegularFile())
+        assertTrue(mixin.readText().contains("Math.clamp(rawMaxU / 16.0F, 0.0F, 1.0F)"), mixin.readText())
+    }
+
+    @Test fun `LegacyItemModelBridge forwards custom renderer wrappers when custom item renderers exist and fails closed otherwise`() {
+        val plain = project("bridge-no-custom-renderer", wrapper)
+        assertTrue(run(plain).errors.isEmpty())
+        val plainBridge = plain.resolve("src/main/java/com/modporter/generated/example/v2612/client/model/LegacyItemModelBridge.java").readText()
+        assertTrue(plainBridge.contains("this port generates no legacy item renderer transport for it"), plainBridge)
+        assertFalse(plainBridge.contains("LegacyClientItemExtensions"), plainBridge)
+        assertFalse(plainBridge.contains("LegacyItemRendererModel"), plainBridge)
+
+        val apiDir = api()
+        put(apiDir, "net/minecraft/client/renderer/blockentity/BlockEntityRenderDispatcher.java",
+            "package net.minecraft.client.renderer.blockentity; public class BlockEntityRenderDispatcher {}")
+        put(apiDir, "net/minecraft/client/model/geom/EntityModelSet.java",
+            "package net.minecraft.client.model.geom; public class EntityModelSet {}")
+        put(apiDir, "net/minecraft/client/renderer/BlockEntityWithoutLevelRenderer.java", """
+            package net.minecraft.client.renderer;
+            public class BlockEntityWithoutLevelRenderer {
+                public BlockEntityWithoutLevelRenderer(net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher dispatcher,
+                    net.minecraft.client.model.geom.EntityModelSet models) {}
+                public void renderByItem(net.minecraft.world.item.ItemStack stack, net.minecraft.world.item.ItemDisplayContext context,
+                    com.mojang.blaze3d.vertex.PoseStack pose, MultiBufferSource buffers, int light, int overlay) {}
+            }
+        """)
+        put(apiDir, "net/neoforged/neoforge/client/extensions/common/IClientItemExtensions.java", """
+            package net.neoforged.neoforge.client.extensions.common;
+            public interface IClientItemExtensions {
+                default net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer getCustomRenderer() { return null; }
+            }
+        """)
+        val withCustom = project("bridge-with-custom-renderer", wrapper)
+        put(withCustom, "src/main/java/example/CustomItemRenderer.java", """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.world.item.ItemDisplayContext;
+            import net.minecraft.world.item.ItemStack;
+            public class CustomItemRenderer extends BlockEntityWithoutLevelRenderer {
+                public CustomItemRenderer() { super(null, null); }
+                @Override public void renderByItem(ItemStack stack, ItemDisplayContext context, PoseStack pose, MultiBufferSource buffers, int light, int overlay) {}
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(apiDir, config)); solver.add(JavaParserTypeSolver(withCustom.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }).apply(withCustom)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+
+        val renderPkg = "com.modporter.generated.example.v2612.client.render"
+        val customBridge = withCustom.resolve("src/main/java/com/modporter/generated/example/v2612/client/model/LegacyItemModelBridge.java").readText()
+        assertFalse(Regex("@[A-Z_]+@").containsMatchIn(customBridge), customBridge)
+        assertTrue(customBridge.contains("IClientItemExtensions.of(item) instanceof $renderPkg.LegacyClientItemExtensions extensions"), customBridge)
+        assertTrue(customBridge.contains("layer.setUsesBlockLight(resolved.usesBlockLight());"), customBridge)
+        assertTrue(customBridge.contains("layer.setParticleMaterial(new Material.Baked(resolved.getParticleIcon(), false));"), customBridge)
+        assertTrue(customBridge.contains("layer.setItemTransform(transform);"), customBridge)
+        assertTrue(customBridge.contains("$renderPkg.LegacyItemRendererModel.setupLayer(layer, item, displayContext);"), customBridge)
+        assertTrue(customBridge.contains("and the item has no migrated custom renderer (LegacyClientItemExtensions)"), customBridge)
+
+        val rendererModel = withCustom.resolve("src/main/java/com/modporter/generated/example/v2612/client/render/LegacyItemRendererModel.java").readText()
+        assertFalse(Regex("@[A-Z_]+@").containsMatchIn(rendererModel), rendererModel)
+        assertTrue(rendererModel.contains("public static void setupLayer("), rendererModel)
+
+        val blockRenderer = withCustom.resolve("src/main/java/com/modporter/generated/example/v2612/client/model/LegacyBlockRenderer.java").readText()
+        assertFalse(Regex("@[A-Z_]+@").containsMatchIn(blockRenderer), blockRenderer)
+        assertTrue(blockRenderer.contains("IClientItemExtensions.of(stack) instanceof $renderPkg.LegacyClientItemExtensions extensions"), blockRenderer)
+    }
 }

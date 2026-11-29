@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.block.dispatch.ModelState;
+import net.minecraft.client.resources.model.ModelBaker;
+import net.minecraft.client.resources.model.ModelDebugName;
+import net.minecraft.client.resources.model.ResolvedModel;
+import net.minecraft.client.resources.model.SimpleModelWrapper;
+import net.minecraft.client.resources.model.geometry.QuadCollection;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.client.resources.model.sprite.MaterialBaker;
+import net.minecraft.client.resources.model.sprite.TextureSlots;
+import net.minecraft.resources.Identifier;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+import org.spongepowered.asm.mixin.injection.Redirect;
+
+@Mixin(SimpleModelWrapper.class)
+public final class LegacyStandaloneBlockAtlasMixin {
+    private static final Map<Identifier, Identifier> ALIASES = createAliases(@STANDALONE_ALIASES@);
+
+    private LegacyStandaloneBlockAtlasMixin() {}
+
+    private static Map<Identifier, Identifier> createAliases(String... pairs) {
+        Map<Identifier, Identifier> result = new HashMap<>();
+        for (int index = 0; index + 1 < pairs.length; index += 2) {
+            result.put(Identifier.parse(pairs[index]), Identifier.parse(pairs[index + 1]));
+        }
+        return Collections.unmodifiableMap(result);
+    }
+
+    @ModifyVariable(
+        method = "bake(Lnet/minecraft/client/resources/model/ModelBaker;Lnet/minecraft/client/resources/model/ResolvedModel;Lnet/minecraft/client/renderer/block/dispatch/ModelState;)Lnet/minecraft/client/renderer/block/dispatch/BlockStateModelPart;",
+        at = @At("HEAD"),
+        argsOnly = true
+    )
+    private static ModelBaker modporter$wrapBlockAtlasBaker(ModelBaker baker) {
+        if (ALIASES.isEmpty()) {
+            return baker;
+        }
+        MaterialBaker delegateMaterials = baker.materials();
+        MaterialBaker wrappedMaterials = new MaterialBaker() {
+            @Override
+            public Material.Baked get(Material material, ModelDebugName name) {
+                Identifier alias = ALIASES.get(material.sprite());
+                if (alias != null) {
+                    return delegateMaterials.get(new Material(alias, material.forceTranslucent()), name);
+                }
+                return delegateMaterials.get(material, name);
+            }
+
+            @Override
+            public Material.Baked reportMissingReference(String reference, ModelDebugName name) {
+                return delegateMaterials.reportMissingReference(reference, name);
+            }
+        };
+        return new ModelBaker() {
+            @Override
+            public ResolvedModel getModel(Identifier location) {
+                return baker.getModel(location);
+            }
+
+            @Override
+            public BlockStateModelPart missingBlockModelPart() {
+                return baker.missingBlockModelPart();
+            }
+
+            @Override
+            public MaterialBaker materials() {
+                return wrappedMaterials;
+            }
+
+            @Override
+            public ModelBaker.Interner interner() {
+                return baker.interner();
+            }
+
+            @Override
+            public <T> T compute(ModelBaker.SharedOperationKey<T> key) {
+                return key.compute(this);
+            }
+        };
+    }
+
+    @Redirect(
+        method = "bake(Lnet/minecraft/client/resources/model/ModelBaker;Lnet/minecraft/client/resources/model/ResolvedModel;Lnet/minecraft/client/renderer/block/dispatch/ModelState;)Lnet/minecraft/client/renderer/block/dispatch/BlockStateModelPart;",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/client/resources/model/ResolvedModel;resolveParticleMaterial(Lnet/minecraft/client/resources/model/sprite/TextureSlots;Lnet/minecraft/client/resources/model/ModelBaker;)Lnet/minecraft/client/resources/model/sprite/Material$Baked;"
+        )
+    )
+    private static Material.Baked modporter$resolveStandaloneParticleMaterial(
+        ResolvedModel model,
+        TextureSlots slots,
+        ModelBaker baker
+    ) {
+        if (ALIASES.isEmpty()) {
+            return model.resolveParticleMaterial(slots, baker);
+        }
+        return ResolvedModel.resolveParticleMaterial(slots, baker, model);
+    }
+
+    @Redirect(
+        method = "bake(Lnet/minecraft/client/resources/model/ModelBaker;Lnet/minecraft/client/resources/model/ResolvedModel;Lnet/minecraft/client/renderer/block/dispatch/ModelState;)Lnet/minecraft/client/renderer/block/dispatch/BlockStateModelPart;",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/client/resources/model/ResolvedModel;bakeTopGeometry(Lnet/minecraft/client/resources/model/sprite/TextureSlots;Lnet/minecraft/client/resources/model/ModelBaker;Lnet/minecraft/client/renderer/block/dispatch/ModelState;)Lnet/minecraft/client/resources/model/geometry/QuadCollection;"
+        )
+    )
+    private static QuadCollection modporter$bakeStandaloneTopGeometry(
+        ResolvedModel model,
+        TextureSlots slots,
+        ModelBaker baker,
+        ModelState state
+    ) {
+        if (ALIASES.isEmpty()) {
+            return model.bakeTopGeometry(slots, baker, state);
+        }
+        return model.getTopGeometry().bake(slots, baker, state, model, model.getTopAdditionalProperties());
+    }
+}

@@ -289,8 +289,23 @@ def verify_lane(directory, lane, jar_sha, mod_id):
         require(trace["sessionId"] == harness["sessionId"] and trace["targetModId"] == mod_id,
                 "Creative trace session or target differs")
         for flag in ("registeredItemSetExactMatch", "occupiedSlotCoverageExact", "targetSlotCoverageExact",
+                     "registeredDefaultGuiModelCoverageExact",
                      "nativeScreenCloseObserved", "mousePositionRestored", "inventoryBaselineRestored"):
             require(trace[flag] is True, f"Creative trace invariant failed: {flag}")
+        expected_ids = trace["expectedRegisteredItemIds"]
+        partition_lists = [
+            trace["displayedDefaultItemIds"],
+            trace["displayedCustomStackItemIds"],
+            trace["searchTabOnlyItemIds"],
+            trace["untabbedRegisteredItemIds"],
+        ]
+        partition_sets = [set(items) for items in partition_lists]
+        for items, seen in zip(partition_lists, partition_sets):
+            require(len(items) == len(seen), "Creative item partition contains duplicate IDs")
+        require(sum(len(s) for s in partition_sets) == len(set().union(*partition_sets)),
+                "Creative item partition lists are not pairwise disjoint")
+        require(expected_ids == sorted(expected_ids) and sorted(set().union(*partition_sets)) == expected_ids,
+                "Creative item partition does not equal expectedRegisteredItemIds")
         for screenshot in trace["screenshots"]:
             require(screenshot["asynchronousReadbackComplete"] is True
                     and screenshot["renderFramePostObserved"] is True
@@ -301,6 +316,13 @@ def verify_lane(directory, lane, jar_sha, mod_id):
         for flag in ("naturalExitRequested", "nativeOverworldSaveObserved",
                      "integratedServerStoppedEventObserved", "serverPlayerStateRestored"):
             require(harness[flag] is True, f"Client state/save/exit missing: {flag}")
+        require(harness["expectedRegisteredItemCount"] == harness["observedRegisteredItemCount"]
+                == harness.get("registeredDefaultGuiModelVerifiedCount") == len(expected_ids) > 0,
+                "Registered item GUI model verification count incomplete")
+        require(harness.get("registeredDefaultGuiModelCoverageExact") is True,
+                "Registered item default GUI model coverage invariant failed")
+        require(harness["creativeTargetStackCount"] > 0,
+                "Client creative tabs recorded no target stacks")
         require(harness["occupiedSlotCount"] == harness["occupiedSlotIconEvidenceCount"] > 0
                 and harness["targetSlotCount"] == harness["targetSlotIconEvidenceCount"] > 0
                 and harness["occupiedSlotIconExceptionCount"] == harness["targetSlotIconExceptionCount"] == 0,
@@ -1073,6 +1095,117 @@ def compare_baseline_archive(baseline_export, candidate_export, candidate_archiv
                 platformRule="entries only the game platform supplies: file dependencies or modules reached only through "
                              "ModDevGradle's modDev* declarations")
 
+def strip_gradle_comments(text):
+    """Strip // line and /* block */ comments while preserving quoted string literals."""
+    out = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char in ('"', "'"):
+            quote = text[index:index + 3] if text[index:index + 3] == char * 3 else char
+            out.append(quote)
+            index += len(quote)
+            while index < length:
+                if len(quote) == 1 and text[index] == "\\" and index + 1 < length:
+                    out.append(text[index:index + 2])
+                    index += 2
+                elif text.startswith(quote, index):
+                    out.append(quote)
+                    index += len(quote)
+                    break
+                else:
+                    out.append(text[index])
+                    index += 1
+        elif text.startswith("//", index):
+            newline = text.find("\n", index)
+            if newline == -1:
+                break
+            out.append("\n")
+            index = newline + 1
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            index = length if end == -1 else end + 2
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
+def extract_gradle_exclude_literals(build_text):
+    """Literal string arguments passed to Gradle exclude(...) calls after stripping comments."""
+    cleaned = strip_gradle_comments(build_text)
+    patterns = []
+    for match in re.finditer(r"\bexclude\s*(?:\(([^)]*)\)|([\"'][^\"'\r\n]+[\"']))", cleaned):
+        body = match.group(1) if match.group(1) is not None else match.group(2)
+        for literal in re.findall(r"""(?:"([^"\\]*)"|'([^'\\]*)')""", body):
+            value = literal[0] or literal[1]
+            if value:
+                patterns.append(value)
+    return patterns
+
+
+def gradle_exclude_matches(pattern, relative_path):
+    """Match a relative path against a Gradle/Ant exclude pattern (exact file or directory subtree)."""
+    normalized = pattern.strip().lstrip("/").rstrip("/")
+    if not normalized:
+        return False
+    segments = [seg for seg in normalized.split("/") if seg]
+    regex_parts = ["^"]
+    for idx, seg in enumerate(segments):
+        if seg == "**":
+            regex_parts.append("(?:.+/)?" if idx + 1 < len(segments) else ".*")
+        else:
+            escaped = "".join("[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch) for ch in seg)
+            regex_parts.append(escaped + ("/" if idx + 1 < len(segments) and segments[idx + 1] != "**" else ""))
+    regex_parts.append("$")
+    compiled = re.compile("".join(regex_parts))
+    path_parts = relative_path.strip("/").split("/")
+    return any(compiled.match("/".join(path_parts[:end])) for end in range(1, len(path_parts) + 1))
+
+
+def verify_generated_resources(module, input_module, datagen, export, archive):
+    """Verify every datagen file against disk and exact JAR, allowing only inherited 1.21.1 resource excludes."""
+    excluded_gen = export.get("excludedGeneratedResources")
+    if excluded_gen is None:
+        excluded_gen = []
+    require(isinstance(excluded_gen, list)
+            and all(isinstance(item, str) for item in excluded_gen)
+            and len(excluded_gen) == len(set(excluded_gen))
+            and excluded_gen == sorted(excluded_gen),
+            "Archive excludedGeneratedResources must be a sorted unique string list")
+    excluded_set = set(excluded_gen)
+    generated_files = set(datagen["files"])
+    require(excluded_set <= generated_files,
+            f"Archive excludedGeneratedResources names non-datagen files: {sorted(excluded_set - generated_files)[:5]}")
+    archive_names = set(archive.namelist())
+    if excluded_set:
+        build_scripts = [input_module / name for name in ("build.gradle", "build.gradle.kts")
+                         if (input_module / name).is_file()]
+        require(build_scripts, f"1.21.1 input has no build script to justify excluded generated resources: {input_module}")
+        input_excludes = {pat for script in build_scripts
+                          for pat in extract_gradle_exclude_literals(script.read_text(encoding="utf-8"))}
+        candidate_excludes = set(export.get("resourceExcludes") or [])
+        inherited = {
+            pat for pat in (input_excludes & candidate_excludes)
+            if not any(part == ".cache" or part.startswith(".cache") for part in pat.strip("/").split("/") if part)
+        }
+        require(inherited, "Excluded generated resources have no inherited sourceSets.main.resources exclude from 1.21.1")
+        for name in excluded_gen:
+            require(any(gradle_exclude_matches(pat, name) for pat in inherited),
+                    f"Generated resource excluded without matching 1.21.1 exclude: {name}")
+            require(name not in archive_names,
+                    f"Generated resource listed as excluded is unexpectedly packaged in JAR: {name}")
+    for name, expected_sha in datagen["files"].items():
+        require(sha(module / "src/generated/resources" / name) == expected_sha,
+                f"Generated resource on disk differs from datagen evidence: {name}")
+        if name in excluded_set:
+            continue
+        require(name in archive_names and hashlib.sha256(archive.read(name)).hexdigest() == expected_sha,
+                f"Generated resource not bound to exact JAR: {name}")
+    return excluded_gen
+
+
 def verify_carried(project, provenance, datagen, archive):
     """Carried accepted 1.21.1 outputs of skipped data generator statements (provenance carriedDataOutputs).
 
@@ -1177,10 +1310,7 @@ def main():
         require(sha(datagen["runtimeLog"]) == datagen["runtimeLogSha256"], "Datagen identity drift")
         require(len(datagen["files"]) == datagen["generatedJsonCount"] > 0, "No generated output")
         with zipfile.ZipFile(jar) as archive:
-            for name, expected_sha in datagen["files"].items():
-                require(sha(module / "src/generated/resources" / name) == expected_sha
-                        and hashlib.sha256(archive.read(name)).hexdigest() == expected_sha,
-                        f"Generated resource not bound to exact JAR: {name}")
+            excluded_generated = verify_generated_resources(module, input_module, datagen, export, archive)
             verify_carried(module, provenance, datagen, archive)
         require(read(datagen["receipt"])["passed"] is True, "Datagen command failed")
         log_audit = verify_datagen_log_audit(datagen, project, args.source_module, [jar])
@@ -1203,6 +1333,7 @@ def main():
         dependencies.append(log_audit.pop("dependency"))
     if equivalence is not None:
         dependencies.append(equivalence.pop("dependency"))
+    excluded_generated = [] if datagen.get("applicable", True) is False else excluded_generated
     result = dict(schema="modporter.neo2612-candidate-strict-checkpoint.v1", passed=True,
                   target="neoforge@26.1.2", modId=mod_id, candidate=artifact(jar),
                   sourceModule=gradle_path(args.source_module), archiveTask=export["archiveTask"],
@@ -1213,6 +1344,7 @@ def main():
                   producer=artifact(args.producer), upstreamJavaFilesUnchanged=len(inventory["sourceFiles"]),
                   compiledClassEntries=len(classes), packagedResourceEntries=len(resources),
                   generatedJsonCount=datagen["generatedJsonCount"],
+                  excludedGeneratedJsonCount=len(excluded_generated),
                   datagenNotApplicable=None if not_applicable is None else
                   {key: value for key, value in not_applicable.items() if key != "dependency"},
                   datagenLogAudit=log_audit,

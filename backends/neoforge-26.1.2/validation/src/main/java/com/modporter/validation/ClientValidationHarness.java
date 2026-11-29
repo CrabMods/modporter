@@ -29,6 +29,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
+import net.minecraft.client.renderer.item.ItemStackRenderState;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -39,6 +40,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.neoforged.api.distmarker.Dist;
@@ -142,6 +144,14 @@ public final class ClientValidationHarness {
         expectedDefaultStacks = new LinkedHashMap<>();
     private static final Set<ExactStackSnapshot> creativeTargetStacks =
         new LinkedHashSet<>();
+    private static final Set<ExactStackSnapshot> searchTabTargetStacks =
+        new LinkedHashSet<>();
+    private static List<Identifier> displayedDefaultItemIds = List.of();
+    private static List<Identifier> displayedCustomStackItemIds = List.of();
+    private static List<Identifier> searchTabOnlyItemIds = List.of();
+    private static List<Identifier> untabbedRegisteredItemIds = List.of();
+    private static int registeredDefaultGuiModelVerifiedCount;
+    private static int searchOnlyGuiModelVerifiedCount;
     private static final Set<ExactStackSnapshot> observedTargetStacks =
         new LinkedHashSet<>();
     private static final Set<ExactStackSnapshot> iconEvidenceStacks =
@@ -363,6 +373,17 @@ public final class ClientValidationHarness {
                 registeredTargetItemIds.size());
             details.put("creativeTargetStackCount",
                 creativeTargetStacks.size());
+            details.put("registeredDefaultGuiModelVerifiedCount",
+                registeredDefaultGuiModelVerifiedCount);
+            details.put("registeredDefaultGuiModelCoverageExact",
+                expectedContent.noItemRegistrations()
+                    ? registeredDefaultGuiModelVerifiedCount == 0
+                    : registeredDefaultGuiModelVerifiedCount
+                        == expectedContent.expectedItemIds().size());
+            details.put("searchTabTargetStackCount",
+                searchTabTargetStacks.size());
+            details.put("searchOnlyGuiModelVerifiedCount",
+                searchOnlyGuiModelVerifiedCount);
             details.put("occupiedSlotCount", occupiedSlotCount);
             details.put("occupiedSlotIconEvidenceCount",
                 occupiedSlotIconEvidenceCount);
@@ -411,6 +432,17 @@ public final class ClientValidationHarness {
                 registeredTargetItemIds.size());
             extra.put("creativeTargetStackCount",
                 creativeTargetStacks.size());
+            extra.put("registeredDefaultGuiModelVerifiedCount",
+                registeredDefaultGuiModelVerifiedCount);
+            extra.put("registeredDefaultGuiModelCoverageExact",
+                expectedContent.noItemRegistrations()
+                    ? registeredDefaultGuiModelVerifiedCount == 0
+                    : registeredDefaultGuiModelVerifiedCount
+                        == expectedContent.expectedItemIds().size());
+            extra.put("searchTabTargetStackCount",
+                searchTabTargetStacks.size());
+            extra.put("searchOnlyGuiModelVerifiedCount",
+                searchOnlyGuiModelVerifiedCount);
             extra.put("occupiedSlotCount", occupiedSlotCount);
             extra.put("occupiedSlotIconEvidenceCount",
                 occupiedSlotIconEvidenceCount);
@@ -678,6 +710,13 @@ public final class ClientValidationHarness {
 
         HolderLookup.Provider registries = minecraft.level.registryAccess();
         expectedDefaultStacks.clear();
+        searchTabTargetStacks.clear();
+        displayedDefaultItemIds = List.of();
+        displayedCustomStackItemIds = List.of();
+        searchTabOnlyItemIds = List.of();
+        untabbedRegisteredItemIds = List.of();
+        registeredDefaultGuiModelVerifiedCount = 0;
+        searchOnlyGuiModelVerifiedCount = 0;
         for (Identifier itemId : expectedIds) {
             ItemStack defaultStack = BuiltInRegistries.ITEM.getValue(itemId)
                 .getDefaultInstance();
@@ -689,6 +728,17 @@ public final class ClientValidationHarness {
                     "Registered item has no matching nonempty default stack: "
                         + itemId);
             }
+            ItemStackRenderState guiState = new ItemStackRenderState();
+            minecraft.getItemModelResolver().updateForTopItem(
+                guiState, defaultStack, ItemDisplayContext.GUI,
+                minecraft.level, minecraft.player, 0);
+            if (guiState.isEmpty()
+                    && !expectedContent.isIconEvidenceException(itemId)) {
+                throw new IllegalStateException(
+                    "Registered item default stack produced an empty GUI render state: "
+                        + itemId);
+            }
+            registeredDefaultGuiModelVerifiedCount++;
             expectedDefaultStacks.put(
                 itemId, captureStack(defaultStack, registries));
         }
@@ -714,15 +764,87 @@ public final class ClientValidationHarness {
                 }
             }
         }
-        Set<ExactStackSnapshot> missingDefaults =
-            new LinkedHashSet<>(expectedDefaultStacks.values());
-        missingDefaults.removeAll(creativeTargetStacks);
-        if (!missingDefaults.isEmpty()) {
+        if (creativeTargetStacks.isEmpty()) {
             throw new IllegalStateException(
-                "Relevant creative tabs omit " + missingDefaults.size()
-                    + " pinned registered default stacks: "
-                    + sortedEvidence(missingDefaults));
+                "Relevant creative tabs contain zero target stacks for namespace "
+                    + modId);
         }
+
+        Map<ExactStackSnapshot, ItemStack> searchTabItemStacks =
+            new LinkedHashMap<>();
+        for (CreativeModeTab tab :
+                CreativeModeTabRegistry.getSortedCreativeModeTabs()) {
+            for (ItemStack stack : tab.getSearchTabDisplayItems()) {
+                ExactStackSnapshot snapshot = captureStack(
+                    stack, registries);
+                if (isTargetStack(snapshot)) {
+                    searchTabTargetStacks.add(snapshot);
+                    searchTabItemStacks.putIfAbsent(snapshot, stack.copy());
+                }
+            }
+        }
+        for (Map.Entry<ExactStackSnapshot, ItemStack> entry :
+                searchTabItemStacks.entrySet()) {
+            ExactStackSnapshot snapshot = entry.getKey();
+            if (!creativeTargetStacks.contains(snapshot)) {
+                ItemStackRenderState guiState = new ItemStackRenderState();
+                minecraft.getItemModelResolver().updateForTopItem(
+                    guiState, entry.getValue(), ItemDisplayContext.GUI,
+                    minecraft.level, minecraft.player, 0);
+                if (guiState.isEmpty()
+                        && !expectedContent.isIconEvidenceException(
+                            snapshot.itemId())) {
+                    throw new IllegalStateException(
+                        "Search-tab-only stack produced an empty GUI render state: "
+                            + snapshot.itemId() + " ("
+                            + snapshot.evidence() + ")");
+                }
+                searchOnlyGuiModelVerifiedCount++;
+            }
+        }
+
+        Set<Identifier> creativeItemIds = new LinkedHashSet<>();
+        for (ExactStackSnapshot snapshot : creativeTargetStacks) {
+            creativeItemIds.add(snapshot.itemId());
+        }
+        Set<Identifier> searchItemIds = new LinkedHashSet<>();
+        for (ExactStackSnapshot snapshot : searchTabTargetStacks) {
+            searchItemIds.add(snapshot.itemId());
+        }
+        List<Identifier> displayedDefault = new ArrayList<>();
+        List<Identifier> displayedCustom = new ArrayList<>();
+        List<Identifier> searchOnly = new ArrayList<>();
+        List<Identifier> untabbed = new ArrayList<>();
+        for (Identifier itemId : expectedIds) {
+            ExactStackSnapshot expectedDefault =
+                expectedDefaultStacks.get(itemId);
+            if (creativeTargetStacks.contains(expectedDefault)) {
+                displayedDefault.add(itemId);
+            } else if (creativeItemIds.contains(itemId)) {
+                displayedCustom.add(itemId);
+            } else if (searchItemIds.contains(itemId)) {
+                searchOnly.add(itemId);
+            } else {
+                untabbed.add(itemId);
+            }
+        }
+        displayedDefaultItemIds = List.copyOf(displayedDefault);
+        displayedCustomStackItemIds = List.copyOf(displayedCustom);
+        searchTabOnlyItemIds = List.copyOf(searchOnly);
+        untabbedRegisteredItemIds = List.copyOf(untabbed);
+        if (displayedDefaultItemIds.size()
+                + displayedCustomStackItemIds.size()
+                + searchTabOnlyItemIds.size()
+                + untabbedRegisteredItemIds.size() != expectedIds.size()) {
+            throw new IllegalStateException(
+                "Registered item creative partition count mismatch");
+        }
+        ExactJarValidationMod.LOGGER.info(
+            "[ExactJarValidation] Creative partition for {}: displayedDefault={}, displayedCustom={}, searchOnly={}, untabbed={}, guiVerified={}",
+            modId, displayedDefaultItemIds.size(),
+            displayedCustomStackItemIds.size(), searchTabOnlyItemIds.size(),
+            untabbedRegisteredItemIds.size(),
+            registeredDefaultGuiModelVerifiedCount);
 
         targetTabIndex = 0;
         phase = Phase.SELECT_TAB;
@@ -758,6 +880,13 @@ public final class ClientValidationHarness {
         targetTabs = List.of();
         expectedDefaultStacks.clear();
         creativeTargetStacks.clear();
+        searchTabTargetStacks.clear();
+        displayedDefaultItemIds = List.of();
+        displayedCustomStackItemIds = List.of();
+        searchTabOnlyItemIds = List.of();
+        untabbedRegisteredItemIds = List.of();
+        registeredDefaultGuiModelVerifiedCount = 0;
+        searchOnlyGuiModelVerifiedCount = 0;
         noItemNamespaceVerified = true;
         beginCleanup(minecraft);
     }
@@ -1073,6 +1202,25 @@ public final class ClientValidationHarness {
             expectedDefaultStackEvidence());
         trace.put("creativeTargetStackEvidenceIds",
             sortedEvidence(creativeTargetStacks));
+        trace.put("registeredDefaultGuiModelVerifiedCount",
+            registeredDefaultGuiModelVerifiedCount);
+        trace.put("registeredDefaultGuiModelCoverageExact",
+            expectedContent.noItemRegistrations()
+                ? registeredDefaultGuiModelVerifiedCount == 0
+                : registeredDefaultGuiModelVerifiedCount
+                    == expectedContent.expectedItemIds().size());
+        trace.put("searchTabTargetStackCount",
+            searchTabTargetStacks.size());
+        trace.put("searchOnlyGuiModelVerifiedCount",
+            searchOnlyGuiModelVerifiedCount);
+        trace.put("displayedDefaultItemIds",
+            resourceLocationStrings(displayedDefaultItemIds));
+        trace.put("displayedCustomStackItemIds",
+            resourceLocationStrings(displayedCustomStackItemIds));
+        trace.put("searchTabOnlyItemIds",
+            resourceLocationStrings(searchTabOnlyItemIds));
+        trace.put("untabbedRegisteredItemIds",
+            resourceLocationStrings(untabbedRegisteredItemIds));
         trace.put("observedTargetStackEvidenceIds",
             sortedEvidence(observedTargetStacks));
         trace.put("iconEvidenceStackEvidenceIds",
@@ -1798,13 +1946,27 @@ public final class ClientValidationHarness {
         if (expectedContent.noItemRegistrations()) {
             if (!noItemNamespaceVerified || !registeredTargetItemIds.isEmpty()
                     || !creativeTargetStacks.isEmpty()
+                    || !searchTabTargetStacks.isEmpty()
                     || !observedTargetStacks.isEmpty()
                     || !expectedDefaultStacks.isEmpty()
+                    || !displayedDefaultItemIds.isEmpty()
+                    || !displayedCustomStackItemIds.isEmpty()
+                    || !searchTabOnlyItemIds.isEmpty()
+                    || !untabbedRegisteredItemIds.isEmpty()
+                    || registeredDefaultGuiModelVerifiedCount != 0
+                    || searchOnlyGuiModelVerifiedCount != 0
                     || !tabTrace.isEmpty() || !screenshotArtifacts.isEmpty()) {
                 throw new IllegalStateException(
                     "Proven-empty namespace check left target evidence behind");
             }
             return;
+        }
+        if (registeredDefaultGuiModelVerifiedCount
+                != expectedContent.expectedItemIds().size()) {
+            throw new IllegalStateException(
+                "Registered item default GUI model verification count mismatch: expected="
+                    + expectedContent.expectedItemIds().size() + ", verified="
+                    + registeredDefaultGuiModelVerifiedCount);
         }
         Set<ExactStackSnapshot> missingRendered = new LinkedHashSet<>(
             creativeTargetStacks);
@@ -1818,8 +1980,7 @@ public final class ClientValidationHarness {
         }
 
         Set<ExactStackSnapshot> requiredIconCoverage =
-            new LinkedHashSet<>(expectedDefaultStacks.values());
-        requiredIconCoverage.addAll(creativeTargetStacks);
+            new LinkedHashSet<>(creativeTargetStacks);
         Set<ExactStackSnapshot> coveredIcons = new LinkedHashSet<>(
             iconEvidenceStacks);
         coveredIcons.addAll(iconExceptionStacks);

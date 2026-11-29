@@ -89,6 +89,46 @@ class RouteArchiveInitTests(unittest.TestCase):
             observed = dict(line.split(': ', 1) for line in manifest.splitlines() if ': ' in line)
             self.assertEqual(exported['manifest'], observed)
 
+    def test_main_resource_excludes_and_excluded_generated_resources_are_recorded(self):
+        with tempfile.TemporaryDirectory(prefix='modporter-route-archive-excludes-') as directory:
+            project = Path(directory) / 'excludeprobe'
+            (project / 'src/main/java/probe').mkdir(parents=True)
+            (project / 'src/generated/resources/.cache').mkdir(parents=True)
+            (project / 'src/generated/resources/data/example/.wiki').mkdir(parents=True)
+            (project / 'src/generated/resources/data/example/recipe').mkdir(parents=True)
+            (project / 'settings.gradle').write_text("rootProject.name = 'excludeprobe'\n", encoding='utf-8')
+            build = BUILD + '''
+sourceSets.main {
+    resources {
+        srcDir("src/generated/resources")
+        exclude(".cache/")
+        exclude("data/example/.wiki")
+    }
+}
+'''
+            (project / 'build.gradle').write_text(build, encoding='utf-8')
+            (project / 'src/main/java/probe/Probe.java').write_text('package probe; public class Probe {}\n', encoding='utf-8')
+            (project / 'src/generated/resources/.cache/hash.txt').write_text('cached\n', encoding='utf-8')
+            (project / 'src/generated/resources/data/example/.wiki/info.json').write_text('{"wiki":true}\n', encoding='utf-8')
+            (project / 'src/generated/resources/data/example/recipe/a.json').write_text('{"recipe":true}\n', encoding='utf-8')
+            record = Path(directory) / 'route-archive.json'
+            environment = dict(os.environ, JAVA_HOME=str(JDK), TEMP=directory, TMP=directory)
+            result = subprocess.run(
+                [str(GRADLE), 'build', 'modporterRouteArchive', '--init-script', str(INIT),
+                 '--project-prop', 'modporterArchiveProject=:',
+                 '--project-prop', f'modporterArchiveExport={record.as_posix()}',
+                 '--offline', '--no-configuration-cache', '--no-daemon', '--console=plain', '--no-scan'],
+                cwd=project, env=environment, capture_output=True, text=True,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            exported = json.loads(record.read_text(encoding='utf-8'))
+            self.assertEqual(exported['resourceExcludes'], ['.cache/', 'data/example/.wiki'])
+            self.assertEqual(exported['excludedGeneratedResources'], ['data/example/.wiki/info.json'])
+            with zipfile.ZipFile(exported['archive']['path']) as archive:
+                names = set(archive.namelist())
+            self.assertIn('data/example/recipe/a.json', names)
+            self.assertNotIn('data/example/.wiki/info.json', names)
+
 
 if __name__ == '__main__':
     unittest.main()

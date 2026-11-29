@@ -458,6 +458,27 @@ public final class LegacyGeometries {
         }
     }
 
+    /**
+     * Whether [location] resolves to an unbaked model owned by this mod's {@link LegacyGeometries} (or its parent chain),
+     * used when a native datagen run emits vanilla SingleVariant or CuboidItemModelWrapper wrappers around it.
+     */
+    public static boolean reachesOwnGeometry(net.minecraft.client.resources.model.ModelBaker baker, Identifier location) {
+        for (ResolvedModel current = baker.getModel(location); current != null; current = current.parent()) {
+            if (current.wrapped() instanceof Model) return true;
+        }
+        return false;
+    }
+
+    /** Bake a single block-state variant whose model reaches {@link Model} through {@link LegacyBlockModelBridge}. */
+    public static BlockStateModel bakeBlockVariant(Variant variant, BlockState state, net.minecraft.client.resources.model.ModelBaker baker) {
+        return new LegacyBlockModelBridge(baker.compute(new BakeKey(variant.modelLocation(), variant.modelState())), state);
+    }
+
+    /** Bake an item model whose model reaches {@link Model} through {@link LegacyItemModelBridge}. */
+    public static ItemModel bakeItemModel(Identifier model, ItemModel.BakingContext context, Matrix4fc transformation) {
+        return new ItemGeometry(model).bake(context, transformation);
+    }
+
     /** A block state variant whose model reaches 1.21.1 custom geometry. */
     record BlockStateGeometry(Identifier model, Variant.SimpleModelState state) implements CustomUnbakedBlockStateModel {
         static final MapCodec<BlockStateGeometry> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(

@@ -9,6 +9,7 @@ import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -173,9 +174,32 @@ class Neo2612TransferContracts {
                 require(owner in setOf("net.neoforged.neoforge.common.extensions.ILevelExtension", "net.neoforged.neoforge.common.extensions.IEntityExtension",
                     "net.minecraft.world.level.Level", "net.minecraft.world.entity.Entity")) { "Item capability query has an unknown source receiver: $call" }
                 actions += {
-                    val raw = call.clone()
-                    raw.getArgument(0).asFieldAccessExpr().setScope(StaticJavaParser.parseExpression("net.neoforged.neoforge.capabilities.Capabilities.Item"))
-                    call.replace(MethodCallExpr(StaticJavaParser.parseExpression(target), "wrap").addArgument(raw))
+                    val receiver = call.scope.map { it.clone() }.orElseGet { ThisExpr() }
+                    when {
+                        argument.nameAsString == "BLOCK" && call.arguments.size in setOf(3, 5) -> {
+                            val replaced = MethodCallExpr(StaticJavaParser.parseExpression(target), "block")
+                            replaced.addArgument(receiver)
+                            call.arguments.drop(1).forEach { replaced.addArgument(it.clone()) }
+                            call.replace(replaced)
+                        }
+                        argument.nameAsString == "ENTITY" && call.arguments.size in setOf(1, 2) -> {
+                            val replaced = MethodCallExpr(StaticJavaParser.parseExpression(target), "entity")
+                            replaced.addArgument(receiver)
+                            call.arguments.drop(1).forEach { replaced.addArgument(it.clone()) }
+                            call.replace(replaced)
+                        }
+                        argument.nameAsString == "ENTITY_AUTOMATION" && call.arguments.size == 2 -> {
+                            val replaced = MethodCallExpr(StaticJavaParser.parseExpression(target), "entityAutomation")
+                            replaced.addArgument(receiver)
+                            call.arguments.drop(1).forEach { replaced.addArgument(it.clone()) }
+                            call.replace(replaced)
+                        }
+                        else -> {
+                            val raw = call.clone()
+                            raw.getArgument(0).asFieldAccessExpr().setScope(StaticJavaParser.parseExpression("net.neoforged.neoforge.capabilities.Capabilities.Item"))
+                            call.replace(MethodCallExpr(StaticJavaParser.parseExpression(target), "wrap").addArgument(raw))
+                        }
+                    }
                 }
             } else {
                 require(owner == "net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent") { "Capability registration owner is not bound: $call" }

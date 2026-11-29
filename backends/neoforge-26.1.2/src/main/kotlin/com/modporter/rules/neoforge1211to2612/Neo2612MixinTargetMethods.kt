@@ -35,6 +35,26 @@ class Neo2612MixinTargetMethods {
         private const val INJECT = "org.spongepowered.asm.mixin.injection.Inject"
         private const val REDIRECT = "org.spongepowered.asm.mixin.injection.Redirect"
         private const val AT = "org.spongepowered.asm.mixin.injection.At"
+        private const val FLOWING_FLUID = "net.minecraft.world.level.material.FlowingFluid"
+        private const val FLOWING_FLUID_CAN_PASS_THROUGH_SOURCE =
+            "canPassThrough(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/world/level/material/Fluid;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/Direction;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/material/FluidState;)Z"
+        private const val FLOWING_FLUID_CAN_MAYBE_PASS_THROUGH_TARGET =
+            "canMaybePassThrough(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/Direction;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/material/FluidState;)Z"
+        private val FLOWING_FLUID_SOURCE_PARAMS = listOf(
+            "net.minecraft.world.level.BlockGetter",
+            "net.minecraft.world.level.material.Fluid",
+            "net.minecraft.core.BlockPos",
+            "net.minecraft.world.level.block.state.BlockState",
+            "net.minecraft.core.Direction",
+            "net.minecraft.core.BlockPos",
+            "net.minecraft.world.level.block.state.BlockState",
+            "net.minecraft.world.level.material.FluidState"
+        )
+        private const val FLOWING_FLUID_EVIDENCE =
+            "1.21.1 FlowingFluid#canPassThrough (called from getSpread); " +
+                "26.1.2 net/minecraft/world/level/material/FlowingFluid.java:319-373 " +
+                "(sha256 18b08c235f8f84909ed72ed3db31fb9b5a5cb0561099c91f8efe885779e8d6e0) " +
+                "calls 7-arg canMaybePassThrough directly from getSpread without a Fluid parameter"
         private val CREATIVE_REDIRECTS = listOf(
             CreativeRedirect("net.minecraft.server.network.ServerGamePacketListenerImpl", "handleSetCreativeModeSlot",
                 "(Lnet/minecraft/network/protocol/game/ServerboundSetCreativeModeSlotPacket;)V",
@@ -121,6 +141,67 @@ class Neo2612MixinTargetMethods {
         }
     }
 
+    private fun flowingFluidCanPassThrough(unit: CompilationUnit, type: ClassOrInterfaceDeclaration, method: MethodDeclaration,
+                                           annotation: AnnotationExpr, targets: List<String>): (() -> Unit)? {
+        val references = values(member(annotation, "method")) + values(member(annotation, "value"))
+        val stringLiterals = references.mapNotNull { it as? StringLiteralExpr }
+        val names = stringLiterals.map { it.asString() }
+        val matched = names.any { it == "canPassThrough" || it.startsWith("canPassThrough(") } ||
+            (annotation.nameAsString == "Shadow" && method.nameAsString == "canPassThrough")
+        if (!matched) return null
+        val where = "${type.nameAsString}#${method.nameAsString}"
+        require(targets == listOf(FLOWING_FLUID) && qualified(annotation) == INJECT &&
+            references.size == 1 && stringLiterals.size == 1 &&
+            names.single() in setOf("canPassThrough", FLOWING_FLUID_CAN_PASS_THROUGH_SOURCE) &&
+            (member(annotation, "cancellable") as? BooleanLiteralExpr)?.value == true &&
+            member(annotation, "locals") == null) {
+            "@${annotation.nameAsString} $where names FlowingFluid#canPassThrough; only a cancellable @Inject at HEAD vetoing horizontal spread has a proven 26.1.2 transport to canMaybePassThrough"
+        }
+        val at = member(annotation, "at")
+        val atHead = when (at) {
+            is SingleMemberAnnotationExpr -> (at.memberValue as? StringLiteralExpr)?.asString() == "HEAD" && qualified(at) == AT
+            is NormalAnnotationExpr -> at.pairs.size == 1 && at.pairs.single().nameAsString == "value" &&
+                (at.pairs.single().value as? StringLiteralExpr)?.asString() == "HEAD" && qualified(at) == AT
+            else -> false
+        }
+        require(atHead) { "@Inject $where on FlowingFluid#canPassThrough must target @At(\"HEAD\") to retarget safely to canMaybePassThrough" }
+        val body = method.body.orElse(null)
+        val paramTypes = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() }
+        require(!method.isStatic && method.type.isVoidType && body != null &&
+            method.parameters.size == 9 && paramTypes.take(8) == FLOWING_FLUID_SOURCE_PARAMS &&
+            paramTypes[8]?.substringBefore('<') == "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable") {
+            "@Inject $where does not match FlowingFluid#canPassThrough(BlockGetter, Fluid, BlockPos, BlockState, Direction, BlockPos, BlockState, FluidState) with CallbackInfoReturnable"
+        }
+        val fluidParam = method.parameters[1]
+        val cirParam = method.parameters[8]
+        require(body.findAll(SimpleName::class.java).none { it.identifier == fluidParam.nameAsString }) {
+            "@Inject $where reads its Fluid parameter `${fluidParam.nameAsString}`, so it cannot be retargeted to Fluid-less canMaybePassThrough"
+        }
+        val cirReads = body.findAll(NameExpr::class.java).filter { it.nameAsString == cirParam.nameAsString }
+        val allFalseVetoes = cirReads.isNotEmpty() && cirReads.all { expr ->
+            val call = expr.parentNode.orElse(null) as? MethodCallExpr ?: return@all false
+            call.scope.orElse(null) === expr && call.nameAsString == "setReturnValue" &&
+                call.arguments.size == 1 && (call.getArgument(0) as? BooleanLiteralExpr)?.value == false
+        }
+        require(allFalseVetoes) {
+            "@Inject $where uses callback `${cirParam.nameAsString}` outside `setReturnValue(false)`; only pure false vetoes map identically to canMaybePassThrough"
+        }
+        val methodLiteral = stringLiterals.single()
+        notes += ReportNote("Mixin handler retargeted", "$where: FlowingFluid#canPassThrough retargets to 7-arg canMaybePassThrough(...)Z with unused Fluid parameter removed. Evidence: $FLOWING_FLUID_EVIDENCE.")
+        return {
+            methodLiteral.setValue(FLOWING_FLUID_CAN_MAYBE_PASS_THROUGH_TARGET)
+            fluidParam.remove()
+            val types = unit.types.toList()
+            val fluidUsedOutsideImports = types.any { t ->
+                t.findAll(SimpleName::class.java).any { it.identifier == "Fluid" }
+            }
+            if (!fluidUsedOutsideImports) {
+                unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.world.level.material.Fluid" }
+                    .toList().forEach { it.remove() }
+            }
+        }
+    }
+
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
@@ -129,11 +210,15 @@ class Neo2612MixinTargetMethods {
                 values(member(mixin, "targets")).mapNotNull { (it as? StringLiteralExpr)?.asString()?.replace('/', '.')?.replace('$', '.') }
             val changes = CHANGES.filter { it.owner in targets }
             val creative = CREATIVE_REDIRECTS.any { it.owner in targets }
-            if (changes.isEmpty() && !creative) continue
+            val flowingFluid = FLOWING_FLUID in targets
+            if (changes.isEmpty() && !creative && !flowingFluid) continue
             for (method in type.methods) {
                 for (annotation in method.annotations) {
                     if (creative && annotation.nameAsString.substringAfterLast('.') == "Redirect") {
                         creativeRedirect(method, annotation, targets)?.let(actions::add)
+                    }
+                    if (flowingFluid) {
+                        flowingFluidCanPassThrough(unit, type, method, annotation, targets)?.let(actions::add)
                     }
                     val references = values(member(annotation, "method")) + values(member(annotation, "value"))
                     val names = references.mapNotNull { (it as? StringLiteralExpr)?.asString() }

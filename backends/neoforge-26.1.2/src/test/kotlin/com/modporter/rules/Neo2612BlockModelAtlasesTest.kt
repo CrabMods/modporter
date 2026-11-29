@@ -1,7 +1,10 @@
 package com.modporter.rules
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
 import com.modporter.rules.neoforge1211to2612.Neo2612BlockModelAtlases
 import com.modporter.rules.neoforge1211to2612.Neo2612CutoutAtlas
+import com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -79,5 +82,64 @@ class Neo2612BlockModelAtlasesTest {
         val generated = temp.resolve("src/generated/resources")
         val target = generated.resolve(root.relativize(base)); target.parent.createDirectories(); java.nio.file.Files.move(base, target)
         assertFailsWith<IllegalArgumentException> { plan(extra = listOf(generated)) }
+    }
+    @Test fun `mixed atlas cuboid item models rewrite item faces while leaving single atlas items untouched`() {
+        temp.resolve("gradle.properties").writeText("mod_id=example\n")
+        put("assets/example/models/item/gadget/item.json", """
+            {"parent":"block/block","textures":{"casing":"example:block/casing","grip":"example:item/grip"},
+             "elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"north":{"texture":"#casing"},"south":{"texture":"#grip"}}}]}
+        """.trimIndent())
+        put("assets/example/models/item/sword_trim.json", """{"parent":"item/generated","textures":{"layer0":"example:item/sword","layer1":"trims/items/chestplate_trim"}}""")
+        val png = root.resolve("assets/example/textures/item/grip.png"); png.parent.createDirectories(); png.writeBytes(byteArrayOf(1, 2, 3))
+        val swordPng = root.resolve("assets/example/textures/item/sword.png"); swordPng.writeBytes(byteArrayOf(4, 5, 6))
+        val changes = plan()
+        val gadget = root.resolve("assets/example/models/item/gadget/item.json")
+        val trim = root.resolve("assets/example/models/item/sword_trim.json")
+        assertTrue(gadget in changes)
+        assertFalse(trim in changes)
+        val after = Json.parseToJsonElement(changes.getValue(gadget)).jsonObject
+        val alias = "example:block/modporter_legacy_atlas/example/item/grip"
+        assertEquals(JsonPrimitive(alias), after.getValue("textures").jsonObject["grip"])
+        val atlas = Json.parseToJsonElement(changes.getValue(root.resolve(Neo2612CutoutAtlas.ATLAS))).jsonObject
+        assertEquals(Json.parseToJsonElement("""[{"type":"minecraft:single","resource":"example:item/grip","sprite":"$alias"}]"""), atlas["sources"])
+        for ((p, text) in changes) { p.parent.createDirectories(); p.writeText(text) }
+        assertTrue(plan().isEmpty())
+    }
+    @Test fun `standalone partial models stitch generated model item sprites and register baker mixin idempotently`() {
+        temp.resolve("gradle.properties").writeText("mod_id=example\n")
+        val java = temp.resolve("src/main/java/example/AllPartials.java")
+        java.parent.createDirectories()
+        java.writeText("package example; public class AllPartials { PartialModel BOX; }")
+        val generated = temp.resolve("src/generated/resources")
+        val pkgModel = generated.resolve("assets/example/models/item/package/box.json")
+        pkgModel.parent.createDirectories()
+        pkgModel.writeText("""{"textures":{"0":"example:item/package_box"}}""")
+        val png = root.resolve("assets/example/textures/item/package_box.png"); png.parent.createDirectories(); png.writeBytes(byteArrayOf(7, 8, 9))
+        assertTrue(Neo2612BlockModelAtlases.hasStandaloneUsers(temp))
+        val standalone = Neo2612BlockModelAtlases.standaloneItemAliases(temp, listOf(root, generated))
+        val alias = "example:block/modporter_legacy_atlas/example/item/package_box"
+        assertEquals(mapOf("example:item/package_box" to alias), standalone)
+        val updates = linkedMapOf<Path, String>()
+        Neo2612BlockModelAtlases.migrate(temp, listOf(root, generated), { updates[it] ?: it.readText() }, { it in updates || it.isRegularFile() }, null, standalone) { p, text -> updates[p] = text }
+        val atlasFile = root.resolve(Neo2612CutoutAtlas.ATLAS)
+        assertEquals(setOf(atlasFile), updates.keys)
+        atlasFile.parent.createDirectories(); atlasFile.writeText(updates.getValue(atlasFile))
+        val mixins = Neo2612GeneratedMixins()
+        Neo2612BlockModelAtlases.registerStandaloneMixinIfNeeded(temp, mixins)
+        val registered = mixins.registered(temp).single()
+        assertEquals("LegacyStandaloneBlockAtlasMixin", registered.name)
+        val renderedMixin = registered.source.replace("@PACKAGE@", "com.modporter.generated.example.v2612.mixin")
+        assertTrue(renderedMixin.contains(""""example:item/package_box", "$alias""""))
+        assertEquals(2, Regex("""@Redirect\(""").findAll(renderedMixin).count())
+        assertTrue(renderedMixin.contains("getTopGeometry().bake("))
+        assertTrue(renderedMixin.contains("ResolvedModel.resolveParticleMaterial("))
+        assertTrue(renderedMixin.contains("key.compute(this)"))
+        val parsed = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)).parse(renderedMixin)
+        assertTrue(parsed.isSuccessful, parsed.problems.joinToString("\n"))
+        val rerunUpdates = linkedMapOf<Path, String>()
+        val rerunStandalone = Neo2612BlockModelAtlases.standaloneItemAliases(temp, listOf(root, generated))
+        assertEquals(standalone, rerunStandalone)
+        Neo2612BlockModelAtlases.migrate(temp, listOf(root, generated), { rerunUpdates[it] ?: it.readText() }, { it in rerunUpdates || it.isRegularFile() }, null, rerunStandalone) { p, text -> rerunUpdates[p] = text }
+        assertTrue(rerunUpdates.isEmpty())
     }
 }

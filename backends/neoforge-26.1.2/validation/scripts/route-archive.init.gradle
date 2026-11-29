@@ -144,6 +144,36 @@ gradle.projectsEvaluated { g ->
                 }
                 origins
             }
+            def sourceSets = p.extensions.findByType(org.gradle.api.tasks.SourceSetContainer)
+            def mainResources = sourceSets != null ? sourceSets.findByName('main')?.resources : null
+            def resourceExcludes = mainResources != null ? mainResources.excludes.collect { it.toString() }.unique().sort() : []
+            def excludedGeneratedResources = []
+            def genRoot = new File(p.projectDir, 'src/generated/resources').canonicalFile
+            if (mainResources != null && genRoot.isDirectory() && mainResources.srcDirs.any { it.canonicalFile == genRoot }) {
+                def included = [] as Set
+                def includes = mainResources.includes
+                p.fileTree(genRoot) { tree ->
+                    if (!includes.isEmpty()) {
+                        tree.include(includes)
+                    }
+                    if (!resourceExcludes.isEmpty()) {
+                        tree.exclude(resourceExcludes)
+                    }
+                }.visit { details ->
+                    if (!details.directory) {
+                        included << details.relativePath.pathString
+                    }
+                }
+                p.fileTree(genRoot).visit { details ->
+                    if (!details.directory) {
+                        def rel = details.relativePath.pathString
+                        if (!(rel.split('/') as List).contains('.cache') && !included.contains(rel)) {
+                            excludedGeneratedResources << rel
+                        }
+                    }
+                }
+                excludedGeneratedResources.sort()
+            }
             def shadow = p.tasks.findByName('shadowJar')
             def archiveTask = shadow != null ? shadow : p.tasks.getByName('jar')
             def archive = archiveTask.archiveFile.get().asFile.canonicalFile
@@ -154,7 +184,10 @@ gradle.projectsEvaluated { g ->
                               def resolved = v instanceof org.gradle.api.provider.Provider ? v.getOrNull() : v
                               resolved == null ? [:] : [(k.toString()): resolved.toString()]
                           },
-                          excludedLintTasks: excludedLint, shadow: null]
+                          excludedLintTasks: excludedLint,
+                          resourceExcludes: resourceExcludes,
+                          excludedGeneratedResources: excludedGeneratedResources,
+                          shadow: null]
             if (shadow != null) {
                 def sources = []
                 shadow.source.visit { details ->

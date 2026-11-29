@@ -156,6 +156,10 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             "minecraft:cutout" to "CUTOUT", "minecraft:translucent" to "TRANSLUCENT", "minecraft:tripwire" to "TRIPWIRE")
         const val LEVEL_RENDERER_SOURCE = "net/minecraft/client/renderer/LevelRenderer.java"
         const val LEVEL_RENDERER_SHA256 = "0dc0f37214f1228f86911674c8f3fb5a9aa34d6e328f1ec730e9208781976a11"
+        const val BLOCK_STATE_MODEL_SOURCE = "net/minecraft/client/renderer/block/dispatch/BlockStateModel.java"
+        const val BLOCK_STATE_MODEL_SHA256 = "48541a453af496802d59c8a97c978686606fbe06c7745edbe48b38ca4979041c"
+        const val CUBOID_ITEM_MODEL_SOURCE = "net/minecraft/client/renderer/item/CuboidItemModelWrapper.java"
+        const val CUBOID_ITEM_MODEL_SHA256 = "d6d5f915303d9a29f7b29822e5cdd95bee7f2d21f3bd8afa555700f6c0761656"
         val RUNTIME = listOf("LegacyBakedModel", "LegacyBakedModelWrapper", "LegacyBakedQuad", "LegacyItemOverrides", "LegacyModelBaker",
             "LegacyChunkRenderTypeSet", "LegacyRenderTypes", "LegacyItemTransforms", "LegacyModelResourceLocation", "LegacyLayers")
         val MOD_RUNTIME = listOf("LegacyBakedModels", "LegacyBlockModelBridge", "LegacyItemModelBridge", "LegacyCutoutSprites", "LegacyBlockRenderer")
@@ -170,6 +174,8 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
     private var geometry = false
     /** Whether the project names NeoForge 21.1 quad building or transforming (needs the generated quad runtime). */
     private var quads = false
+    /** Whether the project needs the legacy composite loader even if it registers no Java geometry loaders. */
+    private var legacyComposites = false
     /** Ids of the 1.21.1 geometry loaders the project registers. */
     private val loaders = sortedSetOf<String>()
     /** Models reaching those loaders, with their 1.21.1 render type hint (empty for none). */
@@ -251,15 +257,35 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             failures.putIfAbsent(unit, "A library installs or reads 1.21.1 baked models through the model registry; " +
                 "the 26.1.2 bridges belong to the consuming mod's port and need a linked contract")
         }
-        // 1.21.1 render type hints of the models reaching the registered geometry, resolved through their parents.
-        if (loaders.isNotEmpty() && modId != null) try {
+        // A project with legacy composite models (per-child render types or order) needs LegacyGeometries and LegacyCompositeModel even when it registers no custom Java geometry loader.
+        if (modId != null) try {
             val resources = resourceRoots()
-            for (id in Neo2612LegacyGeometryResources.models(resources)) {
-                val loader = Neo2612LegacyGeometryResources.loader(resources, id) ?: continue
-                if (loader in loaders) hints[id] = Neo2612LegacyGeometryResources.hint(resources, id).orEmpty()
+            if (detectLegacyComposites(resources)) {
+                legacyComposites = true
+                used = true
+                registry = true
+                geometry = true
             }
         } catch (failure: IllegalArgumentException) {
-            failures.putIfAbsent(requireNotNull(registryUnit), failure.message ?: failure.toString())
+            val targetUnit = registryUnit ?: units.firstOrNull()
+            if (targetUnit != null) failures.putIfAbsent(targetUnit, failure.message ?: failure.toString())
+            else throw failure
+        }
+        // 1.21.1 render type hints of the models reaching the registered geometry or legacy composite, resolved through their parents.
+        val spec = geometrySpec
+        if (spec != null) try {
+            val resources = resourceRoots()
+            val geometryResources = Neo2612LegacyGeometryResources()
+            for (id in Neo2612LegacyGeometryResources.models(resources)) {
+                val loader = Neo2612LegacyGeometryResources.loader(resources, id) ?: continue
+                val reaches = loader in loaders || loader == spec.compositeLoader ||
+                    (loader == "neoforge:composite" && runCatching { geometryResources.reaches(resources, spec, id) }.getOrDefault(false))
+                if (reaches) hints[id] = Neo2612LegacyGeometryResources.hint(resources, id).orEmpty()
+            }
+        } catch (failure: IllegalArgumentException) {
+            val targetUnit = registryUnit ?: units.firstOrNull()
+            if (targetUnit != null) failures.putIfAbsent(targetUnit, failure.message ?: failure.toString())
+            else throw failure
         }
         // The breaking overlay mixin hands the real level to installed bridges, which only a registry user installs.
         if (used && modId != null && registry && failures.isEmpty()) {
@@ -267,6 +293,30 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             mixins.register(project, Neo2612GeneratedMixins.Mixin("LegacyBakedModelBreakingMixin", template, "net.minecraft.client.renderer.LevelRenderer",
                 LEVEL_RENDERER_SOURCE, LEVEL_RENDERER_SHA256, Neo2612GeneratedMixins.Side.CLIENT, family = "legacy baked models"))
         }
+        if (spec != null && failures.isEmpty()) {
+            val variantMixin = template("LegacyGeometryVariantRootMixin").replace("@MODEL_PACKAGE@", pkg)
+            mixins.register(project, Neo2612GeneratedMixins.Mixin("LegacyGeometryVariantRootMixin", variantMixin,
+                "net.minecraft.client.renderer.block.dispatch.BlockStateModel${'$'}SimpleCachedUnbakedRoot",
+                BLOCK_STATE_MODEL_SOURCE, BLOCK_STATE_MODEL_SHA256, Neo2612GeneratedMixins.Side.CLIENT, family = "legacy baked models"))
+            val itemMixin = template("LegacyGeometryCuboidItemMixin").replace("@MODEL_PACKAGE@", pkg)
+            mixins.register(project, Neo2612GeneratedMixins.Mixin("LegacyGeometryCuboidItemMixin", itemMixin,
+                "net.minecraft.client.renderer.item.CuboidItemModelWrapper${'$'}Unbaked",
+                CUBOID_ITEM_MODEL_SOURCE, CUBOID_ITEM_MODEL_SHA256, Neo2612GeneratedMixins.Side.CLIENT, family = "legacy baked models"))
+        }
+    }
+
+    private fun detectLegacyComposites(resources: List<Path>): Boolean {
+        val mod = modId ?: return false
+        val builtins = Neo2612BuiltinModelLoaders()
+        val legacyLoader = "$mod:${Neo2612LegacyGeometryResources.LEGACY_COMPOSITE}"
+        for (id in Neo2612LegacyGeometryResources.models(resources)) {
+            val content = Neo2612LegacyGeometryResources.model(resources, id) ?: continue
+            val raw = (content["loader"] as? JsonPrimitive)?.contentOrNull ?: continue
+            val loader = Neo2612LegacyGeometryResources.modelId(raw)
+            if (loader == legacyLoader) return true
+            if (loader == Neo2612BuiltinModelLoaders.COMPOSITE && builtins.compositeDifference(resources, id, content) != null) return true
+        }
+        return false
     }
 
     private fun template(name: String) = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
@@ -1314,8 +1364,8 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
     /** The resource roots the resources pass migrates (with carried data generator outputs). */
     private fun resourceRoots() = (roots + Neo2612CarriedOutputs.roots(project)).filter { it.isDirectory() }
 
-    /** The mod's registered geometry loaders, whose model definitions the resources pass rewrites ([Neo2612LegacyGeometryResources]). */
-    val geometrySpec: Neo2612LegacyGeometryResources.Spec? get() = modId?.takeIf { loaders.isNotEmpty() }?.let { Neo2612LegacyGeometryResources.Spec(it, loaders.toSet()) }
+    /** The mod's registered geometry loaders (or legacy composite loader), whose model definitions the resources pass rewrites ([Neo2612LegacyGeometryResources]). */
+    val geometrySpec: Neo2612LegacyGeometryResources.Spec? get() = modId?.takeIf { loaders.isNotEmpty() || legacyComposites }?.let { Neo2612LegacyGeometryResources.Spec(it, loaders.toSet()) }
 
     /**
      * Blocks of this mod whose block state definition is a variant map (no multipart) of single variants each reaching the
@@ -1420,8 +1470,8 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
         val runtime = (if (mod != null && registry) RUNTIME + MOD_RUNTIME else RUNTIME) + (if (geometry) GEOMETRY_RUNTIME else emptyList()) +
             (if (quads) QUAD_RUNTIME else emptyList()) +
             (if (simpleModel) listOf("LegacySimpleBakedModel") else emptyList()) +
-            // The legacy composite (NeoForge 21.1 CompositeModel) reads composites whose children reach this mod's geometry.
-            (if (mod != null && loaders.isNotEmpty()) listOf("LegacyGeometries", "LegacyCompositeModel") else emptyList()) +
+            // The legacy composite (NeoForge 21.1 CompositeModel) reads composites whose children reach this mod's geometry or need legacy composite semantics.
+            (if (mod != null && (loaders.isNotEmpty() || legacyComposites)) listOf("LegacyGeometries", "LegacyCompositeModel") else emptyList()) +
             (if (mod != null && loaders.isNotEmpty() && parentModelUnits.isNotEmpty()) listOf("LegacyBlockModel") else emptyList())
         for (name in runtime) {
             // The legacy ModelBaker keeps its 1.21.1 simple name (its single-type import is rewritten).
@@ -1435,8 +1485,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             if (name == "LegacyGeometries") text = text.replace("@GEOMETRY_HINTS@", hints.entries.joinToString(",\n        ") { (id, hint) -> "\"$id\", \"$hint\"" })
                 .replace("@GEOMETRY_DEPENDENCIES@", geometryDependencies.entries.joinToString(",\n        ") { (type, ids) -> "\"$type\", \"${ids.joinToString(" ")}\"" })
             if (name == "LegacyItemModelBridge") text = text
-                .replace("@CUSTOM_RENDERER@", "throw new IllegalStateException(\"1.21.1 baked model \" + resolved.getClass().getName() + \" of \" + item + \" is a custom renderer; \" +\n" +
-                    "            \"this port generates no legacy item renderer transport for it\");")
+                .replace("@CUSTOM_RENDERER@", bridgeCustomRenderer(render, customItemRenderers))
                 .replace("@ITEM_COLOR@", if (colors) "com.modporter.generated.$owner.v2612.client.LegacyItemVisuals.legacyColor(item, tint)" else "-1")
             if (name == "LegacyBlockRenderer") {
                 val shapes = requireNotNull(javaClass.getResourceAsStream(SHAPES_RESOURCE)).bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
@@ -1487,6 +1536,25 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             "            }\n" +
             "        }\n" +
             "        " + failure
+    }
+
+    /** The custom-renderer branch of LegacyItemModelBridge.update (1.21.1 ItemRenderer :154). */
+    private fun bridgeCustomRenderer(render: String, transported: Boolean): String {
+        if (!transported) {
+            return "throw new IllegalStateException(\"1.21.1 baked model \" + transformed.getClass().getName() + \" of \" + item + \" is a custom renderer; \" +\n" +
+                "            \"this port generates no legacy item renderer transport for it\");"
+        }
+        return "if (net.neoforged.neoforge.client.extensions.common.IClientItemExtensions.of(item) instanceof $render.LegacyClientItemExtensions extensions\n" +
+            "                && extensions.getCustomRenderer() != null) {\n" +
+            "            ItemStackRenderState.LayerRenderState layer = output.newLayer();\n" +
+            "            layer.setUsesBlockLight(resolved.usesBlockLight());\n" +
+            "            layer.setParticleMaterial(new Material.Baked(resolved.getParticleIcon(), false));\n" +
+            "            layer.setItemTransform(transform);\n" +
+            "            $render.LegacyItemRendererModel.setupLayer(layer, item, displayContext);\n" +
+            "            return;\n" +
+            "        }\n" +
+            "        throw new IllegalStateException(\"1.21.1 baked model \" + transformed.getClass().getName() + \" of \" + item + \" is a custom renderer, \" +\n" +
+            "            \"and the item has no migrated custom renderer (LegacyClientItemExtensions)\");"
     }
 
     /**

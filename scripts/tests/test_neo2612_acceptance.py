@@ -911,5 +911,132 @@ class RootLicenseFileTests(unittest.TestCase):
             self.verify({}, {**generated, "MODPORTER-LICENSES/extra.txt": "extra"}, self.SUPPORT)
 
 
+class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="modporter-neo2612-new-gates-")
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+
+    def test_verify_lane_checks_gui_coverage_and_four_way_item_partition(self):
+        import hashlib
+        import json
+        client = self.base / "client-lane"
+        (client / "screenshots").mkdir(parents=True)
+        (client / "screenshots/tab0.png").write_bytes(b"png")
+        src_root = self.base / "harness-src"
+        (src_root / "src").mkdir(parents=True)
+        harness_file = src_root / "src/H.java"
+        harness_file.write_text("class H {}\n", encoding="utf-8")
+        harness_sha = audit.sha(harness_file)
+        snap = f"src/H.java|{harness_file.stat().st_size}|{harness_sha}\n"
+        (client / "harness-source-manifest.json").write_text(json.dumps(dict(
+            projectRoot=str(src_root), rootSha256=hashlib.sha256(snap.encode()).hexdigest(),
+            fileCount=1, files=[dict(path="src/H.java", bytes=harness_file.stat().st_size, sha256=harness_sha)]
+        )), encoding="utf-8")
+        jar_sha = "a" * 64
+        trace = dict(
+            sessionId="s1", targetModId="example",
+            registeredItemSetExactMatch=True, occupiedSlotCoverageExact=True, targetSlotCoverageExact=True,
+            registeredDefaultGuiModelCoverageExact=True,
+            nativeScreenCloseObserved=True, mousePositionRestored=True, inventoryBaselineRestored=True,
+            expectedRegisteredItemIds=["example:a", "example:b", "example:c", "example:d"],
+            displayedDefaultItemIds=["example:a"],
+            displayedCustomStackItemIds=["example:b"],
+            searchTabOnlyItemIds=["example:c"],
+            untabbedRegisteredItemIds=["example:d"],
+            screenshots=[dict(asynchronousReadbackComplete=True, renderFramePostObserved=True, decodedPng=dict(fullyDecoded=True))],
+        )
+        (client / "client-creative-render-trace.json").write_text(json.dumps(trace), encoding="utf-8")
+        (client / "pristine-world-post-run.json").write_text(json.dumps(dict(passed=True)), encoding="utf-8")
+        (client / "original-source-baseline.json").write_text(json.dumps(dict(
+            originalSourceVerified=True, originalSource=dict(noItemRegistrations=False),
+            expectedContentManifest=dict(noItemRegistrations=False)
+        )), encoding="utf-8")
+        (client / "log-audit.json").write_text(json.dumps(dict(passed=True, findingCount=0)), encoding="utf-8")
+        harness = dict(
+            sessionId="s1", allScenariosPassed=True, failedCount=0, cleanupFailureCount=0,
+            processStartCount=1, worldLoadCount=1,
+            requestedScenarios=audit.SCENARIOS["client"], observedScenarios=audit.SCENARIOS["client"],
+            scenarioCount=len(audit.SCENARIOS["client"]),
+            scenarios=[dict(passed=True, cleanupPassed=True, unexecuted=False) for _ in audit.SCENARIOS["client"]],
+            target=dict(modId="example", jarSha256=jar_sha, originIsExpectedRegularJar=True, runtimeModJarInventory=[]),
+            naturalExitRequested=True, nativeOverworldSaveObserved=True,
+            integratedServerStoppedEventObserved=True, serverPlayerStateRestored=True,
+            expectedRegisteredItemCount=4, observedRegisteredItemCount=4,
+            registeredDefaultGuiModelVerifiedCount=4, registeredDefaultGuiModelCoverageExact=True,
+            creativeTargetStackCount=2,
+            occupiedSlotCount=2, occupiedSlotIconEvidenceCount=2, occupiedSlotIconExceptionCount=0,
+            targetSlotCount=2, targetSlotIconEvidenceCount=2, targetSlotIconExceptionCount=0,
+            screenshotCount=1,
+        )
+        (client / "harness.json").write_text(json.dumps(harness), encoding="utf-8")
+        (client / "runtime-session.json").write_text(json.dumps(dict(
+            passed=True, runtimeExitValidated=True, harnessValidated=True, exitCode=0,
+            sessionId="s1", harnessReceiptSha256=audit.sha(client / "harness.json")
+        )), encoding="utf-8")
+        (client / "validation-run.json").write_text(json.dumps(dict(
+            passed=True, lane="client", noItemRegistrations=False, exitResults=dict(gradle=0),
+            harnessSource=dict(unchanged=True, beforeRootSha256=hashlib.sha256(snap.encode()).hexdigest(),
+                               afterRootSha256=hashlib.sha256(snap.encode()).hexdigest()),
+            targetConfig=audit.artifact(client / "pristine-world-post-run.json"),
+        )), encoding="utf-8")
+        (client / "pristine-world-post-run.json").write_text(json.dumps(dict(passed=True)), encoding="utf-8")
+        # Rewrite targetConfig ref to a properties file so pinned_runtime_dependencies reads cleanly
+        props = client / "example.properties"
+        props.write_text("targetModId=example\n", encoding="utf-8")
+        run_doc = json.loads((client / "validation-run.json").read_text(encoding="utf-8"))
+        run_doc["targetConfig"] = audit.artifact(props)
+        (client / "validation-run.json").write_text(json.dumps(run_doc), encoding="utf-8")
+        self.assertTrue(audit.verify_lane(client, "client", jar_sha, "example")["passed"])
+
+        bad_trace = dict(trace, untabbedRegisteredItemIds=[])
+        (client / "client-creative-render-trace.json").write_text(json.dumps(bad_trace), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "does not equal expectedRegisteredItemIds"):
+            audit.verify_lane(client, "client", jar_sha, "example")
+
+        bad_trace2 = dict(trace, registeredDefaultGuiModelCoverageExact=False)
+        (client / "client-creative-render-trace.json").write_text(json.dumps(bad_trace2), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "registeredDefaultGuiModelCoverageExact"):
+            audit.verify_lane(client, "client", jar_sha, "example")
+
+    def test_verify_generated_resources_accepts_inherited_exclude_and_rejects_invented_exclude(self):
+        import zipfile
+        mod_in = self.base / "input"
+        mod_out = self.base / "candidate"
+        (mod_in).mkdir()
+        (mod_out / "src/generated/resources/data/example/.wiki").mkdir(parents=True)
+        (mod_out / "src/generated/resources/data/example/recipe").mkdir(parents=True)
+        wiki = mod_out / "src/generated/resources/data/example/.wiki/info.json"
+        recipe = mod_out / "src/generated/resources/data/example/recipe/a.json"
+        wiki.write_text('{"wiki":true}', encoding="utf-8")
+        recipe.write_text('{"ok":true}', encoding="utf-8")
+        (mod_in / "build.gradle").write_text(
+            'sourceSets.main { resources { exclude(".cache/"); exclude("data/example/.wiki") } }\n',
+            encoding="utf-8",
+        )
+        jar = self.base / "candidate.jar"
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr("data/example/recipe/a.json", recipe.read_bytes())
+        datagen = {"files": {
+            "data/example/.wiki/info.json": audit.sha(wiki),
+            "data/example/recipe/a.json": audit.sha(recipe),
+        }}
+        export = {
+            "resourceExcludes": [".cache/", "data/example/.wiki"],
+            "excludedGeneratedResources": ["data/example/.wiki/info.json"],
+        }
+        with zipfile.ZipFile(jar) as archive:
+            self.assertEqual(
+                audit.verify_generated_resources(mod_out, mod_in, datagen, export, archive),
+                ["data/example/.wiki/info.json"],
+            )
+            bad_export = {
+                "resourceExcludes": [".cache/", "data/example/.wiki"],
+                "excludedGeneratedResources": ["data/example/.wiki/info.json", "data/example/recipe/a.json"],
+            }
+            with self.assertRaisesRegex(ValueError, "without matching 1.21.1 exclude"):
+                audit.verify_generated_resources(mod_out, mod_in, datagen, bad_export, archive)
+
+
 if __name__ == "__main__":
     unittest.main()

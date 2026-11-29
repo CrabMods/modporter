@@ -101,10 +101,15 @@ public final class LegacyItemRendererModel implements ItemModel {
         // A 1.21.1 custom renderer drew every frame and owned its own foil.
         output.setAnimated();
         ItemStackRenderState.LayerRenderState layer = output.newLayer();
-        layer.setExtents(BLOCK_EXTENTS);
         layer.setLocalTransform(this.transformation);
-        layer.setupSpecialModel(RENDERER, new Argument(item.copy(), displayContext));
+        setupLayer(layer, item, displayContext);
         this.properties.applyToLayer(layer, displayContext);
+    }
+
+    /** Binds a single custom-rendered item layer to this model's extents and special renderer. */
+    public static void setupLayer(ItemStackRenderState.LayerRenderState layer, ItemStack item, ItemDisplayContext displayContext) {
+        layer.setExtents(BLOCK_EXTENTS);
+        layer.setupSpecialModel(RENDERER, new Argument(item.copy(), displayContext));
     }
 
     private record Argument(ItemStack stack, ItemDisplayContext context) {

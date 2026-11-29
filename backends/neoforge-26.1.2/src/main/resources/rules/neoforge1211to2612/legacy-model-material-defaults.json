@@ -5,5 +5,24 @@
   "vanillaParents": {
     "minecraft:block/cube_all": ["all"]
   },
+  "particlelessParents": [
+    "minecraft:block/block",
+    "minecraft:block/thin_block",
+    "minecraft:block/cube",
+    "minecraft:block/cube_directional",
+    "minecraft:block/cube_mirrored",
+    "minecraft:block/cube_north_west_mirrored",
+    "minecraft:block/dried_ghast",
+    "minecraft:block/template_candle",
+    "minecraft:block/template_two_candles",
+    "minecraft:block/template_three_candles",
+    "minecraft:block/template_four_candles",
+    "minecraft:block/template_item_frame",
+    "minecraft:block/template_item_frame_map",
+    "minecraft:item/template_bed",
+    "minecraft:item/template_chest",
+    "minecraft:item/template_shulker_box",
+    "neoforge:item/default"
+  ],
   "evidence": "1.21.1 BlockModel.getMaterial/findTextureEntry returns Material(LOCATION_BLOCKS, MissingTextureAtlasSprite.getLocation()) for an absent slot without a warning. cube_all aliases its six face slots to all. 26.1.2 TextureSlots.Resolver and ModelManager report absent references but use that same blocks-atlas missing sprite. An explicit absent-leaf default preserves the original geometry, particle material and sprite result. Authored values and project overrides of the vanilla parent are preserved."
 }
