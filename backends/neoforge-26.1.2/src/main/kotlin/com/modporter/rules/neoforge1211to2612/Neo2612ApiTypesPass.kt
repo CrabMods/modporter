@@ -1334,6 +1334,7 @@ class Neo2612ApiTypesPass(
                     actions += createRenderTypes.plan(unit)
                     actions += createSimpleActions.plan(unit)
                     actions += createWorldHooks.plan(unit, types())
+                    if (pinnedCreate) actions += Neo2612CreateToolboxStorage.planMenu(unit)
                     actions += createPersistence.plan(unit)
                     actions += createDeployer.plan(unit)
                     actions += createDeployerHandler.plan(unit)

@@ -1,6 +1,7 @@
 package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.SuperExpr
@@ -9,6 +10,16 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 /** Journal the compartment filters and synchronous slot arrangement of the audited Create toolbox. */
 internal object Neo2612CreateToolboxStorage {
     const val TYPE = "com.simibubi.create.content.equipment.toolbox.ToolboxInventory"
+
+    fun planMenu(unit: CompilationUnit): List<() -> Unit> {
+        val menu = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
+        if (menu.fullyQualifiedName.orElse(null) != "com.simibubi.create.content.equipment.toolbox.ToolboxMenu") return emptyList()
+        val notify = menu.getMethodsByName("quickMoveStack").single().findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "onContentsChanged" && it.scope.orElse(null)?.toString() == "contentHolder.inventory" &&
+                it.arguments.map(Any::toString) == listOf("index")
+        }
+        return listOf({ notify.setName("modporterMenuStackChanged") })
+    }
 
     fun plan(type: ClassOrInterfaceDeclaration, direct: ClassOrInterfaceType, helper: String): () -> Unit {
         val changed = type.getMethodsByName("onContentsChanged").single()
@@ -27,6 +38,14 @@ internal object Neo2612CreateToolboxStorage {
             update.replace(StaticJavaParser.parseExpression<MethodCallExpr>("$bridge.afterCommit(blockEntity::notifyUpdate)"))
             for (method in mutators) method.body.orElseThrow().addStatement(0, StaticJavaParser.parseStatement("beforeAccess();"))
 
+            // Quick-move shrinks the live stack. The explicit notification still settles the compartment
+            // and goes through the same journal-aware callback as changes made through the handler.
+            type.addMember(StaticJavaParser.parseMethodDeclaration("""
+                void modporterMenuStackChanged(int slot) {
+                    beforeAccess();
+                    onContentsChanged(slot);
+                }
+            """.trimIndent()))
             type.addMember(StaticJavaParser.parseBodyDeclaration("""
                 private static final class ModporterToolboxSnapshot {
                     final java.util.List<ItemStack> filterList;

@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
@@ -217,6 +218,45 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                     call.scope.orElseThrow().toString() == "level.getBlockState(relativePos.below())")
                 // The adjacent state's native occlusion is now precomputed; its position still selects the same state.
                 actions += { call.arguments.clear() }
+            }
+            "SchematicExport" -> {
+                val fill = owner.getMethodsByName("saveSchematic").single().findAll(MethodCallExpr::class.java)
+                    .single { it.nameAsString == "fillFromWorld" && it.scope.orElse(null)?.toString() == "structure" }
+                require(fill.arguments.map(Any::toString) == listOf("level", "origin", "bounds", "true", "Blocks.AIR"))
+                actions += { fill.setArgument(4, StaticJavaParser.parseExpression("java.util.List.of(Blocks.AIR)")) }
+            }
+            "TestFluids" -> {
+                val stream = owner.getMethodsByName("waterwheelMaterials").single().findAll(MethodCallExpr::class.java)
+                    .single { it.nameAsString == "stream" &&
+                        it.scope.orElse(null)?.toString() == "BuiltInRegistries.BLOCK.getOrCreateTag(BlockTags.PLANKS)" }
+                require(stream.arguments.isEmpty())
+                // An absent 1.21.1 tag yielded an empty named set; keep its empty iteration.
+                actions += { check(stream.replace(StaticJavaParser.parseExpression(
+                    "BuiltInRegistries.BLOCK.get(BlockTags.PLANKS).stream().flatMap(net.minecraft.core.HolderSet.Named::stream)"))) }
+            }
+            "TestMisc" -> {
+                val shear = owner.getMethodsByName("shearing").single().findAll(MethodCallExpr::class.java)
+                    .single { it.nameAsString == "shear" && it.scope.orElse(null)?.toString() == "sheep" }
+                require(shear.arguments.map(Any::toString) == listOf("SoundSource.NEUTRAL"))
+                // This is direct shearing with no item. The target's built-in loot table still
+                // produces one to three wool drops of the sheep's color without a tool predicate.
+                actions += {
+                    shear.arguments.addFirst(StaticJavaParser.parseExpression("helper.getLevel()"))
+                    shear.addArgument(StaticJavaParser.parseExpression("net.minecraft.world.item.ItemStack.EMPTY"))
+                }
+            }
+            "AllItemAttributeTypes" -> {
+                val fuel = owner.findAll(MethodReferenceExpr::class.java).single {
+                    it.identifier == "isFuel" && it.scope.toString() == "AbstractFurnaceBlockEntity"
+                }
+                val registration = fuel.parentNode.orElse(null) as? MethodCallExpr
+                require(registration?.nameAsString == "singleton" && registration.arguments.size == 2 &&
+                    registration.getArgument(0).asStringLiteralExpr().asString() == "furnace_fuel" && registration.getArgument(1) === fuel)
+                // 1.21.1 isFuel called the stack's NeoForge burn-time hook with a null recipe type.
+                actions += {
+                    check(fuel.replace(StaticJavaParser.parseExpression("(stack, level) -> stack.getBurnTime(null, level.fuelValues()) > 0")))
+                    unit.imports.removeIf { it.nameAsString == "net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity" }
+                }
             }
             "BlazeBurnerBlockEntity" -> {
                 val fuel = calls.single { it.nameAsString == "getBurnTime" }
