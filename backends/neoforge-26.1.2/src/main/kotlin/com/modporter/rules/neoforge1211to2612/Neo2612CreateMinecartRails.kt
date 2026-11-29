@@ -51,20 +51,23 @@ internal class Neo2612CreateMinecartRails(private val project: Path, private val
                 actions += { check(read.replace(StaticJavaParser.parseExpression("${read.scope}.push.$axis"))) }
             }
         }
-        if (owner == CONTROLLER) {
-            actions += planFurnaceWrites(unit)
-            actions += planControllerCallback(unit)
+        if (owner == CONTROLLER) actions += planFurnaceWrites(unit)
+        if (owner == CONTROLLER || owner == ASSEMBLER) actions += planRailCallback(unit)
+        if (owner == ASSEMBLER) {
+            val eligible = unit.primaryType.orElseThrow().getMethodsByName("canAssembleTo").single().findAll(MethodCallExpr::class.java)
+                .single { it.nameAsString == "canBeRidden" && it.scope.orElse(null)?.toString() == "cart" && it.arguments.isEmpty() }
+            // Old NeoForge's default recognized the RIDEABLE kind; 26.1.2 exposes that kind directly on the cart.
+            actions += { eligible.setName("isRideable") }
         }
         return actions
     }
 
-    private fun planControllerCallback(unit: CompilationUnit): () -> Unit {
+    private fun planRailCallback(unit: CompilationUnit): () -> Unit {
         val block = unit.primaryType.orElseThrow().asClassOrInterfaceDeclaration()
         val hook = block.getMethodsByName("onMinecartPass").single()
-        require(block.extendedTypes.single().resolve().describe() == BASE_RAIL && hook.isPublic &&
-            hook.parameters.map { it.type.resolve().describe() } == listOf("net.minecraft.world.level.block.state.BlockState",
-                "net.minecraft.world.level.Level", "net.minecraft.core.BlockPos", MINECART)) {
-            "Create's controller rail no longer declares the source minecart callback"
+        require(block.extendedTypes.single().nameAsString == "BaseRailBlock" && hook.isPublic && hook.type.isVoidType &&
+            hook.parameters.map { it.typeAsString.substringAfterLast('.') } == listOf("BlockState", "Level", "BlockPos", "AbstractMinecart")) {
+            "Create's rail no longer declares the source minecart callback: $hook"
         }
         val annotation = hook.annotations.single { it.nameAsString == "Override" }
         used = true
@@ -121,11 +124,11 @@ internal class Neo2612CreateMinecartRails(private val project: Path, private val
         const val FURNACE = "net.minecraft.world.entity.vehicle.MinecartFurnace"
         const val EXTENSION = "net.neoforged.neoforge.common.extensions.IAbstractMinecartExtension"
         const val RAIL_EXTENSION = "net.neoforged.neoforge.common.extensions.IBaseRailBlockExtension"
-        const val BASE_RAIL = "net.minecraft.world.level.block.BaseRailBlock"
         const val SIMULATION = "com.simibubi.create.content.contraptions.minecart.MinecartSim2020"
         const val COUPLING = "com.simibubi.create.content.contraptions.minecart.CouplingPhysics"
         const val CONTROLLER = "com.simibubi.create.content.redstone.rail.ControllerRailBlock"
-        val RAIL_USERS = setOf(SIMULATION, COUPLING, CONTROLLER, "com.simibubi.create.content.contraptions.OrientedContraptionEntity",
+        const val ASSEMBLER = "com.simibubi.create.content.contraptions.mounted.CartAssemblerBlock"
+        val RAIL_USERS = setOf(SIMULATION, COUPLING, CONTROLLER, ASSEMBLER, "com.simibubi.create.content.contraptions.OrientedContraptionEntity",
             "com.simibubi.create.content.contraptions.minecart.CouplingRenderer",
             "com.simibubi.create.content.contraptions.minecart.capability.MinecartController",
             "com.simibubi.create.content.contraptions.mounted.CartAssemblerBlockEntity")

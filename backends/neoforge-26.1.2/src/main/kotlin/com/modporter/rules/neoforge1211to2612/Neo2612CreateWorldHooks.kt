@@ -226,6 +226,36 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                 // The damaging node and its neighbor classification retain the old -1/8 malus pair.
                 actions += { path.setName("DAMAGING") }
             }
+            "CobbleGenLevel" -> {
+                val ignored = owner.getMethodsByName("levelEvent").single { it.parameters.size == 4 }
+                require(ignored.getParameter(0).typeAsString == "Player" && ignored.body.orElseThrow().statements.isEmpty())
+                actions += {
+                    ignored.getParameter(0).setType("net.minecraft.world.entity.Entity")
+                    unit.imports.removeIf { it.nameAsString == "net.minecraft.world.entity.player.Player" }
+                }
+            }
+            "ChromaticCompoundItem" -> {
+                val light = calls.single {
+                    it.nameAsString == "getLightBlock" && it.scope.orElse(null)?.toString() == "state"
+                }
+                require(light.arguments.map(Any::toString) == listOf("world", "testPos"))
+                // The scan selects the world state at testPos before reading its native light attenuation.
+                actions += { light.setName("getLightDampening"); light.arguments.clear() }
+            }
+            "BlankSailBlockItem" -> {
+                val undo = owner.getMethodsByName("removeFromBlockToItemMap").single()
+                require(undo.parameters.map { it.nameAsString } == listOf("blockToItemMap", "item") &&
+                    owner.getMethodsByName("registerBlocks").size == 1)
+                val body = undo.body.orElseThrow()
+                require(body.statements.first().toString() == "super.removeFromBlockToItemMap(blockToItemMap, item);")
+                val annotation = undo.annotations.single { it.nameAsString == "Override" }
+                // NeoForge removed the registry replacement hook. Keep this public operation available
+                // and keep the dyed entries in the normal virtual registration hook.
+                actions += {
+                    check(annotation.remove())
+                    body.statements[0] = StaticJavaParser.parseStatement("blockToItemMap.remove(getBlock());")
+                }
+            }
             "SchematicExport" -> {
                 val fill = owner.getMethodsByName("saveSchematic").single().findAll(MethodCallExpr::class.java)
                     .single { it.nameAsString == "fillFromWorld" && it.scope.orElse(null)?.toString() == "structure" }
