@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import java.nio.file.Path
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -214,7 +215,10 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
         val calls = units.flatMap { unit -> unit.findAll(MethodCallExpr::class.java) }
         val pinnedCreate = Neo2612CreateSourceSnapshot().matches(project)
         val createBuffers = if (pinnedCreate) bindCreateSafeBuffers(units, calls, legacyTypes) else emptySet()
-        if (pinnedCreate) bindCreateBlockExtensions(units)
+        if (pinnedCreate) {
+            bindCreateBlockExtensions(units)
+            bindCreateCustomRenderedItems(units)
+        }
         val createMethods = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
         createBuffers.mapTo(createMethods) { it.parentNode.orElseThrow() }
         fun inLegacy(node: Node): Boolean {
@@ -597,6 +601,28 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
         actions.getOrPut(unit) { mutableListOf() } += {
             orientation.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBlockEntityRenderer"))
             orientation.addArgument(NameExpr(buffer.nameAsString))
+        }
+    }
+
+    private fun bindCreateCustomRenderedItems(units: List<CompilationUnit>) {
+        val unit = units.single {
+            it.primaryType.orElse(null)?.fullyQualifiedName?.orElse(null) ==
+                "com.simibubi.create.foundation.item.render.CustomRenderedItems"
+        }
+        val owner = unit.primaryType.orElseThrow()
+        val test = owner.getMethodsByName("forEach").single().findAll(InstanceOfExpr::class.java).single()
+        val renderer = test.expression.asMethodCallExpr()
+        require(test.type.resolve().describe() == CREATE_CUSTOM_ITEM_RENDERER &&
+            renderer.nameAsString == "getCustomRenderer" && renderer.arguments.isEmpty() &&
+            renderer.scope.orElseThrow().toString() == "IClientItemExtensions.of(item)" &&
+            renderer.resolve().declaringType().qualifiedName == CLIENT_ITEM_EXTENSIONS)
+        val condition = StaticJavaParser.parseExpression<Expression>(
+            "IClientItemExtensions.of(item) instanceof $pkg.LegacyClientItemExtensions extensions" +
+                " && extensions.getCustomRenderer() instanceof CustomRenderedItemModelRenderer"
+        )
+        actions.getOrPut(unit) { mutableListOf() } += {
+            // Register the parsed tokens so the lexical printer retains the instanceof pattern variable.
+            check(test.replace(LexicalPreservingPrinter.setup(condition)))
         }
     }
 

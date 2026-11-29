@@ -35,7 +35,24 @@ internal object Neo2612CopycatAppearance {
         require(methods.size == 2) { "Copycat connectivity declarations changed: ${owner.nameAsString}" }
         val views = methods.map { it.getParameter(0) } + owner.getMethodsByName("getAppearance").map { it.getParameter(1) }
         require(views.all { it.type.resolve().describe() == OLD_VIEW }) { "Copycat connectivity view changed: ${owner.nameAsString}" }
+        val enchantPower = owner.getMethodsByName("getEnchantPowerBonus").singleOrNull()
+        val enchantPowerBody = enchantPower?.let { method ->
+            require(owner.fullyQualifiedName.orElseThrow() == BLOCK &&
+                method.getParameter(1).type.resolve().describe() == "net.minecraft.world.level.LevelReader" &&
+                method.body.orElseThrow().statements.single().toString() ==
+                    "return getMaterial(level, pos).getEnchantPowerBonus(level, pos);")
+            StaticJavaParser.parseBlock("""
+                {
+                    BlockState material = getMaterial(level, pos);
+                    return material.getBlock().getEnchantPowerBonus(material, level, pos);
+                }
+            """.trimIndent())
+        }
         return {
+            if (enchantPower != null) {
+                enchantPower.getParameter(1).setType("BlockGetter")
+                enchantPower.setBody(requireNotNull(enchantPowerBody))
+            }
             views.forEach { it.setType(LIGHT_VIEW) }
             if (unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).none {
                     it.nameAsString == "BlockAndTintGetter" && it.scope.isEmpty

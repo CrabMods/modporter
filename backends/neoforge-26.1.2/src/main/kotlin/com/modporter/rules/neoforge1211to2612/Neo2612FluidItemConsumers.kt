@@ -53,6 +53,12 @@ internal object Neo2612FluidItemConsumers {
                 }
                 val left = comparison.left.asMethodCallExpr()
                 require(left.nameAsString == "getClass" && left.arguments.isEmpty())
+                val milk = valid.findAll(InstanceOfExpr::class.java).single {
+                    it.type.resolve().describe() == "net.minecraft.world.item.MilkBucketItem"
+                }
+                val enclosed = milk.parentNode.orElseThrow() as EnclosedExpr
+                val rejectedMilk = enclosed.parentNode.orElseThrow() as UnaryExpr
+                require(rejectedMilk.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT && milk.expression.toString() == "item")
                 val required = unit.types.single().getMethodsByName("getRequiredAmountForItem").single()
                 val test = required.findAll(InstanceOfExpr::class.java).single { it.type.resolve().describe() == BUCKET }
                 val cast = required.findAll(CastExpr::class.java).single { it.type.resolve().describe() == BUCKET }
@@ -64,7 +70,10 @@ internal object Neo2612FluidItemConsumers {
                     check(comparison.replace(helper("isExactBucketWrapper", left.scope.orElseThrow())))
                     check(test.replace(helper("isBucketWrapper", test.expression)))
                     check(operation.replace(helper("bucketFluid", cast.expression)))
-                    unit.imports.removeIf { it.nameAsString == BUCKET }
+                    check(rejectedMilk.replace(StaticJavaParser.parseExpression("item != Items.MILK_BUCKET")))
+                    unit.imports.removeIf {
+                        it.nameAsString == BUCKET || it.nameAsString == "net.minecraft.world.item.MilkBucketItem"
+                    }
                 }
             }
         }

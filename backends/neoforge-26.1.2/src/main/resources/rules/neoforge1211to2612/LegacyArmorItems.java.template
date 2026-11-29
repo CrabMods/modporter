@@ -6,6 +6,7 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponentMap;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -43,6 +44,10 @@ public final class LegacyArmorItems {
 
         public EquipmentSlot getEquipmentSlot() {
             return this.type.getSlot();
+        }
+
+        public DataComponentMap components() {
+            return this.item.components();
         }
     }
 

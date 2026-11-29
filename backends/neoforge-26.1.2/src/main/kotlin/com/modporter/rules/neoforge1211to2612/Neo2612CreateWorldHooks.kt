@@ -6,6 +6,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -135,11 +136,31 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                     unit.imports.removeIf { it.nameAsString == "java.util.UUID" }
                 }
             }
-            "NetheriteDivingHandler" -> {
-                val components = owner.getMethodsByName("isNetheriteArmor").single().findAll(MethodCallExpr::class.java).single {
-                    it.nameAsString == "components" && it.scope.orElse(null)?.toString() == "armorItem" && it.arguments.isEmpty()
+            "DivingHelmetItem" -> {
+                val level = owner.getMethodsByName("getEnchantmentLevel").single()
+                val stack = level.getParameter(0)
+                require(stack.type.resolve().describe() == "net.minecraft.world.item.ItemStack")
+                actions += { stack.setType("net.minecraft.world.item.ItemInstance") }
+            }
+            "ColorAttribute" -> {
+                val starType = "net.minecraft.world.item.FireworkStarItem"
+                val star = owner.findAll(InstanceOfExpr::class.java).single { it.type.resolve().describe() == starType }
+                require(star.expression.toString() == "stack.getItem()")
+                actions += {
+                    check(star.replace(StaticJavaParser.parseExpression("stack.getItem() == net.minecraft.world.item.Items.FIREWORK_STAR")))
+                    unit.imports.removeIf { it.nameAsString == starType }
                 }
-                actions += { components.setScope(StaticJavaParser.parseExpression("armorItem.item()")) }
+            }
+            "MilkEffectHandler" -> {
+                val cure = calls.single { it.nameAsString == "removeEffectsCuredBy" }
+                require(cure.scope.orElseThrow().toString() == "entity" &&
+                    cure.arguments.single().toString() == "EffectCures.MILK" &&
+                    Neo2612Resolution.method(cure, types).declaringType().qualifiedName == "net.minecraft.world.entity.LivingEntity")
+                // The audited 1.21.1 runtime has the default milk cure. 26.1.2 milk uses this removal hook.
+                actions += {
+                    cure.setName("removeAllEffects").arguments.clear()
+                    unit.imports.removeIf { it.nameAsString == "net.neoforged.neoforge.common.EffectCures" }
+                }
             }
             "AbstractContraptionEntity" -> {
                 val reset = calls.single { it.nameAsString == "lerpTo" && it.scope.orElse(null)?.toString() == "living" }
