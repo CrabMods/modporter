@@ -357,7 +357,10 @@ class Neo2612DeferredAdvancementsTest {
         assertTrue(provider.contains("return stack.template();"), provider)
         val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen")
         assertTrue(generated.resolve("LegacyIconStack.java").readText().contains("public ItemStackTemplate template()"))
-        assertTrue(generated.resolve("LegacyAdvancementRecorder.java").readText().contains("builder.display(normalize(icon, registries)"))
+        val recorder = generated.resolve("LegacyAdvancementRecorder.java").readText()
+        assertTrue(recorder.contains("builder.display(normalize(icon, registries)"))
+        assertTrue(recorder.contains("LegacyDatagenDefaults.components(registries, icon.item().value())"))
+        assertTrue(generated.resolve("LegacyDatagenDefaults.java").exists())
         val notes = result.notes.filter { it.section == "Advancement icon templates" }.map { it.text }
         assertTrue(notes.any { "ModAdvancement:" in it && "vanilla Items.BONE" in it && "`stack`" in it }, notes.joinToString("\n"))
         assertTrue(notes.any { it.startsWith("Platform-wide 26.1.2 difference accepted") && "\"count\": 1" in it }, notes.joinToString("\n"))

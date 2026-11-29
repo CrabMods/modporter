@@ -20,6 +20,8 @@ internal object Neo2612CreateBuilderDatagen {
             "com.simibubi.create.infrastructure.data.ModPorterEnchantmentTagsProvider" -> listOf(enchantmentTags(owner))
             "com.simibubi.create.infrastructure.data.CreateWikiBlockInfoProvider" -> if (targetPonderPinned) listOf(wikiItem(owner)) else emptyList()
             "com.simibubi.create.infrastructure.data.CreateDatagen" -> if (targetPonderPinned) listOf(ponderLanguage(owner, project, mixins)) else emptyList()
+            "com.simibubi.create.infrastructure.data.GeneratedEntriesProvider" -> listOf(projectileRegistries(owner))
+            "com.simibubi.create.content.equipment.potatoCannon.AllPotatoProjectileTypes" -> listOf(projectileBowl(owner))
             "com.simibubi.create.AllBlocks" -> listOf(blockEntityName(owner))
             else -> emptyList()
         }
@@ -155,6 +157,49 @@ internal object Neo2612CreateBuilderDatagen {
         return {
             call.setArgument(0, StaticJavaParser.parseExpression(
                 "net.minecraft.world.level.storage.loot.LootContext.BlockEntityTarget.BLOCK_ENTITY"))
+        }
+    }
+
+    private fun projectileRegistries(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val field = owner.getFieldByName("BUILDER").orElseThrow()
+        val builder = field.variables.single().initializer.orElseThrow().asMethodCallExpr()
+        val invocation = owner.constructors.single().findAll(ExplicitConstructorInvocationStmt::class.java).single()
+        require(builder.nameAsString == "add" && builder.arguments.map(Any::toString) ==
+            listOf("CreateRegistries.POTATO_PROJECTILE_TYPE", "AllPotatoProjectileTypes::bootstrap") &&
+            invocation.arguments.map(Any::toString) == listOf("output", "registries", "BUILDER", "Set.of(Create.ID)"))
+        val factory = StaticJavaParser.parseMethodDeclaration("""
+            private static RegistrySetBuilder modporterBuilder(CompletableFuture<HolderLookup.Provider> registries) {
+                return null;
+            }
+        """.trimIndent())
+        val bootstrap = StaticJavaParser.parseExpression<LambdaExpr>("""
+            context -> AllPotatoProjectileTypes.bootstrap(context, () ->
+                com.modporter.generated.create.v2612.datagen.LegacyDatagenDefaults.stack(registries.join(), net.minecraft.world.item.Items.BOWL, 1))
+        """.trimIndent())
+        return {
+            // The registry patch executes its bootstraps after the same lookup future has completed.
+            builder.setArgument(1, bootstrap)
+            factory.body.orElseThrow().statements.single().asReturnStmt().setExpression(builder.clone())
+            check(field.remove())
+            owner.addMember(factory)
+            invocation.setArgument(2, StaticJavaParser.parseExpression("modporterBuilder(registries)"))
+        }
+    }
+
+    private fun projectileBowl(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val bootstrap = owner.getMethodsByName("bootstrap").single()
+        require(bootstrap.parameters.single().toString() == "BootstrapContext<PotatoCannonProjectileType> ctx")
+        val drop = bootstrap.findAll(MethodCallExpr::class.java).single { it.nameAsString == "dropStack" }
+        require(drop.arguments.single().toString() == "Items.BOWL.getDefaultInstance()")
+        val original = StaticJavaParser.parseMethodDeclaration("""
+            public static void bootstrap(BootstrapContext<PotatoCannonProjectileType> ctx) {
+                bootstrap(ctx, () -> Items.BOWL.getDefaultInstance());
+            }
+        """.trimIndent())
+        return {
+            bootstrap.addParameter("java.util.function.Supplier<net.minecraft.world.item.ItemStack>", "droppedBowl")
+            drop.setArgument(0, StaticJavaParser.parseExpression("droppedBowl.get()"))
+            owner.addMember(original)
         }
     }
 

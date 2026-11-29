@@ -17,11 +17,9 @@ import net.minecraft.advancements.Criterion;
 import net.minecraft.advancements.DisplayInfo;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderLookup;
-import net.minecraft.core.component.DataComponentInitializers;
 import net.minecraft.core.component.DataComponentMap;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponentType;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -162,7 +160,7 @@ public final class LegacyAdvancementRecorder {
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static ItemStackTemplate normalize(ItemStackTemplate icon, HolderLookup.Provider registries) {
         if (icon.components().isEmpty()) return icon;
-        DataComponentMap defaults = defaults(icon.item().value(), registries);
+        DataComponentMap defaults = LegacyDatagenDefaults.components(registries, icon.item().value());
         DataComponentPatch.Builder patch = DataComponentPatch.builder();
         for (Map.Entry<DataComponentType<?>, Optional<?>> entry : icon.components().entrySet()) {
             DataComponentType type = entry.getKey();
@@ -177,15 +175,4 @@ public final class LegacyAdvancementRecorder {
         return new ItemStackTemplate(icon.item(), icon.count(), patch.build());
     }
 
-    @SuppressWarnings("unchecked")
-    private static DataComponentMap defaults(Item item, HolderLookup.Provider registries) {
-        DataComponentMap[] found = {DataComponentMap.EMPTY};
-        for (DataComponentInitializers.PendingComponents<?> pending : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(registries)) {
-            if (!pending.key().equals(Registries.ITEM)) continue;
-            ((DataComponentInitializers.PendingComponents<Item>) pending).forEach((holder, components) -> {
-                if (holder.value() == item) found[0] = components;
-            });
-        }
-        return found[0];
-    }
 }

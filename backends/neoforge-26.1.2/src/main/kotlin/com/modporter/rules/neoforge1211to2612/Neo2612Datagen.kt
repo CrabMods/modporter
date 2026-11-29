@@ -1870,7 +1870,7 @@ class Neo2612Datagen {
                 "MultiPartBlockStateBuilder", "LegacyBlockStateProvider") else emptyList()) +
             (if (cookingHelpers) listOf("LegacyCookingRecipes") else emptyList()) +
             (if (smithingTrimHelpers) listOf("LegacySmithingTrimRecipes") else emptyList()) +
-            (if (cookingHelpers || datagenStacks?.used == true || createBuilders?.used == true) listOf("LegacyDatagenDefaults") else emptyList()) +
+            (if (cookingHelpers || datagenStacks?.used == true || createBuilders?.used == true || advancementRecorder) listOf("LegacyDatagenDefaults") else emptyList()) +
             (if (conditionBuilders) listOf("LegacyConditionBuilder") else emptyList()) +
             (if (identifierSerializer) listOf("LegacyIdentifierSerializer") else emptyList()) +
             (if (advancementProviders) listOf("LegacyAdvancementProvider") else emptyList()) +
