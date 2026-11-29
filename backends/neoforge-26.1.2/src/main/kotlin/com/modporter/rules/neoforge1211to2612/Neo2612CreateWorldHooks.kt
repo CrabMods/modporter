@@ -6,6 +6,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -160,6 +161,67 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                 actions += {
                     check(star.replace(StaticJavaParser.parseExpression("stack.getItem() == net.minecraft.world.item.Items.FIREWORK_STAR")))
                     unit.imports.removeIf { it.nameAsString == starType }
+                }
+            }
+            "PaletteBlockPartial" -> {
+                val factory = owner.getMethodsByName("create").single().findAll(MethodCallExpr::class.java).single {
+                    it.nameAsString == "createBlock" && it.arguments.map(Any::toString) == listOf("block")
+                }
+                val variants = owner.members.filterIsInstance<ClassOrInterfaceDeclaration>()
+                    .filter { it.nameAsString in setOf("Stairs", "Slab", "Wall") }
+                require(variants.size == 3)
+                val constructors = variants.map { it.getMethodsByName("createBlock").single() }
+                val signature = owner.getMethodsByName("createBlock").single()
+                require(signature.isAbstract && (constructors + signature).all {
+                    it.parameters.singleOrNull()?.typeAsString == "Supplier<? extends Block>"
+                })
+                fun copy(method: MethodDeclaration) = method.findAll(MethodCallExpr::class.java).single {
+                    it.nameAsString == "ofFullCopy" && it.arguments.map(Any::toString) == listOf("block.get()")
+                }
+                constructors.forEach { copy(it) }
+                actions += {
+                    factory.addArgument(StaticJavaParser.parseExpression(
+                        "net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.BLOCK, Create.asResource(blockName))"))
+                    (constructors + signature).forEach { it.addParameter("net.minecraft.resources.ResourceKey<Block>", "modporterBlockId") }
+                    // Each variant still copies its base's properties, but its own registry name supplies the required ID.
+                    for (method in constructors) {
+                        val properties = copy(method)
+                        check(properties.replace(MethodCallExpr(properties.clone(), "setId").addArgument("modporterBlockId")))
+                    }
+                }
+            }
+            "AnalogLeverBlock" -> {
+                val call = owner.getMethodsByName("getShape").single().findAll(MethodCallExpr::class.java).single {
+                    it.nameAsString == "modporter\$invokeGetShape"
+                }
+                require(call.arguments.map(Any::toString) == listOf("state", "worldIn", "pos", "context"))
+                // The native lever's cached shapes require its own state; the shape ignores POWERED.
+                actions += { call.setArgument(0, StaticJavaParser.parseExpression(
+                    "Blocks.LEVER.defaultBlockState().setValue(FACE, state.getValue(FACE)).setValue(FACING, state.getValue(FACING))")) }
+            }
+            "CameraMixin" -> {
+                val callback = owner.getMethodsByName("create\$modifyCameraOffset").single()
+                val inject = callback.getAnnotationByName("ModifyArg").orElseThrow().asNormalAnnotationExpr()
+                val method = inject.pairs.single { it.nameAsString == "method" }.value.asStringLiteralExpr()
+                val at = inject.pairs.single { it.nameAsString == "at" }.value.asNormalAnnotationExpr()
+                require(method.asString() == "setup(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/world/entity/Entity;ZZF)V" &&
+                    at.pairs.single { it.nameAsString == "target" }.value.asStringLiteralExpr().asString() ==
+                        "Lnet/minecraft/client/Camera;getMaxZoom(F)F")
+                // The detached camera still clips the modified zoom, now in alignWithEntity.
+                actions += { method.setValue("alignWithEntity(F)V") }
+            }
+            "GameRendererMixin" -> {
+                val mixin = owner.getAnnotationByName("Mixin").orElseThrow().asSingleMemberAnnotationExpr()
+                val target = mixin.memberValue.asClassExpr()
+                val callback = owner.getMethodsByName("create\$bigShapePick").single()
+                val inject = callback.getAnnotationByName("Inject").orElseThrow().asNormalAnnotationExpr()
+                require(target.typeAsString == "GameRenderer" &&
+                    inject.pairs.single { it.nameAsString == "method" }.value.asStringLiteralExpr().asString() == "pick(F)V" &&
+                    inject.pairs.single { it.nameAsString == "at" }.value.toString() == "@At(\"TAIL\")")
+                // Minecraft now owns the pick update used by both rendering and the client tick.
+                actions += {
+                    check(target.replace(StaticJavaParser.parseExpression<ClassExpr>("net.minecraft.client.Minecraft.class")))
+                    unit.imports.removeIf { it.nameAsString == "net.minecraft.client.renderer.GameRenderer" }
                 }
             }
             "SchematicHandler" -> {
