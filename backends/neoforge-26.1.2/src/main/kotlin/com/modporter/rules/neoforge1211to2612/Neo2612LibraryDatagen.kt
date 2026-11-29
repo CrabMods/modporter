@@ -824,6 +824,8 @@ class Neo2612LibraryDatagen {
                             "this.registries.lookupOrThrow(net.minecraft.core.registries.Registries.FROG_VARIANT), ${argument()})"
                     }
                     require(call.arguments.all { it is NameExpr }) { "Loot re-export argument has evaluation effects: $call" }
+                    if (member == canHave && owner(method) == "com.tterrag.registrate.providers.loot.RegistrateEntityLootTables")
+                        actions += registrateLootTypes(method)
                     actions += {
                         call.replace(StaticJavaParser.parseExpression(replacement))
                         method.annotations.removeIf { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" }
@@ -838,6 +840,20 @@ class Neo2612LibraryDatagen {
                     else -> "it replicates the 1.21.1 body"
                 })
         }
+    }
+
+    private fun registrateLootTypes(reexport: MethodDeclaration): () -> Unit {
+        val owner = reexport.parentNode.orElseThrow() as ClassOrInterfaceDeclaration
+        val knownTypes = owner.getMethodsByName("getKnownEntityTypes").single()
+        val result = knownTypes.body.orElseThrow().statements.single().asReturnStmt()
+        val stream = result.expression.orElseThrow()
+        require(knownTypes.parameters.isEmpty() && stream.toString() == "parent.getAll(Registries.ENTITY_TYPE).stream().map(Supplier::get)") {
+            "Registrate's known entity types changed: ${knownTypes.declarationAsString}"
+        }
+        // 1.21.1 validates eligible types and refuses explicit tables for ineligible types. The target provider
+        // still rejects tables left over after validation, so filter the known types and keep the runtime loot keys.
+        val filtered = MethodCallExpr(stream.clone(), "filter").addArgument(StaticJavaParser.parseExpression("this::canHaveLootTable"))
+        return { result.setExpression(filtered) }
     }
 
     // ---- Consumer side --------------------------------------------------------------------------------------------------
