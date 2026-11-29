@@ -15,6 +15,7 @@ internal class Neo2612CreateFluidEnvironment(private val enabled: Boolean) {
         val owner = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
         if (owner == "com.simibubi.create.content.fluids.tank.FluidTankBlock") return listOf(planTankComparison(unit))
         if (owner == "com.simibubi.create.content.fluids.FluidMesh") return listOf(planAtlasInset(unit))
+        if (owner == "com.simibubi.create.foundation.fluid.FluidRenderer") return listOf(planFluidPose(unit))
         if (owner == "com.simibubi.create.content.equipment.armor.RemainingAirOverlay") return listOf(planEyeFluid(unit))
         val locations = POSITIONS[owner] ?: return emptyList()
         val queries = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "ultraWarm" }.map { call ->
@@ -33,6 +34,18 @@ internal class Neo2612CreateFluidEnvironment(private val enabled: Boolean) {
         require(queries.map { it.second }.toSet() == locations.keys && queries.size == locations.size)
         return queries.map { (call, _, pos) ->
             { check(call.replace(StaticJavaParser.parseExpression("world.environmentAttributes().getValue($WATER_EVAPORATES, $pos)"))) }
+        }
+    }
+
+    private fun planFluidPose(unit: CompilationUnit): () -> Unit {
+        val calls = unit.findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString in setOf("renderStillTiledFace", "renderTiledFace") &&
+                it.scope.orElse(null)?.toString() == "FluidRenderHelper"
+        }
+        require(calls.map { it.nameAsString }.toSet() == setOf("renderStillTiledFace", "renderTiledFace") &&
+            calls.size == 2 && calls.all { it.arguments.size in 11..12 && it.getArgument(7).toString() == "ms" })
+        return {
+            calls.forEach { it.setArgument(7, StaticJavaParser.parseExpression("ms.last()")) }
         }
     }
 

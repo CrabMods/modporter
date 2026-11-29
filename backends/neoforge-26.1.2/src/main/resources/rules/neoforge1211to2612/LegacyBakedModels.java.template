@@ -53,9 +53,12 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.shapes.BooleanOp;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -434,6 +437,33 @@ public final class LegacyBakedModels {
     }
 
     /** 1.21.1 BlockRenderDispatcher#getBlockModel / BlockModelShaper#getBlockModel. */
+    /** Keep the old skip and external-hiding decisions ahead of the neighbour's occlusion shape. */
+    public static boolean shouldRenderFace(BlockState state, BlockGetter level, BlockPos pos, Direction face, BlockPos neighbourPos) {
+        BlockState neighbour = level.getBlockState(neighbourPos);
+        Direction opposite = face.getOpposite();
+        if (state.skipRendering(neighbour, face)
+                || neighbour.hidesNeighborFace(level, neighbourPos, state, opposite) && state.supportsExternalFaceHiding()) {
+            return false;
+        }
+        if (!neighbour.canOcclude()) {
+            return true;
+        }
+        var shape = state.getFaceOcclusionShape(face);
+        if (shape.isEmpty()) {
+            return true;
+        }
+        var other = neighbour.getFaceOcclusionShape(opposite);
+        return other.isEmpty() || Shapes.joinIsNotEmpty(shape, other, BooleanOp.ONLY_FIRST);
+    }
+
+    public static @Nullable Direction directionFromDelta(int x, int y, int z) {
+        int axes = (x == 0 ? 0 : 1) + (y == 0 ? 0 : 1) + (z == 0 ? 0 : 1);
+        if (axes != 1) return null;
+        if (x != 0) return x > 0 ? Direction.EAST : Direction.WEST;
+        if (y != 0) return y > 0 ? Direction.UP : Direction.DOWN;
+        return z > 0 ? Direction.SOUTH : Direction.NORTH;
+    }
+
     public static LegacyBakedModel block(BlockState state) {
         BlockStateModel model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
         if (model instanceof LegacyBlockModelBridge bridge) return bridge.legacy();
