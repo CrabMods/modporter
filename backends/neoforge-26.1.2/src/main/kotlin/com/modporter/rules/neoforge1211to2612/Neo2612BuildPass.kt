@@ -112,7 +112,8 @@ class Neo2612BuildPass(
             modules.forEach { dir ->
                 listOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts").forEach { name ->
                     edit(dir.resolve(name)) { script ->
-                        val migrated = migrateScript(script, name.endsWith(".kts"), dependencyPlan)
+                        val staged = if (name.startsWith("build.")) dependencies.migrateStagedRuntimeArtifacts(script) else script
+                        val migrated = migrateScript(staged, name.endsWith(".kts"), dependencyPlan)
                         if (!name.startsWith("build.")) migrated else {
                             val kotlinDsl = name.endsWith(".kts")
                             val build = if (dependencies.needsXaeroCompileView(script, blocks(script, listOf("dependencies")), kotlinDsl, dependencyPlan))

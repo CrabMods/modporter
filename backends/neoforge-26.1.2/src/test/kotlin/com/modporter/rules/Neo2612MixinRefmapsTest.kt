@@ -146,6 +146,23 @@ class Neo2612MixinRefmapsTest {
         assertTrue(result.notes.single { it.section == Neo2612MixinRefmaps.SECTION }.text.contains("com.example.mixin.Plugin"))
     }
 
+    @Test fun `a plugin with a side effect free null refmap lookup uses the default mapper`() {
+        val withPlugin = config.replace("\"required\": true,", "\"required\": true,\n    \"plugin\": \"com.example.mixin.Plugin\",")
+        val module = project(withPlugin)
+        val plugin = module.resolve("src/main/java/com/example/mixin/Plugin.java")
+        plugin.parent.createDirectories()
+        plugin.writeText("""
+            package com.example.mixin;
+            import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
+            public class Plugin implements IMixinConfigPlugin {
+                @Override public String getRefMapperConfig() { return null; }
+            }
+        """.trimIndent())
+        val result = run(module, build(module))
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertEquals(Neo2612MixinRefmaps.withoutRefmap(withPlugin), configText(module))
+    }
+
     @Test fun `a configuration without the member is left alone, lenient syntax included`() {
         val lenient = "{\n    // sponge-mixin reads this through Gson\n    \"package\": \"com.example.mixin\",\n    \"mixins\": [\"MixinExample\",],\n}\n"
         val module = project(lenient)

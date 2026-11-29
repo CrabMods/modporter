@@ -304,6 +304,19 @@
       "note": "Maven JAR SHA-1 equals Modrinth mkTKa8LU: game versions 26.1, 26.1.1, 26.1.2, 26.2; loader neoforge."
     }
   ],
+  "stagedRuntime": [
+    {
+      "id": "journeymap",
+      "sourceCoordinate": "maven.modrinth:journeymap:1.21.1-6.0.0-beta.54+neoforge",
+      "sourceSha256": "121d84332dba09100ea8c654a8c5b75bdf1257639d00aca1210c5dc31f36cb38",
+      "sourceBlockSha256": "708409ee6c3811efeff2b5684a225c68b0a7c194a458beb18ca8f96da82a3d02",
+      "targetSha256": "8997f01c253613df6ce19edc9f5722c315ed20f05d8994d4e40b57bc8b0672f6",
+      "nestedEntries": {
+        "META-INF/jarjar/common-networking-neoforge-1.0.18-1.21.1.jar": "META-INF/jarjar/common-networking-neoforge-1.0.23-26.1.2.jar",
+        "META-INF/jarjar/journeymap-api-neoforge-2.0.0-1.21.1-SNAPSHOT.jar": "META-INF/jarjar/journeymap-api-neoforge-2.0.0-26.1.jar"
+      }
+    }
+  ],
   "unavailable": [
     {
       "module": "com.blamejared.crafttweaker:CraftTweaker-neoforge-1.21.1",

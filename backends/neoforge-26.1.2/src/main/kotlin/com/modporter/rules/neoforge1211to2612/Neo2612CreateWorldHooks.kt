@@ -161,6 +161,31 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                     unit.imports.removeIf { it.nameAsString == starType }
                 }
             }
+            "LavaSwimmingMixin" -> {
+                val callback = owner.getMethodsByName("create\$onLavaTravel").single()
+                require(callback.parameters.map { it.typeAsString } == listOf("Vec3", "CallbackInfo"))
+                val injection = callback.getAnnotationByName("Inject").orElseThrow().asNormalAnnotationExpr()
+                val selector = injection.pairs.single { it.nameAsString == "method" }.value.asStringLiteralExpr()
+                val slice = injection.pairs.single { it.nameAsString == "slice" }
+                val from = slice.value.asNormalAnnotationExpr().pairs.single { it.nameAsString == "from" }
+                    .value.asNormalAnnotationExpr()
+                val at = injection.pairs.single { it.nameAsString == "at" }.value.asNormalAnnotationExpr()
+                val callTarget = at.pairs.single { it.nameAsString == "target" }.value.asStringLiteralExpr()
+                require(selector.asString() == "travel(Lnet/minecraft/world/phys/Vec3;)V" &&
+                    from.pairs.single { it.nameAsString == "target" }.value.asStringLiteralExpr().asString() ==
+                        "Lnet/minecraft/world/entity/LivingEntity;isInLava()Z" &&
+                    callTarget.asString() == "Lnet/minecraft/world/entity/LivingEntity;move(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V" &&
+                    at.pairs.single { it.nameAsString == "shift" }.value.toString() == "Shift.AFTER" &&
+                    at.pairs.single { it.nameAsString == "ordinal" }.value.asIntegerLiteralExpr().value == "0")
+                // 26.1.2 extracts the lava branch with the same move, friction and gravity order.
+                actions += {
+                    selector.setValue("travelInLava(Lnet/minecraft/world/phys/Vec3;DZD)V")
+                    check(injection.pairs.remove(slice))
+                    callback.parameters.addAll(1, listOf("double baseGravity", "boolean isFalling", "double oldY")
+                        .map(StaticJavaParser::parseParameter))
+                    unit.imports.removeIf { it.nameAsString == "org.spongepowered.asm.mixin.injection.Slice" }
+                }
+            }
             "MilkEffectHandler" -> {
                 val cure = calls.single { it.nameAsString == "removeEffectsCuredBy" }
                 require(cure.scope.orElseThrow().toString() == "entity" &&

@@ -9,10 +9,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
 import java.util.Properties
 import kotlin.io.path.*
 
-@Serializable private data class DependencyPins(val target: String, val pins: List<DependencyPin>, val unavailable: List<UnavailableModule> = emptyList())
+@Serializable private data class DependencyPins(val target: String, val pins: List<DependencyPin>,
+    val unavailable: List<UnavailableModule> = emptyList(), val stagedRuntime: List<StagedRuntime> = emptyList())
+@Serializable private data class StagedRuntime(val id: String, val sourceCoordinate: String, val sourceSha256: String,
+    val sourceBlockSha256: String, val targetSha256: String, val nestedEntries: Map<String, String>)
 @Serializable private data class RuntimeExclusion(val group: String, val module: String, val reason: String)
 @Serializable private data class DependencyPin(val module: String, val coordinate: String, val repository: String, val evidence: String,
     val stability: String = "release", val note: String = "", val runtimeExclusions: List<RuntimeExclusion> = emptyList(),
@@ -33,6 +38,7 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
 
     private val pins: Map<String, Pin>
     private val unavailable: Map<String, Unavailable>
+    private val stagedRuntime: List<StagedRuntime>
     init {
         val document = Json.decodeFromString<DependencyPins>(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/dependencies.json"))
             .bufferedReader().use { it.readText() })
@@ -66,6 +72,12 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
             }
         }
         pins.keys.forEach { checkClosure(it, emptySet()) }
+        stagedRuntime = document.stagedRuntime
+        require(stagedRuntime.map { it.id }.distinct().size == stagedRuntime.size)
+        stagedRuntime.forEach { stage ->
+            require(stage.id.matches(Regex("[a-z][a-z0-9]*")) && stage.sourceCoordinate.split(':').size == 3)
+            require(listOf(stage.sourceSha256, stage.sourceBlockSha256, stage.targetSha256).all { it.matches(Regex("[0-9a-f]{64}")) })
+        }
         unavailable = document.unavailable.associate { record ->
             require(record.evidence.isNotEmpty() && record.evidence.all { it.startsWith("https://") } && record.checked.matches(Regex("""\d{4}-\d{2}-\d{2}""")))
             record.module to Unavailable(record.module, record.checked, record.evidence, record.note)
@@ -74,6 +86,36 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
 
     fun selectsUpstream(module: String, coordinate: String): Boolean =
         pins[module]?.let { !it.candidate && it.coordinate == coordinate } == true
+
+    fun migrateStagedRuntimeArtifacts(source: String): String {
+        var result = source
+        for (stage in stagedRuntime) {
+            val id = Regex.escape(stage.id)
+            val marker = "// modporter-runtime-artifact-stage:${stage.id}:"
+            if (marker !in result) continue
+            val matches = Regex("""(?ms)^// modporter-runtime-artifact-stage:$id:([0-9a-f]{64})\r?\n.*?^// modporter-runtime-artifact-stage:end:$id(?=\r?$)""")
+                .findAll(result).toList()
+            require(matches.size == 1) { "Missing or ambiguous managed runtime artifact block for ${stage.id}" }
+            val block = matches.single()
+            if (block.groupValues[1] == stage.targetSha256) continue
+            val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(block.value.replace("\r\n", "\n").toByteArray(Charsets.UTF_8)))
+            require(digest == stage.sourceBlockSha256 && block.groupValues[1] == stage.sourceSha256) {
+                "Managed runtime artifact staging changed for ${stage.id}"
+            }
+            val target = pins[stage.sourceCoordinate.substringBeforeLast(':')]
+            require(target != null && !target.candidate) { "Missing upstream runtime artifact pin for ${stage.id}" }
+            var updated = block.value.replace(stage.sourceCoordinate, target.coordinate)
+                .replace(stage.sourceSha256, stage.targetSha256)
+                .replace("${stage.id}-${stage.sourceSha256.take(16)}.jar", "${stage.id}-${stage.targetSha256.take(16)}.jar")
+            for ((from, to) in stage.nestedEntries) {
+                require(from in updated) { "Managed runtime artifact has no entry $from" }
+                updated = updated.replace(from, to)
+            }
+            result = result.replaceRange(block.range, updated)
+        }
+        return result
+    }
 
     // ---- Script syntax -------------------------------------------------------------------------
 

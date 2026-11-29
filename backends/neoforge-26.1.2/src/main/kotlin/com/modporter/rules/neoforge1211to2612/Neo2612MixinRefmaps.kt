@@ -1,5 +1,8 @@
 package com.modporter.rules.neoforge1211to2612
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.modporter.core.pipeline.ReportNote
 import kotlinx.serialization.json.*
 import java.nio.file.Files
@@ -27,8 +30,8 @@ import kotlin.io.path.*
  * writes refmaps) or passes a refmap output or Mixin processor argument, every compilation has an explicit processor
  * path, no project configures an extension that generates refmaps (MixinGradle and ModDevGradle legacy `mixin`, Loom
  * `loom`, Kotlin `kapt`), and no file of that name exists in any source set's resources or the build tree. A
- * configuration with a `plugin` keeps the declaration, since without it the plugin's getRefMapperConfig() names the
- * map. Whatever is not proven keeps the declaration, with a note.
+ * configuration with a plugin keeps the declaration unless the plugin's own source proves getRefMapperConfig()
+ * returns null without doing any work. Whatever is not proven keeps the declaration, with a note.
  */
 object Neo2612MixinRefmaps {
     const val SECTION = "Mixin reference maps"
@@ -75,7 +78,8 @@ object Neo2612MixinRefmaps {
             require(refmap != null) { "Mixin configuration $file declares a refmap that is not a string: $declaration" }
             val plugin = document["plugin"]?.takeUnless { it is JsonNull }
             val reason = when {
-                plugin != null -> "its plugin $plugin names the map when the configuration declares none (MixinConfig#onSelect)"
+                plugin != null && !usesDefaultRefmap(plugin, roots) ->
+                    "its plugin $plugin may name a map when the configuration declares none (MixinConfig#onSelect)"
                 build == null -> "the migrated build is resolved only in a port output project"
                 else -> generation(resolved ?: build().also { resolved = it }, module, refmap)
             }
@@ -91,6 +95,27 @@ object Neo2612MixinRefmaps {
                 "sponge-mixin reads no declared map and logs no missing-map warning, and every reference stays unchanged as with the 1.21.1 missing map")
         }
         return notes
+    }
+
+    private fun usesDefaultRefmap(plugin: JsonElement, resourceRoots: List<Path>): Boolean {
+        val name = (plugin as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return false
+        if (!name.matches(Regex("""[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+"""))) return false
+        val source = resourceRoots.map { it.resolveSibling("java").resolve(name.replace('.', '/') + ".java") }
+            .distinct().filter { it.isRegularFile() }.singleOrNull() ?: return false
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25))
+        val result = parser.parse(source)
+        val unit = result.result.orElse(null)?.takeIf { result.isSuccessful } ?: return false
+        val owner = unit.getClassByName(name.substringAfterLast('.')).orElse(null) ?: return false
+        if (owner.fullyQualifiedName.orElse(null) != name) return false
+        val contract = "org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin"
+        val imported = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == contract }
+        if (owner.implementedTypes.none { it.nameWithScope == contract || imported && it.nameWithScope == "IMixinConfigPlugin" }) {
+            return false
+        }
+        val getter = owner.getMethodsByName("getRefMapperConfig").singleOrNull { it.parameters.isEmpty() } ?: return false
+        if (!getter.isPublic || getter.isStatic || getter.typeAsString !in setOf("String", "java.lang.String")) return false
+        val returned = getter.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return false
+        return returned.expression.orElse(null)?.isNullLiteralExpr == true
     }
 
     /** Why the [build] may emit [refmap] into [module]'s jar, or null when it provably emits none. */
