@@ -41,6 +41,7 @@ class Neo2612GameTestStructures {
  * (generators, reflective test-function factories, event-registered methods, batch callbacks) are refused.
  */
 class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUnit, Path>>, private val types: TypeSolver,
+    mixins: Neo2612GeneratedMixins,
     private val structures: Neo2612GameTestStructures? = null, private val typeRenames: Map<String, String> = emptyMap()) {
     private val data = Json.decodeFromString<GameTestContracts>(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/gametest-contracts.json"))
         .bufferedReader().use { it.readText() })
@@ -54,7 +55,7 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
     private val shims = linkedSetOf<Path>()
     private val untypedBlockLookups = linkedSetOf<Path>()
     private val modIds = linkedMapOf<Path, String>()
-    private val reflective = Neo2612ReflectiveCreateTests(project, units)
+    private val reflective = Neo2612ReflectiveCreateTests(project, units, mixins)
 
     init {
         val errors = mutableListOf<String>()

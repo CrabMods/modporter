@@ -531,7 +531,7 @@ class Neo2612ApiTypesPass(
         // Item registration names of replica custom-renderer items, read before any source rewrite (resources pass, vanilla builtin/entity parents).
         val customRendererItemNames = libraryReplicas.customRendererHolderNames(sourceUnits.values.map { it.second }, replicas.customRendererItems)
         val gameTests = try {
-            Neo2612GameTests(project, sourceUnits.map { (file, input) -> input.second to unitRoots.getValue(file) }, types(), gameTestStructures,
+            Neo2612GameTests(project, sourceUnits.map { (file, input) -> input.second to unitRoots.getValue(file) }, types(), mixins, gameTestStructures,
                 delta.types.filter { it.from != it.to && !it.to.contains("@MODID@") }.associate { it.from to it.to })
         } catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove GameTest registrations: ${failure.message}"))

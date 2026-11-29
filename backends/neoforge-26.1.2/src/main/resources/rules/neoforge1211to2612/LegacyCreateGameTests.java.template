@@ -46,7 +46,11 @@ public final class LegacyCreateGameTests {
     }
 
     public static boolean isLegacy(GameTestInfo info) {
-        return Definitions.TESTS.containsKey(info.id());
+        return isLegacyId(info.id());
+    }
+
+    public static boolean isLegacyId(Identifier id) {
+        return Definitions.TESTS.containsKey(id);
     }
 
     public static ResourceKey<GameTestInstance> keyForLegacyName(String name) {

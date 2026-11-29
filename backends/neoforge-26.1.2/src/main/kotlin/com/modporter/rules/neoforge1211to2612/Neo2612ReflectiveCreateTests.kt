@@ -20,7 +20,7 @@ import java.util.IdentityHashMap
 import kotlin.io.path.readBytes
 
 /** The reviewed first-hop Create generator keeps its reflection, dispatch and per-test settings. */
-internal class Neo2612ReflectiveCreateTests(project: Path, units: List<Pair<CompilationUnit, Path>>) {
+internal class Neo2612ReflectiveCreateTests(project: Path, units: List<Pair<CompilationUnit, Path>>, mixins: Neo2612GeneratedMixins) {
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private val handled = IdentityHashMap<Node, Boolean>()
     private val replacements = IdentityHashMap<CompilationUnit, String>()
@@ -48,6 +48,12 @@ internal class Neo2612ReflectiveCreateTests(project: Path, units: List<Pair<Comp
                 planHolder(unit)
             }
             for ((path, name) in REPLACEMENTS) replacements[requireNotNull(source[path])] = template(name)
+            val placementMixin = "LegacyCreateTestStructureMixin"
+            mixins.register(project, Neo2612GeneratedMixins.Mixin(placementMixin, readTemplate(placementMixin),
+                "net.minecraft.world.level.block.entity.TestInstanceBlockEntity",
+                "net/minecraft/world/level/block/entity/TestInstanceBlockEntity.java",
+                "112a6221ed681d6ac218bab1b1a763bb453d71f781122e360a7fbcb1dfd3f0ea",
+                family = "Create legacy GameTest structure placement"))
             active = true
         }
     }
@@ -136,8 +142,10 @@ internal class Neo2612ReflectiveCreateTests(project: Path, units: List<Pair<Comp
     fun generated(): Map<Path, String> = if (!active) emptyMap() else listOf("LegacyCreateGameTest", "LegacyCreateTestDefinition", "LegacyCreateGameTests")
         .associate { name -> sourceRoot.resolve("${PACKAGE.replace('.', '/')}/$name.java") to template(name) }
 
-    private fun template(name: String): String = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
-        .bufferedReader().use { it.readText() }.replace("@PACKAGE@", PACKAGE)
+    private fun template(name: String): String = readTemplate(name).replace("@PACKAGE@", PACKAGE)
+
+    private fun readTemplate(name: String): String = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
+        .bufferedReader().use { it.readText() }
 
     private companion object {
         const val CREATE_ROOT = "com/simibubi/create/infrastructure/gametest/"
