@@ -630,6 +630,7 @@ class Neo2612ApiTypesPass(
         val createComputerDetails = Neo2612CreateComputerDetails(pinnedCreate && targetComputerDetailsPinned, sourceModules)
         val createWorldHooks = Neo2612CreateWorldHooks(pinnedCreate)
         val createPersistence = Neo2612CreatePersistence(project, pinnedCreate)
+        val createEntityCallbacks = Neo2612CreateEntityCallbacks(project, pinnedCreate)
         val createNeighborOrigins = Neo2612CreateNeighborOrigins(project, pinnedCreate, mixins)
         val createJeiCallbacks = Neo2612CreateJeiCallbacks(pinnedCreate)
         val createScreenInput = Neo2612CreateScreenInput(pinnedCreate && targetPonderPinned)
@@ -1290,8 +1291,10 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612ConstantValues.plan(unit, types())
                     val visualActions = visuals?.plan(project, unit, projectUnits).orEmpty()
                     actions += visualActions
+                    val nativePositionCallback = createEntityCallbacks.blueprintLerp(unit)
                     actions += Neo2612ClientBoundaries.plan(unit, delta.types.filter { it.from != it.to }.map { it.from }.toSet(),
-                        projectUnits, project, clientReflection, armour::layeredClientParameters, armour.layeredClaims)
+                        projectUnits, project, clientReflection, armour::layeredClientParameters, armour.layeredClaims, nativePositionCallback)
+                    actions += createEntityCallbacks.plan(unit, nativePositionCallback)
                     actions += Neo2612LegacyFluidTint.plan(project, unit)
                     actions += Neo2612LegacyPotionUtils.plan(project, unit)
                     actions += weatherData.plan(unit)
@@ -1530,7 +1533,7 @@ class Neo2612ApiTypesPass(
         }
         val serverCommandFiles = if (errors.isEmpty()) (serverCommands.generated(project) + mixins.javaSources(project)).keys else emptySet()
         val villagerTradeFiles = if (errors.isEmpty()) villagerTrades.generated() else emptyMap()
-        if (errors.isEmpty()) for ((file, content) in createPersistence.generated() + createNeighborOrigins.generated() +
+        if (errors.isEmpty()) for ((file, content) in createEntityCallbacks.generated() + createPersistence.generated() + createNeighborOrigins.generated() +
                 visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project, visuals) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
                 createMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls) + general.generated(project) +

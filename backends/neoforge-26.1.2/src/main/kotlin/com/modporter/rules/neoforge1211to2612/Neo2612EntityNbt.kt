@@ -59,6 +59,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
     private val users = mutableSetOf<Path>()
     private val checked = mutableSetOf<Path>()
     private val keyUsers = mutableSetOf<Path>()
+    private val createSnapshot = Neo2612CreateSourceSnapshot()
     private val notes = mutableMapOf<Path, MutableSet<com.modporter.core.pipeline.ReportNote>>()
 
     fun notes(project: Path): List<com.modporter.core.pipeline.ReportNote> = notes[key(project)].orEmpty().toList() + provenance.notes(project)
@@ -105,7 +106,8 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             val owner = resolved.declaringType()
             val params = parameters(resolved)
             when {
-                name in DATA_METHODS && params == listOf(COMPOUND) && isA(owner, ENTITY) -> dataCall(call, helper, actions)
+                name in DATA_METHODS && params == listOf(COMPOUND) && isA(owner, ENTITY) ->
+                    dataCall(project, call, owner.qualifiedName, helper, actions)
                 name in setOf("save", "load") && params == listOf(COMPOUND) && owner.qualifiedName == ENTITY ->
                     instance(call, ENTITY, if (name == "save") "saveEntity" else "loadEntity", helper, types, actions)
                 name == "serializeNBT" && params == listOf(PROVIDER) && owner.qualifiedName == ENTITY_EXTENSION ->
@@ -230,7 +232,8 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
      * A call of a 1.21.1 entity data method (vanilla or a converted project override) runs against its compound through a
      * value input/output over it, at its source position.
      */
-    private fun dataCall(call: MethodCallExpr, helper: Lazy<String>, actions: MutableList<Pair<Node, () -> Unit>>) {
+    private fun dataCall(project: Path, call: MethodCallExpr, owner: String, helper: Lazy<String>,
+                         actions: MutableList<Pair<Node, () -> Unit>>) {
         val scope = call.scope.orElse(null)
         val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
         val write = call.nameAsString == "addAdditionalSaveData"
@@ -243,13 +246,25 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             is FieldAccessExpr -> { require(scope.scope is ThisExpr || scope.scope is NameExpr) { "An entity data receiver with evaluation effects needs explicit transport: $call" }; scope.clone() }
             else -> throw IllegalArgumentException("An entity data receiver with evaluation effects needs explicit transport: $call")
         }
+        val packageSave = write && owner == "net.minecraft.world.entity.item.ItemEntity" &&
+            method?.nameAsString == "verifyInitialEntity" &&
+            enclosingClass(call)?.fullyQualifiedName?.orElse(null) == "com.simibubi.create.content.logistics.box.PackageEntity" &&
+            receiver.toString() == "itemEntity" && call.getArgument(0).toString() == "nbt" && createSnapshot.matches(project)
+        val invoker = if (packageSave) mixins.register(project, Neo2612GeneratedMixins.Mixin(
+            "LegacyPackageItemSave", template("LegacyPackageItemSave"), owner,
+            "net/minecraft/world/entity/item/ItemEntity.java",
+            "f7bf28cd189136b340f65f6c7be26da1c586a0aa858d8f753eb1e7687ab2aa50",
+            family = "Create package source item save"
+        )) else null
         actions += call to {
             val entity: Expression = when (val current = call.scope.orElse(null)) {
                 null, is SuperExpr -> ThisExpr()
                 else -> current
             }
+            val target = if (invoker == null) MethodReferenceExpr(receiver, null, call.nameAsString) else
+                MethodReferenceExpr(EnclosedExpr(CastExpr(StaticJavaParser.parseType(invoker), receiver)), null, "modporter${'$'}saveAdditional")
             call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), if (write) "save" else "load",
-                NodeList(call.getArgument(0), entity, MethodReferenceExpr(receiver, null, call.nameAsString))))
+                NodeList(call.getArgument(0), entity, target)))
         }
     }
 
