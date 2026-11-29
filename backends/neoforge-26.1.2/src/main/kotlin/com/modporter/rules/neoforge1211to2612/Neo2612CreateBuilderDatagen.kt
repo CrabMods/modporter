@@ -21,6 +21,7 @@ internal object Neo2612CreateBuilderDatagen {
             "com.simibubi.create.infrastructure.data.ModPorterEnchantmentTagsProvider" -> listOf(enchantmentTags(owner))
             "com.simibubi.create.infrastructure.data.CreateWikiBlockInfoProvider" -> if (targetPonderPinned) listOf(wikiItem(owner)) else emptyList()
             "com.simibubi.create.infrastructure.data.CreateDatagen" -> if (targetPonderPinned) listOf(ponderLanguage(owner, project, mixins), wikiLookup(owner)) else emptyList()
+            "com.simibubi.create.foundation.ponder.CreatePonderPlugin" -> if (targetPonderPinned) listOf(ponderTags(owner)) else emptyList()
             "com.simibubi.create.infrastructure.data.GeneratedEntriesProvider" -> listOf(projectileRegistries(owner))
             "com.simibubi.create.content.equipment.potatoCannon.AllPotatoProjectileTypes" -> listOf(projectileBowl(owner))
             "com.simibubi.create.api.data.recipe.BaseRecipeProvider" -> if (targetPonderPinned) listOf(processingDefaults(owner)) else emptyList()
@@ -129,6 +130,37 @@ internal object Neo2612CreateBuilderDatagen {
         return { construction.addArgument("lookupProvider") }
     }
 
+    private fun ponderTags(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val body = owner.getMethodsByName("registerTags").single().body.orElseThrow()
+        require(body.statements.single().toString() == "AllCreatePonderTags.register(helper);")
+        return {
+            owner.addAnnotation(StaticJavaParser.parseAnnotation("""
+                @net.neoforged.fml.common.EventBusSubscriber(modid = Create.ID, value = net.neoforged.api.distmarker.Dist.CLIENT)
+            """.trimIndent()))
+            body.setStatement(0, StaticJavaParser.parseStatement("""
+                if (AllBlocks.COGWHEEL.get().asItem().builtInRegistryHolder().areComponentsBound()
+                    || com.simibubi.create.infrastructure.data.CreateDatagen.modporterPonderDefaultsActive()) {
+                    AllCreatePonderTags.register(helper);
+                } else {
+                    modporterPendingTags.set(() -> AllCreatePonderTags.register(helper));
+                }
+            """.trimIndent()))
+            owner.addMember(StaticJavaParser.parseBodyDeclaration("""
+                private static final java.util.concurrent.atomic.AtomicReference<Runnable> modporterPendingTags =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            """.trimIndent()))
+            owner.addMember(StaticJavaParser.parseMethodDeclaration("""
+                @net.neoforged.bus.api.SubscribeEvent
+                public static void modporterRegisterBoundTags(net.neoforged.neoforge.event.DefaultDataComponentsBoundEvent event) {
+                    if (event.getUpdateCause() != net.neoforged.neoforge.event.DefaultDataComponentsBoundEvent.UpdateCause.CLIENT_PACKET_RECEIVED)
+                        return;
+                    Runnable register = modporterPendingTags.getAndSet(null);
+                    if (register != null) register.run();
+                }
+            """.trimIndent()))
+        }
+    }
+
     private fun ponderLanguage(owner: ClassOrInterfaceDeclaration, project: Path, mixins: Neo2612GeneratedMixins): () -> Unit {
         val registration = owner.getMethodsByName("modporterAddRegistrateDataGenerators").single()
             .body.orElseThrow().statements.single().asExpressionStmt().expression.asMethodCallExpr()
@@ -157,6 +189,11 @@ internal object Neo2612CreateBuilderDatagen {
             """.trimIndent())))
             owner.addMember(StaticJavaParser.parseBodyDeclaration("""
                 private static final ScopedValue<HolderLookup.Provider> modporterPonderRegistries = ScopedValue.newInstance();
+            """.trimIndent()))
+            owner.addMember(StaticJavaParser.parseMethodDeclaration("""
+                public static boolean modporterPonderDefaultsActive() {
+                    return modporterPonderRegistries.isBound();
+                }
             """.trimIndent()))
             owner.addMember(StaticJavaParser.parseMethodDeclaration("""
                 public static void modporterWithDatagenDefaults(HolderLookup.Provider registries, Runnable action) {
