@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.level.block.entity.BlockEntity;
+
+/** The 1.21.1 visibility choice for this particular block entity. */
+public interface LegacyOffscreenBlockEntityRenderer<T extends BlockEntity> {
+    boolean shouldRenderOffScreen(T entity);
+}

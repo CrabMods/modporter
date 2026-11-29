@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @RENDER_PACKAGE@.LegacyOffscreenBlocks;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import java.util.concurrent.atomic.AtomicReference;
+import net.minecraft.client.renderer.chunk.SectionMesh;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+@Mixin(SectionRenderDispatcher.RenderSection.class)
+public abstract class LegacyInstalledBlockEntityVisibilityMixin {
+    @WrapOperation(method = {"setSectionMesh", "reset"},
+        at = @At(value = "INVOKE", target = "Ljava/util/concurrent/atomic/AtomicReference;getAndSet(Ljava/lang/Object;)Ljava/lang/Object;"))
+    private Object modporter$swapMesh(AtomicReference<?> reference, Object replacement, Operation<Object> original) {
+        return LegacyOffscreenBlocks.swap((SectionMesh) replacement, () -> (SectionMesh) original.call(reference, replacement));
+    }
+}

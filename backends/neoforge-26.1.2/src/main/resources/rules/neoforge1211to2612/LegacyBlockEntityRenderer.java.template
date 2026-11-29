@@ -58,10 +58,19 @@ public interface LegacyBlockEntityRenderer<T extends BlockEntity> extends BlockE
 
     /** The orientation of the same camera that submits the block entity and its text. */
     static Quaternionf cameraOrientation(MultiBufferSource buffers) {
+        return submissionCamera(buffers).orientation;
+    }
+
+    /** The position of the camera captured for this block entity submission. */
+    static Vec3 cameraPosition(MultiBufferSource buffers) {
+        return submissionCamera(buffers).pos;
+    }
+
+    private static CameraRenderState submissionCamera(MultiBufferSource buffers) {
         if (!(buffers instanceof Buffers submission) || submission.camera == null) {
-            throw new IllegalStateException("Block entity nameplate draw needs its submission camera");
+            throw new IllegalStateException("Block entity draw needs its submission camera");
         }
-        return submission.camera.orientation;
+        return submission.camera;
     }
 
     final class State<T extends BlockEntity> extends BlockEntityRenderState {
