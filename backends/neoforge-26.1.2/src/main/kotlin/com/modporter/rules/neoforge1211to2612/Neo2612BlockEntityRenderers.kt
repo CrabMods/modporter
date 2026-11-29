@@ -1,5 +1,7 @@
 package com.modporter.rules.neoforge1211to2612
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
@@ -626,7 +628,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
         }
     }
 
-    private fun bindCreateCustomRenderedItems(units: List<CompilationUnit>) {
+    internal fun bindCreateCustomRenderedItems(units: List<CompilationUnit>) {
         val unit = units.single {
             it.primaryType.orElse(null)?.fullyQualifiedName?.orElse(null) ==
                 "com.simibubi.create.foundation.item.render.CustomRenderedItems"
@@ -638,13 +640,15 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
             renderer.nameAsString == "getCustomRenderer" && renderer.arguments.isEmpty() &&
             renderer.scope.orElseThrow().toString() == "IClientItemExtensions.of(item)" &&
             renderer.resolve().declaringType().qualifiedName == CLIENT_ITEM_EXTENSIONS)
-        val condition = StaticJavaParser.parseExpression<Expression>(
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25))
+        val condition = parser.parseExpression<Expression>(
             "IClientItemExtensions.of(item) instanceof $pkg.LegacyClientItemExtensions extensions" +
                 " && extensions.getCustomRenderer() instanceof CustomRenderedItemModelRenderer"
         )
+        check(condition.isSuccessful) { "Cannot parse Create's custom item renderer condition: ${condition.problems}" }
         actions.getOrPut(unit) { mutableListOf() } += {
             // Register the parsed tokens so the lexical printer retains the instanceof pattern variable.
-            check(test.replace(LexicalPreservingPrinter.setup(condition)))
+            check(test.replace(LexicalPreservingPrinter.setup(condition.result.orElseThrow())))
         }
     }
 

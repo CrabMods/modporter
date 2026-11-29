@@ -1,13 +1,17 @@
 package com.modporter.rules
 
+import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612BlockEntityRenderers
+import com.modporter.rules.neoforge1211to2612.Neo2612PrintedSource
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -18,6 +22,52 @@ import kotlin.test.*
 class Neo2612BlockEntityRendererContractsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent()) }
+
+    @Test
+    fun `Create custom renderers emit a target pattern with a legacy default parser`() {
+        val project = temp.resolve("create")
+        put(project, "gradle.properties", "mod_id=create\n")
+        val sources = project.resolve("src/main/java")
+        val renderers = "com/simibubi/create/foundation/item/render"
+        put(sources, "net/neoforged/neoforge/client/extensions/common/IClientItemExtensions.java", """
+            package net.neoforged.neoforge.client.extensions.common;
+            public interface IClientItemExtensions {
+                static IClientItemExtensions of(Object item) { return null; }
+                Object getCustomRenderer();
+            }
+        """)
+        put(sources, "$renderers/CustomRenderedItemModelRenderer.java", """
+            package com.simibubi.create.foundation.item.render;
+            public class CustomRenderedItemModelRenderer {}
+        """)
+        val source = put(sources, "$renderers/CustomRenderedItems.java", """
+            package com.simibubi.create.foundation.item.render;
+            import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+            public class CustomRenderedItems {
+                public static boolean forEach(Object item) {
+                    return !(IClientItemExtensions.of(item).getCustomRenderer() instanceof CustomRenderedItemModelRenderer);
+                }
+            }
+        """)
+        val types = CombinedTypeSolver(JavaParserTypeSolver(sources), ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = LexicalPreservingPrinter.setup(parser.parse(source).result.orElseThrow())
+        val previous = StaticJavaParser.getParserConfiguration()
+        StaticJavaParser.setConfiguration(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_11))
+        try {
+            val planner = Neo2612BlockEntityRenderers(project, emptyList())
+            planner.bindCreateCustomRenderedItems(listOf(unit))
+            planner.plan(unit).single().invoke()
+            val text = Neo2612PrintedSource.printVerified(unit, parser) { LexicalPreservingPrinter.print(unit) }.source
+            assertContains(text, "LegacyClientItemExtensions extensions")
+            assertContains(text, "&& extensions.getCustomRenderer() instanceof CustomRenderedItemModelRenderer")
+            assertEquals(1, text.split("IClientItemExtensions.of(item)").size - 1)
+            assertEquals(ParserConfiguration.LanguageLevel.JAVA_11, StaticJavaParser.getParserConfiguration().languageLevel)
+        } finally {
+            StaticJavaParser.setConfiguration(previous)
+        }
+    }
 
     private val renderer = """
         package example;
