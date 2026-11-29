@@ -37,6 +37,7 @@ class Neo2612BuildPass(
     private val carriedOutputs: Neo2612CarriedOutputs = Neo2612CarriedOutputs()
 ) : ProjectScopedPass {
     private val dependencies = Neo2612Dependencies(context.target.coordinate, candidates)
+    private val createSources = Neo2612CreateSourceSnapshot()
     private val neoGradle = Json { ignoreUnknownKeys = false }.decodeFromString<NeoGradleProfile>(
         requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/neogradle.json")).bufferedReader().use { it.readText() }
     ).also {
@@ -119,7 +120,8 @@ class Neo2612BuildPass(
                             val build = if (dependencies.needsXaeroCompileView(script, blocks(script, listOf("dependencies")), kotlinDsl, dependencyPlan))
                                 wireXaeroCompileView(dir, migrated, kotlinDsl)
                             else migrated
-                            wireNeoGradleRuntime(dir, Neo2612Packaging.migrate(build, kotlinDsl), kotlinDsl)
+                            val runClasspath = if (!kotlinDsl) scopeCreateVanillin(dir, build) else build
+                            wireNeoGradleRuntime(dir, Neo2612Packaging.migrate(runClasspath, kotlinDsl), kotlinDsl)
                         }
                     }
                 }
@@ -265,6 +267,34 @@ class Neo2612BuildPass(
         // Dependency decisions stay visible when only another family failed; nothing was applied then.
         val reported = if (errors.isEmpty()) notes else notes.map { ReportNote(it.section, "(not applied: this pass failed) " + it.text) }
         return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors, notes = reported)
+    }
+
+    /** Vanillin is a development renderer and embeds Flywheel, which Create already supplies to datagen. */
+    private fun scopeCreateVanillin(project: Path, script: String): String {
+        val coordinate = "\"dev.engine-room.vanillin:vanillin-neoforge:\${vanillin_version}\""
+        val runtime = "runtimeOnly($coordinate)"
+        if (runtime !in script || !createSources.matches(project)) return script
+        val code = SourceMask.mask(script)
+        val declaration = Regex(Regex.escape(runtime)).findAll(script).single { code.startsWith("runtimeOnly(", it.range.first) }
+        val dependenciesStart = blocks(script, listOf("dependencies")).single { declaration.range.first in it }.first
+        val data = blocks(script, listOf("neoForge", "runs", "data")).single()
+        require(Regex("""\bclientData\s*\(""").containsMatchIn(code.substring(data))) {
+            "The audited Create data run no longer uses ModDevGradle's client data configuration"
+        }
+        val configuration = """
+            def modporterVanillinRuntime = configurations.create("modporterVanillinRuntime") {
+                canBeResolved = false
+                canBeConsumed = false
+            }
+            neoForge.runs.configureEach {
+                if (name != "data") {
+                    additionalRuntimeClasspathConfiguration.extendsFrom(modporterVanillinRuntime)
+                }
+            }
+        """.trimIndent()
+        val newline = if ("\r\n" in script) "\r\n" else "\n"
+        return script.replaceRange(declaration.range, "add(modporterVanillinRuntime.name, $coordinate)")
+            .replaceRange(dependenciesStart, dependenciesStart, configuration.replace("\n", newline) + newline + newline)
     }
 
     /** Gradle properties this build profile rewrites, with their target values (null: removed). */
