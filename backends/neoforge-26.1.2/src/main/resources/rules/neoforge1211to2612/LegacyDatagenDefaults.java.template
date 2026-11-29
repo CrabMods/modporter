@@ -48,6 +48,14 @@ public final class LegacyDatagenDefaults {
         return components;
     }
 
+    public static DataComponentMap components(HolderLookup.Provider registries, Fluid fluid) {
+        var key = BuiltInRegistries.FLUID.getResourceKey(fluid).orElseThrow();
+        if (registries.lookupOrThrow(Registries.FLUID).getOrThrow(key).value() != fluid) throw new IllegalStateException("Data run changed fluid identity " + key);
+        DataComponentMap components = snapshot(registries).get(key);
+        if (components == null) throw new IllegalStateException("No default components for data-run fluid " + key);
+        return components;
+    }
+
     /** Match ItemStack(ItemLike,int)'s single asItem()/builtInRegistryHolder() evaluation. */
     public static ItemStack stack(HolderLookup.Provider registries, ItemLike value, int count) {
         return stack(registries, value, count, DataComponentPatch.EMPTY);
@@ -66,12 +74,8 @@ public final class LegacyDatagenDefaults {
     public static FluidStack fluid(HolderLookup.Provider registries, Fluid fluid, int amount, DataComponentPatch patch) {
         Holder.Reference<Fluid> original = fluid.builtInRegistryHolder();
         if (original.areComponentsBound()) return new FluidStack(original, amount, patch);
-        var key = BuiltInRegistries.FLUID.getResourceKey(fluid).orElseThrow();
         var lookup = registries.lookupOrThrow(Registries.FLUID);
-        if (lookup.getOrThrow(key).value() != fluid) throw new IllegalStateException("Data run changed fluid identity " + key);
-        DataComponentMap components = snapshot(registries).get(key);
-        if (components == null) throw new IllegalStateException("No default components for data-run fluid " + key);
-        return new FluidStack(new DataHolder<>(lookup, original, components), amount, patch);
+        return new FluidStack(new DataHolder<>(lookup, original, components(registries, fluid)), amount, patch);
     }
 
     private static final class DataHolder<T> extends Holder.Reference<T> {

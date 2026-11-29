@@ -1220,7 +1220,7 @@ class Neo2612ApiTypesPass(
                     actions += createGuiFinish.plan(unit)
                     actions += createGuiVisuals.plan(unit)
                     actions += createModelPreviews.plan(unit)
-                    if (pinnedCreate) actions += Neo2612CreateBuilderDatagen.plan(unit, targetPonderPinned)
+                    if (pinnedCreate) actions += Neo2612CreateBuilderDatagen.plan(unit, targetPonderPinned, project, mixins)
                     actions += createAnimationClock.plan(unit, types())
                     actions += createGlyphs.plan(unit)
                     actions += createPackageMotion.plan(unit)
