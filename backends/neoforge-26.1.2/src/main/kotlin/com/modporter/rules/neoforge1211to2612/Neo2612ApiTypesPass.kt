@@ -358,6 +358,7 @@ class Neo2612ApiTypesPass(
         val recipeOps = Neo2612RecipeOps(project, sourceUnits.values.map { it.second }, types())
         val recipeStacks = Neo2612RecipeStacks(project, sourceUnits.values.map { it.second }, types(), mixins)
         val airLoot = Neo2612AirLoot(project, sourceUnits.values.map { it.second }, types())
+        if (pinnedCreate) airLoot.linkedCreateBlocks(mixins)
         val entityDrops = Neo2612EntityDrops(project, sourceUnits.values.map { it.second }, types())
         val lootTables = Neo2612LootTables(project, sourceUnits.values.map { it.second }, types())
         val effectCallbacks = try { Neo2612EffectCallbacks(project, sourceUnits.values.map { it.second }, types()) }

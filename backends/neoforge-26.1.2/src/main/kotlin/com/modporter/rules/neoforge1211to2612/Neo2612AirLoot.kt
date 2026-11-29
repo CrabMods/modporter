@@ -22,6 +22,18 @@ internal class Neo2612AirLoot(private val project: Path, private val units: List
         runCatching { declaration.resolve().allAncestors.any { it.qualifiedName == blockLoot } }.getOrDefault(false)
     }.mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
 
+    /** Registrate's inherited default block loot is outside the mod's sources. Keep Create's itemless drops there too. */
+    fun linkedCreateBlocks(mixins: Neo2612GeneratedMixins) {
+        require(modId == "create")
+        val name = "CreateRegistrateAirLoot"
+        val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
+            .bufferedReader().use { it.readText() }
+        mixins.register(project, Neo2612GeneratedMixins.Mixin(name, template, blockLoot,
+            "net/minecraft/data/loot/BlockLootSubProvider.java", "1db11fa1c69ab6619a5c351b3a4dfc46ff9de26ad97a207e79ecf2ae11bb6246",
+            family = "Create default block loot from Registrate"))
+        used = true
+    }
+
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         if (modId == null) return emptyList()
         val actions = mutableListOf<() -> Unit>()
