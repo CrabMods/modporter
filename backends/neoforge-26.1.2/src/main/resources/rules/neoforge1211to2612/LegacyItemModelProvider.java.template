@@ -3,6 +3,12 @@ package @PACKAGE@;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.JsonOps;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,11 +31,33 @@ public abstract class LegacyItemModelProvider implements DataProvider {
     private final ResourceManager resources;
     public final ResourceManager existingFileHelper;
     private final Map<Identifier, Builder> models = new LinkedHashMap<>();
-    private static final Set<String> SOURCE_PROPERTIES = Set.of(@PROPERTIES@);
-    private static final boolean COLORS = @COLORS@;
+    private final ItemVisuals visuals;
 
     protected LegacyItemModelProvider(PackOutput output, String modId, ResourceManager resources) {
         this.output = output; this.modId = modId; this.resources = resources; this.existingFileHelper = resources;
+        this.visuals = ItemVisuals.load(resources, modId);
+    }
+
+    private record ItemVisuals(Set<Identifier> properties, boolean colors) {
+        private static final ItemVisuals EMPTY = new ItemVisuals(Set.of(), false);
+        private static final Codec<Set<Identifier>> PROPERTIES = Identifier.CODEC.listOf().xmap(Set::copyOf, List::copyOf);
+        private static final Codec<ItemVisuals> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+            PROPERTIES.fieldOf("properties").forGetter(ItemVisuals::properties),
+            Codec.BOOL.fieldOf("colors").forGetter(ItemVisuals::colors)
+        ).apply(instance, ItemVisuals::new));
+
+        private static ItemVisuals load(ResourceManager resources, String modId) {
+            // A linked provider (e.g. Registrate) receives the consumer's mod id and resource manager.
+            Identifier path = Identifier.fromNamespaceAndPath(modId, "@ITEM_VISUAL_CONTRACT@");
+            var resource = resources.getResource(path);
+            if (resource.isEmpty()) return EMPTY;
+            try (var reader = resource.get().openAsReader()) {
+                return CODEC.parse(JsonOps.INSTANCE, JsonParser.parseReader(reader)).getOrThrow(
+                    message -> new IllegalStateException("Invalid item visual contract " + path + ": " + message));
+            } catch (IOException failure) {
+                throw new UncheckedIOException("Cannot read item visual contract " + path, failure);
+            }
+        }
     }
     protected abstract void registerModels();
     public String getName() { return "Item models"; }
@@ -174,7 +202,7 @@ public abstract class LegacyItemModelProvider implements DataProvider {
                         if (override.model == null) throw new IllegalStateException("Item override has no model: " + builder.getLocation());
                         JsonArray predicates = new JsonArray();
                         for (var predicate : override.predicates.entrySet()) {
-                            if (!SOURCE_PROPERTIES.contains(predicate.getKey().toString())) throw new IllegalStateException("Unbound item predicate: " + predicate.getKey());
+                            if (!visuals.properties().contains(predicate.getKey())) throw new IllegalStateException("Unbound item predicate: " + predicate.getKey());
                             if (!Float.isFinite(predicate.getValue())) throw new IllegalStateException("Non-finite item predicate threshold: " + builder.getLocation());
                             JsonObject value = new JsonObject();
                             value.addProperty("property", modId + ":modporter_legacy_property"); value.addProperty("id", predicate.getKey().toString());
@@ -263,7 +291,7 @@ public abstract class LegacyItemModelProvider implements DataProvider {
 
     private JsonObject model(Identifier id, int layers) {
         JsonObject value = new JsonObject(); value.addProperty("type", "minecraft:model"); value.addProperty("model", id.toString());
-        if (COLORS) {
+        if (visuals.colors()) {
             JsonArray tints = new JsonArray();
             for (int i = 0; i < layers; i++) { JsonObject tint = new JsonObject(); tint.addProperty("type", modId + ":modporter_legacy_tint"); tint.addProperty("layer", i); tints.add(tint); }
             value.add("tints", tints);

@@ -13,6 +13,10 @@ import java.util.Properties
 import kotlin.io.path.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 @Serializable private data class VanillaProperty(val id: String, val itemField: String, val evaluation: String)
 @Serializable private data class VanillaProperties(val from: String, val to: String, val sourceOwner: String,
@@ -223,6 +227,21 @@ class Neo2612ItemVisuals {
                 "Map.entry(Identifier.parse(\"${it.id}\"), new VanillaProperty(Items.${it.itemField}, VanillaEvaluation.${it.evaluation}))"
             })
         return mapOf(project.resolve("src/main/java/${helpers.replace('.', '/')}.java") to text)
+    }
+
+    /** A linked provider writes models under the consuming mod's codecs, so it needs that mod's visual contract. */
+    fun datagenContract(project: Path): Pair<Path, String>? {
+        if (properties.isEmpty() && !hasColors) return null
+        val file = project.resolve("src/main/resources/assets/${requireNotNull(modId)}/$DATAGEN_CONTRACT")
+        val contract = buildJsonObject {
+            putJsonArray("properties") { properties.sorted().forEach { add(it) } }
+            put("colors", hasColors)
+        }
+        return file to "$contract\n"
+    }
+
+    companion object {
+        internal const val DATAGEN_CONTRACT = "modporter/legacy_item_visuals.json"
     }
 
     /** The source initializer of a static final project field, or null for anything else. */

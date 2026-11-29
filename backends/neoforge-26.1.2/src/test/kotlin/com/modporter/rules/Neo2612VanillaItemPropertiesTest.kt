@@ -39,6 +39,11 @@ class Neo2612VanillaItemPropertiesTest {
         assertEquals("minecraft:blocking", predicate["id"]!!.jsonPrimitive.content)
         assertEquals("example:item/display", definition["fallback"]!!.jsonObject["model"]!!.jsonPrimitive.content)
         assertEquals(1, predicate["threshold"]!!.jsonPrimitive.int)
+        val contract = input.resolve("src/main/resources/assets/example/modporter/legacy_item_visuals.json")
+        assertEquals(buildJsonObject {
+            putJsonArray("properties") { add("minecraft:blocking") }
+            put("colors", false)
+        }, Json.parseToJsonElement(contract.readText()))
         execute(input.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyItemVisuals.java"))
         assertEquals(0, pass().apply(input).changeCount)
     }
@@ -54,6 +59,7 @@ class Neo2612VanillaItemPropertiesTest {
             assertTrue(result.errors.isNotEmpty())
             assertEquals(before, model.readText())
             assertFalse(input.resolve("src/main/resources/assets/example/items/display.json").exists())
+            assertFalse(input.resolve("src/main/resources/assets/example/modporter/legacy_item_visuals.json").exists())
             assertFalse(input.resolve("src/main/java").exists())
         }
     }

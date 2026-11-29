@@ -478,6 +478,10 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             require(!file.exists() || file.readText() == content) { "Generated item visual helper conflicts with an input file: $file" }
             if (!file.exists()) update(file, content, "neo2612-item-predicate-helper")
         }
+        if (errors.isEmpty()) visuals?.datagenContract(project)?.let { (file, content) ->
+            if (file.exists() && file.readText() != content) errors += "Generated item visual contract conflicts with an input file: $file"
+            else if (!file.exists()) update(file, content, "neo2612-item-visual-datagen-contract")
+        }
         val binaries = linkedMapOf<Path, ByteArray>()
         // This project's 1.21.1 trim pattern textures, copied byte for byte to the 26.1.2 sprite paths (Neo2612TrimMaterials#atlas).
         if (errors.isEmpty()) for ((file, bytes) in trimTextures) {

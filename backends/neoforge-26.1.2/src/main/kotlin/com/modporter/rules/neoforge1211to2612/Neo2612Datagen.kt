@@ -1863,7 +1863,7 @@ class Neo2612Datagen {
         }
     }
 
-    fun generated(project: Path, visuals: Neo2612ItemVisuals?): Map<Path, String> {
+    fun generated(project: Path): Map<Path, String> {
         val types = (if (itemModels) listOf("LegacyItemModelProvider", "ModelFile", "ModelBuilder", "ItemLayerModelBuilder") else emptyList()) +
             (if (itemModels || blockStates || generatedResources) listOf("LegacyGeneratedResources") else emptyList()) +
             (if (blockStates) listOf("BlockModelBuilder", "ElementBuilder", "BlockModelProvider", "LegacyCutoutMaterials", "ConfiguredModel", "VariantBlockStateBuilder",
@@ -1884,11 +1884,10 @@ class Neo2612Datagen {
         if (types.isEmpty()) return manifest
         val id = modId(project)
         val pkg = "com.modporter.generated.$id.v2612.datagen"
-        val values = visuals?.properties.orEmpty().joinToString(", ") { "\"$it\"" }
         return manifest + types.associate { type ->
             val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$type.java.template"))
                 .bufferedReader().use { it.readText() }
-                .replace("@PACKAGE@", pkg).replace("@PROPERTIES@", values).replace("@COLORS@", (visuals?.hasColors == true).toString())
+                .replace("@PACKAGE@", pkg).replace("@ITEM_VISUAL_CONTRACT@", Neo2612ItemVisuals.DATAGEN_CONTRACT)
                 // The data run's trim_type selects use this project's 1.21.1 material indices (Neo2612TrimMaterials#select).
                 .replace("@TRIM_MATERIALS@", trimMaterials.values.joinToString(", ") { "\"${it.id}\", ${it.index}F" })
                 .replace("@TRIM_PATTERNS@", smithingPatterns?.javaEntries().orEmpty())
