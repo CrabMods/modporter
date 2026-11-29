@@ -71,6 +71,33 @@ class DatagenEquivalenceTests(unittest.TestCase):
             content = next(f for f in report['findings'] if f['kind'] == 'content')
             self.assertEqual(content['differences'], [dict(pointer='/category', kind='value', expected='blocks', actual='misc')])
 
+    def test_create_codec_changes_preserve_ingredient_and_result_values(self):
+        processing = 'data/create/recipe/mixing/example.json'
+        mechanical = 'data/create/recipe/mechanical_crafting/example.json'
+        fluid = {'fluid': 'minecraft:water', 'amount': 250, 'nbt': {}}
+        block_tag = 'create:block_tag_ingredient'
+        old_processing = {'type': 'create:mixing', 'ingredients': [
+            {'item': 'minecraft:dirt'}, {'tag': 'c:slime_balls'}, {'type': block_tag, 'tag': 'minecraft:logs'}, fluid,
+        ], 'results': [{'item': 'minecraft:mud'}]}
+        new_processing = dict(old_processing, ingredients=[
+            'minecraft:dirt', '#c:slime_balls', {'neoforge:ingredient_type': block_tag, 'tag': 'minecraft:logs'}, fluid,
+        ])
+        old_processing['ingredients'].append({'type': 'neoforge:intersection', 'children': [{'tag': 'c:glass_blocks'}, {'tag': 'c:dyed'}]})
+        new_processing['ingredients'].append({'neoforge:ingredient_type': 'neoforge:intersection', 'children': ['#c:glass_blocks', '#c:dyed']})
+        old_mechanical = dict(self.shaped_1211, type='create:mechanical_crafting', result={'id': 'testmod:testblock', 'count': 1})
+        new_mechanical = dict(self.shaped_2612, type='create:mechanical_crafting', result={'id': 'testmod:testblock'})
+        old = {processing: old_processing, mechanical: old_mechanical}
+        new = {processing: new_processing, mechanical: new_mechanical}
+        _, findings, applied = equivalence.compare_trees(old, new)
+        self.assertEqual(findings, [])
+        self.assertEqual(applied['create-processing-ingredient-codecs'], 1)
+        legacy_items = dict(new_processing, ingredients=[*old_processing['ingredients'][:2], *new_processing['ingredients'][2:]])
+        _, findings, _ = equivalence.compare_trees(old, {**new, processing: legacy_items})
+        self.assertEqual(findings, [])
+        broken = dict(new_processing, ingredients=[*new_processing['ingredients'][:3], dict(fluid, amount=1000), new_processing['ingredients'][4]])
+        _, findings, _ = equivalence.compare_trees(old, {**new, processing: broken})
+        self.assertEqual([finding['path'] for finding in findings], [processing])
+
     def test_iron_chain_rename_requires_the_target_item_and_keeps_other_fields_exact(self):
         name = 'data/testmod/recipe/fixture.json'
         old = dict(self.shaped_1211, key={'A': {'item': 'minecraft:chain'}, 'B': {'item': 'testmod:chain'},
@@ -88,6 +115,12 @@ class DatagenEquivalenceTests(unittest.TestCase):
                 broken = dict(target, key={**target['key'], key: incorrect})
                 _, findings, _ = equivalence.compare_trees({name: old}, {name: broken})
                 self.assertEqual([finding['kind'] for finding in findings], ['content'])
+
+        old_result = dict(self.shaped_1211, result={'count': 2, 'id': 'minecraft:chain'})
+        new_result = dict(self.shaped_2612, result={'count': 2, 'id': 'minecraft:iron_chain'})
+        _, findings, applied = equivalence.compare_trees({name: old_result}, {name: new_result})
+        self.assertEqual(findings, [])
+        self.assertEqual(applied['recipe-result-item-rename'], 1)
 
     def test_the_baseline_is_bound_to_its_record_and_input(self):
         with tempfile.TemporaryDirectory() as directory:

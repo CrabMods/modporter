@@ -24,6 +24,7 @@ internal object Neo2612CreateBuilderDatagen {
             "com.simibubi.create.infrastructure.data.GeneratedEntriesProvider" -> listOf(projectileRegistries(owner))
             "com.simibubi.create.content.equipment.potatoCannon.AllPotatoProjectileTypes" -> listOf(projectileBowl(owner))
             "com.simibubi.create.api.data.recipe.BaseRecipeProvider" -> if (targetPonderPinned) listOf(processingDefaults(owner)) else emptyList()
+            "com.simibubi.create.foundation.data.recipe.CreateStandardRecipeGen" -> listOf(chainRecipeName(owner))
             "com.simibubi.create.AllBlocks" -> listOf(blockEntityName(owner))
             else -> emptyList()
         }
@@ -204,6 +205,28 @@ internal object Neo2612CreateBuilderDatagen {
                 com.simibubi.create.infrastructure.data.CreateDatagen.modporterWithDatagenDefaults(this.modporterCurrentRegistries(),
                     () -> all.forEach(c -> c.register($output)));
             """.trimIndent())))
+        }
+    }
+
+    private fun chainRecipeName(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val chain = owner.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).single { it.nameAsString == "CHAIN_FROM_ZINC" }
+        val suffix = chain.findAll(MethodCallExpr::class.java).single { it.nameAsString == "withSuffix" }
+        val create = suffix.scope.orElseThrow().asMethodCallExpr()
+        require(create.toString() == "create(() -> Items.CHAIN)" && suffix.getArgument(0).toString() == "\"_from_zinc\"")
+        val builder = owner.members.filterIsInstance<ClassOrInterfaceDeclaration>().single { it.nameAsString == "GeneratedRecipeBuilder" }
+        val location = builder.getMethodsByName("createLocation").single().body.orElseThrow()
+        val name = location.findAll(MethodCallExpr::class.java).single { it.toString() == "getRegistryName().getPath()" }
+        return {
+            // Minecraft renamed the item. Keep the source's recipe key and advancement unlock key.
+            check(create.replace(StaticJavaParser.parseExpression("create(() -> Items.IRON_CHAIN).modporterWithRecipeName(\"chain\")")))
+            check(name.replace(StaticJavaParser.parseExpression("(modporterRecipeName == null ? getRegistryName().getPath() : modporterRecipeName)")))
+            builder.addMember(StaticJavaParser.parseBodyDeclaration("private String modporterRecipeName;"))
+            builder.addMember(StaticJavaParser.parseMethodDeclaration("""
+                GeneratedRecipeBuilder modporterWithRecipeName(String recipeName) {
+                    this.modporterRecipeName = recipeName;
+                    return this;
+                }
+            """.trimIndent()))
         }
     }
 

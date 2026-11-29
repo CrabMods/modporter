@@ -25,9 +25,10 @@ SCHEMA = 'modporter.datagen-equivalence.v1'
 BASELINE_SCHEMA = 'modporter.datagen-baseline.v1'
 KINDS = ('recipe', 'loot_table')
 
-# Ingredient-bearing fields of the vanilla recipe serializers (Neo2612RecipeData.vanilla; identical in both versions).
+# Ingredient-bearing fields that use the vanilla ingredient codec in both versions.
 INGREDIENT_FIELDS = {
     'minecraft:crafting_shaped': dict(map=['key']),
+    'create:mechanical_crafting': dict(map=['key']),
     'minecraft:crafting_shapeless': dict(list=['ingredients']),
     'minecraft:smelting': dict(single=['ingredient']),
     'minecraft:blasting': dict(single=['ingredient']),
@@ -37,10 +38,16 @@ INGREDIENT_FIELDS = {
     'minecraft:smithing_transform': dict(single=['base'], optional=['template', 'addition']),
     'minecraft:smithing_trim': dict(single=['template', 'base', 'addition']),
 }
-# Vanilla recipe types whose `result` is an item stack in both versions (1.21.1 ItemStack.STRICT_CODEC / CODEC,
+# Recipe types whose `result` is an item stack in both versions (1.21.1 ItemStack.STRICT_CODEC / CODEC,
 # 26.1.2 ItemStackTemplate.CODEC).
 STACK_RESULTS = {'minecraft:crafting_shaped', 'minecraft:crafting_shapeless', 'minecraft:smelting', 'minecraft:blasting',
-                 'minecraft:smoking', 'minecraft:campfire_cooking', 'minecraft:stonecutting', 'minecraft:smithing_transform'}
+                 'minecraft:smoking', 'minecraft:campfire_cooking', 'minecraft:stonecutting', 'minecraft:smithing_transform',
+                 'create:mechanical_crafting'}
+# These Create serializers use ProcessingRecipeSerializer, which interleaves vanilla and fluid inputs.
+CREATE_PROCESSING = {f'create:{name}' for name in (
+    'crushing', 'milling', 'cutting', 'splashing', 'sandpaper_polishing', 'deploying', 'mixing',
+    'compacting', 'pressing', 'filling', 'emptying', 'haunting', 'item_application',
+)}
 ITEM_RENAMES = {'minecraft:chain': 'minecraft:iron_chain'}
 
 RULES = {
@@ -65,6 +72,16 @@ RULES = {
         '1.21.1 ItemStack.CODEC writes "count" always (ExtraCodecs.intRange(1, 99).fieldOf("count").orElse(1), '
         'ItemStack.java:107); 26.1.2 ItemStackTemplate.MAP_CODEC omits the default (optionalFieldOf("count", 1), '
         'ItemStackTemplate.java:24). Both read an absent count as 1.'),
+    'recipe-result-item-rename': (
+        'Minecraft 26.1.2 DataFixers.java:1616 ItemRenameFix v4541 renames minecraft:chain to minecraft:iron_chain. '
+        'Apply the rename to the old item stack result id, keeping recipe keys, counts and component patches exact.'),
+    'create-processing-ingredient-codecs': (
+        'Create ProcessingRecipeSerializer encodes item inputs with 1.21.1 Ingredient.CODEC and 26.1.2 '
+        'LegacyEmptyIngredient.CODEC. The latter reads singleton item/tag objects and their native holder-set strings. '
+        'Compare both representations and migrate the source discriminator of Create BlockTagIngredient. '
+        'NeoForge IntersectionIngredient retains a list of the same Ingredient children; migrate its discriminator '
+        'and the singleton item/tag children in that order. '
+        'Leave fluid inputs, other custom ingredient fields, order, multiplicity and results unchanged.'),
     'recipe-notification-default': (
         '1.21.1 ShapedRecipe.Serializer.CODEC and 26.1.2 Recipe.CommonInfo.MAP_CODEC both read '
         'show_notification with optionalFieldOf(..., true). Canonicalize only the explicit boolean true and '
@@ -136,6 +153,33 @@ def ingredient(value, where, applied):
     raise ValueError(f'Ingredient is not a string, list or object: {where}')
 
 
+def create_processing_inputs(recipe, where, applied, source):
+    if recipe_type(recipe) not in CREATE_PROCESSING or not isinstance(recipe.get('ingredients'), list):
+        return recipe
+    result = copy.deepcopy(recipe)
+    for index, value in enumerate(recipe['ingredients']):
+        if not isinstance(value, dict):
+            continue
+        if set(value) == {'item'} and isinstance(value['item'], str):
+            result['ingredients'][index] = ingredient(value, f'{where}#ingredients[{index}]', applied) if source else value['item']
+        elif set(value) == {'tag'} and isinstance(value['tag'], str):
+            result['ingredients'][index] = '#' + value['tag']
+        elif source and set(value) == {'type', 'tag'} and value['type'] == 'create:block_tag_ingredient':
+            result['ingredients'][index] = {'neoforge:ingredient_type': value['type'], 'tag': value['tag']}
+        elif source and set(value) == {'type', 'children'} and value['type'] == 'neoforge:intersection':
+            children = value['children']
+            if isinstance(children, list) and len(children) >= 2 and all(
+                    isinstance(child, dict) and set(child) in ({'item'}, {'tag'}) for child in children):
+                result['ingredients'][index] = {
+                    'neoforge:ingredient_type': value['type'],
+                    'children': [ingredient(child, f'{where}#ingredients[{index}].children[{i}]', applied)
+                                 for i, child in enumerate(children)],
+                }
+    if result['ingredients'] != recipe['ingredients']:
+        applied['create-processing-ingredient-codecs'] = 1
+    return result
+
+
 def normalize_recipe(recipe, where, applied, trim_patterns=None):
     """The 1.21.1 recipe in its 26.1.2 form under RULES, or the recipe unchanged when its type has no rule here."""
     kind = recipe_type(recipe)
@@ -158,6 +202,7 @@ def normalize_recipe(recipe, where, applied, trim_patterns=None):
                 result[name] = ingredient(recipe[name], f'{where}#{name}', applied)
         if json.dumps(result, sort_keys=True) != before:
             applied['recipe-ingredient-holder-set'] = applied.get('recipe-ingredient-holder-set', 0) + 1
+    result = create_processing_inputs(result, where, applied, source=True)
     if kind == 'minecraft:smithing_trim':
         template = result.get('template')
         if not isinstance(template, str) or template.startswith('#'):
@@ -170,9 +215,15 @@ def normalize_recipe(recipe, where, applied, trim_patterns=None):
             raise ValueError(f'Smithing trim explicit pattern contradicts its source template: {where}')
         result['pattern'] = patterns[0]
         applied['smithing-trim-explicit-pattern'] = applied.get('smithing-trim-explicit-pattern', 0) + 1
-    if kind in STACK_RESULTS and isinstance(result.get('result'), dict) and result['result'].get('count') == 1:
-        del result['result']['count']
-        applied['recipe-result-default-count'] = applied.get('recipe-result-default-count', 0) + 1
+    if kind in STACK_RESULTS and isinstance(result.get('result'), dict):
+        stack = result['result']
+        if stack.get('count') == 1:
+            del stack['count']
+            applied['recipe-result-default-count'] = applied.get('recipe-result-default-count', 0) + 1
+        item = stack.get('id')
+        if isinstance(item, str) and (replacement := ITEM_RENAMES.get(item if ':' in item else f'minecraft:{item}')):
+            stack['id'] = replacement
+            applied['recipe-result-item-rename'] = 1
     return notification_default(result, applied)
 
 
@@ -265,7 +316,9 @@ def compare_trees(baseline, candidate, air_type=None, trim_patterns=None):
             # A 1.21.1 recipe the rules cannot map (an empty ingredient, a missing or malformed vanilla field).
             findings.append(dict(path=relative, kind='no-26.1.2-form', detail=f'{type(error).__name__}: {error}'))
             continue
-        actual = notification_default(candidate[relative], rules) if kind_of(relative) == 'recipe' else candidate[relative]
+        actual = candidate[relative]
+        if kind_of(relative) == 'recipe':
+            actual = notification_default(create_processing_inputs(actual, relative, rules, source=False), rules)
         delta = differences(expected, actual)
         for name, count in rules.items():
             applied[name] = applied.get(name, 0) + count
