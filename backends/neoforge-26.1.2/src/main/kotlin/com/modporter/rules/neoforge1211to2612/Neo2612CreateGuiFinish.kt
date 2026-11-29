@@ -26,6 +26,7 @@ internal class Neo2612CreateGuiFinish(private val project: Path, private val ena
             "ValueSettingsScreen" -> listOf(mouseRelease(owner))
             "HeldItemGhostItemMenu" -> listOf(heldItem(owner))
             "LinkedControllerClientHandler" -> listOf(linkedTooltip(owner))
+            "FactoryPanelScreen" -> listOf(panelRecipe(owner))
             else -> TOOLTIP_CONTENT[owner.nameAsString]?.let { tooltip(owner, it) }.orEmpty()
         }
     }
@@ -136,6 +137,21 @@ internal class Neo2612CreateGuiFinish(private val project: Path, private val ena
         require(init.arguments.map(Any::toString) == listOf("mc", "width1", "height1") &&
             init.resolve().declaringType().qualifiedName == "net.minecraft.client.gui.screens.Screen")
         return { init.arguments.removeAt(0) }
+    }
+
+    private fun panelRecipe(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val minecraft = owner.constructors.single().body.statements.single {
+            it.toString() == "minecraft = Minecraft.getInstance();"
+        }
+        val result = owner.getMethodsByName("searchForCraftingRecipe").single().findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "getResultItem" && it.scope.orElse(null)?.toString() == "r" &&
+                it.arguments.map(Any::toString) == listOf("level.registryAccess()")
+        }
+        return {
+            check(minecraft.remove())
+            val recipes = "${pkg.substringBeforeLast('.')}.recipes.LegacyRecipeResults"
+            check(result.replace(StaticJavaParser.parseExpression("$recipes.getResultItemInLevel(r, level)")))
+        }
     }
 
     fun generated(): Map<Path, String> = if (used) mapOf(

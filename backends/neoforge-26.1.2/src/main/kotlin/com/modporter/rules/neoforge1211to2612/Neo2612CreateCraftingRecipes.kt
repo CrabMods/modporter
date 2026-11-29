@@ -21,6 +21,10 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
             "com.simibubi.create.content.kinetics.crafter.MechanicalCraftingRecipe" -> listOf(mechanical(owner))
             "com.simibubi.create.content.processing.recipe.ProcessingRecipe" -> listOf(processingRegistry(owner))
             "com.simibubi.create.foundation.recipe.DummyCraftingContainer" -> listOf(dummyContents(unit, owner))
+            "com.simibubi.create.api.data.recipe.CrushingRecipeGen" -> listOf(crushingConditions(owner))
+            "com.simibubi.create.api.data.recipe.MillingRecipeGen" -> listOf(millingCondition(owner))
+            "com.simibubi.create.content.decoration.palettes.PalettesVariantEntry" -> listOf(paletteTag(owner))
+            "com.simibubi.create.content.kinetics.mechanicalArm.AllArmInteractionPointTypes" -> listOf(campfireInsert(unit, owner))
             "com.simibubi.create.compat.jei.ToolboxColoringRecipeMaker" -> listOf(toolbox(owner))
             "com.simibubi.create.compat.jei.category.BlockCuttingCategory" -> listOf(condensed(owner))
             "com.simibubi.create.foundation.data.recipe.LogStrippingFakeRecipes" -> listOf(stripping(owner))
@@ -89,6 +93,83 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
             parameter.type.resolve().describe() == source && fill.body.orElseThrow().statements.isEmpty())
         val imported = unit.imports.single { it.nameAsString == source }
         return { parameter.setType(target); check(imported.remove()) }
+    }
+
+    private fun crushingConditions(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val sites = owner.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == "TagEmptyCondition" }
+        require(sites.size == 2 && sites.map { it.arguments.single().toString() }.toSet() ==
+            setOf("tag.location()", "material.location()"))
+        return {
+            for (condition in sites) {
+                val tag = condition.getArgument(0).asMethodCallExpr().scope.orElseThrow()
+                replaceTagCondition(condition, tag.toString())
+            }
+        }
+    }
+
+    private fun millingCondition(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val condition = owner.getMethodsByName("metalOre").single().findAll(ObjectCreationExpr::class.java).single {
+            it.type.nameAsString == "TagEmptyCondition"
+        }
+        require(condition.arguments.map(Any::toString) == listOf("\"c\"", "\"ores/\" + name"))
+        return {
+            replaceTagCondition(condition,
+                "net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.ITEM, " +
+                    "net.minecraft.resources.Identifier.fromNamespaceAndPath(\"c\", \"ores/\" + name))")
+        }
+    }
+
+    private fun replaceTagCondition(condition: ObjectCreationExpr, tag: String) {
+        check(condition.replace(expression("new TagEmptyCondition<>($tag)")))
+    }
+
+    private fun paletteTag(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val add = owner.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "add" && it.scope.orElse(null)?.toString() == "p.addTag(paletteStoneVariants.materialTag)" &&
+                it.arguments.map(Any::toString) == listOf("baseBlock.get().asItem()")
+        }
+        return { add.setArgument(0, expression("baseBlock.get().asItem().builtInRegistryHolder().key()")) }
+    }
+
+    private fun campfireInsert(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val point = owner.members.filterIsInstance<ClassOrInterfaceDeclaration>().single { it.nameAsString == "CampfirePoint" }
+        val insert = point.getMethodsByName("insert").single()
+        val lookup = insert.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getCookableRecipe" }
+        val place = insert.findAll(MethodCallExpr::class.java).single { it.nameAsString == "placeFood" }
+        require(insert.parameters.map { it.nameAsString } == listOf("stack", "simulate") &&
+            lookup.scope.orElseThrow().toString() == "campfireBE" && lookup.arguments.map(Any::toString) == listOf("stack") &&
+            place.scope.orElseThrow().toString() == "campfireBE" &&
+            place.arguments.map(Any::toString) == listOf("null", "remainder", "recipe.get().getCookingTime()"))
+        return {
+            insert.setBody(StaticJavaParser.parseBlock("""
+                {
+                    BlockEntity blockEntity = level.getBlockEntity(pos);
+                    if (!(blockEntity instanceof CampfireBlockEntity))
+                        return stack;
+                    if (!(level instanceof net.minecraft.server.level.ServerLevel))
+                        return stack;
+                    CampfireBlockEntity campfireBE = (CampfireBlockEntity) blockEntity;
+                    net.minecraft.server.level.ServerLevel serverLevel = (net.minecraft.server.level.ServerLevel) level;
+
+                    if (simulate) {
+                        if (campfireBE.getItems().stream().noneMatch(ItemStack::isEmpty))
+                            return stack;
+                        if (serverLevel.recipeAccess().getRecipeFor(
+                                net.minecraft.world.item.crafting.RecipeType.CAMPFIRE_COOKING,
+                                new net.minecraft.world.item.crafting.SingleRecipeInput(stack), serverLevel).isEmpty())
+                            return stack;
+                        ItemStack remainder = stack.copy();
+                        remainder.shrink(1);
+                        return remainder;
+                    }
+
+                    ItemStack remainder = stack.copy();
+                    return campfireBE.placeFood(serverLevel, null, remainder) ? remainder : stack;
+                }
+            """.trimIndent()))
+            unit.imports.removeIf { it.nameAsString in setOf("net.minecraft.world.item.crafting.CampfireCookingRecipe",
+                "net.minecraft.world.item.crafting.RecipeHolder", "java.util.Optional") }
+        }
     }
 
     private fun toolbox(owner: ClassOrInterfaceDeclaration): () -> Unit {

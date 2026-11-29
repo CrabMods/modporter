@@ -15,6 +15,8 @@ internal object Neo2612CreateWorldActions {
             "com.simibubi.create.infrastructure.command.CloneCommand" -> listOf(clearContainer(unit))
             "com.simibubi.create.content.logistics.factoryBoard.FactoryPanelBlock" -> listOf(panelHarvest(unit))
             "com.simibubi.create.foundation.utility.DynamicComponent" -> listOf(dynamicComponent(unit))
+            "com.simibubi.create.foundation.compat.looting.ModporterLegacyLootingPolicy" -> listOf(playerLootPredicate(unit))
+            "com.simibubi.create.foundation.mixin.LootingEnchantFunctionMixin" -> listOf(lootDamageSource(unit))
             else -> emptyList()
         }
     }
@@ -67,6 +69,22 @@ internal object Neo2612CreateWorldActions {
             resolve.addArgument(context).addArgument(text)
             source.setArgument(4, StaticJavaParser.parseExpression("net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER"))
         }
+    }
+
+    private fun playerLootPredicate(unit: CompilationUnit): () -> Unit {
+        val predicate = unit.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "of" && it.scope.orElse(null)?.toString() == "EntityTypePredicate" &&
+                it.arguments.map(Any::toString) == listOf("EntityType.PLAYER")
+        }
+        return { predicate.arguments.addFirst(StaticJavaParser.parseExpression("net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE")) }
+    }
+
+    private fun lootDamageSource(unit: CompilationUnit): () -> Unit {
+        val read = unit.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "getParamOrNull" && it.scope.orElse(null)?.toString() == "context" &&
+                it.arguments.map(Any::toString) == listOf("LootContextParams.DAMAGE_SOURCE")
+        }
+        return { read.setName("getOptionalParameter") }
     }
 
     private fun clearContainer(unit: CompilationUnit): () -> Unit {

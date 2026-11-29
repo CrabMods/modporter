@@ -41,6 +41,8 @@ internal class Neo2612CreateEntityCallbacks(private val project: Path, private v
             PACKAGE -> listOf(packageMotion(owner), interaction(owner, forward = true))
             GLUE -> listOf(glueTick(owner), interaction(owner, forward = false))
             BLUEPRINT -> listOf(blueprint(unit, owner, requireNotNull(sourceLerp)))
+            BLUEPRINT_ITEM -> listOf(typedEntityData(unit, "hangingentity"))
+            GLUE_HANDLER -> listOf(typedEntityData(unit, "entity"))
             in CONTRAPTION_POSITIONS -> listOf(contraptionPosition(unit, owner, requireNotNull(sourceLerp)))
             ORIENTED -> listOf(cachedMotion(owner))
             EJECTOR -> listOf(glider(unit, owner))
@@ -211,6 +213,18 @@ internal class Neo2612CreateEntityCallbacks(private val project: Path, private v
         }
     }
 
+    private fun typedEntityData(unit: CompilationUnit, entity: String): () -> Unit {
+        val update = unit.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "updateCustomEntityTag" && it.scope.orElse(null)?.toString() == "EntityType"
+        }
+        require(update.arguments.size == 4 && update.getArgument(2).toString() == entity &&
+            update.getArgument(3).toString() == "CustomData.of(compoundnbt)")
+        return {
+            update.setArgument(3, expression(
+                "net.minecraft.world.item.component.TypedEntityData.of($entity.getType(), compoundnbt)"))
+        }
+    }
+
     private fun member(owner: ClassOrInterfaceDeclaration, source: String) {
         owner.addMember(StaticJavaParser.parseBodyDeclaration(source))
     }
@@ -221,6 +235,8 @@ internal class Neo2612CreateEntityCallbacks(private val project: Path, private v
         const val VEC = "net.minecraft.world.phys.Vec3"
         const val PACKAGE = "com.simibubi.create.content.logistics.box.PackageEntity"
         const val BLUEPRINT = "com.simibubi.create.content.equipment.blueprint.BlueprintEntity"
+        const val BLUEPRINT_ITEM = "com.simibubi.create.content.equipment.blueprint.BlueprintItem"
+        const val GLUE_HANDLER = "com.simibubi.create.content.contraptions.glue.SuperGlueHandler"
         const val GLUE = "com.simibubi.create.content.contraptions.glue.SuperGlueEntity"
         const val ORIENTED = "com.simibubi.create.content.contraptions.OrientedContraptionEntity"
         const val EJECTOR = "com.simibubi.create.content.logistics.depot.EjectorBlockEntity"
