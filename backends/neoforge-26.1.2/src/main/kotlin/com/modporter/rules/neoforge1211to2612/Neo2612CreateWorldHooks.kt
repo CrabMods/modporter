@@ -183,10 +183,16 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                     factory.addArgument(StaticJavaParser.parseExpression(
                         "net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.BLOCK, Create.asResource(blockName))"))
                     (constructors + signature).forEach { it.addParameter("net.minecraft.resources.ResourceKey<Block>", "modporterBlockId") }
-                    // Each variant still copies its base's properties, but its own registry name supplies the required ID.
+                    // The source registrations give each variant its own ID and loot table. The copied target
+                    // properties may already contain the base block's explicit loot key from Registrate.
                     for (method in constructors) {
                         val properties = copy(method)
-                        check(properties.replace(MethodCallExpr(properties.clone(), "setId").addArgument("modporterBlockId")))
+                        val identified = MethodCallExpr(properties.clone(), "setId").addArgument("modporterBlockId")
+                        val loot = MethodCallExpr(identified, "overrideLootTable").addArgument(StaticJavaParser.parseExpression<MethodCallExpr>(
+                            "java.util.Optional.of(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.LOOT_TABLE, " +
+                                "modporterBlockId.identifier().withPrefix(\"blocks/\")))"
+                        ))
+                        check(properties.replace(loot))
                     }
                 }
             }
