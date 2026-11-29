@@ -555,10 +555,11 @@ class RealModBenchmarkTest {
                 implementation "local:example:1.0"
             }
         """.trimIndent() + "\n")
+        val configFile = projectDir.resolve("run/config/${"profile-".repeat(24)}/example-common.toml")
         val logFile = tempDir.resolve("target-config-correction.log")
         logFile.writeText("""
             [06:14:06] [modloading-worker-0/DEBUG] [ne.ne.fm.co.ConfigTracker/CONFIG]: Config file example-common.toml for example tracking
-            [06:14:06] [modloading-worker-0/WARN] [ne.ne.fm.co.ConfigTracker/CONFIG]: Configuration file ${projectDir.resolve("run/config/example-common.toml")} is not correct. Correcting
+            [06:14:06] [modloading-worker-0/WARN] [ne.ne.fm.co.ConfigTracker/CONFIG]: Configuration file $configFile is not correct. Correcting
         """.trimIndent() + "\n")
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
@@ -4916,7 +4917,8 @@ class RealModBenchmarkTest {
                     return@forEachIndexed
                 }
                 val kind = if (fatal) "fatal" else "warning"
-                findings.add("$kind line ${index + 1}: ${trimmed.take(240)}")
+                val excerpt = if (trimmed.length <= 240) trimmed else trimmed.take(119) + "..." + trimmed.takeLast(118)
+                findings.add("$kind line ${index + 1}: $excerpt")
             }
         }
 

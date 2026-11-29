@@ -1008,7 +1008,9 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         for (call in unit.findAll(MethodCallExpr::class.java).asReversed()) {
             if (call.nameAsString !in names || call.arguments.isNotEmpty()) continue
             // An unresolvable receiver keeps the source call, which the target compiler then rejects.
-            val owner = runCatching { call.resolve() }.getOrNull()?.declaringType()?.qualifiedName ?: continue
+            val owner = runCatching {
+                types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve()
+            }.getOrNull()?.declaringType()?.qualifiedName ?: continue
             if (owner !in setOf(ITEM_STACK, STACK_EXTENSION)) continue
             require(call.scope.isPresent) { "Crafting remainder call needs an explicit stack receiver: $call" }
             val has = call.nameAsString == "hasCraftingRemainingItem"

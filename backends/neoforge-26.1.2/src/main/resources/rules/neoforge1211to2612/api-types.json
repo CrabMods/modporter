@@ -1397,6 +1397,12 @@
   ],
   "methods": [
     {
+      "owner": "net.neoforged.neoforge.fluids.FluidStack",
+      "name": "getDisplayName",
+      "parameters": [],
+      "targetName": "getHoverName"
+    },
+    {
       "owner": "net.minecraft.world.entity.WalkAnimationState",
       "name": "update",
       "parameters": [

@@ -3,6 +3,7 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -18,6 +19,8 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
         val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
         return when (owner.fullyQualifiedName.orElse("")) {
             "com.simibubi.create.content.kinetics.crafter.MechanicalCraftingRecipe" -> listOf(mechanical(owner))
+            "com.simibubi.create.content.processing.recipe.ProcessingRecipe" -> listOf(processingRegistry(owner))
+            "com.simibubi.create.foundation.recipe.DummyCraftingContainer" -> listOf(dummyContents(unit, owner))
             "com.simibubi.create.compat.jei.ToolboxColoringRecipeMaker" -> listOf(toolbox(owner))
             "com.simibubi.create.compat.jei.category.BlockCuttingCategory" -> listOf(condensed(owner))
             "com.simibubi.create.foundation.data.recipe.LogStrippingFakeRecipes" -> listOf(stripping(owner))
@@ -55,6 +58,37 @@ internal class Neo2612CreateCraftingRecipes(private val enabled: Boolean) {
             check(mapCodec.replace(expression("ShapedRecipe.MAP_CODEC")))
             wireCodecs.forEach { it.setScope(NameExpr("ShapedRecipe")) }
         }
+    }
+
+    private fun processingRegistry(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        require(owner.typeParameters.single().nameAsString == "T")
+        val bindings = listOf("getSerializer" to "serializer", "getType" to "type").map { (name, field) ->
+            val getter = owner.getMethodsByName(name).single()
+            val value = getter.body.orElseThrow().statements.single().asReturnStmt()
+            require(getter.parameters.isEmpty() && value.expression.orElseThrow().toString() == field &&
+                owner.getFieldByName(field).orElseThrow().variables.single().typeAsString == "${getter.typeAsString}")
+            getter to value
+        }
+        return {
+            // The registry metadata is shared across processing recipes. The target getter bounds its generic
+            // return by the same recipe input T, with the erased registered serializer and type kept intact.
+            for ((getter, value) in bindings) {
+                val target = "${getter.typeAsString.substringBefore('<')}<? extends $CRAFTING.Recipe<T>>"
+                getter.addAnnotation(StaticJavaParser.parseAnnotation("@SuppressWarnings(\"unchecked\")"))
+                value.setExpression(CastExpr(StaticJavaParser.parseType(target), value.expression.orElseThrow().clone()))
+            }
+        }
+    }
+
+    private fun dummyContents(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val source = "net.minecraft.world.entity.player.StackedContents"
+        val target = "net.minecraft.world.entity.player.StackedItemContents"
+        val fill = owner.getMethodsByName("fillStackedContents").single()
+        val parameter = fill.parameters.single()
+        require(owner.extendedTypes.single().nameAsString == "TransientCraftingContainer" &&
+            parameter.type.resolve().describe() == source && fill.body.orElseThrow().statements.isEmpty())
+        val imported = unit.imports.single { it.nameAsString == source }
+        return { parameter.setType(target); check(imported.remove()) }
     }
 
     private fun toolbox(owner: ClassOrInterfaceDeclaration): () -> Unit {

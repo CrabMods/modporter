@@ -216,7 +216,8 @@
                     return@forEachIndexed
                 }
                 val kind = if (fatal) "fatal" else "warning"
-                findings.add("$kind line ${index + 1}: ${trimmed.take(240)}")
+                val excerpt = if (trimmed.length <= 240) trimmed else trimmed.take(119) + "..." + trimmed.takeLast(118)
+                findings.add("$kind line ${index + 1}: $excerpt")
             }
         }
 
