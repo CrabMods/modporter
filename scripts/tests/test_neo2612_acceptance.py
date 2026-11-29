@@ -42,6 +42,46 @@ class InheritedLogConditionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not verbatim"):
                 audit.verify_inherited_log_conditions(other, "client", "a" * 64, "example")
 
+    def test_inherited_console_baseline_format_verifies_console_and_game_logger(self):
+        console_line = "[resourceLoad/WARN] [minecraft/SoundManager]: File other:sounds/zaia.ogg does not exist, cannot add it to event example:zaia"
+        game_line = "[resourceLoad/WARN] [net.minecraft.client.sounds.SoundManager/]: File other:sounds/zaia.ogg does not exist, cannot add it to event example:zaia"
+        baseline_line = "[Worker-Main-10/WARN] [minecraft/SoundManager]: File other:sounds/zaia.ogg does not exist, cannot add it to event example:zaia"
+        with tempfile.TemporaryDirectory(prefix="modporter-inherited-console-") as temporary:
+            root = Path(temporary)
+            game = root / "game-latest.log"
+            game.write_text(f"[21Nov2026 17:57:17.974] {game_line}\n", encoding="utf-8")
+            console = root / "runtime.log"
+            console.write_text(f"[17:57:17] {console_line}\n", encoding="utf-8")
+            baseline = root / "accepted-runClient.log"
+            baseline.write_text(f"[08:59:00] {baseline_line}\n", encoding="utf-8")
+            record = dict(
+                passed=True, findingCount=0,
+                logPath=str(console), logSha256=audit.sha(console),
+                gameLog=audit.artifact(game),
+                allowedConditions=[dict(
+                    line=1, conditionId="inherited-1211-sound-file-missing:example:zaia", text="x",
+                    evidence=dict(
+                        kind="inherited-1211-resource-defect",
+                        baselineFormat="console",
+                        baselineLog=audit.artifact(baseline),
+                        baselineLines=[1],
+                        platformThreadRename={"from": "Worker-Main-10", "to": "resourceLoad"},
+                        consoleLines=[1],
+                        gameLogLines=[1],
+                        targetModId="example",
+                        targetJarSha256="a" * 64,
+                        resources=[dict(entry="assets/example/sounds.json", sha256="b" * 64,
+                                        input=dict(path=str(root / "sounds.json"), sha256="b" * 64))]))])
+            audit.verify_inherited_log_conditions(record, "client", "a" * 64, "example")
+            record["allowedConditions"][0]["evidence"]["consoleLines"] = []
+            with self.assertRaisesRegex(ValueError, "console/baseline line counts"):
+                audit.verify_inherited_log_conditions(record, "client", "a" * 64, "example")
+            record["allowedConditions"][0]["evidence"]["consoleLines"] = [1]
+            game.write_text(f"[21Nov2026 17:57:17.974] {game_line.replace('SoundManager/', 'WrongClass/')}\n", encoding="utf-8")
+            record["gameLog"] = audit.artifact(game)
+            with self.assertRaisesRegex(ValueError, "does not match inherited console event"):
+                audit.verify_inherited_log_conditions(record, "client", "a" * 64, "example")
+
     def test_dependency_requires_unique_jar_metadata_and_unshadowed_resource_readback(self):
         import zipfile
         with tempfile.TemporaryDirectory(prefix="modporter-dependency-log-") as directory:

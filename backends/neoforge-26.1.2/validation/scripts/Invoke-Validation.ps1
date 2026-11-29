@@ -20,6 +20,11 @@ param(
     [string]$AcceptedGameTestLog = '',
     [string]$AcceptedGameTestSourceRoot = '',
 
+    # Accepted 1.21.1 client log, the 1.21.1 input root, and the active PortCatalog for dynamic inherited client log proof.
+    [string]$AcceptedClientLog = '',
+    [string]$InputRoot = '',
+    [string]$PortCatalog = '',
+
     [ValidatePattern('(?-i)^(?:[a-z0-9][a-z0-9._-]{0,38})?$')]
     [string]$RuntimeGroup = ''
 )
@@ -416,6 +421,21 @@ try {
     }
     if ($Lane -eq 'client' -and $noItemRegistrations) {
         $auditArguments.NoItemRegistrations = $true
+    }
+    if ($Lane -eq 'client') {
+        if (-not [string]::IsNullOrWhiteSpace($AcceptedClientLog)) {
+            $auditArguments.AcceptedClientLog = $AcceptedClientLog
+        }
+        if (-not [string]::IsNullOrWhiteSpace($InputRoot)) {
+            $auditArguments.InputModuleRoot = if ($SourceModule) {
+                Join-Path $InputRoot $SourceModule.Replace('/', '\')
+            } else {
+                $InputRoot
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($PortCatalog)) {
+            $auditArguments.PortCatalog = $PortCatalog
+        }
     }
     & (Join-Path $PSScriptRoot 'Test-ValidationLogs.ps1') @auditArguments
 } catch {

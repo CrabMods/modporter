@@ -171,8 +171,7 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
         require(evidence.get("resources") and all(r["sha256"] == r["input"]["sha256"] for r in evidence["resources"]),
                 f"Inherited resource evidence has a resource that differs from its 1.21.1 input: {lane}")
         game_log = audit.get("gameLog")
-        require(game_log is not None and evidence.get("gameLogLines") and evidence.get("baselineLines")
-                and len(evidence["baselineLines"]) >= len(evidence["gameLogLines"]),
+        require(game_log is not None and evidence.get("gameLogLines") and evidence.get("baselineLines"),
                 f"Inherited resource evidence lacks its game-log or baseline lines: {lane}")
         game = Path(game_log["path"]).read_text(encoding="utf-8").splitlines()
         baseline = Path(evidence["baselineLog"]["path"]).read_text(encoding="utf-8").splitlines()
@@ -184,9 +183,36 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
             if rename and text.startswith(f"[{rename['from']}/"):
                 text = f"[{rename['to']}/" + text[len(rename["from"]) + 2:]
             return text
-        texts = {LOG_TIMESTAMP.sub("", game[n - 1]) for n in evidence["gameLogLines"]} \
-            | {baseline_text(baseline[n - 1]) for n in evidence["baselineLines"]}
-        require(len(texts) == 1, f"Inherited resource line is not verbatim in the 1.21.1 baseline: {lane}")
+        if evidence.get("baselineFormat") == "console":
+            log_path = audit.get("logPath")
+            require(log_path and audit.get("logSha256") and sha(log_path) == audit["logSha256"],
+                    f"Inherited console evidence lacks verified console log: {lane}")
+            console_lines = evidence.get("consoleLines")
+            require(console_lines and len(evidence["gameLogLines"]) >= len(console_lines)
+                    and len(evidence["baselineLines"]) >= max(len(evidence["gameLogLines"]), len(console_lines)),
+                    f"Inherited resource evidence lacks matching console/baseline line counts: {lane}")
+            console = Path(log_path).read_text(encoding="utf-8").splitlines()
+            console_texts = {LOG_TIMESTAMP.sub("", console[n - 1]) for n in console_lines}
+            baseline_texts = {baseline_text(baseline[n - 1]) for n in evidence["baselineLines"]}
+            require(len(console_texts | baseline_texts) == 1,
+                    f"Inherited resource line is not verbatim in the 1.21.1 baseline: {lane}")
+            header_re = re.compile(r"^\[([^\]/]+)/([A-Z]+)\] \[([^\]]+)\]: (.*)$")
+            c_match = header_re.fullmatch(next(iter(console_texts)))
+            require(c_match is not None and "/" in c_match.group(3),
+                    f"Malformed console log event header for inherited resource: {lane}")
+            c_thread, c_level, c_logger, c_msg = c_match.groups()
+            simple_class = c_logger.split("/", 1)[1]
+            for n in evidence["gameLogLines"]:
+                g_match = header_re.fullmatch(LOG_TIMESTAMP.sub("", game[n - 1]))
+                require(g_match is not None and g_match.group(1) == c_thread and g_match.group(2) == c_level
+                        and g_match.group(3).endswith(f".{simple_class}/") and g_match.group(4) == c_msg,
+                        f"Game log event does not match inherited console event: {lane}")
+        else:
+            require(len(evidence["baselineLines"]) >= len(evidence["gameLogLines"]),
+                    f"Inherited resource evidence lacks its game-log or baseline lines: {lane}")
+            texts = {LOG_TIMESTAMP.sub("", game[n - 1]) for n in evidence["gameLogLines"]} \
+                | {baseline_text(baseline[n - 1]) for n in evidence["baselineLines"]}
+            require(len(texts) == 1, f"Inherited resource line is not verbatim in the 1.21.1 baseline: {lane}")
 
 
 def verify_lane(directory, lane, jar_sha, mod_id):

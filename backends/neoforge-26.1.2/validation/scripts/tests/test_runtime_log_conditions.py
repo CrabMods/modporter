@@ -273,6 +273,142 @@ class RuntimeLogConditionTests(unittest.TestCase):
                 self.assertIsNone(audit)
                 self.assertIn(expected, result.stdout + result.stderr)
 
+    # --- dynamic inherited 1.21.1 client resource defect + PortCatalog propagation -------------------------------
+
+    @staticmethod
+    def _png_ihdr(width, height):
+        import struct
+        ihdr_data = struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)
+        return b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR' + ihdr_data + b'\x00\x00\x00\x00'
+
+    def _run_client_audit(self, console_lines, game_lines, harness, accepted_client_log=None, input_module=None, port_catalog=None):
+        run = self.root / f'client-run-{len(list(self.root.glob("client-run-*")))}'
+        run.mkdir()
+        client_markers = [
+            '[ExactJarValidation] PASS target-jar-origin',
+            '[ExactJarValidation] PASS client-world-ready',
+            '[ExactJarValidation] PASS creative-inventory-rendered',
+            '[ExactJarValidation] PASS mod-creative-tabs-all-rows-rendered',
+            '[ExactJarValidation] client receipt sealed',
+        ]
+        (run / 'runtime.log').write_text('\n'.join(client_markers + list(console_lines)) + '\n', encoding='utf-8')
+        scenario = ['target-jar-origin', 'client-world-ready', 'creative-inventory-rendered', 'mod-creative-tabs-all-rows-rendered']
+        (run / 'harness.json').write_text(json.dumps(dict(allScenariosPassed=True, requestedScenarios=scenario,
+                                                          observedScenarios=scenario, **harness)), encoding='utf-8')
+        (run / 'game-latest.log').write_text('\n'.join(game_lines) + '\n', encoding='utf-8')
+        command = [PWSH, '-NoProfile', '-File', str(ROOT / 'scripts/Test-ValidationLogs.ps1'), '-Lane', 'client',
+                   '-LogPath', str(run / 'runtime.log'), '-HarnessReceiptPath', str(run / 'harness.json'),
+                   '-GameLogPath', str(run / 'game-latest.log'), '-OutputPath', str(run / 'audit.json')]
+        if accepted_client_log is not None:
+            command += ['-AcceptedClientLog', str(accepted_client_log)]
+        if input_module is not None:
+            command += ['-InputModuleRoot', str(input_module)]
+        if port_catalog is not None:
+            command += ['-PortCatalog', str(port_catalog)]
+        result = subprocess.run(command, capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        audit = run / 'audit.json'
+        return result, (json.loads(audit.read_text(encoding='utf-8-sig')) if audit.exists() else None)
+
+    def test_dynamic_inherited_client_sound_and_texture_and_port_catalog_propagation(self):
+        dep_dir = self.root / 'dep-input'
+        (dep_dir / 'src/main/resources/assets/example/lang').mkdir(parents=True)
+        dep_sounds = b'{"zaia": {"subtitle": "example.sound.zaia", "sounds": [{"name": "other:zaia", "stream": true}]}}'
+        dep_lang = b'{"example.other": "Other"}'
+        (dep_dir / 'src/main/resources/assets/example/sounds.json').write_bytes(dep_sounds)
+        (dep_dir / 'src/main/resources/assets/example/lang/en_us.json').write_bytes(dep_lang)
+        dep_jar = self.root / 'dep.jar'
+        dep_jar.write_bytes(jar_bytes({
+            'assets/example/sounds.json': dep_sounds,
+            'assets/example/lang/en_us.json': dep_lang,
+        }))
+
+        warn_msg = 'File other:sounds/zaia.ogg does not exist, cannot add it to event example:zaia'
+        err_msg = "Missing subtitle translation{key='example.sound.zaia', args=[]} for sound event: example:zaia"
+        engine_msg = 'Missing sound for event: example:zaia'
+        mip_msg = 'Texture example:block/odd with size 17x17 limits mip level from 4 to 0'
+        (dep_dir / 'src/main/resources/assets/example/textures/block').mkdir(parents=True)
+        png_bytes = self._png_ihdr(17, 17)
+        (dep_dir / 'src/main/resources/assets/example/textures/block/odd.png').write_bytes(png_bytes)
+        dep_jar.write_bytes(jar_bytes({
+            'assets/example/sounds.json': dep_sounds,
+            'assets/example/lang/en_us.json': dep_lang,
+            'assets/example/textures/block/odd.png': png_bytes,
+        }))
+        dep_sha = sha(dep_jar.read_bytes())
+
+        baseline = self.root / 'accepted-dep-runClient.log'
+        baseline.write_text('\n'.join([
+            '[08:58:48] [main/DEBUG] [ne.ne.fm.lo.mo.ModFileInfo/LOADING]: Found valid mod file example.jar with {example} mods - versions {1.0}',
+            f'[08:59:00] [Worker-Main-10/WARN] [minecraft/SoundManager]: {warn_msg}',
+            f'[08:59:00] [Worker-Main-10/WARN] [minecraft/SpriteLoader]: {mip_msg}',
+            f'[08:59:01] [Render thread/WARN] [minecraft/SoundEngine]: {engine_msg}',
+            f'[08:59:02] [Render thread/ERROR] [minecraft/SoundManager]: {err_msg}',
+        ]) + '\n', encoding='utf-8')
+
+        dep_console = [
+            f'[07:40:21] [resourceLoad/WARN] [minecraft/SoundManager]: {warn_msg}',
+            f'[07:40:21] [resourceLoad/WARN] [minecraft/SpriteLoader]: {mip_msg}',
+            f'[07:40:22] [Render thread/WARN] [minecraft/SoundEngine]: {engine_msg}',
+            f'[07:40:22] [Render thread/ERROR] [minecraft/SoundManager]: {err_msg}',
+        ]
+        dep_game = [
+            f'[21Nov2026 07:40:21.100] [resourceLoad/WARN] [net.minecraft.client.sounds.SoundManager/]: {warn_msg}',
+            f'[21Nov2026 07:40:21.150] [resourceLoad/WARN] [net.minecraft.client.renderer.texture.SpriteLoader/]: {mip_msg}',
+            f'[21Nov2026 07:40:22.100] [Render thread/WARN] [net.minecraft.client.sounds.SoundEngine/]: {engine_msg}',
+            f'[21Nov2026 07:40:22.200] [Render thread/ERROR] [net.minecraft.client.sounds.SoundManager/]: {err_msg}',
+        ]
+        dep_harness = dict(target=dict(modId='example', loadedJarPath=str(dep_jar), jarSha256=dep_sha))
+        result, dep_audit = self._run_client_audit(dep_console, dep_game, dep_harness, accepted_client_log=baseline, input_module=dep_dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(dep_audit['allowedConditionCount'], 4)
+        self.assertEqual(dep_audit['allowedConditions'][0]['evidence']['baselineFormat'], 'console')
+        self.assertEqual(dep_audit['allowedConditions'][0]['evidence']['platformThreadRename']['from'], 'Worker-Main-10')
+
+        # Missing -AcceptedClientLog fails closed.
+        fail_res, fail_audit = self._run_client_audit(dep_console[:1], dep_game[:1], dep_harness, input_module=dep_dir)
+        self.assertNotEqual(fail_res.returncode, 0)
+        self.assertIn('no -AcceptedClientLog', ' '.join(fail_audit['findings'][0]['refusedBecause']))
+
+        # Tampered input resource fails closed.
+        (dep_dir / 'src/main/resources/assets/example/lang/en_us.json').write_bytes(b'{"example.other": "Modified"}')
+        tamper_res, tamper_audit = self._run_client_audit([dep_console[3]], [dep_game[3]], dep_harness,
+                                                          accepted_client_log=baseline, input_module=dep_dir)
+        self.assertNotEqual(tamper_res.returncode, 0)
+        self.assertIn('differs from 1.21.1 input', ' '.join(tamper_audit['findings'][0]['refusedBecause']))
+        (dep_dir / 'src/main/resources/assets/example/lang/en_us.json').write_bytes(dep_lang)
+
+        # PortCatalog propagation into consumer client lane.
+        dep_run_receipt = self.root / 'dep-validation-run.json'
+        dep_audit_path = self.root / 'dep-log-audit.json'
+        dep_audit_path.write_text(json.dumps(dep_audit), encoding='utf-8')
+        dep_run_receipt.write_text(json.dumps(dict(passed=True, artifacts=dict(logAuditReceipt=dict(path=str(dep_audit_path), sha256=sha(dep_audit_path.read_bytes()))))), encoding='utf-8')
+        dep_acceptance = self.root / 'dep-acceptance.json'
+        dep_acceptance.write_text(json.dumps(dict(lanes=dict(client=dict(passed=True, receipt=dict(path=str(dep_run_receipt), sha256=sha(dep_run_receipt.read_bytes())))))), encoding='utf-8')
+        catalog = self.root / 'ports.json'
+        catalog.write_text(json.dumps(dict(schemaVersion=1, candidates=[dict(
+            sha256=dep_sha, validationReceipt='dep-acceptance.json',
+            validationReceiptSha256=sha(dep_acceptance.read_bytes()))])), encoding='utf-8')
+
+        consumer_jar = self.root / 'consumer.jar'
+        consumer_jar.write_bytes(jar_bytes({'META-INF/marker': b'ok'}))
+        consumer_harness = dict(target=dict(
+            modId='consumer', loadedJarPath=str(consumer_jar), jarSha256=sha(consumer_jar.read_bytes()),
+            runtimeModJarInventory=[
+                dict(modId='consumer', path=str(consumer_jar), sha256=sha(consumer_jar.read_bytes()), regularJar=True),
+                dict(modId='example', path=str(dep_jar), sha256=dep_sha, regularJar=True),
+            ]))
+        c_res, c_audit = self._run_client_audit(dep_console, dep_game, consumer_harness, port_catalog=catalog)
+        self.assertEqual(c_res.returncode, 0, c_res.stdout + c_res.stderr)
+        self.assertEqual(c_audit['allowedConditions'][0]['evidence']['loadedJarOrigin'], 'runtimeModJarInventory')
+
+        # Shadowing a dependency resource from consumer JAR is refused.
+        consumer_jar.write_bytes(jar_bytes({'assets/example/sounds.json': dep_sounds}))
+        consumer_harness['target']['jarSha256'] = sha(consumer_jar.read_bytes())
+        consumer_harness['target']['runtimeModJarInventory'][0]['sha256'] = consumer_harness['target']['jarSha256']
+        sh_res, sh_audit = self._run_client_audit([dep_console[0]], [dep_game[0]], consumer_harness, port_catalog=catalog)
+        self.assertNotEqual(sh_res.returncode, 0)
+        self.assertIn('shadowed by loaded JAR consumer', ' '.join(sh_audit['findings'][0]['refusedBecause']))
+
 
 if __name__ == '__main__':
     unittest.main()

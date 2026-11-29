@@ -69,6 +69,9 @@ param(
     [string]$AcceptedGameTestLog = '',
     [string]$AcceptedGameTestSourceRoot = '',
 
+    # Accepted 1.21.1 baseline runClient log for dynamic inherited client resource-defect verification.
+    [string]$AcceptedClientLog = '',
+
     # Optional port candidate catalog (docs/PORT_CANDIDATES.md, for example S:\modporter-2612\ports-current.json): a
     # required runtime mod may come from a verified generated candidate whose gate receipt passed for its exact JAR.
     [string]$PortCatalog = '',
@@ -797,7 +800,8 @@ foreach ($lane in @('server', 'gametest', 'client')) {
         $laneStarted = [DateTime]::UtcNow
         try {
             $outcome = & (Join-Path $PSScriptRoot 'Invoke-Validation.ps1') -Lane $lane -TargetConfig $targetConfig -OriginalSourceRoot $OriginalSourceRoot -SourceModule $SourceModule `
-                -AcceptedGameTestLog $AcceptedGameTestLog -AcceptedGameTestSourceRoot $AcceptedGameTestSourceRoot -RuntimeGroup $RuntimeGroup
+                -AcceptedGameTestLog $AcceptedGameTestLog -AcceptedGameTestSourceRoot $AcceptedGameTestSourceRoot -AcceptedClientLog $AcceptedClientLog `
+                -InputRoot $InputRoot -PortCatalog $PortCatalog -RuntimeGroup $RuntimeGroup
         } catch {
             $attempt = @(Get-ChildItem -LiteralPath (Join-Path $validationRoot 'build\validation-evidence') -Directory -Filter "$lane-*" |
                 Where-Object { $_.CreationTimeUtc -ge $laneStarted.AddSeconds(-1) } | Sort-Object CreationTimeUtc | Select-Object -Last 1)

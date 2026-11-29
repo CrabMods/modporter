@@ -24,7 +24,12 @@ param(
 
     # The lane's own game log (logs/latest.log of its runtime directory, copied into the evidence): the full-logger
     # form that an inherited 1.21.1 resource condition compares verbatim with its 1.21.1 baseline log.
-    [string]$GameLogPath = ''
+    [string]$GameLogPath = '',
+
+    # Accepted 1.21.1 baseline runClient log, 1.21.1 input module root, and active PortCatalog for dynamic inherited verification.
+    [string]$AcceptedClientLog = '',
+    [string]$InputModuleRoot = '',
+    [string]$PortCatalog = ''
 )
 
 Set-StrictMode -Version Latest
@@ -102,7 +107,7 @@ function Get-LogLineParts([string]$Line, [bool]$Stamped) {
 # vanilla 26.1.2 change of the thread that runs the same code, such as the resource-reload executor's name).
 function Get-BaselineVerbatim([object]$Baseline, [string]$Line) {
     $verbatim = Get-VerbatimLine $Line
-    if ($Baseline.PSObject.Properties.Name -contains 'platformThreadRename') {
+    if ($Baseline.PSObject.Properties.Name -contains 'platformThreadRename' -and $null -ne $Baseline.platformThreadRename) {
         $from = "[$([string]$Baseline.platformThreadRename.from)/"
         if ($verbatim.StartsWith($from, [StringComparison]::Ordinal)) {
             $verbatim = "[$([string]$Baseline.platformThreadRename.to)/" + $verbatim.Substring($from.Length)
@@ -124,6 +129,488 @@ function Get-EntrySha256([IO.Compression.ZipArchiveEntry]$Entry) {
 function Read-StrictLines([string]$PathValue) {
     $decoder = [Text.UTF8Encoding]::new($false, $true)
     return @($decoder.GetString([IO.File]::ReadAllBytes($PathValue)) -split '\r?\n')
+}
+
+function Get-LogEventParts([string]$Line, [bool]$Stamped) {
+    $pattern = if ($Stamped) { '^\[[^\[\]]*\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?\] \[([^\]/]+)/([A-Z]+)\] \[([^\]]+)\]: (.*)$' }
+        else { '^\[([^\]/]+)/([A-Z]+)\] \[([^\]]+)\]: (.*)$' }
+    $match = [Text.RegularExpressions.Regex]::Match($Line, $pattern)
+    if (-not $match.Success) { return $null }
+    return @{ thread = $match.Groups[1].Value; level = $match.Groups[2].Value; logger = $match.Groups[3].Value; message = $match.Groups[4].Value }
+}
+
+function Get-EntryBytes([IO.Compression.ZipArchiveEntry]$Entry) {
+    $stream = $Entry.Open()
+    $ms = [IO.MemoryStream]::new()
+    try {
+        $stream.CopyTo($ms)
+        return $ms.ToArray()
+    } finally {
+        $ms.Dispose()
+        $stream.Dispose()
+    }
+}
+
+function Find-InputResource([string]$ModuleRoot, [string]$Entry) {
+    if ([string]::IsNullOrWhiteSpace($ModuleRoot) -or -not (Test-Path -LiteralPath $ModuleRoot -PathType Container)) {
+        return $null
+    }
+    $rel = $Entry.Replace('/', '\')
+    foreach ($sourceDir in @('src\main\resources', 'src\generated\resources')) {
+        $candidate = Join-Path (Join-Path $ModuleRoot $sourceDir) $rel
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+function Find-MatchingGameLines([hashtable]$ExpectedParts, [string]$SimpleClass) {
+    if ([string]::IsNullOrWhiteSpace($GameLogPath) -or -not (Test-Path -LiteralPath $GameLogPath -PathType Leaf)) {
+        return @()
+    }
+    $suffix = ".$SimpleClass"
+    $matched = [Collections.Generic.List[int]]::new()
+    for ($i = 0; $i -lt $script:gameLog.Count; $i++) {
+        $gParts = Get-LogEventParts $script:gameLog[$i] $true
+        if ($null -eq $gParts) { continue }
+        $loggerName = $gParts.logger.TrimEnd('/')
+        if ($gParts.thread -ceq $ExpectedParts.thread -and $gParts.level -ceq $ExpectedParts.level -and
+                $gParts.message -ceq $ExpectedParts.message -and
+                ($loggerName.EndsWith($suffix, [StringComparison]::Ordinal) -or $gParts.logger -ceq $ExpectedParts.logger)) {
+            $matched.Add($i + 1)
+        }
+    }
+    return @($matched)
+}
+
+function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
+    $first = $GroupEntries[0]
+    $key = [string]$first.dynamicKey
+    $descriptor = $first.dynamicDescriptor
+    $consoleLines = @($GroupEntries | ForEach-Object { [string]$_.line })
+    $consoleLineNums = @($GroupEntries | ForEach-Object { [int]$_.index + 1 })
+    $consoleCount = $GroupEntries.Count
+    $reasons = [Collections.Generic.List[string]]::new()
+
+    if ($descriptor.kind -ceq 'dep') {
+        $depAllowed = $descriptor.allowed
+        $depEv = $depAllowed.evidence
+        $depModId = [string]$descriptor.modId
+        $depJarSha = [string]$descriptor.jarSha256
+        $depJarPath = [string]$descriptor.jarPath
+        $curParts = Get-LogEventParts $consoleLines[0] $true
+        $simpleClass = if ($curParts.logger -match '/(.+)$') { $Matches[1] } else { $curParts.logger }
+
+        foreach ($entry in $GroupEntries) {
+            $eParts = Get-LogEventParts $entry.line $true
+            $otherFatal = @($fatalPatterns | Select-Object -Skip 1 | Where-Object { $entry.line -match $_ }).Count -gt 0
+            if ($null -eq $eParts -or ($entry.fatal -and ($eParts.level -cne 'ERROR' -or $otherFatal))) {
+                $reasons.Add('the dependency log line is not an isolated WARN or ERROR event')
+            }
+        }
+        $gameLineNums = @(Find-MatchingGameLines $curParts $simpleClass)
+        if ([string]::IsNullOrWhiteSpace($GameLogPath) -or -not (Test-Path -LiteralPath $GameLogPath -PathType Leaf)) {
+            $reasons.Add('the lane has no game log to compare with the dependency baseline')
+        } elseif ($gameLineNums.Count -lt $consoleCount) {
+            $reasons.Add("the game log holds the dependency event $($gameLineNums.Count) times, the console $consoleCount times")
+        }
+
+        $baselinePath = [string]$depEv.baselineLog.path
+        $baselineSha = [string]$depEv.baselineLog.sha256
+        if (-not (Test-Path -LiteralPath $baselinePath -PathType Leaf) -or (Get-FileSha256 $baselinePath) -cne $baselineSha) {
+            $reasons.Add("the dependency 1.21.1 baseline log $baselinePath is missing or changed")
+        } else {
+            $bLines = Read-StrictLines $baselinePath
+            $bLineNums = @($depEv.baselineLines | ForEach-Object { [int]$_ })
+            if ($bLineNums.Count -lt [Math]::Max($consoleCount, $gameLineNums.Count)) {
+                $reasons.Add("the run logged the dependency line $([Math]::Max($consoleCount, $gameLineNums.Count)) times, the 1.21.1 baseline $($bLineNums.Count) times")
+            } else {
+                $expectedVerbatim = if ($depEv.PSObject.Properties.Name -contains 'baselineFormat' -and [string]$depEv.baselineFormat -ceq 'console') {
+                    Get-VerbatimLine $consoleLines[0]
+                } elseif ($gameLineNums.Count -gt 0) {
+                    Get-VerbatimLine $script:gameLog[$gameLineNums[0] - 1]
+                } else {
+                    ''
+                }
+                foreach ($bn in $bLineNums) {
+                    if ($bn -lt 1 -or $bn -gt $bLines.Count -or (Get-BaselineVerbatim $depEv $bLines[$bn - 1]) -cne $expectedVerbatim) {
+                        $reasons.Add("the dependency 1.21.1 baseline line $bn does not match verbatim")
+                        break
+                    }
+                }
+            }
+        }
+
+        $checkedResources = @()
+        $checkedLang = @()
+        if (-not (Test-Path -LiteralPath $depJarPath -PathType Leaf) -or (Get-FileSha256 $depJarPath) -cne $depJarSha) {
+            $reasons.Add("the loaded dependency JAR $depModId is missing or changed")
+        } else {
+            $depArchive = [IO.Compression.ZipFile]::OpenRead($depJarPath)
+            try {
+                foreach ($other in @($script:harnessTarget.runtimeModJarInventory | Where-Object { $_.regularJar -eq $true })) {
+                    if ([string]$other.path -ceq $depJarPath) { continue }
+                    if (-not (Test-Path -LiteralPath ([string]$other.path) -PathType Leaf) -or (Get-FileSha256 ([string]$other.path)) -cne [string]$other.sha256) {
+                        $reasons.Add("a loaded JAR in the dependency inventory is missing or changed: $($other.modId)")
+                        continue
+                    }
+                    $otherArchive = [IO.Compression.ZipFile]::OpenRead([string]$other.path)
+                    try {
+                        foreach ($res in @($depEv.resources)) {
+                            if ($null -ne $otherArchive.GetEntry([string]$res.entry)) {
+                                $reasons.Add("the inherited dependency resource $($res.entry) is shadowed by loaded JAR $($other.modId)")
+                            }
+                        }
+                        foreach ($abs in @($depEv.absentEntries)) {
+                            if ($null -ne $otherArchive.GetEntry([string]$abs)) {
+                                $reasons.Add("the inherited absent entry $abs is provided by loaded JAR $($other.modId)")
+                            }
+                        }
+                        $otherLangs = @($otherArchive.Entries | Where-Object { $_.FullName -cmatch '^assets/[^/]+/lang/[^/]+\.json$' })
+                        foreach ($absKey in @($depEv.absentKeys)) {
+                            foreach ($le in $otherLangs) {
+                                $textJson = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $le))
+                                try { $tbl = $textJson | ConvertFrom-Json -AsHashtable } catch { $tbl = $null }
+                                if ($null -eq $tbl) { $reasons.Add("loaded JAR $($other.modId) lang entry $($le.FullName) does not parse"); continue }
+                                if ($tbl.ContainsKey([string]$absKey.key)) {
+                                    $reasons.Add("loaded JAR $($other.modId) lang entry $($le.FullName) defines $($absKey.key)")
+                                }
+                            }
+                        }
+                    } finally { $otherArchive.Dispose() }
+                }
+
+                foreach ($res in @($depEv.resources)) {
+                    if (-not (Test-Path -LiteralPath ([string]$res.input.path) -PathType Leaf) -or
+                            (Get-FileSha256 ([string]$res.input.path)) -cne [string]$res.input.sha256) {
+                        $reasons.Add("the dependency 1.21.1 input resource $($res.input.path) is missing or changed")
+                    }
+                    $jarEntry = $depArchive.GetEntry([string]$res.entry)
+                    $actualSha = if ($null -eq $jarEntry) { $null } else { Get-EntrySha256 $jarEntry }
+                    if ($actualSha -cne [string]$res.sha256 -or $actualSha -cne [string]$res.input.sha256) {
+                        $reasons.Add("the dependency JAR entry $($res.entry) does not match its 1.21.1 input resource")
+                    }
+                    $checkedResources += [ordered]@{
+                        entry = [string]$res.entry
+                        sha256 = $actualSha
+                        input = [ordered]@{ path = [IO.Path]::GetFullPath([string]$res.input.path); sha256 = [string]$res.input.sha256 }
+                    }
+                }
+                foreach ($abs in @($depEv.absentEntries)) {
+                    if ($null -ne $depArchive.GetEntry([string]$abs)) { $reasons.Add("the dependency JAR holds $abs") }
+                }
+                $depLangs = @($depArchive.Entries | Where-Object { $_.FullName -cmatch '^assets/[^/]+/lang/[^/]+\.json$' })
+                foreach ($absKey in @($depEv.absentKeys)) {
+                    foreach ($le in $depLangs) {
+                        $textJson = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $le))
+                        try { $tbl = $textJson | ConvertFrom-Json -AsHashtable } catch { $tbl = $null }
+                        if ($null -eq $tbl) { $reasons.Add("the dependency JAR lang entry $($le.FullName) does not parse"); continue }
+                        if ($tbl.ContainsKey([string]$absKey.key)) {
+                            $reasons.Add("the dependency JAR lang entry $($le.FullName) defines $($absKey.key)")
+                        }
+                    }
+                    $checkedLang += [ordered]@{ key = [string]$absKey.key; langEntriesScanned = @($depLangs | ForEach-Object { $_.FullName }) }
+                }
+            } finally { $depArchive.Dispose() }
+        }
+
+        $evOut = [ordered]@{
+            kind = 'inherited-1211-resource-defect'
+            rule = $InheritedRule
+            baselineLog = [ordered]@{ path = [IO.Path]::GetFullPath($baselinePath); sha256 = $baselineSha }
+            baselineLines = @($depEv.baselineLines | ForEach-Object { [int]$_ })
+            platformThreadRename = if ($depEv.PSObject.Properties.Name -contains 'platformThreadRename' -and $null -ne $depEv.platformThreadRename) {
+                $depEv.platformThreadRename
+            } else { $null }
+            gameLogLines = @($gameLineNums)
+            targetModId = $depModId
+            targetJarSha256 = $depJarSha
+            loadedJarOrigin = 'runtimeModJarInventory'
+            loadedJar = [ordered]@{ path = [IO.Path]::GetFullPath($depJarPath); sha256 = $depJarSha }
+            resources = @($checkedResources)
+            absentEntries = @($depEv.absentEntries)
+            absentKeys = @($checkedLang)
+            note = [string]$depEv.note
+        }
+        if ($depEv.PSObject.Properties.Name -contains 'baselineFormat' -and -not [string]::IsNullOrWhiteSpace([string]$depEv.baselineFormat)) {
+            $evOut.baselineFormat = [string]$depEv.baselineFormat
+            if ([string]$depEv.baselineFormat -ceq 'console') {
+                $evOut.consoleLines = @($consoleLineNums)
+            }
+        }
+        return @{ conditionId = [string]$depAllowed.conditionId; reasons = @($reasons); evidence = $evOut }
+    }
+
+    # Case B: Primary target mod dynamic inherited 1.21.1 client resource-defect verification.
+    $grammar = $descriptor.grammar
+    $conditionId = [string]$descriptor.conditionId
+    $curParts = Get-LogEventParts $consoleLines[0] $true
+    $simpleClass = if ($curParts.logger -match '/(.+)$') { $Matches[1] } else { $curParts.logger }
+
+    foreach ($entry in $GroupEntries) {
+        $eParts = Get-LogEventParts $entry.line $true
+        $otherFatal = @($fatalPatterns | Select-Object -Skip 1 | Where-Object { $entry.line -match $_ }).Count -gt 0
+        if ($null -eq $eParts -or $eParts.level -cne [string]$descriptor.level -or ($entry.fatal -and ($eParts.level -cne 'ERROR' -or $otherFatal))) {
+            $reasons.Add('the log line is not at its allowed level or matches another fatal pattern')
+        }
+    }
+
+    $gameLineNums = @(Find-MatchingGameLines $curParts $simpleClass)
+    if ([string]::IsNullOrWhiteSpace($GameLogPath) -or -not (Test-Path -LiteralPath $GameLogPath -PathType Leaf)) {
+        $reasons.Add('the lane has no game log to compare with the 1.21.1 baseline')
+    } elseif ($gameLineNums.Count -lt $consoleCount) {
+        $reasons.Add("the game log holds the line $($gameLineNums.Count) times, the console $consoleCount times")
+    }
+
+    if ([string]::IsNullOrWhiteSpace($AcceptedClientLog) -or -not (Test-Path -LiteralPath $AcceptedClientLog -PathType Leaf)) {
+        $reasons.Add('no -AcceptedClientLog baseline log was provided')
+    }
+    if ([string]::IsNullOrWhiteSpace($InputModuleRoot) -or -not (Test-Path -LiteralPath $InputModuleRoot -PathType Container)) {
+        $reasons.Add('no -InputModuleRoot directory was provided')
+    }
+    $target = $script:harnessTarget
+    if ($null -eq $target -or [string]::IsNullOrWhiteSpace([string]$target.modId) -or
+            [string]::IsNullOrWhiteSpace([string]$target.loadedJarPath) -or
+            -not (Test-Path -LiteralPath ([string]$target.loadedJarPath) -PathType Leaf) -or
+            (Get-FileSha256 ([string]$target.loadedJarPath)) -cne [string]$target.jarSha256) {
+        $reasons.Add('the harness receipt does not bind the target JAR')
+    }
+
+    $matchedBaselineNums = @()
+    $matchedBaselineFormat = 'console'
+    $platformRename = $null
+    $baselineSha = $null
+    if ((Test-Path -LiteralPath $AcceptedClientLog -PathType Leaf)) {
+        $baselineSha = Get-FileSha256 $AcceptedClientLog
+        if ($null -eq $script:acceptedClientLines) {
+            $script:acceptedClientLines = Read-StrictLines $AcceptedClientLog
+        }
+        if ($null -ne $target -and -not [string]::IsNullOrWhiteSpace([string]$target.modId)) {
+            $escapedMod = [regex]::Escape([string]$target.modId)
+            $loadedBaseline = @($script:acceptedClientLines | Where-Object {
+                $_ -match "Reloading ResourceManager:.*\bmod/$escapedMod\b" -or
+                $_ -match "Found valid mod file .* with \{[^}]*\b$escapedMod\b"
+            }).Count -gt 0
+            if (-not $loadedBaseline) {
+                $reasons.Add("the 1.21.1 baseline client log did not load $($target.modId)")
+            }
+        }
+        $firstThread = $null
+        $bNums = [Collections.Generic.List[int]]::new()
+        $bFormats = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        for ($i = 0; $i -lt $script:acceptedClientLines.Count; $i++) {
+            $bParts = Get-LogEventParts $script:acceptedClientLines[$i] $true
+            if ($null -eq $bParts) { continue }
+            if ($bParts.level -cne $curParts.level -or $bParts.message -cne $curParts.message) { continue }
+            $fmt = if ($bParts.logger -ceq "minecraft/$simpleClass") { 'console' }
+                elseif ($bParts.logger.TrimEnd('/').EndsWith(".$simpleClass", [StringComparison]::Ordinal)) { 'gameLog' }
+                else { $null }
+            if ($null -eq $fmt) { continue }
+            $threadOk = if ($descriptor.allowWorkerThread -eq $true) {
+                $bParts.thread -ceq $curParts.thread -or $bParts.thread -cmatch '^Worker-Main-\d+$'
+            } else {
+                $bParts.thread -ceq $curParts.thread
+            }
+            if (-not $threadOk) { continue }
+            if ($null -eq $firstThread) { $firstThread = $bParts.thread }
+            elseif ($bParts.thread -cne $firstThread) {
+                $reasons.Add("1.21.1 baseline lines use inconsistent threads ($firstThread vs $($bParts.thread))")
+                continue
+            }
+            [void]$bFormats.Add($fmt)
+            $bNums.Add($i + 1)
+        }
+        $matchedBaselineNums = @($bNums)
+        if ($bFormats.Count -eq 1) {
+            $matchedBaselineFormat = @($bFormats)[0]
+        } elseif ($bFormats.Count -gt 1) {
+            $reasons.Add('1.21.1 baseline lines mix console and game-log formats')
+        }
+        if ($matchedBaselineNums.Count -lt [Math]::Max($consoleCount, $gameLineNums.Count)) {
+            $reasons.Add("the 1.21.1 baseline log holds the line $($matchedBaselineNums.Count) times, the run logged $([Math]::Max($consoleCount, $gameLineNums.Count)) times")
+        } elseif ($firstThread -cne $curParts.thread) {
+            $platformRename = [ordered]@{
+                from = $firstThread
+                to = $curParts.thread
+                note = "Minecraft 26.1.2 runs client resource tasks on $($curParts.thread) instead of $firstThread."
+            }
+        }
+    }
+
+    $checkedResources = @()
+    $absentEntries = @()
+    $checkedLang = @()
+    $note = [string]$descriptor.note
+    if ($null -ne $target -and (Test-Path -LiteralPath ([string]$target.loadedJarPath) -PathType Leaf) -and
+            -not [string]::IsNullOrWhiteSpace($InputModuleRoot) -and (Test-Path -LiteralPath $InputModuleRoot -PathType Container)) {
+        $archive = [IO.Compression.ZipFile]::OpenRead([string]$target.loadedJarPath)
+        try {
+            $addCheckedResource = {
+                param([string]$EntryPath)
+                $jarEntry = $archive.GetEntry($EntryPath)
+                if ($null -eq $jarEntry) {
+                    $reasons.Add("the target JAR is missing resource $EntryPath")
+                    return $null
+                }
+                $actualSha = Get-EntrySha256 $jarEntry
+                $inPath = Find-InputResource $InputModuleRoot $EntryPath
+                if ($null -eq $inPath) {
+                    $reasons.Add("the 1.21.1 input has no resource $EntryPath")
+                    return $null
+                }
+                $inSha = Get-FileSha256 $inPath
+                if ($actualSha -cne $inSha) {
+                    $reasons.Add("target JAR resource $EntryPath ($actualSha) differs from 1.21.1 input ($inSha)")
+                }
+                return [ordered]@{
+                    entry = $EntryPath
+                    sha256 = $actualSha
+                    input = [ordered]@{ path = [IO.Path]::GetFullPath($inPath); sha256 = $inSha }
+                }
+            }
+
+            switch ($grammar) {
+                'sound-file-missing' {
+                    $soundNs = [string]$descriptor.soundNs
+                    $soundPath = [string]$descriptor.soundPath
+                    $eventNs = [string]$descriptor.eventNs
+                    $eventId = [string]$descriptor.eventId
+                    $soundsEntry = "assets/$eventNs/sounds.json"
+                    $checked = & $addCheckedResource $soundsEntry
+                    if ($null -ne $checked) { $checkedResources += $checked }
+                    $jarSoundsEntry = $archive.GetEntry($soundsEntry)
+                    if ($null -ne $jarSoundsEntry) {
+                        $soundsText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $jarSoundsEntry))
+                        try { $soundsMap = $soundsText | ConvertFrom-Json -AsHashtable } catch { $soundsMap = $null }
+                        if ($null -eq $soundsMap -or -not $soundsMap.ContainsKey($eventId)) {
+                            $reasons.Add("$soundsEntry does not define sound event $eventId")
+                        } else {
+                            $soundsList = @($soundsMap[$eventId]['sounds'])
+                            $expectedNames = [Collections.Generic.List[string]]::new()
+                            $expectedNames.Add("${soundNs}:$soundPath")
+                            if ($soundNs -ceq $eventNs) { $expectedNames.Add($soundPath) }
+                            $foundRef = $false
+                            foreach ($sItem in $soundsList) {
+                                $sName = if ($sItem -is [Collections.IDictionary]) { [string]$sItem['name'] } else { [string]$sItem }
+                                if ($expectedNames.Contains($sName)) { $foundRef = $true; break }
+                            }
+                            if (-not $foundRef) { $reasons.Add("$soundsEntry event $eventId does not reference ${soundNs}:$soundPath") }
+                        }
+                    }
+                    $oggEntry = "assets/$soundNs/sounds/$soundPath.ogg"
+                    if ($null -ne $archive.GetEntry($oggEntry)) { $reasons.Add("the target JAR holds $oggEntry") }
+                    if ($null -ne (Find-InputResource $InputModuleRoot $oggEntry)) { $reasons.Add("the 1.21.1 input holds $oggEntry") }
+                    $absentEntries = @($oggEntry)
+                }
+                'missing-subtitle' {
+                    $key = [string]$descriptor.key
+                    $eventNs = [string]$descriptor.eventNs
+                    $eventId = [string]$descriptor.eventId
+                    $soundsEntry = "assets/$eventNs/sounds.json"
+                    $checked = & $addCheckedResource $soundsEntry
+                    if ($null -ne $checked) { $checkedResources += $checked }
+                    $jarSoundsEntry = $archive.GetEntry($soundsEntry)
+                    if ($null -ne $jarSoundsEntry) {
+                        $soundsText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $jarSoundsEntry))
+                        try { $soundsMap = $soundsText | ConvertFrom-Json -AsHashtable } catch { $soundsMap = $null }
+                        if ($null -eq $soundsMap -or -not $soundsMap.ContainsKey($eventId) -or
+                                [string]$soundsMap[$eventId]['subtitle'] -cne $key) {
+                            $reasons.Add("$soundsEntry event $eventId does not declare subtitle '$key'")
+                        }
+                    }
+                    $langEntries = @($archive.Entries | Where-Object { $_.FullName -cmatch '^assets/[^/]+/lang/[^/]+\.json$' } | Sort-Object FullName)
+                    if ($langEntries.Count -eq 0) { $reasons.Add('the target JAR has no lang entries') }
+                    foreach ($le in $langEntries) {
+                        $checkedL = & $addCheckedResource $le.FullName
+                        if ($null -ne $checkedL) { $checkedResources += $checkedL }
+                        $langText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $le))
+                        try { $tbl = $langText | ConvertFrom-Json -AsHashtable } catch { $tbl = $null }
+                        if ($null -eq $tbl) { $reasons.Add("the target JAR lang entry $($le.FullName) does not parse"); continue }
+                        if ($tbl.ContainsKey($key)) { $reasons.Add("the target JAR lang entry $($le.FullName) defines $key") }
+                    }
+                    $checkedLang = @([ordered]@{ key = $key; langEntriesScanned = @($langEntries | ForEach-Object { $_.FullName }) })
+                }
+                'missing-sound-event' {
+                    $eventNs = [string]$descriptor.eventNs
+                    $eventId = [string]$descriptor.eventId
+                    $soundsEntry = "assets/$eventNs/sounds.json"
+                    $checked = & $addCheckedResource $soundsEntry
+                    if ($null -ne $checked) { $checkedResources += $checked }
+                    $jarSoundsEntry = $archive.GetEntry($soundsEntry)
+                    if ($null -ne $jarSoundsEntry) {
+                        $soundsText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $jarSoundsEntry))
+                        try { $soundsMap = $soundsText | ConvertFrom-Json -AsHashtable } catch { $soundsMap = $null }
+                        if ($null -eq $soundsMap) {
+                            $reasons.Add("$soundsEntry does not parse as JSON")
+                        } elseif ($soundsMap.ContainsKey($eventId)) {
+                            foreach ($sItem in @($soundsMap[$eventId]['sounds'])) {
+                                $sType = if ($sItem -is [Collections.IDictionary] -and $sItem.ContainsKey('type')) { [string]$sItem['type'] } else { 'sound' }
+                                if ($sType -ceq 'event') { continue }
+                                $sName = if ($sItem -is [Collections.IDictionary]) { [string]$sItem['name'] } else { [string]$sItem }
+                                $sNs, $sRel = if ($sName.Contains(':')) { $sName.Split(':', 2) } else { @($eventNs, $sName) }
+                                $ogg = "assets/$sNs/sounds/$sRel.ogg"
+                                if ($null -ne $archive.GetEntry($ogg)) {
+                                    $reasons.Add("$soundsEntry event $eventId already has sound file $ogg in target JAR")
+                                }
+                            }
+                        }
+                    }
+                }
+                'nonpower-mip-texture' {
+                    $texNs = [string]$descriptor.texNs
+                    $texPath = [string]$descriptor.texPath
+                    $expW = [int]$descriptor.width
+                    $expH = [int]$descriptor.height
+                    $cleanPath = if ($texPath.EndsWith('.png', [StringComparison]::OrdinalIgnoreCase)) {
+                        $texPath.Substring(0, $texPath.Length - 4)
+                    } else { $texPath }
+                    $texEntry = "assets/$texNs/textures/$cleanPath.png"
+                    $checked = & $addCheckedResource $texEntry
+                    if ($null -ne $checked) { $checkedResources += $checked }
+                    $jarTexEntry = $archive.GetEntry($texEntry)
+                    if ($null -ne $jarTexEntry) {
+                        $png = Get-EntryBytes $jarTexEntry
+                        if ($png.Length -lt 24 -or $png[0] -ne 0x89 -or $png[1] -ne 0x50 -or $png[2] -ne 0x4E -or $png[3] -ne 0x47 -or
+                                $png[12] -ne 0x49 -or $png[13] -ne 0x48 -or $png[14] -ne 0x44 -or $png[15] -ne 0x52) {
+                            $reasons.Add("$texEntry is not a valid PNG IHDR image")
+                        } else {
+                            $w = ([int]$png[16] -shl 24) -bor ([int]$png[17] -shl 16) -bor ([int]$png[18] -shl 8) -bor [int]$png[19]
+                            $h = ([int]$png[20] -shl 24) -bor ([int]$png[21] -shl 16) -bor ([int]$png[22] -shl 8) -bor [int]$png[23]
+                            if ($w -ne $expW -or $h -ne $expH) {
+                                $reasons.Add("$texEntry PNG dimensions ${w}x${h} differ from logged ${expW}x${expH}")
+                            }
+                        }
+                    }
+                }
+                default { $reasons.Add("Unsupported dynamic inherited grammar: $grammar") }
+            }
+        } finally { $archive.Dispose() }
+    }
+
+    $evOut = [ordered]@{
+        kind = 'inherited-1211-resource-defect'
+        rule = $InheritedRule
+        baselineFormat = $matchedBaselineFormat
+        baselineLog = if ($null -ne $baselineSha) { [ordered]@{ path = [IO.Path]::GetFullPath($AcceptedClientLog); sha256 = $baselineSha } } else { $null }
+        baselineLines = @($matchedBaselineNums)
+        platformThreadRename = $platformRename
+        gameLogLines = @($gameLineNums)
+        targetModId = if ($null -ne $target) { [string]$target.modId } else { $null }
+        targetJarSha256 = if ($null -ne $target) { [string]$target.jarSha256 } else { $null }
+        loadedJarOrigin = 'target'
+        loadedJar = if ($null -ne $target -and (Test-Path -LiteralPath ([string]$target.loadedJarPath) -PathType Leaf)) {
+            [ordered]@{ path = [IO.Path]::GetFullPath([string]$target.loadedJarPath); sha256 = [string]$target.jarSha256 }
+        } else { $null }
+        resources = @($checkedResources)
+        absentEntries = @($absentEntries)
+        absentKeys = @($checkedLang)
+        note = $note
+    }
+    if ($matchedBaselineFormat -ceq 'console') {
+        $evOut.consoleLines = @($consoleLineNums)
+    }
+    return @{ conditionId = $conditionId; reasons = @($reasons); evidence = $evOut }
 }
 
 function Assert-InheritedResourceSchema([object]$Condition) {
@@ -530,12 +1017,135 @@ foreach ($entry in $classified) {
     }
 }
 
+$script:acceptedClientLines = $null
+$depInheritedIndex = @{}
+if ($Lane -eq 'client' -and -not [string]::IsNullOrWhiteSpace($PortCatalog) -and
+        (Test-Path -LiteralPath $PortCatalog -PathType Leaf) -and $null -ne $script:harnessTarget -and
+        ($script:harnessTarget.PSObject.Properties.Name -contains 'runtimeModJarInventory')) {
+    $catalogDir = Split-Path -Parent ([IO.Path]::GetFullPath($PortCatalog))
+    $catalogDoc = Get-Content -Raw -LiteralPath $PortCatalog | ConvertFrom-Json
+    $inventory = @($script:harnessTarget.runtimeModJarInventory | Where-Object { $_.regularJar -eq $true })
+    foreach ($cand in @($catalogDoc.candidates)) {
+        $candSha = [string]$cand.sha256
+        $invMatches = @($inventory | Where-Object { [string]$_.sha256 -ceq $candSha -and [string]$_.modId -cne [string]$script:harnessTarget.modId })
+        if ($invMatches.Count -ne 1) { continue }
+        $inv = $invMatches[0]
+        $relReceipt = [string]$cand.validationReceipt
+        if ([string]::IsNullOrWhiteSpace($relReceipt)) { continue }
+        $receiptPath = if ([IO.Path]::IsPathRooted($relReceipt)) { $relReceipt } else { Join-Path $catalogDir ($relReceipt.Replace('/', '\')) }
+        if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf) -or
+                (Get-FileSha256 $receiptPath) -cne [string]$cand.validationReceiptSha256) { continue }
+        $receiptDoc = Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
+        if ($receiptDoc.PSObject.Properties.Name -notcontains 'lanes' -or
+                $receiptDoc.lanes.PSObject.Properties.Name -notcontains 'client') { continue }
+        $clientLane = $receiptDoc.lanes.client
+        if ($clientLane.passed -ne $true -or -not (Test-Path -LiteralPath ([string]$clientLane.receipt.path) -PathType Leaf) -or
+                (Get-FileSha256 ([string]$clientLane.receipt.path)) -cne [string]$clientLane.receipt.sha256) { continue }
+        $valRunDoc = Get-Content -Raw -LiteralPath ([string]$clientLane.receipt.path) | ConvertFrom-Json
+        if ($valRunDoc.passed -ne $true) { continue }
+        $depAuditRef = $valRunDoc.artifacts.logAuditReceipt
+        if ($null -eq $depAuditRef -or -not (Test-Path -LiteralPath ([string]$depAuditRef.path) -PathType Leaf) -or
+                (Get-FileSha256 ([string]$depAuditRef.path)) -cne [string]$depAuditRef.sha256) { continue }
+        $depAuditDoc = Get-Content -Raw -LiteralPath ([string]$depAuditRef.path) | ConvertFrom-Json
+        if ($depAuditDoc.passed -ne $true) { continue }
+        foreach ($depAllowed in @($depAuditDoc.allowedConditions)) {
+            if ($depAllowed.PSObject.Properties.Name -notcontains 'evidence' -or $null -eq $depAllowed.evidence) { continue }
+            $depEv = $depAllowed.evidence
+            if ([string]$depEv.kind -cne 'inherited-1211-resource-defect' -or
+                    [string]$depEv.targetJarSha256 -cne $candSha -or
+                    [string]$depEv.targetModId -cne [string]$inv.modId) { continue }
+            $depParts = Get-LogEventParts ([string]$depAllowed.text) $true
+            if ($null -eq $depParts) { continue }
+            $sig = "$($depParts.thread)|$($depParts.level)|$($depParts.logger)|$($depParts.message)"
+            if (-not $depInheritedIndex.ContainsKey($sig)) {
+                $depInheritedIndex[$sig] = @{
+                    kind = 'dep'
+                    modId = [string]$inv.modId
+                    jarSha256 = $candSha
+                    jarPath = [string]$inv.path
+                    allowed = $depAllowed
+                }
+            }
+        }
+    }
+}
+
+$dynamicGroups = @{}
+if ($Lane -eq 'client') {
+    foreach ($entry in $classified) {
+        if ($null -ne $entry.condition) { continue }
+        $parts = Get-LogEventParts $entry.line $true
+        if ($null -eq $parts) { continue }
+        $sig = "$($parts.thread)|$($parts.level)|$($parts.logger)|$($parts.message)"
+        $dynKey = $null
+        $dynDesc = $null
+        if ($depInheritedIndex.ContainsKey($sig)) {
+            $depInfo = $depInheritedIndex[$sig]
+            $dynKey = "dep:$($depInfo.modId):$([string]$depInfo.allowed.conditionId)"
+            $dynDesc = $depInfo
+        } elseif ($parts.thread -ceq 'resourceLoad' -and $parts.level -ceq 'WARN' -and $parts.logger -ceq 'minecraft/SoundManager' -and
+                $parts.message -cmatch '^File ([a-z0-9_.-]+):sounds/([a-z0-9_./-]+)\.ogg does not exist, cannot add it to event ([a-z0-9_.-]+):([a-z0-9_./-]+)$') {
+            $sNs, $sPath, $eNs, $eId = $Matches[1], $Matches[2], $Matches[3], $Matches[4]
+            $dynKey = "target:sound-file-missing:${eNs}:${eId}:${sNs}:${sPath}"
+            $dynDesc = @{
+                kind = 'target'; grammar = 'sound-file-missing'; level = 'WARN'; allowWorkerThread = $true
+                conditionId = "inherited-1211-sound-file-missing:${eNs}:$eId"
+                soundNs = $sNs; soundPath = $sPath; eventNs = $eNs; eventId = $eId
+                note = 'Inherited 1.21.1 resource defect, reproduced dynamically against the accepted 1.21.1 client log and byte-identical resources.'
+            }
+        } elseif ($parts.thread -ceq 'Render thread' -and $parts.level -ceq 'ERROR' -and $parts.logger -ceq 'minecraft/SoundManager' -and
+                $parts.message -cmatch "^Missing subtitle translation\{key='([^']+)', args=\[\]\} for sound event: ([a-z0-9_.-]+):([a-z0-9_./-]+)$") {
+            $sKey, $eNs, $eId = $Matches[1], $Matches[2], $Matches[3]
+            $dynKey = "target:missing-subtitle:${eNs}:${eId}:${sKey}"
+            $dynDesc = @{
+                kind = 'target'; grammar = 'missing-subtitle'; level = 'ERROR'; allowWorkerThread = $false
+                conditionId = "inherited-1211-missing-subtitle-translation:${eNs}:$eId"
+                key = $sKey; eventNs = $eNs; eventId = $eId
+                note = 'Inherited 1.21.1 resource defect, reproduced dynamically against the accepted 1.21.1 client log and byte-identical resources.'
+            }
+        } elseif ($parts.thread -ceq 'Render thread' -and $parts.level -ceq 'WARN' -and $parts.logger -ceq 'minecraft/SoundEngine' -and
+                $parts.message -cmatch '^Missing sound for event: ([a-z0-9_.-]+):([a-z0-9_./-]+)$') {
+            $eNs, $eId = $Matches[1], $Matches[2]
+            $dynKey = "target:missing-sound-event:${eNs}:${eId}"
+            $dynDesc = @{
+                kind = 'target'; grammar = 'missing-sound-event'; level = 'WARN'; allowWorkerThread = $false
+                conditionId = "inherited-1211-missing-sound-event:${eNs}:$eId"
+                eventNs = $eNs; eventId = $eId
+                note = 'Inherited 1.21.1 resource defect, reproduced dynamically against the accepted 1.21.1 client log and byte-identical resources.'
+            }
+        } elseif ($parts.thread -cmatch '^(?:resourceLoad|Worker-Main-\d+)$' -and $parts.level -ceq 'WARN' -and $parts.logger -ceq 'minecraft/SpriteLoader' -and
+                $parts.message -cmatch '^Texture ([a-z0-9_.-]+):([a-z0-9_./-]+) with size (\d+)x(\d+) limits mip level from (\d+) to (\d+)$') {
+            $tNs, $tPath, $w, $h = $Matches[1], $Matches[2], $Matches[3], $Matches[4]
+            $dynKey = "target:nonpower-mip-texture:${tNs}:${tPath}"
+            $dynDesc = @{
+                kind = 'target'; grammar = 'nonpower-mip-texture'; level = 'WARN'; allowWorkerThread = $true
+                conditionId = "inherited-1211-nonpower-mip-texture:${tNs}:$tPath"
+                texNs = $tNs; texPath = $tPath; width = [int]$w; height = [int]$h
+                note = 'Inherited 1.21.1 texture-size mipmap warning, reproduced dynamically against the accepted 1.21.1 client log and byte-identical texture.'
+            }
+        }
+        if ($null -ne $dynKey) {
+            $entry.dynamicKey = $dynKey
+            $entry.dynamicDescriptor = $dynDesc
+            if (-not $dynamicGroups.ContainsKey($dynKey)) {
+                $dynamicGroups[$dynKey] = [Collections.Generic.List[object]]::new()
+            }
+            $dynamicGroups[$dynKey].Add($entry)
+        }
+    }
+}
+$dynamicResults = @{}
+foreach ($dynKey in @($dynamicGroups.Keys)) {
+    $dynamicResults[$dynKey] = Resolve-DynamicInheritedClient @($dynamicGroups[$dynKey])
+}
+
 foreach ($entry in $classified) {
     $line = $entry.line
     $condition = $entry.condition
     $refused = @()
     $extra = [ordered]@{}
     $allowable = $null -ne $condition -and -not $entry.fatal
+    $condId = if ($null -ne $condition) { [string]$condition.id } else { $null }
     if ($null -ne $condition -and $condition.PSObject.Properties.Name -contains 'inheritedResource') {
         $result = $inheritedResults[[string]$condition.id]
         $parts = Get-LogLineParts $line $true
@@ -547,11 +1157,17 @@ foreach ($entry in $classified) {
         if ($allowable) { $extra.evidence = $result.evidence }
     } elseif ($allowable -and $condition.PSObject.Properties.Name -contains 'reportNote') {
         $extra.note = [string]$condition.reportNote
+    } elseif ($null -eq $condition -and $entry.ContainsKey('dynamicKey')) {
+        $dynRes = $dynamicResults[$entry.dynamicKey]
+        $condId = [string]$dynRes.conditionId
+        $refused = @($dynRes.reasons)
+        $allowable = $refused.Count -eq 0
+        if ($allowable) { $extra.evidence = $dynRes.evidence }
     }
     if ($allowable) {
         $allowed.Add([ordered]@{
             line = $entry.index + 1
-            conditionId = [string]$condition.id
+            conditionId = $condId
             text = $line.Trim()
         } + $extra)
     } else {
@@ -561,7 +1177,7 @@ foreach ($entry in $classified) {
             text = $line.Trim()
         }
         if ($refused.Count -gt 0) {
-            $finding.conditionId = [string]$condition.id
+            $finding.conditionId = $condId
             $finding.refusedBecause = @($refused)
         }
         $findings.Add($finding)
