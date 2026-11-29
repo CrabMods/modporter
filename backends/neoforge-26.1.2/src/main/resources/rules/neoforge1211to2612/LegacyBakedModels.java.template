@@ -295,16 +295,18 @@ public final class LegacyBakedModels {
     }
 
     /**
-     * {@link #itemModel} for a model the port proved is only handed to ItemRenderer#render (or read for usesBlockLight):
-     * an item of this project keeps its 1.21.1 model; an item of vanilla or another mod is a {@link NativeItemModel},
-     * which LegacyBlockRenderer.render draws through 26.1.2 item rendering with the same arguments.
+     * Resolve models passed to rendering or queried for light and depth. Authored JSON overrides use their migrated
+     * 26.1.2 item definitions, and other mods' items use their own definitions. LegacyBlockRenderer.render draws
+     * either native case with the original stack, level, entity and seed.
      */
     public static LegacyBakedModel itemModelForRender(ItemStack stack, @Nullable Level level, @Nullable LivingEntity entity, int seed) {
-        if ("@MODID@".equals(BuiltInRegistries.ITEM.getKey(stack.getItem()).getNamespace())) return itemModel(stack, level, entity, seed);
+        Identifier item = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        boolean migratedOverrides = ITEM_MODELS.getOrDefault(item.withPrefix("item/").toString(), "").endsWith(";overrides");
+        if ("@MODID@".equals(item.getNamespace()) && !migratedOverrides) return itemModel(stack, level, entity, seed);
         return new NativeItemModel(stack, level instanceof ClientLevel clientLevel ? clientLevel : null, entity, seed);
     }
 
-    /** The resolution arguments of an item this project does not own, drawn by its owner's 26.1.2 item model. */
+    /** The resolution arguments of an item drawn by its 26.1.2 item model. */
     public static final class NativeItemModel implements LegacyBakedModel {
         final ItemStack stack;
         final @Nullable ClientLevel level;

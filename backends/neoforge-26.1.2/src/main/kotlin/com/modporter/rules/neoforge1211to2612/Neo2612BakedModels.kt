@@ -709,8 +709,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
                         }
                         used = true; registry = true; registryUnit = registryUnit ?: unit
                         viewSites += unit to call.toString()
-                        // A model only handed to ItemRenderer#render (or read for usesBlockLight) may be drawn natively for
-                        // items this project does not own (LegacyBakedModels.itemModelForRender).
+                        // Render and light/depth reads can use the migrated native item definitions for JSON overrides.
                         val native = passThrough(unit, call)
                         if (native) nativeSites += unit to call.toString()
                         unitActions += { call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBakedModels")); call.setName(if (native) "itemModelForRender" else "itemModel") }
@@ -1287,9 +1286,9 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
         ReportNote("Legacy baked models", "`$site` in `${fileOf(unit)}`: 26.1.2 added the ON_SHELF item display context; these 1.21.1 display " +
             "transforms give it NO_TRANSFORM, as 26.1.2 gives every model without an on_shelf display entry (a platform change of vanilla items)")
     } + nativeSites.map { (unit, site) ->
-        ReportNote("Legacy baked models", "`$site` in `${fileOf(unit)}`: the model only reaches ItemRenderer#render, so an item this project does not own " +
-            "(vanilla or another mod) is drawn by 26.1.2 item rendering with the same stack, display context, level, entity, seed, pose, light and " +
-            "overlay into the migrated submission (its owner's 26.1.2 model, as 26.1.2 draws that item everywhere); this project's items keep the 1.21.1 path; " +
+        ReportNote("Legacy baked models", "`$site` in `${fileOf(unit)}`: render, light and depth reads use the 26.1.2 model for vanilla, other mods, " +
+            "and this project's items with migrated JSON overrides. Rendering keeps the same stack, display context, level, entity, seed, pose, light and " +
+            "overlay into the migrated submission. Other items owned by this project use the 1.21.1 path; " +
             "an isGui3d() read of such an item answers the 26.1.2 model depth (deeper than 1/16, as 26.1.2 ItemEntityRenderer decides it), the platform " +
             "change that replaced the 1.21.1 flat generated model flag")
     } + itemSites.map { (unit, site) ->
