@@ -7,6 +7,7 @@ import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import java.nio.file.Path
 
@@ -19,9 +20,10 @@ internal object Neo2612CreateBuilderDatagen {
             "com.simibubi.create.foundation.data.BlockStateGen" -> listOf(axisFaces(owner))
             "com.simibubi.create.infrastructure.data.ModPorterEnchantmentTagsProvider" -> listOf(enchantmentTags(owner))
             "com.simibubi.create.infrastructure.data.CreateWikiBlockInfoProvider" -> if (targetPonderPinned) listOf(wikiItem(owner)) else emptyList()
-            "com.simibubi.create.infrastructure.data.CreateDatagen" -> if (targetPonderPinned) listOf(ponderLanguage(owner, project, mixins)) else emptyList()
+            "com.simibubi.create.infrastructure.data.CreateDatagen" -> if (targetPonderPinned) listOf(ponderLanguage(owner, project, mixins), wikiLookup(owner)) else emptyList()
             "com.simibubi.create.infrastructure.data.GeneratedEntriesProvider" -> listOf(projectileRegistries(owner))
             "com.simibubi.create.content.equipment.potatoCannon.AllPotatoProjectileTypes" -> listOf(projectileBowl(owner))
+            "com.simibubi.create.api.data.recipe.BaseRecipeProvider" -> if (targetPonderPinned) listOf(processingDefaults(owner)) else emptyList()
             "com.simibubi.create.AllBlocks" -> listOf(blockEntityName(owner))
             else -> emptyList()
         }
@@ -92,11 +94,38 @@ internal object Neo2612CreateBuilderDatagen {
     }
 
     private fun wikiItem(owner: ClassOrInterfaceDeclaration): () -> Unit {
-        val item = owner.getMethodsByName("run").single().findAll(MethodCallExpr::class.java).single {
+        val calls = owner.getMethodsByName("run").single().findAll(MethodCallExpr::class.java)
+        val item = calls.single {
             it.nameAsString == "getItem" && it.scope.orElse(null)?.toString() == "RegisteredObjectsHelper" &&
                 it.arguments.map(Any::toString) == listOf("id")
         }
-        return { check(item.replace(StaticJavaParser.parseExpression("RegisteredObjectsHelper.getItem(id).orElse(null)"))) }
+        val defaultInstance = calls.single { it.toString() == "item.getDefaultInstance()" }
+        val constructor = owner.constructors.single()
+        require(constructor.parameters.map(Any::toString) == listOf("PackOutput output"))
+        val fieldType = "CompletableFuture<net.minecraft.core.HolderLookup.Provider>"
+        val legacyConstructor = StaticJavaParser.parseBodyDeclaration("""
+            public CreateWikiBlockInfoProvider(PackOutput output) {
+                this(output, null);
+            }
+        """.trimIndent())
+        return {
+            constructor.addParameter(fieldType, "modporterRegistries")
+            constructor.body.addStatement("this.modporterRegistries = modporterRegistries;")
+            owner.addMember(legacyConstructor)
+            owner.addMember(StaticJavaParser.parseBodyDeclaration("private final $fieldType modporterRegistries;"))
+            check(item.replace(StaticJavaParser.parseExpression("RegisteredObjectsHelper.getItem(id).orElse(null)")))
+            check(defaultInstance.replace(StaticJavaParser.parseExpression("""
+                (modporterRegistries == null ? item.getDefaultInstance() :
+                    com.modporter.generated.create.v2612.datagen.LegacyDatagenDefaults.stack(modporterRegistries.join(), item, 1))
+            """.trimIndent())))
+        }
+    }
+
+    private fun wikiLookup(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val construction = owner.getMethodsByName("gatherData").single().findAll(ObjectCreationExpr::class.java)
+            .single { it.type.nameAsString == "CreateWikiBlockInfoProvider" }
+        require(construction.arguments.single().toString() == "output")
+        return { construction.addArgument("lookupProvider") }
     }
 
     private fun ponderLanguage(owner: ClassOrInterfaceDeclaration, project: Path, mixins: Neo2612GeneratedMixins): () -> Unit {
@@ -129,6 +158,11 @@ internal object Neo2612CreateBuilderDatagen {
                 private static final ScopedValue<HolderLookup.Provider> modporterPonderRegistries = ScopedValue.newInstance();
             """.trimIndent()))
             owner.addMember(StaticJavaParser.parseMethodDeclaration("""
+                public static void modporterWithDatagenDefaults(HolderLookup.Provider registries, Runnable action) {
+                    ScopedValue.where(modporterPonderRegistries, registries).run(action);
+                }
+            """.trimIndent()))
+            owner.addMember(StaticJavaParser.parseMethodDeclaration("""
                 public static net.minecraft.core.component.DataComponentMap modporterPonderComponents(net.minecraft.core.Holder.Reference<?> holder) {
                     if (!modporterPonderRegistries.isBound() || !holder.isBound()) return null;
                     Object value = holder.value();
@@ -157,6 +191,19 @@ internal object Neo2612CreateBuilderDatagen {
         return {
             call.setArgument(0, StaticJavaParser.parseExpression(
                 "net.minecraft.world.level.storage.loot.LootContext.BlockEntityTarget.BLOCK_ENTITY"))
+        }
+    }
+
+    private fun processingDefaults(owner: ClassOrInterfaceDeclaration): () -> Unit {
+        val build = owner.getMethodsByName("buildRecipes").single()
+        val output = build.parameters.single().nameAsString
+        val recipes = build.body.orElseThrow().statements.first()
+        require(recipes.toString() == "all.forEach(c -> c.register($output));")
+        return {
+            check(recipes.replace(StaticJavaParser.parseStatement("""
+                com.simibubi.create.infrastructure.data.CreateDatagen.modporterWithDatagenDefaults(this.modporterCurrentRegistries(),
+                    () -> all.forEach(c -> c.register($output)));
+            """.trimIndent())))
         }
     }
 
