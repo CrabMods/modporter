@@ -219,6 +219,13 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                 // The adjacent state's native occlusion is now precomputed; its position still selects the same state.
                 actions += { call.arguments.clear() }
             }
+            "FakeTrackBlock" -> {
+                val path = owner.getMethodsByName("getBlockPathType").single().body.orElseThrow().statements.single()
+                    .asReturnStmt().expression.orElseThrow().asFieldAccessExpr()
+                require(path.scope.toString() == "PathType" && path.nameAsString == "DAMAGE_OTHER")
+                // The damaging node and its neighbor classification retain the old -1/8 malus pair.
+                actions += { path.setName("DAMAGING") }
+            }
             "SchematicExport" -> {
                 val fill = owner.getMethodsByName("saveSchematic").single().findAll(MethodCallExpr::class.java)
                     .single { it.nameAsString == "fillFromWorld" && it.scope.orElse(null)?.toString() == "structure" }

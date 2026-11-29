@@ -1,6 +1,7 @@
 package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
@@ -20,6 +21,23 @@ internal object Neo2612CreateBlockOutlines {
     private const val EVENT = "net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent"
     private const val COLLECTOR = "modporterOutline"
     private const val TRACK_COLOR = "modporterTrackOutlineColor"
+
+    fun planWorldStage(unit: CompilationUnit, matchesSnapshot: () -> Boolean): (() -> Unit)? {
+        val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        val methodName = when (owner.fullyQualifiedName.orElse(null)) {
+            TRACK -> "drawCurveSelection"
+            CHAIN -> "drawCustomBlockSelection"
+            else -> return null
+        }
+        if (!matchesSnapshot()) return null
+        val method = owner.getMethodsByName(methodName).single()
+        val line = method.findAll(MethodCallExpr::class.java).single { it.toString() == "RenderType.lines()" }
+        val acquisition = line.parentNode.orElseThrow() as MethodCallExpr
+        require(acquisition.nameAsString == "getBuffer" && acquisition.scope.orElse(null)?.toString() == "buffer" &&
+            acquisition.arguments.singleOrNull() === line)
+        // Both audited paths end at LegacyBlockOutline.drawShape, which supplies the target's vertex width.
+        return { line.setScope(StaticJavaParser.parseExpression("net.minecraft.client.renderer.rendertype.RenderTypes")) }
+    }
 
     fun plan(method: MethodDeclaration, collectorType: String, matchesSnapshot: () -> Boolean): (() -> Unit)? {
         val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null

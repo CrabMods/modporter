@@ -189,6 +189,7 @@ class Neo2612BlockOutlines {
 
     fun plan(project: Path, unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
+        Neo2612CreateBlockOutlines.planWorldStage(unit) { createSnapshot.matches(project) }?.let(actions::add)
         val handlers = unit.findAll(MethodDeclaration::class.java).filter { method ->
             method.parameters.size == 1 && method.getParameter(0).type.let { it.isClassOrInterfaceType && it.asClassOrInterfaceType().nameAsString == "Block" } &&
                 typeOf(method.getParameter(0)) == EVENT
