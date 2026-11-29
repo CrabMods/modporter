@@ -144,7 +144,8 @@ neoForge {
             systemProperty "exactJarValidation.gameTestSelector", gameTestSelector
             jvmArguments.add("-Xmx" + gameTestMaxHeap)
             programArguments.addAll("--tests", gameTestSelector,
-                "--universe", gameTestRuntimeDirectory.map { it.dir("test-universe").asFile.absolutePath }.get())
+                "--universe", gameTestRuntimeDirectory.map { it.dir("test-universe").asFile.absolutePath }.get(),
+                "--packs", gameTestRuntimeDirectory.map { it.dir("gametest-packs").asFile.absolutePath }.get())
             if (!harnessReceiptPath.isEmpty()) {
                 programArguments.addAll("--report",
                     new File(harnessReceiptPath).toPath().resolveSibling("gametest-results.xml").toString())

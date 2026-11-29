@@ -432,6 +432,24 @@ class Neo2612BuildPass(
         }.toList().asReversed().forEach {
             result = result.replaceRange(it.range, "clientData()")
         }
+        if (!kotlinDsl && result.contains("modporter_gametest_dimensions")) {
+            val newline = if ("\r\n" in result) "\r\n" else "\n"
+            val dataMajor = requireNotNull(context.target.dataPackFormat)
+            val dataMinor = context.target.dataPackMinor ?: 0
+            result = Regex("""(['"])run/world/datapacks/modporter_gametest_dimensions\1""")
+                .replace(result) { "${it.groupValues[1]}run/gametest-packs/modporter_gametest_dimensions${it.groupValues[1]}" }
+            result = Regex("""(?m)\bpack_format\s*:\s*48\b""")
+                .replace(result, "min_format: [$dataMajor, $dataMinor], max_format: [$dataMajor, $dataMinor]")
+            for (range in blocks(result, listOf("neoForge", "runs", "gameTestServer")).asReversed()) {
+                val blockText = result.substring(range)
+                if ("--packs" in blockText) continue
+                val closeIndex = range.last
+                val lineStart = result.lastIndexOf('\n', closeIndex).let { if (it < 0) 0 else it + 1 }
+                val closingIndent = result.substring(lineStart, closeIndex).takeWhile { it == ' ' || it == '\t' }
+                val insertion = "${closingIndent}    programArguments.addAll '--packs', file('run/gametest-packs').absolutePath$newline"
+                result = result.replaceRange(lineStart, lineStart, insertion)
+            }
+        }
         return dependencies.migrate(result, blocks(result, listOf("dependencies")), kotlinDsl, dependencyPlan)
     }
 

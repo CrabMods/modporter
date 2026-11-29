@@ -5,6 +5,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.*
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.Statement
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedMethodLikeDeclaration
@@ -79,6 +80,7 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
             if (!text.contains("gametest", ignoreCase = true) && names.none { it.containsMatchIn(text) }) continue
             fun fail(node: Node, message: String) { errors += "$message: ${describe(node)}" }
             val handledAnnotations = java.util.Collections.newSetFromMap(IdentityHashMap<AnnotationExpr, Boolean>())
+            var hasBoundTests = false
             // Holders and their tests.
             for (type in unit.findAll(TypeDeclaration::class.java)) {
                 val holder = type.annotations.firstOrNull { annotation(it) == data.holderAnnotation } ?: continue
@@ -97,6 +99,7 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
                     try {
                         val bound = bind(unit, root, type, method, test, namespace, methodPrefix ?: classPrefix)
                         tests.getOrPut(root) { mutableListOf() } += bound
+                        hasBoundTests = true
                     } catch (failure: Exception) { fail(method, "Cannot bind 1.21.1 GameTest ${failure.message}") }
                 }
                 actions.getOrPut(unit) { mutableListOf() } += { handledAnnotations.forEach { it.remove() } }
@@ -109,7 +112,7 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
                 when (name) {
                     data.testAnnotation -> when (val outcome = bindTestFramework(unit, annotation)) {
                         null -> fail(annotation, "@GameTest outside a @GameTestHolder was registered or read reflectively at 1.21.1 runtime")
-                        "" -> Unit
+                        "" -> hasBoundTests = true
                         else -> fail(annotation, "Cannot bind NeoForge testframework GameTest: $outcome")
                     }
                     data.prefixAnnotation -> fail(annotation, "@PrefixGameTestTemplate outside a @GameTestHolder has no static test binding")
@@ -170,6 +173,7 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
                     if (resolved == data.assertException) fail(type, "GameTestAssertException subclass constructors need an explicit 26.1.2 message contract")
                 }
             }
+            if (hasBoundTests) migrateVersionRelativeFixtures(unit)
         }
         // Test identities are registry keys in 26.1.2: duplicates were tolerated by the 1.21.1 list registry only.
         val all = tests.values.flatten()
@@ -178,6 +182,52 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
         }
         require(errors.isEmpty()) { errors.joinToString("; ") }
         for ((root, bound) in tests) for (test in bound) structures?.required?.add(Neo2612GameTestStructures.Requirement(root, test.structure, test.id))
+    }
+
+    /**
+     * Migrates GameTest fixtures that pin 1.21.1's DataVersion (3955) to 26.1.2 (4790) when checked
+     * alongside `SharedConstants.getCurrentVersion().getDataVersion()`, and moves `"1.21.2", 4080`
+     * future-version test fixtures to `"26.1.3", 4900`.
+     */
+    private fun migrateVersionRelativeFixtures(unit: CompilationUnit) {
+        fun unwrap(expression: Expression): Expression {
+            var current = expression
+            while (current is EnclosedExpr) current = current.inner
+            return current
+        }
+        fun hasCurrentDataVersionCall(node: Node): Boolean = node.findAll(MethodCallExpr::class.java).any { call ->
+            call.nameAsString in setOf("getDataVersion", "dataVersion") &&
+                (call.scope.orElse(null)?.let { unwrap(it) } as? MethodCallExpr)?.nameAsString == "getCurrentVersion"
+        }
+        val unitActions = actions.getOrPut(unit) { mutableListOf() }
+        for (expr in unit.findAll(BinaryExpr::class.java)) {
+            if (expr.operator !in setOf(BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS)) continue
+            val literals = listOf(unwrap(expr.left), unwrap(expr.right))
+                .filterIsInstance<IntegerLiteralExpr>()
+                .filter { runCatching { it.asNumber().toLong() }.getOrNull() == 3955L }
+            if (literals.isEmpty()) continue
+            val contextNode: Node = expr.findAncestor(Statement::class.java).orElse(null)
+                ?: expr.findAncestor(MethodDeclaration::class.java).orElse(null)
+                ?: continue
+            if (!hasCurrentDataVersionCall(contextNode)) continue
+            for (literal in literals) {
+                unitActions += { literal.setValue("4790") }
+            }
+        }
+        val invocations = unit.findAll(MethodCallExpr::class.java).map { it.arguments } +
+            unit.findAll(ObjectCreationExpr::class.java).map { it.arguments }
+        for (args in invocations) {
+            for (i in 0 until args.size - 1) {
+                val versionArg = unwrap(args[i]) as? StringLiteralExpr ?: continue
+                val dataVersionArg = unwrap(args[i + 1]) as? IntegerLiteralExpr ?: continue
+                if (versionArg.asString() == "1.21.2" && runCatching { dataVersionArg.asNumber().toLong() }.getOrNull() == 4080L) {
+                    unitActions += {
+                        versionArg.setValue("26.1.3")
+                        dataVersionArg.setValue("4900")
+                    }
+                }
+            }
+        }
     }
 
     private fun describe(node: Node): String {

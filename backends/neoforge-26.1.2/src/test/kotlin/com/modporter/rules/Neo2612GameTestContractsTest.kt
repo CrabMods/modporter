@@ -57,7 +57,10 @@ class Neo2612GameTestContractsTest {
         "net/neoforged/testframework/annotation/TestHolder.java" to "package net.neoforged.testframework.annotation; public @interface TestHolder { String value() default \"\"; String[] description() default {}; }",
         "net/neoforged/testframework/annotation/ForEachTest.java" to "package net.neoforged.testframework.annotation; public @interface ForEachTest { String[] groups() default {}; }",
         "net/neoforged/testframework/gametest/EmptyTemplate.java" to "package net.neoforged.testframework.gametest; public @interface EmptyTemplate { String value() default \"3x3x3\"; boolean floor() default false; }",
-        "net/neoforged/testframework/DynamicTest.java" to "package net.neoforged.testframework; public interface DynamicTest { void onGameTest(java.util.function.Consumer<net.minecraft.gametest.framework.GameTestHelper> test); }"
+        "net/neoforged/testframework/DynamicTest.java" to "package net.neoforged.testframework; public interface DynamicTest { void onGameTest(java.util.function.Consumer<net.minecraft.gametest.framework.GameTestHelper> test); }",
+        "net/minecraft/world/level/storage/DataVersion.java" to "package net.minecraft.world.level.storage; public class DataVersion { public int getVersion() { return 3955; } }",
+        "net/minecraft/WorldVersion.java" to "package net.minecraft; public interface WorldVersion { net.minecraft.world.level.storage.DataVersion getDataVersion(); }",
+        "net/minecraft/SharedConstants.java" to "package net.minecraft; public class SharedConstants { public static WorldVersion getCurrentVersion() { return null; } }"
     )
 
     /** 26.1.2 surface the generated sources bind (RegisterGameTestsEvent, FunctionGameTestInstance, TestData, RegisterEvent). */
@@ -449,6 +452,42 @@ class Neo2612GameTestContractsTest {
             assertTrue(result.errors.isNotEmpty(), "unprovable testframework shape accepted: $name")
             assertEquals(before, snapshot(refused), name)
         }
+    }
+
+    @Test fun `version-relative DataVersion fixtures inside GameTests move to 26_1_2`() {
+        val source = """
+            package example.gametest;
+            import example.Example;
+            import net.minecraft.SharedConstants;
+            import net.minecraft.gametest.framework.GameTest;
+            import net.minecraft.gametest.framework.GameTestHelper;
+            import net.neoforged.neoforge.gametest.GameTestHolder;
+            import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+            @GameTestHolder(Example.MODID)
+            @PrefixGameTestTemplate(false)
+            public class VersionFixtureTests {
+                public record Snapshot(String version, int dataVersion) {}
+                @GameTest(template = "empty")
+                public static void currentVersionRoundTrip(GameTestHelper helper) {
+                    int actual = SharedConstants.getCurrentVersion().getDataVersion().getVersion();
+                    helper.assertTrue(actual == SharedConstants.getCurrentVersion().getDataVersion().getVersion() && actual == 3955, "matches current");
+                    helper.assertTrue(actual == 3955, "unrelated literal 3955 outside current-version check");
+                    Snapshot next = new Snapshot("1.21.2", 4080);
+                    helper.succeed();
+                }
+            }
+        """
+        val root = project("version-fixtures", mapOf(
+            "src/main/java/example/gametest/VersionFixtureTests.java" to source,
+            "src/main/resources/gameteststructures/empty.snbt" to "{size:[1,1,1],palette:[],blocks:[],entities:[]}"))
+        val (api, resources) = run(root)
+        assertTrue(api.errors.isEmpty(), api.errors.joinToString())
+        assertTrue(resources.errors.isEmpty(), resources.errors.joinToString())
+        val migrated = root.resolve("src/main/java/example/gametest/VersionFixtureTests.java").readText()
+        assertTrue(migrated.contains("dataVersion().version() && actual == 4790"), migrated)
+        assertTrue(migrated.contains("helper.assertTrue(actual == 3955, \"unrelated literal 3955 outside current-version check\")"), migrated)
+        assertTrue(migrated.contains("int actual = SharedConstants.getCurrentVersion().dataVersion().version();"), migrated)
+        assertTrue(migrated.contains("new Snapshot(\"26.1.3\", 4900)"), migrated)
     }
 
     /** A compact SNBT-like rendering of a gzip binary NBT file, for exact structural assertions. */

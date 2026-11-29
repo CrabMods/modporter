@@ -22,6 +22,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'ExpectedContentManifest.ps1')
+. (Join-Path $PSScriptRoot 'GameTestDimensions.ps1')
 
 function Read-PropertyFile([string]$PathValue) {
     $values = @{}
@@ -455,6 +456,28 @@ if ($Lane -eq 'client') {
         'spawn-protection=0'
     ) | Set-Content -LiteralPath (
         Join-Path $runtimeDirectory 'server.properties') -Encoding ascii
+    if ($Lane -eq 'gametest') {
+        $scanJars = [Collections.Generic.List[string]]::new()
+        $rawDeps = if ($properties.ContainsKey('runtimeDependencies')) { [string]$properties['runtimeDependencies'] } else { '' }
+        foreach ($depEntry in ($rawDeps -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })) {
+            if ($depEntry -match '^file:(.+)#sha256=([0-9a-f]{64})$') {
+                $depJar = Resolve-ConfiguredPath $matches[1] $configDirectory
+                if (-not (Test-Path -LiteralPath $depJar -PathType Leaf)) {
+                    throw "Runtime dependency JAR does not exist: $depJar"
+                }
+                $depHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $depJar).Hash.ToLowerInvariant()
+                if ($depHash -ne $matches[2]) {
+                    throw "Runtime dependency JAR SHA-256 mismatch: $depJar"
+                }
+                $scanJars.Add($depJar)
+            }
+        }
+        $scanJars.Add($stagedJar)
+        Write-GameTestCustomDimensionsPack `
+            -JarPaths $scanJars.ToArray() `
+            -PacksDirectory (Join-Path $runtimeDirectory 'gametest-packs') `
+            -FlatPresetFixturePath (Join-Path $projectRoot 'fixtures\vanilla-flat-world-preset.json') | Out-Null
+    }
 }
 
 $stagingReceipt = Join-Path $harnessReceiptParent 'staging.json'

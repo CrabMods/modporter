@@ -106,4 +106,46 @@ class Neo2612BenchmarkScaffoldingTest {
         assertFalse("modporter.strictSpawn." in updated, updated)
         assertTrue("modporter.userCustom" in updated, updated)
     }
+
+    @Test
+    fun `migrates 1_21_1 modporter_gametest_dimensions hook to 26_1_2 packs and format`() {
+        val root = temp.resolve("dim-pack").createDirectories()
+        put(root, "gradle.properties", "mod_id=example\nminecraft_version=1.21.1\nneo_forge_version=21.1.230")
+        put(root, "src/main/resources/META-INF/neoforge.mods.toml", "modLoader=\"javafml\"\n[[mods]]\nmodId=\"example\"")
+        put(root, "src/main/java/example/ExampleMod.java", "package example;\npublic class ExampleMod {}")
+        val buildGradle = put(
+            root,
+            "build.gradle",
+            """
+            plugins { id 'net.neoforged.moddev' version '2.0.140' }
+            neoForge {
+                version = project.neo_forge_version
+                runs {
+                    gameTestServer {
+                        type = "gameTestServer"
+                        systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+                    }
+                }
+            }
+            tasks.matching { it.name == 'prepareGameTestServerRun' }.configureEach {
+                doLast {
+                    def packRoot = file('run/world/datapacks/modporter_gametest_dimensions')
+                    new File(packRoot, 'pack.mcmeta').text = groovy.json.JsonOutput.toJson([
+                        pack: [pack_format: 48, description: 'ModPorter GameTest custom dimensions']
+                    ])
+                }
+            }
+            """.trimIndent()
+        )
+
+        val buildPass = Neo2612BuildPass(context())
+        val first = buildPass.apply(root)
+        assertTrue(first.errors.isEmpty(), first.errors.joinToString("\n"))
+        val updated = buildGradle.readText()
+        assertTrue("file('run/gametest-packs/modporter_gametest_dimensions')" in updated, updated)
+        assertTrue("min_format: [101, 1], max_format: [101, 1]" in updated, updated)
+        assertTrue("programArguments.addAll '--packs', file('run/gametest-packs').absolutePath" in updated, updated)
+        assertFalse("pack_format: 48" in updated, updated)
+        assertEquals(0, buildPass.apply(root).changeCount)
+    }
 }
