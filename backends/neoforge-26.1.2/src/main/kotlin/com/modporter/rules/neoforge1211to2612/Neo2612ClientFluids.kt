@@ -189,7 +189,7 @@ class Neo2612ClientFluids {
         }
     }
 
-    fun plan(project: Path, unit: CompilationUnit): List<() -> Unit> {
+    fun plan(project: Path, unit: CompilationUnit, cylindricalFog: Boolean = false): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         val pkg by lazy { pkg(project) }
         if (unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "IClientFluidTypeExtensions" && qualified(it) == EXT } ||
@@ -199,7 +199,7 @@ class Neo2612ClientFluids {
         if (unit.findAll(NameExpr::class.java).any { it.nameAsString == "FastColor" } ||
             unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "FastColor" && qualified(it) == "net.minecraft.util.FastColor" } ||
             unit.imports.any { it.nameAsString.startsWith("net.minecraft.util.FastColor") }) fastColor = true
-        providers(project, unit, actions)
+        providers(project, unit, actions, cylindricalFog)
         for (parameter in unit.findAll(Parameter::class.java)) if (parameter in levelTargets) actions += { parameter.setType(StaticJavaParser.parseClassOrInterfaceType(BLOCK_GETTER)) }
         readers(unit, actions)
         if (actions.size > before) actions += {
@@ -355,7 +355,7 @@ class Neo2612ClientFluids {
     }
 
     /** Classes and anonymous classes implementing the 1.21.1 extensions: each accessor keeps its 1.21.1 reads. */
-    private fun providers(project: Path, unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+    private fun providers(project: Path, unit: CompilationUnit, actions: MutableList<() -> Unit>, cylindricalFog: Boolean) {
         val bodies = mutableListOf<Pair<String, List<MethodDeclaration>>>()
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
             if (type.isInterface || EXT !in ancestry(runCatching { type.resolve() }.getOrNull())) continue
@@ -392,7 +392,7 @@ class Neo2612ClientFluids {
                         "ClientHooks#getFogColor did; the colour 26.1.2 hands in is computed by its FogEnvironments (environment attributes, " +
                         "sRGB blending) for every fluid, vanilla water included")
                 }
-                if (name == "modifyFogRender" && method.parameters.size == 7) fogRender(project, method, where, actions)
+                if (name == "modifyFogRender" && method.parameters.size == 7) fogRender(project, method, where, actions, cylindricalFog)
             }
         }
     }
@@ -404,7 +404,8 @@ class Neo2612ClientFluids {
      * environmentalStart from their start and environmentalEnd, skyEnd and cloudEnd from their one end. A hook body
      * reading fog inputs that 26.1.2 passes differently, or using other RenderSystem fog state, fails closed.
      */
-    private fun fogRender(project: Path, method: MethodDeclaration, where: String, actions: MutableList<() -> Unit>) {
+    private fun fogRender(project: Path, method: MethodDeclaration, where: String, actions: MutableList<() -> Unit>,
+                          cylindricalFog: Boolean) {
         val body = method.body.orElse(null) ?: return
         for ((index, input) in FOG_RENDER_INPUTS) {
             val parameter = method.getParameter(index)
@@ -437,18 +438,40 @@ class Neo2612ClientFluids {
         }
         val data = "modporterFogData"
         require(body.findAll(NameExpr::class.java).none { it.nameAsString == data }) { "$where already names $data" }
-        notes += ReportNote("Client fluids", "`${location(project, method)}` $where: RenderSystem fog start -> FogData.environmentalStart, fog end -> " +
-            "environmentalEnd, skyEnd and cloudEnd (as vanilla 26.1.2 fluid FogEnvironments set them); platform: 26.1.2 environmental fog is " +
-            "spherical and linear (1.21.1 smoothstep), max-combined with a cylindrical render-distance fog, sky and cloud fog start at 0, " +
-            "ViewportEvent.RenderFog receives the hook's values, and the hook runs once per frame instead of for the sky and terrain passes" +
-            (if (shapes.isEmpty()) "" else "; 1.21.1 FogShape.${shapes.map { it.second }.distinct().joinToString("/")} has no 26.1.2 counterpart " +
-                "(vanilla 1.21.1 water's cylinder clamp is gone as well)"))
+        if (cylindricalFog) {
+            val shape = shapes.single()
+            val shapeBlock = shape.first.parentNode.orElseThrow().parentNode.orElseThrow()
+            require(shape.second == "CYLINDER" && starts.size == 1 && ends.size == 1 &&
+                (starts + ends).all { it.parentNode.orElseThrow().parentNode.orElse(null) === shapeBlock }) {
+                "$where changed its source cylindrical fog write sequence"
+            }
+            notes += ReportNote("Client fluids", "`${location(project, method)}` $where: the authored near and far distances use " +
+                "26.1.2 cylindrical render-distance fog without a spherical environmental contribution. Sky and clouds retain the " +
+                "authored end, and falloff follows the target's linear fog shader.")
+        } else {
+            notes += ReportNote("Client fluids", "`${location(project, method)}` $where: RenderSystem fog start -> FogData.environmentalStart, fog end -> " +
+                "environmentalEnd, skyEnd and cloudEnd (as vanilla 26.1.2 fluid FogEnvironments set them); platform: 26.1.2 environmental fog is " +
+                "spherical and linear (1.21.1 smoothstep), max-combined with a cylindrical render-distance fog, sky and cloud fog start at 0, " +
+                "ViewportEvent.RenderFog receives the hook's values, and the hook runs once per frame instead of for the sky and terrain passes" +
+                (if (shapes.isEmpty()) "" else "; 1.21.1 FogShape.${shapes.map { it.second }.distinct().joinToString("/")} has no 26.1.2 counterpart " +
+                    "(vanilla 1.21.1 water's cylinder clamp is gone as well)"))
+        }
+        val startField = if (cylindricalFog) "renderDistanceStart" else "environmentalStart"
+        val endField = if (cylindricalFog) "renderDistanceEnd" else "environmentalEnd"
         actions += {
             fun fog(field: String) = FieldAccessExpr(NameExpr(data), field)
-            for (call in starts) (call.parentNode.get() as ExpressionStmt).setExpression(AssignExpr(fog("environmentalStart"), call.getArgument(0).clone(), AssignExpr.Operator.ASSIGN))
-            for (call in ends) (call.parentNode.get() as ExpressionStmt).setExpression(AssignExpr(fog("environmentalEnd"),
+            for (call in starts) (call.parentNode.get() as ExpressionStmt).setExpression(AssignExpr(fog(startField), call.getArgument(0).clone(), AssignExpr.Operator.ASSIGN))
+            for (call in ends) (call.parentNode.get() as ExpressionStmt).setExpression(AssignExpr(fog(endField),
                 AssignExpr(fog("skyEnd"), AssignExpr(fog("cloudEnd"), call.getArgument(0).clone(), AssignExpr.Operator.ASSIGN), AssignExpr.Operator.ASSIGN), AssignExpr.Operator.ASSIGN))
-            for ((call, _) in shapes) (call.parentNode.get() as ExpressionStmt).remove()
+            for ((call, _) in shapes) {
+                val statement = call.parentNode.get() as ExpressionStmt
+                if (cylindricalFog) {
+                    check(statement.replace(StaticJavaParser.parseBlock(
+                        "{ $data.environmentalStart = Float.MAX_VALUE; $data.environmentalEnd = Float.MAX_VALUE; }")))
+                } else {
+                    check(statement.remove())
+                }
+            }
             val parameters = method.parameters
             parameters.set(1, Parameter(StaticJavaParser.parseClassOrInterfaceType(FOG_ENVIRONMENT), "modporterFogEnvironment"))
             parameters.set(2, Parameter(PrimitiveType.floatType(), "modporterRenderDistance"))

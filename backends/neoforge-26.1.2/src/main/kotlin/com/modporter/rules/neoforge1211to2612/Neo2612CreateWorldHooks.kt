@@ -4,13 +4,16 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 
 /** World-bound hooks of the exact Create input that moved to native 26.1.2 signatures. */
@@ -91,6 +94,51 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                 }
                 require(drop.resolve().asField().type.describe() == "float")
                 actions += { check(drop.replace(StaticJavaParser.parseExpression("((float) entity.fallDistance)"))) }
+            }
+            "BlockHelper" -> {
+                val section = owner.getMethodsByName("placeRailWithoutUpdate").single().findAll(ObjectCreationExpr::class.java)
+                    .single { it.type.nameAsString == "LevelChunkSection" }
+                require(section.arguments.single().toString() == "world.registryAccess().registryOrThrow(Registries.BIOME)")
+                actions += {
+                    section.setArgument(0, StaticJavaParser.parseExpression(
+                        "net.minecraft.world.level.chunk.PalettedContainerFactory.create(world.registryAccess())"))
+                }
+            }
+            "StationPeripheral" -> {
+                val listTypes = owner.getMethodsByName("fromNBTTag").single().findAll(ClassOrInterfaceType::class.java)
+                    .filter { it.nameAsString == "CollectionTag" }
+                require(listTypes.size == 2 && listTypes.all { it.toString() == "CollectionTag<?>" })
+                actions += { listTypes.forEach { check(it.replace(StaticJavaParser.parseClassOrInterfaceType("CollectionTag"))) } }
+            }
+            "DynamicTree" -> {
+                val entries = owner.findAll(FieldAccessExpr::class.java).filter {
+                    it.scope.toString() == "stackPos" && it.nameAsString in setOf("pos", "stack")
+                }
+                require(entries.map { it.nameAsString }.toSet() == setOf("pos", "stack") && entries.size == 2)
+                actions += { entries.forEach { check(it.replace(MethodCallExpr(it.scope.clone(), it.nameAsString))) } }
+            }
+            "CardboardArmorHandler" -> {
+                val anger = owner.findAll(VariableDeclarator::class.java).single {
+                    it.nameAsString == "uuid" && it.initializer.orElse(null)?.toString() == "nMob.getPersistentAngerTarget()"
+                }
+                val block = anger.findAncestor(BlockStmt::class.java).orElseThrow()
+                val target = block.findAll(MethodCallExpr::class.java).single { it.toString() == "sl.getEntity(uuid)" }
+                val guard = block.findAll(NameExpr::class.java).single {
+                    it.nameAsString == "uuid" && it.parentNode.orElse(null)?.toString() == "uuid != null"
+                }
+                require(anger.typeAsString == "UUID")
+                actions += {
+                    anger.setType("net.minecraft.world.entity.EntityReference<LivingEntity>").setName("angerTarget")
+                    guard.setName("angerTarget")
+                    target.setArgument(0, StaticJavaParser.parseExpression("angerTarget.getUUID()"))
+                    unit.imports.removeIf { it.nameAsString == "java.util.UUID" }
+                }
+            }
+            "NetheriteDivingHandler" -> {
+                val components = owner.getMethodsByName("isNetheriteArmor").single().findAll(MethodCallExpr::class.java).single {
+                    it.nameAsString == "components" && it.scope.orElse(null)?.toString() == "armorItem" && it.arguments.isEmpty()
+                }
+                actions += { components.setScope(StaticJavaParser.parseExpression("armorItem.item()")) }
             }
             "AbstractContraptionEntity" -> {
                 val reset = calls.single { it.nameAsString == "lerpTo" && it.scope.orElse(null)?.toString() == "living" }

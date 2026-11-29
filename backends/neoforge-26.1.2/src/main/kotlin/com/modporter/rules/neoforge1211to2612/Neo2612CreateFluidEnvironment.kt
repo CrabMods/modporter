@@ -10,12 +10,18 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 
 /** Transport Create's fluid decisions through the matching target environment and fluid APIs. */
 internal class Neo2612CreateFluidEnvironment(private val enabled: Boolean) {
+    fun usesCylindricalFog(unit: CompilationUnit): Boolean = enabled &&
+        unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) == "com.simibubi.create.AllFluids"
+
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         if (!enabled) return emptyList()
         val owner = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
         if (owner == "com.simibubi.create.content.fluids.tank.FluidTankBlock") return listOf(planTankComparison(unit))
         if (owner == "com.simibubi.create.content.fluids.FluidMesh") return listOf(planAtlasInset(unit))
         if (owner == "com.simibubi.create.foundation.fluid.FluidRenderer") return listOf(planFluidPose(unit))
+        if (usesCylindricalFog(unit)) return listOf {
+            unit.imports.removeIf { it.nameAsString == "net.minecraft.client.renderer.FogRenderer.FogMode" }
+        }
         if (owner == "com.simibubi.create.content.equipment.armor.RemainingAirOverlay") return listOf(planEyeFluid(unit))
         val locations = POSITIONS[owner] ?: return emptyList()
         val queries = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "ultraWarm" }.map { call ->

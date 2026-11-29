@@ -1198,7 +1198,7 @@ class Neo2612ApiTypesPass(
                     actions += livingRenderHeads.plan(unit)
                     actions += curioChangeListeners.plan(unit)
                     actions += bakedModels.plan(unit)
-                    actions += clientFluids.plan(project, unit)
+                    actions += clientFluids.plan(project, unit, createFluidEnvironment.usesCylindricalFog(unit))
                     reprintExpressions += clientFluids.reprints(unit)
                     actions += viewportEvents.plan(project, unit)
                     actions += lightCoords.plan(unit, reprintExpressions)
