@@ -16,6 +16,7 @@ internal class Neo2612CreateBufferTransforms(private val project: Path, private 
     fun plan(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
         if (!enabled) return emptyList()
         val actions = mutableListOf<() -> Unit>()
+        flagTransform(unit, types)?.let(actions::add)
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString !in TRANSFORMS) continue
             val scope = call.scope.orElse(null) ?: continue
@@ -40,6 +41,22 @@ internal class Neo2612CreateBufferTransforms(private val project: Path, private 
             }
         }
         return actions
+    }
+
+    private fun flagTransform(unit: CompilationUnit, types: TypeSolver): (() -> Unit)? {
+        val owner = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
+        val buffer = FLAG_BUFFERS[owner] ?: return null
+        val call = unit.findAll(MethodCallExpr::class.java).single {
+            it.nameAsString == "transformFlag" && it.scope.isEmpty && it.arguments.firstOrNull()?.toString() == buffer
+        }
+        val method = Neo2612Resolution.method(call, types)
+        val receiver = call.getArgument(0)
+        require(method.isStatic && method.declaringType().qualifiedName == owner &&
+            method.getParam(0).type.erasure().describe() == "${FLYWHEEL_TRANSFORMS}Transform" &&
+            Neo2612Resolution.type(receiver, types).erasure().describe() == BUFFER)
+        return {
+            call.setArgument(0, StaticJavaParser.parseExpression("${FLYWHEEL_TRANSFORMS}TransformStack.of($receiver.getTransforms())"))
+        }
     }
 
     fun generated(): Map<Path, String> {
@@ -71,6 +88,10 @@ internal class Neo2612CreateBufferTransforms(private val project: Path, private 
     private companion object {
         const val BUFFER = "net.createmod.catnip.render.SuperByteBuffer"
         const val FLYWHEEL_TRANSFORMS = "dev.engine_room.flywheel.lib.transform."
+        val FLAG_BUFFERS = mapOf(
+            "com.simibubi.create.content.logistics.packagePort.postbox.PostboxRenderer" to "sbb",
+            "com.simibubi.create.content.trains.station.StationRenderer" to "flagBB"
+        )
         val TYPE = Regex("[A-Za-z_$][A-Za-z0-9_.$]*")
         val TRANSFORMS = setOf("translate", "translateBack", "center", "uncenter", "nudge", "rotate", "rotateTo", "rotateCentered",
             "rotateCenteredDegrees", "rotateX", "rotateY", "rotateZ", "rotateXDegrees", "rotateYDegrees", "rotateZDegrees",

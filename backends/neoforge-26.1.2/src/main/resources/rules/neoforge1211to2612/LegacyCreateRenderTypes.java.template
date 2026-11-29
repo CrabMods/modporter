@@ -5,7 +5,9 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import com.mojang.blaze3d.pipeline.BlendFunction;
 import com.mojang.blaze3d.pipeline.ColorTargetState;
+import com.mojang.blaze3d.pipeline.DepthStencilState;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.platform.CompareOp;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.AddressMode;
 import com.mojang.blaze3d.textures.FilterMode;
@@ -33,6 +35,15 @@ public final class RenderTypes {
         .withLocation(Create.asResource("pipeline/legacy_cutout_block"))
         .withShaderDefine("ALPHA_CUTOUT", 0.1F)
         .build();
+    // The old no-outline entity layer is sorted, translucent, two-sided and color-write only.
+    // The old shader sampled directional light and the lightmap without overlay or alpha discard.
+    private static final RenderPipeline ENTITY_NO_OUTLINE_PIPELINE = RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET)
+        .withLocation(Create.asResource("pipeline/entity_no_outline"))
+        .withShaderDefine("NO_OVERLAY")
+        .withCull(false)
+        .withDepthStencilState(new DepthStencilState(CompareOp.LESS_THAN_OR_EQUAL, false))
+        .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+        .build();
     private static final RenderPipeline GLOWING_SOLID = glowing("item_glowing_solid", ColorTargetState.DEFAULT);
     private static final RenderPipeline GLOWING_TRANSLUCENT = glowing("item_glowing_translucent",
         new ColorTargetState(BlendFunction.TRANSLUCENT));
@@ -55,6 +66,8 @@ public final class RenderTypes {
         .affectsCrumbling().sortOnUpload().setOutline(RenderSetup.OutlineProperty.AFFECTS_OUTLINE));
     private static final RenderType ITEM_GLOWING_SOLID = entity("item_glowing_solid", GLOWING_SOLID, false, false, false);
     private static final RenderType ITEM_GLOWING_TRANSLUCENT = entity("item_glowing_translucent", GLOWING_TRANSLUCENT, false, false, true);
+    private static final Function<Identifier, RenderType> ENTITY_NO_OUTLINE = Util.memoize(location ->
+        layer("entity_no_outline", texture(ENTITY_NO_OUTLINE_PIPELINE, location, false, false).bufferSize(1536).sortOnUpload()));
     private static final Function<Identifier, RenderType> CHAIN = Util.memoize(location ->
         layer("chain_conveyor_chain", texture(RenderPipelines.CUTOUT_BLOCK, location, false, true).sortOnUpload()));
     public static BiFunction<Identifier, Boolean, RenderType> TRAIN_MAP = Util.memoize((location, linear) ->
@@ -65,6 +78,7 @@ public final class RenderTypes {
     @SubscribeEvent
     public static void registerPipelines(RegisterRenderPipelinesEvent event) {
         event.registerPipeline(ADDITIVE_PIPELINE);
+        event.registerPipeline(ENTITY_NO_OUTLINE_PIPELINE);
         event.registerPipeline(LEGACY_CUTOUT_BLOCK);
         event.registerPipeline(GLOWING_SOLID);
         event.registerPipeline(GLOWING_TRANSLUCENT);
@@ -107,5 +121,6 @@ public final class RenderTypes {
     public static RenderType additive() { return ADDITIVE; }
     public static RenderType itemGlowingSolid() { return ITEM_GLOWING_SOLID; }
     public static RenderType itemGlowingTranslucent() { return ITEM_GLOWING_TRANSLUCENT; }
+    public static RenderType entityNoOutline(Identifier location) { return ENTITY_NO_OUTLINE.apply(location); }
     public static RenderType chain(Identifier location) { return CHAIN.apply(location); }
 }

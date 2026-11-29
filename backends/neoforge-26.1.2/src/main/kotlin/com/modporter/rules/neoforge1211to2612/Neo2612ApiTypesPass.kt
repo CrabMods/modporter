@@ -1324,6 +1324,7 @@ class Neo2612ApiTypesPass(
                     actions += createReloadListeners.plan(unit, types())
                     actions += createPotionProjectiles.plan(unit)
                     actions += createFluidEnvironment.plan(unit)
+                    actions += createRenderTypes.plan(unit)
                     actions += createSimpleActions.plan(unit)
                     actions += createWorldHooks.plan(unit, types())
                     actions += createPersistence.plan(unit)

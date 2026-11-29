@@ -132,12 +132,22 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
             val argument = implemented.typeArguments.orElse(null)?.singleOrNull()
                 ?: throw IllegalArgumentException("Raw block entity renderer needs a source block entity type: ${type.nameAsString}")
             require(type.isAbstract || type.methods.any(::isLegacyRender)) { "Block entity renderer has no source render body: ${type.nameAsString}" }
+            val boundsDefaults = type.findAll(MethodCallExpr::class.java).mapNotNull { call ->
+                val qualifier = call.scope.orElse(null) as? SuperExpr ?: return@mapNotNull null
+                qualifier.takeIf {
+                    call.nameAsString == "getRenderBoundingBox" && call.arguments.size == 1 &&
+                        call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) === type &&
+                        qualifier.typeName.map { it.asString() in setOf(implemented.nameAsString, RENDERER) }.orElse(false)
+                }
+            }
             legacyTypes += type
             renderers = true
             actions.getOrPut(unit) { mutableListOf() } += {
                 val replacement = StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyBlockEntityRenderer")
                 replacement.setTypeArguments(com.github.javaparser.ast.NodeList(argument.clone()))
                 type.implementedTypes[index] = replacement
+                // Both platform versions inherit the same bounding-box default from the NeoForge extension.
+                boundsDefaults.forEach { it.setTypeName(StaticJavaParser.parseName("$pkg.LegacyBlockEntityRenderer")) }
             }
         }
         bindRendererValues(units, legacyTypes)
