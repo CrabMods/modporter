@@ -1207,6 +1207,7 @@ class Neo2612ApiTypesPass(
                     actions += createJeiCallbacks.plan(unit)
                     actions += createMenuSupport.plan(unit)
                     actions += createGuiFinish.plan(unit)
+                    if (pinnedCreate && targetPonderPinned) actions += Neo2612CreateBuilderDatagen.plan(unit)
                     actions += createCachedBuffers.plan(unit, types())
                     actions += createAnimationClock.plan(unit, types())
                     actions += createBufferTransforms.plan(unit, types())

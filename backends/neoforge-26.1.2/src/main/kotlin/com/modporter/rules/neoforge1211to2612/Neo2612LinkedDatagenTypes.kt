@@ -59,7 +59,7 @@ internal class Neo2612LinkedDatagenTypes(private val libraries: () -> List<Pair<
     private fun jarOf(linked: List<Pair<List<String>, Path>>, name: String) =
         linked.firstOrNull { (prefixes, _) -> prefixes.any { name.startsWith(it) } }?.second
 
-    /** The pinned Create source passes its model generators through Registrate, including the two inferred callback units. */
+    /** The pinned Create source passes its model generators through Registrate, including inferred callbacks and overrides of source members that transport those types. */
     private fun createCallbackOwners(unit: CompilationUnit, linked: List<Pair<List<String>, Path>>): List<Owner> {
         val providers = unit.imports.map { it.nameAsString }.filter { it in CREATE_PROVIDERS }.toMutableSet()
         if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) in CREATE_INFERRED_CALLBACKS) providers += CREATE_BLOCKSTATE_PROVIDER
@@ -111,7 +111,14 @@ internal class Neo2612LinkedDatagenTypes(private val libraries: () -> List<Pair<
         private const val GENERATORS = "net.neoforged.neoforge.client.model.generators"
         private const val CREATE_BLOCKSTATE_PROVIDER = "com.tterrag.registrate.providers.RegistrateBlockstateProvider"
         private val CREATE_PROVIDERS = setOf(CREATE_BLOCKSTATE_PROVIDER, "com.tterrag.registrate.providers.RegistrateItemModelProvider")
-        private val CREATE_INFERRED_CALLBACKS = setOf("com.simibubi.create.AllBlocks", "com.simibubi.create.foundation.data.BuilderTransformers")
+        private val CREATE_INFERRED_CALLBACKS = setOf(
+            "com.simibubi.create.AllBlocks",
+            "com.simibubi.create.foundation.data.BuilderTransformers",
+            // Each override of AbstractDiodeGenerator#createModels shares its Registrate model types.
+            "com.simibubi.create.content.redstone.diodes.BrassDiodeGenerator",
+            "com.simibubi.create.content.redstone.diodes.PoweredLatchGenerator",
+            "com.simibubi.create.content.redstone.diodes.ToggleLatchGenerator"
+        )
         private val REPLICA = Regex("""com\.modporter\.generated\.([A-Za-z0-9_]+)\.v2612\.datagen\.[A-Za-z0-9_$.]+""")
 
         /** Whether a type rule is a model-generator replica rename this rule may retarget to a linked library. */

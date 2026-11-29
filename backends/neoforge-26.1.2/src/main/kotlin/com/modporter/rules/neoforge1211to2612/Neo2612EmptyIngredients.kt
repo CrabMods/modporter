@@ -3,6 +3,8 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
@@ -20,7 +22,13 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
     private val target by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.recipes.LegacyEmptyIngredient" }
     private val stackAdapter by lazy { "${target.substringBeforeLast('.')}.LegacyIngredientStacks" }
 
+    private val blockTagOwner = "com.simibubi.create.foundation.recipe.BlockTagIngredient"
+    private val blockTagUnit = if (preserveStacks) units.singleOrNull {
+        it.primaryType.flatMap { type -> type.fullyQualifiedName }.orElse(null) == blockTagOwner
+    } else null
+
     init {
+        blockTagUnit?.let(::planBlockTagStacks)
         if (preserveStacks) for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString == "of" && call.arguments.size == 1 &&
                 call.scope.map { it.toString() == "Ingredient" || it.toString() == owner }.orElse(false) &&
@@ -150,6 +158,29 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
         }
     }
 
+    private fun planBlockTagStacks(unit: CompilationUnit) {
+        val declaration = unit.primaryType.orElseThrow() as ClassOrInterfaceDeclaration
+        require(declaration.implementedTypes.any { it.toString() == "net.neoforged.neoforge.common.crafting.ICustomIngredient" })
+        val iterator = declaration.getMethodsByName("dissolve").single().findAll(ForEachStmt::class.java).single()
+        val lookup = iterator.iterable.asMethodCallExpr()
+        require(lookup.nameAsString == "getOrCreateTag" && lookup.scope.orElseThrow().toString() == "BuiltInRegistries.BLOCK" &&
+            lookup.arguments.map(Any::toString) == listOf("tag"))
+        val stacks = declaration.getMethodsByName("getItems").single()
+        require(stacks.parameters.isEmpty() && stacks.typeAsString == "java.util.stream.Stream<net.minecraft.world.item.ItemStack>")
+        val override = stacks.getAnnotationByName("Override").orElseThrow()
+        require(declaration.getMethodsByName("items").isEmpty())
+        actions.getOrPut(unit) { mutableListOf() } += lookup to {
+            lookup.setName("getTagOrEmpty")
+            check(override.remove())
+            declaration.addMember(StaticJavaParser.parseBodyDeclaration("""
+                @Override
+                public java.util.stream.Stream<net.minecraft.core.Holder<net.minecraft.world.item.Item>> items() {
+                    return getItems().map(net.minecraft.world.item.ItemStack::typeHolder);
+                }
+            """.trimIndent()))
+        }
+    }
+
     private fun ingredientScope(scope: Expression): Boolean {
         if (typeScope(scope)) return true
         val type = runCatching { Neo2612Resolution.referenceScope(scope, types) }.getOrNull() ?: return false
@@ -202,7 +233,10 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
             val name = qualified.substringAfterLast('.')
             val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
                 .bufferedReader().use { it.readText() }.replace("@PACKAGE@", qualified.substringBeforeLast('.')).replace("@MODID@", mod)
-            project.resolve("src/main/java/${qualified.replace('.', '/')}.java") to source
+            val blockTagStackCase = if (blockTagUnit == null) "" else
+                "case $blockTagOwner blocks -> blocks.getItems();"
+            project.resolve("src/main/java/${qualified.replace('.', '/')}.java") to
+                source.replace("@BLOCK_TAG_STACK_CASE@", blockTagStackCase)
         }
     }
 }
