@@ -35,7 +35,6 @@ import top.theillusivec4.curios.api.client.ICurioRenderer;
  * layer parent, into the 26.1.2 submission. On other entities the 1.21.1 renderer runs only where this project's own 1.21.1
  * code calls it, as in 1.21.1.
  */
-@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
 public final class LegacyCuriosRendererRegistry {
     private LegacyCuriosRendererRegistry() {
     }
@@ -63,12 +62,15 @@ public final class LegacyCuriosRendererRegistry {
         return Optional.of(new Foreign(renderer));
     }
 
-    /** The context the 26.1.2 entity renderers were made with: Curios 15.0.0 hands its layers the AddLayers event's context. */
-    private static volatile EntityRendererProvider.@Nullable Context context;
+    /** Capture the renderer context without linking the optional Curios API during subscriber discovery. */
+    @EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+    public static final class RendererContext {
+        private static volatile EntityRendererProvider.@Nullable Context current;
 
-    @SubscribeEvent
-    public static void context(EntityRenderersEvent.AddLayers event) {
-        context = event.getContext();
+        @SubscribeEvent
+        public static void capture(EntityRenderersEvent.AddLayers event) {
+            current = event.getContext();
+        }
     }
 
     /**
@@ -97,7 +99,7 @@ public final class LegacyCuriosRendererRegistry {
             }
             net.minecraft.client.renderer.entity.EntityRenderer<?, ?> drawing =
                 net.minecraft.client.Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(slotContext.entity());
-            EntityRendererProvider.Context rendererContext = context;
+            EntityRendererProvider.Context rendererContext = RendererContext.current;
             if (!(drawing instanceof RenderLayerParent parent) || rendererContext == null) {
                 throw new IllegalStateException("A Curios 15 renderer needs the living renderer and context of " + slotContext.entity().getType());
             }

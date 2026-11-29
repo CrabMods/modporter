@@ -2194,7 +2194,10 @@ class Neo2612EntityRenderingContractsTest {
         val registry = generated.resolve("LegacyCuriosRendererRegistry.java").readText()
         assertTrue(registry.contains("return Optional.of(new Foreign(renderer));") &&
             registry.contains("this.renderer.render(stack, slotContext, poseStack, active.collector(), light, state, parent, rendererContext, netHeadYaw, headPitch);") &&
-            registry.contains("@EventBusSubscriber(modid = \"example\", value = Dist.CLIENT)"), registry)
+            registry.contains("RendererContext.current"), registry)
+        assertTrue(registry.contains(Regex(
+            """@EventBusSubscriber\(modid = "example", value = Dist.CLIENT\)\s+public static final class RendererContext"""
+        )), registry)
         val layerNotes = result.notes.filter { it.section == "Layers on vanilla renderers" }.map { it.text }
         assertTrue(layerNotes.any { it.contains("each type of the loop") && it.contains("1.21.1 ZombieModel, SkeletonModel") }, layerNotes.toString())
         assertTrue(layerNotes.any { it.contains("each type of the loop") && it.contains("1.21.1 armor stand model posed by the 1.21.1 code") }, layerNotes.toString())
