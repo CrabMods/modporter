@@ -161,6 +161,82 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                     unit.imports.removeIf { it.nameAsString == starType }
                 }
             }
+            "SmithingMenuMixin" -> {
+                val callback = owner.getMethodsByName("create\$preventUnbreakingOnBacktanks").single()
+                val inject = callback.getAnnotationByName("ModifyExpressionValue").orElseThrow().asNormalAnnotationExpr()
+                val method = inject.pairs.single { it.nameAsString == "method" }.value.asStringLiteralExpr()
+                val at = inject.pairs.single { it.nameAsString == "at" }.value.asNormalAnnotationExpr()
+                val target = at.pairs.single { it.nameAsString == "target" }.value.asStringLiteralExpr()
+                val old = "Lnet/minecraft/world/item/crafting/SmithingRecipe;assemble(Lnet/minecraft/world/item/crafting/RecipeInput;" +
+                    "Lnet/minecraft/core/HolderLookup\$Provider;)Lnet/minecraft/world/item/ItemStack;"
+                require(method.asString() == "createResult" && target.asString() == old && callback.typeAsString == "ItemStack")
+                // The recipe-present branch still filters the assembled stack before publishing the result slot.
+                actions += {
+                    method.setValue("lambda\$createResult\$0(Lnet/minecraft/world/item/crafting/SmithingRecipeInput;" +
+                        "Lnet/minecraft/world/item/crafting/RecipeHolder;)V")
+                    target.setValue(old.replace("Lnet/minecraft/core/HolderLookup\$Provider;", ""))
+                }
+            }
+            "LootingEnchantFunctionMixin" -> {
+                val field = owner.getFieldByName("value").orElseThrow()
+                val count = field.variables.single()
+                val callback = owner.getMethodsByName("create\$crushingWheelsHaveLooting").single()
+                val read = callback.findAll(FieldAccessExpr::class.java).single { it.toString() == "this.value" }
+                val inject = callback.getAnnotationByName("Inject").orElseThrow().asNormalAnnotationExpr()
+                val method = inject.pairs.single { it.nameAsString == "method" }.value.asStringLiteralExpr()
+                require(count.typeAsString == "NumberProvider" && field.getAnnotationByName("Shadow").isPresent &&
+                    method.asString() == "run" && inject.pairs.single { it.nameAsString == "at" }.value.toString() == "@At(\"TAIL\")")
+                val run = "run(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/storage/loot/LootContext;)Lnet/minecraft/world/item/ItemStack;"
+                actions += {
+                    count.setName("count")
+                    read.setName("count")
+                    method.setValue(run)
+                    // Attackerless crush loot reached TAIL in 1.21.1; 26.1.2 returns it at the zero-level check.
+                    owner.addMember(StaticJavaParser.parseMethodDeclaration("""
+                        @Inject(method = "$run", at = @At(value = "RETURN", ordinal = 0))
+                        private void create${'$'}attackerlessCrushingLoot(ItemStack stack, LootContext context, CallbackInfoReturnable<ItemStack> cir) {
+                            if (!(context.getOptionalParameter(LootContextParams.ATTACKING_ENTITY) instanceof net.minecraft.world.entity.LivingEntity)) {
+                                create${'$'}crushingWheelsHaveLooting(stack, context, cir);
+                            }
+                        }
+                    """.trimIndent()))
+                }
+            }
+            "ModporterLegacyLootingEnchantmentHelperMixin" -> {
+                val callback = owner.getMethodsByName("modporter\$suppressNativeLootingEquipmentEffect").single()
+                val inject = callback.getAnnotationByName("WrapOperation").orElseThrow().asNormalAnnotationExpr()
+                val method = inject.pairs.single { it.nameAsString == "method" }.value.asStringLiteralExpr()
+                val at = inject.pairs.single { it.nameAsString == "at" }.value.asNormalAnnotationExpr()
+                val old = "processEquipmentDropChance(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;" +
+                    "Lnet/minecraft/world/damagesource/DamageSource;F)F"
+                require(method.asString() == old && callback.parameters.last().typeAsString == "float" &&
+                    at.pairs.single { it.nameAsString == "ordinal" }.value.asIntegerLiteralExpr().value == "1")
+                // The slot-aware overload owns the same victim and attacker iterations in that order.
+                actions += {
+                    method.setValue(old.replace("F)F", "FLnet/minecraft/world/entity/EquipmentSlot;)F"))
+                    callback.addParameter("net.minecraft.world.entity.EquipmentSlot", "equipmentSlot")
+                }
+            }
+            "EntityContraptionInteractionMixin" -> {
+                val callback = owner.getMethodsByName("create\$contraptionStepSounds").single()
+                require(callback.parameters.map { it.typeAsString } == listOf("MoverType", "Vec3", "CallbackInfo") &&
+                    callback.parameters.take(2).none { reads(callback, it.nameAsString) })
+                val inject = callback.getAnnotationByName("Inject").orElseThrow().asNormalAnnotationExpr()
+                val selector = inject.pairs.single { it.nameAsString == "method" }.value.asStringLiteralExpr()
+                val at = inject.pairs.single { it.nameAsString == "at" }.value.asNormalAnnotationExpr()
+                require(selector.asString() == "move" &&
+                    at.pairs.single { it.nameAsString == "target" }.value.asStringLiteralExpr().asString() ==
+                        "Lnet/minecraft/world/level/block/state/BlockState;isAir()Z" &&
+                    at.pairs.single { it.nameAsString == "ordinal" }.value.asIntegerLiteralExpr().value == "0")
+                // Entity.move now delegates movement emission to the helper with the same first air check.
+                actions += {
+                    selector.setValue("applyMovementEmissionAndPlaySound(Lnet/minecraft/world/entity/Entity\$MovementEmission;" +
+                        "Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V")
+                    callback.getParameter(0).setType("Entity.MovementEmission").setName("emission")
+                    callback.parameters.add(2, StaticJavaParser.parseParameter("BlockPos effectPos"))
+                    callback.parameters.add(3, StaticJavaParser.parseParameter("BlockState effectState"))
+                }
+            }
             "LavaSwimmingMixin" -> {
                 val callback = owner.getMethodsByName("create\$onLavaTravel").single()
                 require(callback.parameters.map { it.typeAsString } == listOf("Vec3", "CallbackInfo"))
