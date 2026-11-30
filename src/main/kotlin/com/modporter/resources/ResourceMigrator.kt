@@ -3209,17 +3209,41 @@ class ResourceMigrationPass(
             ?.takeIf { it.isString }
             ?.content
             ?: return null
-        val nbt = (element["nbt"] as? JsonPrimitive)
-            ?.takeIf { it.isString }
-            ?.content
-            ?: return null
-        val components = partialNbtToComponents(nbt) ?: return null
+        val components = when (val rawNbt = element["nbt"]) {
+            is JsonPrimitive -> rawNbt.takeIf { it.isString }?.content?.let(::partialNbtToComponents)
+            is JsonObject -> partialNbtObjectToComponents(rawNbt)
+            else -> null
+        } ?: return null
+        if (components.isEmpty()) return null
 
         val migrated = linkedMapOf<String, JsonElement>()
         migrated["type"] = JsonPrimitive("neoforge:components")
         migrated["components"] = components
         migrated["items"] = JsonPrimitive(item)
         return JsonObject(migrated)
+    }
+
+    private fun partialNbtObjectToComponents(nbt: JsonObject): JsonObject? {
+        if (nbt.isEmpty()) return null
+        val components = linkedMapOf<String, JsonElement>()
+        val customData = linkedMapOf<String, JsonElement>()
+        for ((key, value) in nbt) {
+            when (key) {
+                "Damage" -> {
+                    val damage = (value as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: continue
+                    if (damage >= 0) components["minecraft:damage"] = JsonPrimitive(damage)
+                }
+                "Potion" -> {
+                    val potion = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+                    components["minecraft:potion_contents"] = JsonObject(mapOf("potion" to JsonPrimitive(potion)))
+                }
+                else -> customData[key] = value
+            }
+        }
+        if (customData.isNotEmpty()) {
+            components["minecraft:custom_data"] = JsonObject(customData)
+        }
+        return JsonObject(components)
     }
 
     private fun parseSnbtCompoundJson(value: String): JsonObject? {

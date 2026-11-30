@@ -65,9 +65,10 @@ RULES = {
         '1.21.1 ingredients are {"item": id} / {"tag": id} map ingredients or lists of them (NeoForge '
         'CraftingHelper#makeIngredientCodec); 26.1.2 Ingredient.CODEC (IngredientCodecs#codec over HolderSetCodec) writes '
         '"id", "#tag", a homogeneous id list, or a neoforge:compound of mixed children (Neo2612RecipeData). Same items and '
-        'tags in the same order. Non-strict neoforge:components with positive custom_data object values changes only '
-        'the ingredient discriminator: both CustomData codecs read CompoundTag.CODEC, and both non-strict tests '
-        'compare each specified component by equality. Strict/exhaustive and other component codecs refuse.'),
+        'tags in the same order, including compound/intersection/difference children. Non-strict neoforge:components '
+        'with positive custom_data object values, non-negative integer damage (ExtraCodecs.NON_NEGATIVE_INT), or '
+        'potion_contents without custom_effects/custom_name changes only the ingredient discriminator: each codec reads '
+        'the same value format and compares by equality. Strict/exhaustive and other component codecs refuse.'),
     'recipe-result-default-count': (
         '1.21.1 ItemStack.CODEC writes "count" always (ExtraCodecs.intRange(1, 99).fieldOf("count").orElse(1), '
         'ItemStack.java:107); 26.1.2 ItemStackTemplate.MAP_CODEC omits the default (optionalFieldOf("count", 1), '
@@ -111,6 +112,44 @@ def recipe_type(recipe):
     return raw if ':' in raw else 'minecraft:' + raw
 
 
+def valid_component_entry(key, data):
+    if not isinstance(key, str) or key.startswith('!'):
+        return False
+    full = key if ':' in key else 'minecraft:' + key
+    if full == 'minecraft:custom_data':
+        return isinstance(data, dict)
+    if full == 'minecraft:damage':
+        return type(data) is int and data >= 0
+    if full == 'minecraft:potion_contents':
+        if isinstance(data, str):
+            return bool(data.strip())
+        if isinstance(data, dict) and set(data).issubset({'potion', 'custom_color'}):
+            potion_ok = 'potion' not in data or (isinstance(data['potion'], str) and bool(data['potion'].strip()))
+            color_ok = 'custom_color' not in data or type(data['custom_color']) is int
+            return potion_ok and color_ok
+        return False
+    return False
+
+
+def rename_component_items(items, where, applied):
+    def rename_one(item):
+        if not isinstance(item, str):
+            raise ValueError(f'Component ingredient item is not a string: {where}')
+        if item.startswith('#'):
+            return item
+        replacement = ITEM_RENAMES.get(item if ':' in item else f'minecraft:{item}')
+        if replacement is not None:
+            applied['vanilla-ingredient-item-rename'] = applied.get('vanilla-ingredient-item-rename', 0) + 1
+            return replacement
+        return item
+
+    if isinstance(items, str):
+        return rename_one(items)
+    if isinstance(items, list) and items:
+        return [rename_one(item) for item in items]
+    raise ValueError(f'Component ingredient items must be a string or non-empty list: {where}')
+
+
 def ingredient(value, where, applied):
     if isinstance(value, list):
         if not value:
@@ -122,17 +161,36 @@ def ingredient(value, where, applied):
             return children
         return {'neoforge:ingredient_type': 'neoforge:compound', 'children': children}
     if isinstance(value, dict):
+        if value.get('type') == 'neoforge:compound':
+            keys = [k for k in ('children', 'ingredients') if k in value]
+            if len(keys) != 1 or not isinstance(value[keys[0]], list) or not value[keys[0]]:
+                raise ValueError(f'Compound ingredient needs one non-empty children list: {where}')
+            key = keys[0]
+            return {'neoforge:ingredient_type': 'neoforge:compound',
+                    'children': [ingredient(child, f'{where}.{key}[{i}]', applied) for i, child in enumerate(value[key])]}
+        if value.get('type') == 'neoforge:intersection':
+            children = value.get('children')
+            if not isinstance(children, list) or not children:
+                raise ValueError(f'Intersection ingredient needs a non-empty children list: {where}')
+            return {'neoforge:ingredient_type': 'neoforge:intersection',
+                    'children': [ingredient(child, f'{where}.children[{i}]', applied) for i, child in enumerate(children)]}
+        if value.get('type') == 'neoforge:difference':
+            if 'base' not in value or 'subtracted' not in value:
+                raise ValueError(f'Difference ingredient needs base and subtracted: {where}')
+            return {'neoforge:ingredient_type': 'neoforge:difference',
+                    'base': ingredient(value['base'], f'{where}.base', applied),
+                    'subtracted': ingredient(value['subtracted'], f'{where}.subtracted', applied)}
         if value.get('type') == 'neoforge:components':
             if value.get('strict', False) is not False:
                 raise ValueError(f'Strict component ingredient needs an item-default field contract: {where}')
             components = value.get('components')
-            if not isinstance(components, dict) or any(
-                    (key if ':' in key else 'minecraft:' + key) != 'minecraft:custom_data' or not isinstance(data, dict)
-                    for key, data in components.items()):
+            if not isinstance(components, dict) or not all(valid_component_entry(k, v) for k, v in components.items()):
                 raise ValueError(f'Component ingredient needs a component-value field contract: {where}')
             if 'items' not in value:
                 raise ValueError(f'Component ingredient has no items: {where}')
-            return {'neoforge:ingredient_type': value['type'], **{k: copy.deepcopy(v) for k, v in value.items() if k != 'type'}}
+            migrated = {k: copy.deepcopy(v) for k, v in value.items() if k != 'type'}
+            migrated['items'] = rename_component_items(migrated['items'], f'{where}.items', applied)
+            return {'neoforge:ingredient_type': value['type'], **migrated}
         if 'neoforge:ingredient_type' in value or 'type' in value:
             raise ValueError(f'Custom ingredient needs its own field contract: {where}')
         if set(value) == {'item'}:

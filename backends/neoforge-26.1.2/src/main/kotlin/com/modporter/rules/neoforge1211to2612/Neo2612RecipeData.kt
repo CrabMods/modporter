@@ -56,6 +56,7 @@ internal object Neo2612RecipeData {
                     JsonPrimitive("neoforge:compound"), JsonPrimitive("neoforge:intersection") ->
                         listOfNotNull(value["children"] ?: value["ingredients"]).flatMap(::from)
                     JsonPrimitive("neoforge:difference") -> listOfNotNull(value["base"], value["subtracted"]).flatMap(::from)
+                    JsonPrimitive("neoforge:components") -> listOfNotNull(value["items"]).flatMap(::from)
                     else -> emptyList()
                 }
             }
@@ -169,43 +170,126 @@ internal object Neo2612RecipeData {
         value["type"]?.let { typeElement ->
             val type = typeElement.jsonPrimitive.content
             val fields = value - "type"
-            val converted = when (type) {
+            val (targetType, converted) = when (type) {
                 "neoforge:compound" -> {
                     val key = listOf("children", "ingredients").singleOrNull { it in fields }
                         ?: throw IllegalArgumentException("Compound ingredient needs one children list: $where")
-                    mapOf("children" to children(fields.getValue(key), "$where.$key"))
+                    type to mapOf("children" to children(fields.getValue(key), "$where.$key"))
                 }
-                "neoforge:intersection" -> mapOf("children" to children(fields["children"] ?: throw IllegalArgumentException("Intersection needs children: $where"), "$where.children"))
-                "neoforge:difference" -> mapOf(
+                "neoforge:intersection" -> type to mapOf(
+                    "children" to children(fields["children"] ?: throw IllegalArgumentException("Intersection needs children: $where"), "$where.children"))
+                "neoforge:difference" -> type to mapOf(
                     "base" to ingredient(fields["base"] ?: throw IllegalArgumentException("Difference needs base: $where"), "$where.base"),
                     "subtracted" to ingredient(fields["subtracted"] ?: throw IllegalArgumentException("Difference needs subtracted: $where"), "$where.subtracted"))
                 "neoforge:components" -> {
                     // 1.21.1 DataComponentIngredient: items.contains && DataComponentPredicate.test. 26.1.2:
-                    // items.contains && DataComponentPatch entry equality. Positive custom_data object entries use
-                    // CompoundTag.CODEC in both, so non-strict matching is identical. Strict=true changed from
-                    // comparing a stack with item defaults to requiring an exhaustive patch; it needs another contract.
+                    // items.contains && DataComponentPatch entry equality. Strict=true changed from comparing a stack
+                    // with item defaults to requiring an exhaustive patch; only proved non-strict component codecs
+                    // (custom_data object, non-negative integer damage, potion_contents without custom_effects/custom_name) pass.
                     require(fields["strict"] == null || (fields["strict"] as? JsonPrimitive)?.booleanOrNull == false) {
                         "Strict component ingredient needs an item-default field contract: $where"
                     }
                     val components = fields["components"] as? JsonObject
                         ?: throw IllegalArgumentException("Component ingredient needs a components object field contract: $where")
-                    require(components.all { (id, value) -> (if (':' in id) id else "minecraft:$id") == "minecraft:custom_data" && value is JsonObject }) {
+                    require(components.all { (id, v) -> validComponentEntry(id, v) }) {
                         "Component ingredient needs a component-value codec field contract: $where"
                     }
-                    require(fields["items"] != null) { "Component ingredient needs its items field: $where" }
-                    fields
+                    val items = fields["items"] ?: throw IllegalArgumentException("Component ingredient needs its items field: $where")
+                    type to (fields + mapOf("items" to componentItems(items, "$where.items")))
+                }
+                "neoforge:nbt", "neoforge:partial_nbt", "forge:nbt", "forge:partial_nbt" -> {
+                    require(fields.keys.all { it in setOf("item", "items", "nbt", "strict") }) {
+                        "Custom ingredient type $type has unsupported fields: $where"
+                    }
+                    require(fields["strict"] == null || (fields["strict"] as? JsonPrimitive)?.booleanOrNull == false) {
+                        "Strict NBT ingredient needs an item-default field contract: $where"
+                    }
+                    require((fields["item"] == null) != (fields["items"] == null)) {
+                        "NBT ingredient needs exactly one of item or items: $where"
+                    }
+                    val nbt = fields["nbt"] as? JsonObject
+                        ?: throw IllegalArgumentException("NBT ingredient needs a JSON object nbt field contract: $where")
+                    require(nbt.isNotEmpty()) { "Empty NBT ingredient needs a field contract: $where" }
+                    val components = linkedMapOf<String, JsonElement>()
+                    val customData = linkedMapOf<String, JsonElement>()
+                    for ((key, entryValue) in nbt) {
+                        when (key) {
+                            "Damage" -> {
+                                val primitive = entryValue as? JsonPrimitive
+                                require(primitive != null && !primitive.isString && primitive.intOrNull?.let { it >= 0 } == true) {
+                                    "NBT ingredient Damage needs a non-negative integer field contract: $where"
+                                }
+                                components["minecraft:damage"] = entryValue
+                            }
+                            "Potion" -> {
+                                val primitive = entryValue as? JsonPrimitive
+                                require(primitive != null && primitive.isString && primitive.content.isNotBlank()) {
+                                    "NBT ingredient Potion needs a string id field contract: $where"
+                                }
+                                components["minecraft:potion_contents"] = JsonObject(mapOf("potion" to entryValue))
+                            }
+                            else -> customData[key] = entryValue
+                        }
+                    }
+                    if (customData.isNotEmpty()) {
+                        components["minecraft:custom_data"] = JsonObject(customData)
+                    }
+                    val resolvedItems = componentItems(fields["items"] ?: fields.getValue("item"), "$where.items")
+                    val migratedFields = linkedMapOf<String, JsonElement>(
+                        "items" to resolvedItems,
+                        "components" to JsonObject(components)
+                    )
+                    if ("strict" in fields) migratedFields["strict"] = JsonPrimitive(false)
+                    "neoforge:components" to migratedFields
                 }
                 else -> throw IllegalArgumentException("Custom ingredient type $type needs a 26.1.2 field contract: $where")
             }
-            return JsonObject(mapOf(TYPE_KEY to JsonPrimitive(type)) + converted)
+            return JsonObject(mapOf(TYPE_KEY to JsonPrimitive(targetType)) + converted)
         }
         val item = value["item"]
         val tag = value["tag"]
         require((item == null) != (tag == null)) { "1.21.1 ingredient value needs exactly one of item or tag: $where" }
         if (tag != null) return JsonPrimitive("#" + tag.jsonPrimitive.content)
-        val id = item!!.jsonPrimitive.content
+        return JsonPrimitive(nonAirItem(item!!.jsonPrimitive.content, where))
+    }
+
+    private fun nonAirItem(id: String, where: String): String {
         require(id.substringAfter(':', id) != "air" || (':' in id && !id.startsWith("minecraft:"))) { "Air ingredient has no 26.1.2 form: $where" }
-        return JsonPrimitive(itemId(id))
+        return itemId(id)
+    }
+
+    private fun componentItems(items: JsonElement, where: String): JsonElement = when (items) {
+        is JsonPrimitive -> {
+            require(items.isString) { "Component ingredient item must be a string: $where" }
+            if (items.content.startsWith('#')) items else JsonPrimitive(nonAirItem(items.content, where))
+        }
+        is JsonArray -> {
+            require(items.isNotEmpty()) { "Empty component ingredient items list: $where" }
+            JsonArray(items.mapIndexed { index, element ->
+                val text = (element as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?: throw IllegalArgumentException("Component ingredient item is not a string: $where[$index]")
+                require(!text.startsWith('#')) { "Component ingredient items list cannot hold tag $text: $where[$index]" }
+                JsonPrimitive(nonAirItem(text, "$where[$index]"))
+            })
+        }
+        else -> throw IllegalArgumentException("Component ingredient items must be an item id, #tag, or item id list: $where")
+    }
+
+    private fun validComponentEntry(id: String, value: JsonElement): Boolean {
+        if (id.startsWith('!')) return false
+        val key = if (':' in id) id else "minecraft:$id"
+        return when (key) {
+            "minecraft:custom_data" -> value is JsonObject
+            "minecraft:damage" -> value is JsonPrimitive && !value.isString && value.intOrNull?.let { it >= 0 } == true
+            "minecraft:potion_contents" -> when (value) {
+                is JsonPrimitive -> value.isString && value.content.isNotBlank()
+                is JsonObject -> value.keys.all { it in setOf("potion", "custom_color") } &&
+                    (value["potion"] == null || (value["potion"] as? JsonPrimitive)?.let { it.isString && it.content.isNotBlank() } == true) &&
+                    (value["custom_color"] == null || (value["custom_color"] as? JsonPrimitive)?.let { !it.isString && it.intOrNull != null } == true)
+                else -> false
+            }
+            else -> false
+        }
     }
 
     private fun children(value: JsonElement, where: String): JsonArray {

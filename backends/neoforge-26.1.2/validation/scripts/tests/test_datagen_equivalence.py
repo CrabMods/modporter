@@ -229,14 +229,24 @@ class DatagenEquivalenceTests(unittest.TestCase):
     def test_non_strict_custom_data_ingredient_only_changes_its_discriminator(self):
         name = 'data/testmod/recipe/components.json'
         component = dict(type='neoforge:components', items='testmod:shard', components={'minecraft:custom_data':{'challenge':7,'nested':[1,2,3]}})
-        old = dict(type='minecraft:crafting_shapeless', ingredients=[component], result={'id':'testmod:halo'})
-        target = dict(old, ingredients=[dict(component)])
+        potion = dict(type='neoforge:components', items='minecraft:potion', components={'minecraft:potion_contents':{'potion':'minecraft:strength'}})
+        damage = dict(type='neoforge:components', items='testmod:scepter', components={'minecraft:damage':9})
+        compound = dict(type='neoforge:compound', children=[potion])
+        old = dict(type='minecraft:crafting_shapeless', ingredients=[component, compound, damage], result={'id':'testmod:halo'})
+        target = dict(old, ingredients=[dict(component), dict(compound), dict(damage)])
         target['ingredients'][0]['neoforge:ingredient_type'] = target['ingredients'][0].pop('type')
+        target['ingredients'][1] = {'neoforge:ingredient_type': 'neoforge:compound',
+                                     'children': [{'neoforge:ingredient_type': 'neoforge:components',
+                                                   'items': 'minecraft:potion',
+                                                   'components': {'minecraft:potion_contents': {'potion': 'minecraft:strength'}}}]}
+        target['ingredients'][2]['neoforge:ingredient_type'] = target['ingredients'][2].pop('type')
         compared, findings, _ = equivalence.compare_trees({name:old}, {name:target})
-        self.assertFalse(findings)
+        self.assertFalse(findings, findings)
         self.assertTrue(compared[0]['equal'])
-        for changed in [dict(component, strict=True),dict(component, components={'minecraft:damage':7}),
-                        dict(component, components={'minecraft:custom_data':'{challenge:7}'})]:
+        for changed in [dict(component, strict=True), dict(component, components={'minecraft:damage': -1}),
+                        dict(component, components={'minecraft:potion_contents': {'potion': 'minecraft:strength', 'custom_effects': []}}),
+                        dict(component, components={'minecraft:custom_data':'{challenge:7}'}),
+                        dict(component, components={'minecraft:custom_name': '"x"'})]:
             _, findings, _ = equivalence.compare_trees({name:dict(old,ingredients=[changed])}, {name:target})
             self.assertEqual(findings[0]['kind'], 'no-26.1.2-form')
 

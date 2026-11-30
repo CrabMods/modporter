@@ -81,26 +81,50 @@ class Neo2612RecipeDataTest {
         assertEquals(0, pass.apply(root).changeCount)
     }
 
-    @Test fun `non-strict custom data component ingredients retain exact values and holder set while the discriminator changes`() {
+    @Test fun `non-strict component and legacy nbt ingredients preserve semantics across 26_1_2 codecs`() {
         val root = temp.resolve("components").createDirectories()
         val file = recipe(root, "matching", """{"type":"minecraft:crafting_shapeless","ingredients":[
             {"type":"neoforge:components","items":"example:shard","components":{"minecraft:custom_data":{"challenge":7,"nested":{"list":[1,2,3]}}}},
-            {"type":"neoforge:components","items":["example:shard","example:other"],"strict":false,"components":{"custom_data":{"name":"exact"}}}
+            {"type":"neoforge:components","items":["example:shard","example:other"],"strict":false,"components":{"custom_data":{"name":"exact"}}},
+            {"type":"neoforge:components","items":"example:scepter","components":{"minecraft:damage":9}},
+            {"type":"neoforge:components","items":"minecraft:potion","components":{"minecraft:potion_contents":{"potion":"minecraft:strength"}}},
+            {"type":"neoforge:components","items":"minecraft:chain","components":{"minecraft:potion_contents":"minecraft:water"}}
         ],"result":{"id":"example:halo"}}""")
+        val difference = recipe(root, "difference_nbt", """{"type":"minecraft:smelting","ingredient":{
+            "type":"neoforge:difference","base":{"item":"minecraft:water_bucket"},
+            "subtracted":[
+                {"type":"neoforge:nbt","item":"minecraft:water_bucket","nbt":{"Purity":-1}},
+                {"type":"forge:partial_nbt","item":"minecraft:potion","nbt":{"Potion":"minecraft:awkward"}},
+                {"type":"neoforge:nbt","item":"example:scepter","nbt":{"Damage":9}}
+            ]},"result":{"id":"example:warm_bucket"}}""")
         val original = read(file).getValue("ingredients").jsonArray
         val pass = Neo2612ResourcesPass(context())
         val result = pass.apply(root)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val converted = read(file).getValue("ingredients").jsonArray
-        for (index in original.indices) {
+        for (index in 0..3) {
             assertEquals(original[index].jsonObject - "type", converted[index].jsonObject - "neoforge:ingredient_type")
             assertEquals(JsonPrimitive("neoforge:components"), converted[index].jsonObject["neoforge:ingredient_type"])
         }
+        assertEquals(JsonPrimitive("minecraft:iron_chain"), converted[4].jsonObject["items"])
+        val migratedDiff = read(difference).getValue("ingredient").jsonObject
+        assertEquals(JsonPrimitive("neoforge:difference"), migratedDiff["neoforge:ingredient_type"])
+        assertEquals(JsonPrimitive("minecraft:water_bucket"), migratedDiff["base"])
+        val subtracted = migratedDiff.getValue("subtracted").jsonObject
+        assertEquals(JsonPrimitive("neoforge:compound"), subtracted["neoforge:ingredient_type"])
+        val subChildren = subtracted.getValue("children").jsonArray
+        assertEquals(JsonPrimitive("neoforge:components"), subChildren[0].jsonObject["neoforge:ingredient_type"])
+        assertEquals(JsonPrimitive("minecraft:water_bucket"), subChildren[0].jsonObject["items"])
+        assertEquals(-1, subChildren[0].jsonObject.getValue("components").jsonObject.getValue("minecraft:custom_data").jsonObject.getValue("Purity").jsonPrimitive.int)
+        assertEquals("minecraft:awkward", subChildren[1].jsonObject.getValue("components").jsonObject.getValue("minecraft:potion_contents").jsonObject.getValue("potion").jsonPrimitive.content)
+        assertEquals(9, subChildren[2].jsonObject.getValue("components").jsonObject.getValue("minecraft:damage").jsonPrimitive.int)
         assertEquals(0, pass.apply(root).changeCount)
         for ((index, custom) in listOf(
             """{"strict":true,"components":{"minecraft:custom_data":{"challenge":7}}}""",
-            """{"components":{"minecraft:damage":7}}""",
-            """{"components":{"minecraft:custom_data":"{challenge:7}"}}""").withIndex()) {
+            """{"components":{"minecraft:damage":-1}}""",
+            """{"components":{"minecraft:potion_contents":{"potion":"minecraft:strength","custom_effects":[]}}}""",
+            """{"components":{"minecraft:custom_data":"{challenge:7}"}}""",
+            """{"components":{"minecraft:custom_name":"\"x\""}}""").withIndex()) {
             val refused = temp.resolve("component-refused-$index").createDirectories()
             val fields = Json.parseToJsonElement(custom).jsonObject + mapOf("type" to JsonPrimitive("neoforge:components"), "items" to JsonPrimitive("example:shard"))
             val bad = recipe(refused, "bad", """{"type":"minecraft:crafting_shapeless","ingredients":[${JsonObject(fields)}],"result":{"id":"example:halo"}}""")
