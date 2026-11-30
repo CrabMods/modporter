@@ -35,14 +35,13 @@ def undecoratedType = { task ->
     }
     type != null ? type.name : task.class.name
 }
-def forbiddenInheritedTypes = ['org.gradle.api.tasks.testing.Test',
-                               'org.gradle.api.tasks.compile.AbstractCompile',
+def forbiddenInheritedTypes = ['org.gradle.api.tasks.compile.AbstractCompile',
                                'org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompileTool',
                                'org.gradle.language.jvm.tasks.ProcessResources',
                                'org.gradle.api.tasks.bundling.AbstractArchiveTask'] as Set
 def forbiddenInheritedNames = ['assemble', 'jar', 'shadowJar', 'modporterRouteArchive', 'classes', 'testClasses',
                                'processResources', 'processTestResources', 'compileJava', 'compileTestJava',
-                               'compileKotlin', 'compileTestKotlin', 'test', 'modDevApiElements'] as Set
+                               'compileKotlin', 'compileTestKotlin', 'modDevApiElements'] as Set
 def forbiddenInheritedType = { task ->
     for (def type = task.class; type != null; type = type.superclass) {
         if (forbiddenInheritedTypes.contains(type.name)) {

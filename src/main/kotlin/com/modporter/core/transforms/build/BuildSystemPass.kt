@@ -654,6 +654,7 @@ class BuildSystemPass(
 
         try {
             changes.addAll(migrateTestFixtureResources(projectDir, dryRun))
+            changes.addAll(migrateModDevTestClasspath(projectDir, dryRun))
         } catch (e: Exception) {
             errors.add("Failed to attach test fixture resources: ${e.message}")
         }
@@ -4813,6 +4814,67 @@ neoForge {
             confidence = Confidence.HIGH,
             ruleId = "build-test-fixture-resources"
         ))
+    }
+
+    private fun migrateModDevTestClasspath(projectDir: Path, dryRun: Boolean): List<Change> {
+        val changes = mutableListOf<Change>()
+        val candidates = Files.walk(projectDir, 3).use { paths ->
+            paths.filter { p ->
+                val rel = projectDir.relativize(p).toString().replace('\\', '/')
+                p.isRegularFile() && (p.fileName.toString() == "build.gradle" || p.fileName.toString() == "build.gradle.kts") &&
+                    !rel.startsWith("build/") && !rel.startsWith(".gradle/") && !rel.startsWith("buildSrc/")
+            }.toList()
+        }
+        for (buildFile in candidates) {
+            val moduleDir = buildFile.parent ?: continue
+            val hasTests = listOf("src/test/java", "src/test/kotlin").any { sub ->
+                val dir = moduleDir.resolve(sub)
+                dir.isDirectory() && Files.walk(dir).use { paths ->
+                    paths.anyMatch { it.isRegularFile() && (it.fileName.toString().endsWith(".java") || it.fileName.toString().endsWith(".kt")) }
+                }
+            }
+            if (!hasTests) continue
+            if (moduleDir.resolve("src/test/resources/META-INF/neoforge.mods.toml").isRegularFile()) continue
+            val original = buildFile.readText()
+            if ("modporter-test-modding-classpath" in original) continue
+            if ("net.neoforged.moddev" !in original && !Regex("""\bneoForge\s*\{""").containsMatchIn(original)) continue
+            if (Regex("""sourceSet\s*\(\s*sourceSets\.test\s*\)|addModdingDependenciesTo\s*\(\s*sourceSets\.test\s*\)|named\s*\(\s*['"]test['"]\s*\)\s*\{[^}]*compileClasspath\s*\+=""").containsMatchIn(original)) {
+                continue
+            }
+            val newline = if (original.contains("\r\n")) "\r\n" else "\n"
+            val block = if (buildFile.fileName.toString().endsWith(".kts")) {
+                """
+
+// modporter-test-modding-classpath
+the<org.gradle.api.tasks.SourceSetContainer>().named("test") {
+    val main = the<org.gradle.api.tasks.SourceSetContainer>().getByName("main")
+    compileClasspath += main.compileClasspath
+    runtimeClasspath += main.runtimeClasspath
+}
+""".trimEnd().replace("\n", newline)
+            } else {
+                """
+
+// modporter-test-modding-classpath
+sourceSets.named('test') {
+    compileClasspath += sourceSets.main.compileClasspath
+    runtimeClasspath += sourceSets.main.runtimeClasspath
+}
+""".trimEnd().replace("\n", newline)
+            }
+            val modified = original.trimEnd() + block + newline
+            if (!dryRun) buildFile.writeText(modified)
+            changes += Change(
+                file = buildFile,
+                line = original.lines().size,
+                description = "Attach ModDevGradle modding compile/runtime classpaths to sourceSets.test",
+                before = "sourceSets.test lacks ModDevGradle modding classpath dependencies",
+                after = "sourceSets.test extends sourceSets.main compileClasspath and runtimeClasspath",
+                confidence = Confidence.HIGH,
+                ruleId = "build-moddev-test-classpath"
+            )
+        }
+        return changes
     }
 
     private fun registerExistingMixinConfigs(

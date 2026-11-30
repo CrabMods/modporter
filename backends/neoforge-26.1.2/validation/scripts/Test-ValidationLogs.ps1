@@ -113,6 +113,24 @@ function Get-BaselineVerbatim([object]$Baseline, [string]$Line) {
             $verbatim = "[$([string]$Baseline.platformThreadRename.to)/" + $verbatim.Substring($from.Length)
         }
     }
+    if ($Baseline.PSObject.Properties.Name -contains 'platformEventRename' -and $null -ne $Baseline.platformEventRename) {
+        $eventRename = $Baseline.platformEventRename
+        if ([string]$eventRename.rule -ceq 'vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager') {
+            $itemParts = ([string]$eventRename.item).Split(':', 2)
+            if ($itemParts.Count -eq 2) {
+                $iNs, $iPath = $itemParts[0], $itemParts[1]
+                $oldSuffix = " [minecraft/ModelBakery]: Unable to load model: '${iNs}:item/$iPath' referenced from: ${iNs}:item/${iPath}: java.io.FileNotFoundException: ${iNs}:models/item/$iPath.json"
+                $oldGameSuffix = " [net.minecraft.client.resources.model.ModelBakery/]: Unable to load model: '${iNs}:item/$iPath' referenced from: ${iNs}:item/${iPath}: java.io.FileNotFoundException: ${iNs}:models/item/$iPath.json"
+                if ($verbatim.EndsWith($oldSuffix, [StringComparison]::Ordinal)) {
+                    $prefix = $verbatim.Substring(0, $verbatim.Length - $oldSuffix.Length)
+                    $verbatim = "$prefix [minecraft/ModelManager]: Missing item model for location ${iNs}:$iPath"
+                } elseif ($verbatim.EndsWith($oldGameSuffix, [StringComparison]::Ordinal)) {
+                    $prefix = $verbatim.Substring(0, $verbatim.Length - $oldGameSuffix.Length)
+                    $verbatim = "$prefix [net.minecraft.client.resources.model.ModelManager/]: Missing item model for location ${iNs}:$iPath"
+                }
+            }
+        }
+    }
     return $verbatim
 }
 
@@ -323,6 +341,9 @@ function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
             platformThreadRename = if ($depEv.PSObject.Properties.Name -contains 'platformThreadRename' -and $null -ne $depEv.platformThreadRename) {
                 $depEv.platformThreadRename
             } else { $null }
+            platformEventRename = if ($depEv.PSObject.Properties.Name -contains 'platformEventRename' -and $null -ne $depEv.platformEventRename) {
+                $depEv.platformEventRename
+            } else { $null }
             gameLogLines = @($gameLineNums)
             targetModId = $depModId
             targetJarSha256 = $depJarSha
@@ -380,7 +401,20 @@ function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
     $matchedBaselineNums = @()
     $matchedBaselineFormat = 'console'
     $platformRename = $null
+    $platformEventRename = $null
     $baselineSha = $null
+    $expectedBaseMsg = $curParts.message
+    $expectedBaseClass = $simpleClass
+    if ($grammar -ceq 'missing-item-model') {
+        $iNs = [string]$descriptor.itemNs
+        $iPath = [string]$descriptor.itemPath
+        $expectedBaseMsg = "Unable to load model: '${iNs}:item/$iPath' referenced from: ${iNs}:item/${iPath}: java.io.FileNotFoundException: ${iNs}:models/item/$iPath.json"
+        $expectedBaseClass = 'ModelBakery'
+        $platformEventRename = [ordered]@{
+            rule = 'vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager'
+            item = "${iNs}:$iPath"
+        }
+    }
     if ((Test-Path -LiteralPath $AcceptedClientLog -PathType Leaf)) {
         $baselineSha = Get-FileSha256 $AcceptedClientLog
         if ($null -eq $script:acceptedClientLines) {
@@ -402,9 +436,9 @@ function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
         for ($i = 0; $i -lt $script:acceptedClientLines.Count; $i++) {
             $bParts = Get-LogEventParts $script:acceptedClientLines[$i] $true
             if ($null -eq $bParts) { continue }
-            if ($bParts.level -cne $curParts.level -or $bParts.message -cne $curParts.message) { continue }
-            $fmt = if ($bParts.logger -ceq "minecraft/$simpleClass") { 'console' }
-                elseif ($bParts.logger.TrimEnd('/').EndsWith(".$simpleClass", [StringComparison]::Ordinal)) { 'gameLog' }
+            if ($bParts.level -cne $curParts.level -or $bParts.message -cne $expectedBaseMsg) { continue }
+            $fmt = if ($bParts.logger -ceq "minecraft/$expectedBaseClass") { 'console' }
+                elseif ($bParts.logger.TrimEnd('/').EndsWith(".$expectedBaseClass", [StringComparison]::Ordinal)) { 'gameLog' }
                 else { $null }
             if ($null -eq $fmt) { continue }
             $threadOk = if ($descriptor.allowWorkerThread -eq $true) {
@@ -583,6 +617,21 @@ function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
                         }
                     }
                 }
+                'missing-item-model' {
+                    $iNs = [string]$descriptor.itemNs
+                    $iPath = [string]$descriptor.itemPath
+                    $clientItemEntry = "assets/$iNs/items/$iPath.json"
+                    $legacyModelEntry = "assets/$iNs/models/item/$iPath.json"
+                    foreach ($missingEntry in @($clientItemEntry, $legacyModelEntry)) {
+                        if ($null -ne $archive.GetEntry($missingEntry)) {
+                            $reasons.Add("the target JAR holds $missingEntry")
+                        }
+                        if ($null -ne (Find-InputResource $InputModuleRoot $missingEntry)) {
+                            $reasons.Add("the 1.21.1 input holds $missingEntry")
+                        }
+                    }
+                    $absentEntries = @($clientItemEntry, $legacyModelEntry)
+                }
                 default { $reasons.Add("Unsupported dynamic inherited grammar: $grammar") }
             }
         } finally { $archive.Dispose() }
@@ -595,6 +644,7 @@ function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
         baselineLog = if ($null -ne $baselineSha) { [ordered]@{ path = [IO.Path]::GetFullPath($AcceptedClientLog); sha256 = $baselineSha } } else { $null }
         baselineLines = @($matchedBaselineNums)
         platformThreadRename = $platformRename
+        platformEventRename = $platformEventRename
         gameLogLines = @($gameLineNums)
         targetModId = if ($null -ne $target) { [string]$target.modId } else { $null }
         targetJarSha256 = if ($null -ne $target) { [string]$target.jarSha256 } else { $null }
@@ -1122,6 +1172,16 @@ if ($Lane -eq 'client') {
                 conditionId = "inherited-1211-nonpower-mip-texture:${tNs}:$tPath"
                 texNs = $tNs; texPath = $tPath; width = [int]$w; height = [int]$h
                 note = 'Inherited 1.21.1 texture-size mipmap warning, reproduced dynamically against the accepted 1.21.1 client log and byte-identical texture.'
+            }
+        } elseif ($parts.level -ceq 'WARN' -and $parts.logger -ceq 'minecraft/ModelManager' -and
+                $parts.message -cmatch '^Missing item model for location ([a-z0-9_.-]+):([a-z0-9_./-]+)$') {
+            $iNs, $iPath = $Matches[1], $Matches[2]
+            $dynKey = "target:missing-item-model:${iNs}:$iPath"
+            $dynDesc = @{
+                kind = 'target'; grammar = 'missing-item-model'; level = 'WARN'; allowWorkerThread = $true
+                conditionId = "inherited-1211-missing-item-model:${iNs}:$iPath"
+                itemNs = $iNs; itemPath = $iPath
+                note = 'Inherited 1.21.1 missing item model defect, reproduced dynamically against the accepted 1.21.1 client ModelBakery log and absent asset entries.'
             }
         }
         if ($null -ne $dynKey) {

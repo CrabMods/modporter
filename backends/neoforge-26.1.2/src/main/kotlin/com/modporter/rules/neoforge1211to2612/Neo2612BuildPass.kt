@@ -240,6 +240,8 @@ class Neo2612BuildPass(
                 "Keep ModDevGradle's game files out of ShadowJar tasks", Neo2612BuildLogic.SHADOW_PLATFORM_RULE)
             rewrite(logic.junitPlatformLauncher(root, buildFiles.associateWith { edits[it] ?: it.readText() }),
                 "Declare the JUnit Platform launcher Gradle 9 no longer provides", Neo2612BuildLogic.JUNIT_LAUNCHER_RULE)
+            rewrite(logic.modDevTestClasspath(root, buildFiles.associateWith { edits[it] ?: it.readText() }),
+                "Attach ModDevGradle modding compile/runtime classpaths to sourceSets.test", Neo2612BuildLogic.MODDEV_TEST_CLASSPATH_RULE)
             // ModPorter's own legacy plant runtime subproject is replaced by its NeoForge 26.1.2 edition (Neo2612LegacyPlantCompat).
             val modModule = GradleModLayout.modModule(root)
             val owningBuild = listOf("build.gradle", "build.gradle.kts").map { modModule.resolve(it) }.firstOrNull { it.isRegularFile() }

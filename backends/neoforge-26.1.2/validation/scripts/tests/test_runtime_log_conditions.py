@@ -409,6 +409,60 @@ class RuntimeLogConditionTests(unittest.TestCase):
         self.assertNotEqual(sh_res.returncode, 0)
         self.assertIn('shadowed by loaded JAR consumer', ' '.join(sh_audit['findings'][0]['refusedBecause']))
 
+    def test_dynamic_inherited_missing_item_model_and_port_catalog_propagation(self):
+        dep_dir = self.root / 'dep-item-input'
+        (dep_dir / 'src/main/resources/assets/example').mkdir(parents=True)
+        dep_jar = self.root / 'dep-item.jar'
+        dep_jar.write_bytes(jar_bytes({'META-INF/marker': b'ok'}))
+        dep_sha = sha(dep_jar.read_bytes())
+
+        baseline = self.root / 'accepted-item-runClient.log'
+        baseline.write_text('\n'.join([
+            '[08:52:00] [main/DEBUG] [ne.ne.fm.lo.mo.ModFileInfo/LOADING]: Found valid mod file example.jar with {example} mods - versions {1.0}',
+            "[08:52:02] [Worker-Main-15/WARN] [minecraft/ModelBakery]: Unable to load model: 'example:item/descriptive_item' referenced from: example:item/descriptive_item: java.io.FileNotFoundException: example:models/item/descriptive_item.json",
+        ]) + '\n', encoding='utf-8')
+        console = ['[18:39:03] [Render thread/WARN] [minecraft/ModelManager]: Missing item model for location example:descriptive_item']
+        game = ['[30Nov2026 18:39:03.100] [Render thread/WARN] [net.minecraft.client.resources.model.ModelManager/]: Missing item model for location example:descriptive_item']
+        dep_harness = dict(target=dict(modId='example', loadedJarPath=str(dep_jar), jarSha256=dep_sha))
+
+        result, dep_audit = self._run_client_audit(console, game, dep_harness, accepted_client_log=baseline, input_module=dep_dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(dep_audit['allowedConditionCount'], 1)
+        ev = dep_audit['allowedConditions'][0]['evidence']
+        self.assertEqual(ev['absentEntries'], ['assets/example/items/descriptive_item.json', 'assets/example/models/item/descriptive_item.json'])
+        self.assertEqual(ev['platformEventRename']['rule'], 'vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager')
+        self.assertEqual(ev['platformEventRename']['item'], 'example:descriptive_item')
+
+        # Propagate through PortCatalog into a consumer client lane.
+        dep_run_receipt = self.root / 'dep-item-validation-run.json'
+        dep_audit_path = self.root / 'dep-item-log-audit.json'
+        dep_audit_path.write_text(json.dumps(dep_audit), encoding='utf-8')
+        dep_run_receipt.write_text(json.dumps(dict(passed=True, artifacts=dict(logAuditReceipt=dict(path=str(dep_audit_path), sha256=sha(dep_audit_path.read_bytes()))))), encoding='utf-8')
+        dep_acceptance = self.root / 'dep-item-acceptance.json'
+        dep_acceptance.write_text(json.dumps(dict(lanes=dict(client=dict(passed=True, receipt=dict(path=str(dep_run_receipt), sha256=sha(dep_run_receipt.read_bytes())))))), encoding='utf-8')
+        catalog = self.root / 'item-ports.json'
+        catalog.write_text(json.dumps(dict(schemaVersion=1, candidates=[dict(
+            sha256=dep_sha, validationReceipt='dep-item-acceptance.json',
+            validationReceiptSha256=sha(dep_acceptance.read_bytes()))])), encoding='utf-8')
+
+        consumer_jar = self.root / 'consumer-item.jar'
+        consumer_jar.write_bytes(jar_bytes({'META-INF/marker': b'ok'}))
+        consumer_harness = dict(target=dict(
+            modId='consumer', loadedJarPath=str(consumer_jar), jarSha256=sha(consumer_jar.read_bytes()),
+            runtimeModJarInventory=[
+                dict(modId='consumer', path=str(consumer_jar), sha256=sha(consumer_jar.read_bytes()), regularJar=True),
+                dict(modId='example', path=str(dep_jar), sha256=dep_sha, regularJar=True),
+            ]))
+        c_res, c_audit = self._run_client_audit(console, game, consumer_harness, port_catalog=catalog)
+        self.assertEqual(c_res.returncode, 0, c_res.stdout + c_res.stderr)
+
+        # If target JAR actually defines the model/item entry, audit must refuse.
+        dep_jar.write_bytes(jar_bytes({'assets/example/items/descriptive_item.json': b'{}'}))
+        dep_harness['target']['jarSha256'] = sha(dep_jar.read_bytes())
+        bad_res, bad_audit = self._run_client_audit(console, game, dep_harness, accepted_client_log=baseline, input_module=dep_dir)
+        self.assertNotEqual(bad_res.returncode, 0)
+        self.assertIn('target JAR holds assets/example/items/descriptive_item.json', ' '.join(bad_audit['findings'][0]['refusedBecause']))
+
 
 if __name__ == '__main__':
     unittest.main()

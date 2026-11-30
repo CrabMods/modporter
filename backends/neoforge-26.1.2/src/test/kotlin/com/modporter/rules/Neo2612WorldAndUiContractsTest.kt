@@ -443,4 +443,91 @@ class Neo2612WorldAndUiContractsTest {
         val chunkCaller = chunkCallerFile.readText()
         assertTrue(chunkCaller.contains("accessor.loadedChunks().values()"), chunkCaller)
     }
+
+    @Test
+    fun `rewrites Create OpenEndedPipe fromNBT arg order and FluidIngredient amount while preserving plain NeoForge SizedFluidIngredient`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/nbt/CompoundTag.java", "package net.minecraft.nbt; public class CompoundTag {}")
+        put(api, "net/neoforged/neoforge/fluids/crafting/SizedFluidIngredient.java",
+            "package net.neoforged.neoforge.fluids.crafting; public class SizedFluidIngredient { public int amount() { return 0; } }")
+        put(api, "net/neoforged/neoforge/capabilities/BlockCapabilityCache.java",
+            "package net.neoforged.neoforge.capabilities; public class BlockCapabilityCache<T, C> { public T getCapability() { return null; } }")
+        put(api, "com/simibubi/create/foundation/ICapabilityProvider.java",
+            "package com.simibubi.create.foundation; public interface ICapabilityProvider<T> { T getCapability(); }")
+        put(api, "com/simibubi/create/content/fluids/OpenEndedPipe.java",
+            "package com.simibubi.create.content.fluids; import net.minecraft.core.*; import net.minecraft.nbt.CompoundTag; " +
+                "import com.simibubi.create.foundation.ICapabilityProvider; " +
+                "public class OpenEndedPipe { public static OpenEndedPipe fromNBT(CompoundTag tag, HolderLookup.Provider reg, BlockPos pos) { return null; } " +
+                "public void manageSource(Object level, Object be) {} " +
+                "public ICapabilityProvider<Object> provideHandler() { return null; } }")
+        put(api, "com/simibubi/create/content/processing/recipe/ProcessingRecipe.java",
+            "package com.simibubi.create.content.processing.recipe; " +
+                "import net.neoforged.neoforge.fluids.crafting.SizedFluidIngredient; " +
+                "public class ProcessingRecipe { public java.util.List<SizedFluidIngredient> getFluidIngredients() { return java.util.List.of(); } }")
+        put(api, "net/minecraft/core/RegistryAccess.java",
+            "package net.minecraft.core; public interface RegistryAccess extends HolderLookup.Provider { interface Frozen extends RegistryAccess {} }")
+        put(api, "com/simibubi/create/content/kinetics/mixer/MixingRecipe.java",
+            "package com.simibubi.create.content.kinetics.mixer; import com.simibubi.create.content.processing.recipe.ProcessingRecipe; " +
+                "public class MixingRecipe extends ProcessingRecipe {}")
+
+        val testFile = put(source, "src/main/java/example/CreateInteropSample.java", """
+            package example;
+            import com.simibubi.create.content.fluids.OpenEndedPipe;
+            import com.simibubi.create.content.kinetics.mixer.MixingRecipe;
+            import java.util.List;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.core.RegistryAccess;
+            import net.minecraft.nbt.CompoundTag;
+            import net.neoforged.neoforge.capabilities.BlockCapabilityCache;
+            import net.neoforged.neoforge.fluids.crafting.SizedFluidIngredient;
+            public class CreateInteropSample {
+                Object pipe(CompoundTag tag, HolderLookup.Provider registries, RegistryAccess.Frozen access, BlockPos pos, Object level, BlockCapabilityCache<Object, Object> nonCreateCache) {
+                    OpenEndedPipe pipe = OpenEndedPipe.fromNBT(tag, registries, pos);
+                    OpenEndedPipe pipe2 = OpenEndedPipe.fromNBT(tag, access, pos);
+                    pipe.manageSource(level, null);
+                    var h1 = pipe.provideHandler().getCapability();
+                    var cache = pipe.provideHandler();
+                    var h2 = cache.getCapability();
+                    return nonCreateCache.getCapability();
+                }
+                int amounts(MixingRecipe mixing, SizedFluidIngredient plain) {
+                    var fluids = mixing.getFluidIngredients();
+                    int a = fluids.get(0).amount();
+                    List<SizedFluidIngredient> typed = mixing.getFluidIngredients();
+                    int b = typed.get(0).amount();
+                    int c = 0;
+                    for (var f : mixing.getFluidIngredients()) {
+                        c += f.amount();
+                    }
+                    int d = plain.amount();
+                    return a + b + c + d;
+                }
+            }
+        """.trimIndent())
+
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+
+        val updated = testFile.readText()
+        assertTrue(updated.contains("OpenEndedPipe.fromNBT(tag, pos, registries)"), updated)
+        assertTrue(updated.contains("OpenEndedPipe.fromNBT(tag, pos, access)"), updated)
+        assertTrue(updated.contains("pipe.manageSource(level);"), updated)
+        assertTrue(updated.contains("pipe.provideHandler().orElse(null)"), updated)
+        assertTrue(updated.contains("cache.orElse(null)"), updated)
+        assertTrue(updated.contains("nonCreateCache.getCapability()"), updated)
+        assertTrue(updated.contains("fluids.get(0).getRequiredAmount()"), updated)
+        assertTrue(updated.contains("typed.get(0).getRequiredAmount()"), updated)
+        assertTrue(updated.contains("f.getRequiredAmount()"), updated)
+        assertTrue(updated.contains("List<FluidIngredient> typed = mixing.getFluidIngredients()"), updated)
+        assertTrue(updated.contains("import com.simibubi.create.foundation.fluid.FluidIngredient;"), updated)
+        assertTrue(updated.contains("int d = plain.amount();"), updated)
+        assertTrue(updated.contains("SizedFluidIngredient plain"), updated)
+
+        // Second pass must be idempotent even when parsed against the migrated source.
+        put(api, "com/simibubi/create/foundation/fluid/FluidIngredient.java",
+            "package com.simibubi.create.foundation.fluid; public class FluidIngredient { public int getRequiredAmount() { return 0; } }")
+        val rerun = apply(source, api)
+        assertEquals(0, rerun.changeCount, "Expected idempotent second pass, got changes: ${rerun.changes}")
+    }
 }

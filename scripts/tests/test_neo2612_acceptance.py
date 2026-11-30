@@ -82,6 +82,54 @@ class InheritedLogConditionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not match inherited console event"):
                 audit.verify_inherited_log_conditions(record, "client", "a" * 64, "example")
 
+    def test_inherited_missing_item_model_event_rename_verifies_and_rejects_present_asset(self):
+        import zipfile
+        with tempfile.TemporaryDirectory(prefix="modporter-inherited-item-") as temporary:
+            root = Path(temporary)
+            jar = root / "primary.jar"
+            with zipfile.ZipFile(jar, "w") as archive:
+                archive.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId="example"\n')
+            jar_sha = audit.sha(jar)
+            game_line = "[Render thread/WARN] [net.minecraft.client.resources.model.ModelManager/]: Missing item model for location example:descriptive_item"
+            console_line = "[Render thread/WARN] [minecraft/ModelManager]: Missing item model for location example:descriptive_item"
+            baseline_line = "[Worker-Main-15/WARN] [minecraft/ModelBakery]: Unable to load model: 'example:item/descriptive_item' referenced from: example:item/descriptive_item: java.io.FileNotFoundException: example:models/item/descriptive_item.json"
+            game = root / "game-latest.log"
+            game.write_text(f"[30Nov2026 18:39:03.100] {game_line}\n", encoding="utf-8")
+            console = root / "runtime.log"
+            console.write_text(f"[18:39:03] {console_line}\n", encoding="utf-8")
+            baseline = root / "accepted-runClient.log"
+            baseline.write_text(f"[08:52:02] {baseline_line}\n", encoding="utf-8")
+            record = dict(
+                passed=True, findingCount=0,
+                logPath=str(console), logSha256=audit.sha(console),
+                gameLog=audit.artifact(game),
+                allowedConditions=[dict(
+                    line=1, conditionId="inherited-1211-missing-item-model:example:descriptive_item", text="x",
+                    evidence=dict(
+                        kind="inherited-1211-resource-defect",
+                        baselineFormat="console",
+                        baselineLog=audit.artifact(baseline),
+                        baselineLines=[1],
+                        platformThreadRename={"from": "Worker-Main-15", "to": "Render thread"},
+                        platformEventRename={"rule": "vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager", "item": "example:descriptive_item"},
+                        consoleLines=[1],
+                        gameLogLines=[1],
+                        targetModId="example",
+                        targetJarSha256=jar_sha,
+                        loadedJar=audit.artifact(jar),
+                        resources=[],
+                        absentEntries=["assets/example/items/descriptive_item.json", "assets/example/models/item/descriptive_item.json"],
+                    ))])
+            audit.verify_inherited_log_conditions(record, "client", jar_sha, "example")
+            with zipfile.ZipFile(jar, "w") as archive:
+                archive.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId="example"\n')
+                archive.writestr("assets/example/items/descriptive_item.json", "{}")
+            jar_sha = audit.sha(jar)
+            record["allowedConditions"][0]["evidence"]["targetJarSha256"] = jar_sha
+            record["allowedConditions"][0]["evidence"]["loadedJar"] = audit.artifact(jar)
+            with self.assertRaisesRegex(ValueError, "defines absent entry"):
+                audit.verify_inherited_log_conditions(record, "client", jar_sha, "example")
+
     def test_dependency_requires_unique_jar_metadata_and_unshadowed_resource_readback(self):
         import zipfile
         with tempfile.TemporaryDirectory(prefix="modporter-dependency-log-") as directory:
@@ -624,9 +672,27 @@ class InheritedExcludedBuildTaskTests(unittest.TestCase):
                 audit.inherited_excluded_build_tasks(export, None, candidate_log, input_root, input_root, "")
             with self.assertRaisesRegex(ValueError, "not eligible"):
                 audit.inherited_excluded_build_tasks(
-                    {"inheritedExcludedTasks": [{"path": ":test", "type": "org.gradle.api.tasks.testing.Test"}]},
-                    proof, "> Task :test SKIPPED\n", input_root, input_root, ""
+                    {"inheritedExcludedTasks": [{"path": ":compileTestJava", "type": "org.gradle.api.tasks.compile.JavaCompile"}]},
+                    proof, "> Task :compileTestJava SKIPPED\n", input_root, input_root, ""
                 )
+            test_tasks_log = root / "test-tasks.log"
+            test_tasks_log.write_text("> Task :compileTestJava FAILED\nFAILURE: Build failed\n", encoding="utf-8")
+            test_proof = root / "test-proof.json"
+            test_proof.write_text(json.dumps({
+                "schema": "modporter.inherited-1211-build-tasks.v1",
+                "inputRoot": str(input_root),
+                "sourceModule": ":",
+                "inputBuildScript": audit.artifact(build_gradle),
+                "assembleLog": audit.artifact(assemble_log),
+                "tasksLog": audit.artifact(test_tasks_log),
+                "tasks": [":test"],
+            }), encoding="utf-8")
+            test_records = audit.inherited_excluded_build_tasks(
+                {"inheritedExcludedTasks": [{"path": ":test", "type": "org.gradle.api.tasks.testing.Test"}]},
+                test_proof, "> Task :compileJava\n> Task :compileTestJava\n> Task :test SKIPPED\nBUILD SUCCESSFUL\n",
+                input_root, input_root, "",
+            )
+            self.assertEqual([r["path"] for r in test_records], [":test"])
             tasks_log.write_text("> Task :customCheck UP-TO-DATE\nBUILD SUCCESSFUL\n", encoding="utf-8")
             proof.write_text(json.dumps({
                 **json.loads(proof.read_text(encoding="utf-8")),

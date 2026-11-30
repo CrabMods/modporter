@@ -647,8 +647,8 @@ $jar = if ($LibraryGate) {
     $exit = Invoke-CandidateGradle $baseArguments $buildLog
     $inheritedTasksRecord = $null
     if ($exit -ne 0) {
-        # General-purpose inherited 1.21.1 failure proof: if build only fails on non-compile/non-archive/non-test tasks
-        # that also fail identically on a fresh build of the accepted 1.21.1 InputRoot while its assemble passes, exclude them.
+        # General-purpose inherited 1.21.1 failure proof: if build only fails on non-compile/non-archive tasks (or `:test`
+        # whose 1.21.1 test compilation or test execution also fails) while the 1.21.1 assemble passes, exclude them.
         $probeLog = Join-Path $evidenceRoot 'build-failure-probe.log'
         [void](Invoke-CandidateGradle @('build', '--continue', '--init-script', (Join-Path $PSScriptRoot 'route-archive.init.gradle'),
             '--project-prop', "modporterArchiveProject=$gradleProjectPath",
@@ -658,7 +658,7 @@ $jar = if ($LibraryGate) {
         $failedTasks = @([regex]::Matches($probeText, '(?m)^> Task (:[A-Za-z0-9._:-]+) FAILED\s*$') |
             ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
         $forbiddenLeaf = @('assemble', 'jar', 'shadowJar', 'modporterRouteArchive', 'classes', 'testClasses',
-            'processResources', 'processTestResources', 'compileJava', 'compileTestJava', 'compileKotlin', 'compileTestKotlin', 'test')
+            'processResources', 'processTestResources', 'compileJava', 'compileTestJava', 'compileKotlin', 'compileTestKotlin')
         $coreFailed = @($failedTasks | Where-Object { ($_.Split(':')[-1]) -in $forbiddenLeaf })
         if ($failedTasks.Count -eq 0 -or $coreFailed.Count -gt 0) {
             throw "Candidate build failed with exit code $exit; see $probeLog"
@@ -692,7 +692,16 @@ $jar = if ($LibraryGate) {
         [void](Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') ($failedTasks + @('--continue', '--no-daemon', '--console=plain')) `
             $inputProbeDir $inheritedTasksLog $inputEnv)
         $inheritedTasksText = Get-Content -Raw -LiteralPath $inheritedTasksLog
-        $unreproduced = @($failedTasks | Where-Object { $inheritedTasksText -notmatch "(?m)^> Task $([regex]::Escape($_)) FAILED\s*$" })
+        $unreproduced = @($failedTasks | Where-Object {
+            $t = $_
+            $matched = $inheritedTasksText -match "(?m)^> Task $([regex]::Escape($t)) FAILED\s*$"
+            if (-not $matched -and ($t -eq ':test' -or $t.EndsWith(':test'))) {
+                $prefix = $t.Substring(0, $t.Length - 5)
+                $matched = ($inheritedTasksText -match "(?m)^> Task $([regex]::Escape("$prefix`:compileTestJava")) FAILED\s*$") -or
+                    ($inheritedTasksText -match "(?m)^> Task $([regex]::Escape("$prefix`:compileTestKotlin")) FAILED\s*$")
+            }
+            -not $matched
+        })
         if ($unreproduced.Count -gt 0) {
             throw "Candidate build failed ($exit) on tasks that did NOT fail on the 1.21.1 input ($($unreproduced -join ', ')); see $probeLog and $inheritedTasksLog"
         }

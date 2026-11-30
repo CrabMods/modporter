@@ -287,4 +287,34 @@ class Neo2612BuildLogicTest {
         put(root, "src/test/java/ExampleTest.java", "class ExampleTest {}")
         assertTrue(error("test { useJUnitPlatform() }\n").contains("declares no JUnit Jupiter or Vintage dependency"))
     }
+
+    @Test fun `ModDevGradle modules with test sources extend main compile and runtime classpaths idempotently`() {
+        val root = temp.resolve("moddev-test-cp").createDirectories()
+        val groovyModule = root.resolve("groovy-mod").createDirectories()
+        val groovyBuild = put(groovyModule, "build.gradle", "plugins { id 'net.neoforged.moddev' version '2.0.140' }\nneoForge {}\n")
+        put(groovyModule, "src/test/java/example/SampleTest.java", "class SampleTest {}")
+
+        val ktsModule = root.resolve("kts-mod").createDirectories()
+        val ktsBuild = put(ktsModule, "build.gradle.kts", "plugins { id(\"net.neoforged.moddev\") version \"2.0.140\" }\nneoForge {}\n")
+        put(ktsModule, "src/test/java/example/SampleTest.java", "class SampleTest {}")
+
+        val libModule = root.resolve("lib-mod").createDirectories()
+        val libBuild = put(libModule, "build.gradle", "plugins { id 'net.neoforged.moddev' version '2.0.140' }\nneoForge {}\n")
+        put(libModule, "src/test/java/example/LibTestMod.java", "class LibTestMod {}")
+        put(libModule, "src/test/resources/META-INF/neoforge.mods.toml", "modLoader=\"javafml\"\n")
+
+        val texts = mapOf(
+            groovyBuild to groovyBuild.readText(),
+            ktsBuild to ktsBuild.readText(),
+            libBuild to libBuild.readText(),
+        )
+        val first = logic.modDevTestClasspath(root, texts)
+        assertTrue("sourceSets.named('test')" in first.texts.getValue(groovyBuild))
+        assertTrue("compileClasspath += sourceSets.main.compileClasspath" in first.texts.getValue(groovyBuild))
+        assertTrue("SourceSetContainer>().named(\"test\")" in first.texts.getValue(ktsBuild))
+        assertFalse(libBuild in first.texts)
+
+        val second = logic.modDevTestClasspath(root, texts + first.texts)
+        assertEquals(emptyMap(), second.texts)
+    }
 }

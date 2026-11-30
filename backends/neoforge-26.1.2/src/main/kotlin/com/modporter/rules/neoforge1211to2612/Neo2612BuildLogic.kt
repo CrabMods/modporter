@@ -334,6 +334,59 @@ internal class Neo2612BuildLogic(private val targetBuildPlugin: String, private 
         return Rewrite(changed, notes)
     }
 
+    /**
+     * In ModDevGradle (`net.neoforged.moddev`), modding libraries (Gson, Guava, Minecraft, NeoForge) are wired onto
+     * `sourceSets.main` compile/runtime classpaths rather than Gradle's `test` source set, whereas 1.20.1 ForgeGradle
+     * exposed them to `test`. Append `sourceSets.main`'s compile and runtime classpaths to `test` whenever a module
+     * has unit test sources, uses ModDevGradle, is not a library test mod, and does not already extend them.
+     */
+    fun modDevTestClasspath(root: Path, texts: Map<Path, String>): Rewrite {
+        val changed = linkedMapOf<Path, String>()
+        val notes = mutableListOf<String>()
+        for ((file, text) in texts) {
+            if (!file.name.endsWith("build.gradle") && !file.name.endsWith("build.gradle.kts")) continue
+            val moduleDir = file.parent ?: continue
+            val hasTests = listOf("src/test/java", "src/test/kotlin").any { sub ->
+                val dir = moduleDir.resolve(sub)
+                dir.isDirectory() && Files.walk(dir).use { paths ->
+                    paths.anyMatch { it.isRegularFile() && (it.extension == "java" || it.extension == "kt") }
+                }
+            }
+            if (!hasTests) continue
+            if (moduleDir.resolve("src/test/resources/META-INF/neoforge.mods.toml").isRegularFile()) continue
+            val code = SourceMask.mask(text, literals = false)
+            if (MODDEV_TEST_CLASSPATH_MARKER in text) continue
+            if ("net.neoforged.moddev" !in text && !Regex("""\bneoForge\s*\{""").containsMatchIn(code)) continue
+            if (Regex("""sourceSet\s*\(\s*sourceSets\.test\s*\)|addModdingDependenciesTo\s*\(\s*sourceSets\.test\s*\)|named\s*\(\s*['"]test['"]\s*\)\s*\{[^}]*compileClasspath\s*\+=""").containsMatchIn(code)) {
+                continue
+            }
+            val newline = if ("\r\n" in text) "\r\n" else "\n"
+            val block = if (file.name.endsWith(".kts")) {
+                """
+                |
+                |// $MODDEV_TEST_CLASSPATH_MARKER
+                |the<org.gradle.api.tasks.SourceSetContainer>().named("test") {
+                |    val main = the<org.gradle.api.tasks.SourceSetContainer>().getByName("main")
+                |    compileClasspath += main.compileClasspath
+                |    runtimeClasspath += main.runtimeClasspath
+                |}
+                """.trimMargin().replace("\n", newline)
+            } else {
+                """
+                |
+                |// $MODDEV_TEST_CLASSPATH_MARKER
+                |sourceSets.named('test') {
+                |    compileClasspath += sourceSets.main.compileClasspath
+                |    runtimeClasspath += sourceSets.main.runtimeClasspath
+                |}
+                """.trimMargin().replace("\n", newline)
+            }
+            changed[file] = text.trimEnd() + block + newline
+            notes += "${root.relativize(file).invariantSeparatorsPathString}: added main modding compile/runtime classpaths to sourceSets.test"
+        }
+        return Rewrite(changed, notes)
+    }
+
     /** A JUnit dependency declaration: its configuration, statement form, and whether it is a junit-bom platform. */
     private data class Junit(val match: MatchResult, val configuration: String, val quoted: Boolean, val call: Boolean, val bom: Boolean,
                              val artifact: String, val version: String?)
@@ -375,6 +428,8 @@ internal class Neo2612BuildLogic(private val targetBuildPlugin: String, private 
     companion object {
         const val SHADOW_PLATFORM_RULE = "neo2612-shadow-platform-files"
         const val JUNIT_LAUNCHER_RULE = "neo2612-junit-platform-launcher"
+        const val MODDEV_TEST_CLASSPATH_RULE = "neo2612-build-moddev-test-classpath"
+        private const val MODDEV_TEST_CLASSPATH_MARKER = "modporter-test-modding-classpath"
         const val GRADLE9_LAUNCHER = "Gradle 8.14.4 warns 'The automatic loading of test framework implementation dependencies has been deprecated. " +
             "This is scheduled to be removed in Gradle 9.0', https://docs.gradle.org/8.14.4/userguide/upgrading_version_8.html#test_framework_implementation_dependencies"
         const val JUNIT_BOM = "org.junit:junit-bom manages junit-platform-launcher of its own release since 5.2.0 (5.2.0: 1.2.0, 5.8.1: 1.8.1, 6.0.0: 6.0.0)"

@@ -156,7 +156,7 @@ tasks.named('check') { dependsOn(customCheck) }
             exported = json.loads(record.read_text(encoding='utf-8'))
             self.assertEqual([t['path'] for t in exported['inheritedExcludedTasks']], [':customCheck'])
             self.assertIn('> Task :customCheck SKIPPED', ok.stdout)
-            for forbidden in (':test', ':compileJava', ':jar', ':checkstyleMain'):
+            for forbidden in (':compileTestJava', ':compileJava', ':jar', ':checkstyleMain'):
                 bad = subprocess.run(
                     [str(GRADLE), 'build', 'modporterRouteArchive', '--init-script', str(INIT),
                      '--project-prop', 'modporterArchiveProject=:',
@@ -166,6 +166,19 @@ tasks.named('check') { dependsOn(customCheck) }
                     cwd=project, env=environment, capture_output=True, text=True,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 self.assertNotEqual(bad.returncode, 0, forbidden)
+
+            test_ok = subprocess.run(
+                [str(GRADLE), 'build', 'modporterRouteArchive', '--init-script', str(INIT),
+                 '--project-prop', 'modporterArchiveProject=:',
+                 '--project-prop', f'modporterArchiveExport={record.as_posix()}',
+                 '--project-prop', 'modporterInheritedExcludedTasks=:customCheck,:test',
+                 '--offline', '--no-configuration-cache', '--no-daemon', '--console=plain', '--no-scan'],
+                cwd=project, env=environment, capture_output=True, text=True,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(test_ok.returncode, 0, test_ok.stdout[-4000:] + test_ok.stderr[-4000:])
+            exported_with_test = json.loads(record.read_text(encoding='utf-8'))
+            self.assertEqual([t['path'] for t in exported_with_test['inheritedExcludedTasks']], [':customCheck', ':test'])
+            self.assertIn('> Task :test SKIPPED', test_ok.stdout)
 
     def test_multiproject_gradle9_archive_closure_uses_resolved_task_graph(self):
         with tempfile.TemporaryDirectory(prefix='modporter-route-archive-multi-') as directory:

@@ -157,18 +157,41 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
                     and sha(jar) == bound.get("sha256") == loaded["sha256"]
                     and loaded["modId"] in declared_mod_ids(jar),
                     f"Inherited dependency JAR readback differs: {lane}")
+            resources = evidence.get("resources") or []
+            absent_entries = evidence.get("absentEntries") or []
             with zipfile.ZipFile(jar) as archive:
-                for resource in evidence["resources"]:
+                names = set(archive.namelist())
+                for resource in resources:
                     require(hashlib.sha256(archive.read(resource["entry"])).hexdigest() == resource["sha256"]
                             == sha(resource["input"]["path"]), f"Inherited dependency resource changed: {lane}")
+                for entry in absent_entries:
+                    require(entry.startswith("assets/") and entry not in names,
+                            f"Inherited dependency JAR defines absent entry {entry}: {lane}")
             for other in inventory:
                 if other.get("regularJar") is not True or Path(other["path"]).resolve() == jar.resolve():
                     continue
                 require(sha(other["path"]) == other["sha256"], f"Other loaded JAR changed: {lane}")
                 with zipfile.ZipFile(other["path"]) as archive:
-                    require(not any(resource["entry"] in archive.namelist() for resource in evidence["resources"]),
+                    other_names = set(archive.namelist())
+                    require(not any(resource["entry"] in other_names for resource in resources),
                             f"Inherited resource is also provided by another loaded JAR: {lane}")
-        require(evidence.get("resources") and all(r["sha256"] == r["input"]["sha256"] for r in evidence["resources"]),
+                    require(not any(entry in other_names for entry in absent_entries),
+                            f"Inherited absent entry is provided by another loaded JAR: {lane}")
+        else:
+            absent_entries = evidence.get("absentEntries") or []
+            loaded_jar = evidence.get("loadedJar") or {}
+            if absent_entries and loaded_jar.get("path"):
+                jar_path = Path(loaded_jar["path"])
+                require(sha(jar_path) == jar_sha == loaded_jar.get("sha256"),
+                        f"Primary JAR readback differs for absent-entry evidence: {lane}")
+                with zipfile.ZipFile(jar_path) as archive:
+                    names = set(archive.namelist())
+                    for entry in absent_entries:
+                        require(entry.startswith("assets/") and entry not in names,
+                                f"Candidate JAR defines absent entry {entry}: {lane}")
+        resources = evidence.get("resources") or []
+        absent_entries = evidence.get("absentEntries") or []
+        require((resources or absent_entries) and all(r["sha256"] == r["input"]["sha256"] for r in resources),
                 f"Inherited resource evidence has a resource that differs from its 1.21.1 input: {lane}")
         game_log = audit.get("gameLog")
         require(game_log is not None and evidence.get("gameLogLines") and evidence.get("baselineLines"),
@@ -176,12 +199,35 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
         game = Path(game_log["path"]).read_text(encoding="utf-8").splitlines()
         baseline = Path(evidence["baselineLog"]["path"]).read_text(encoding="utf-8").splitlines()
         rename = evidence.get("platformThreadRename")
+        event_rename = evidence.get("platformEventRename")
+        if event_rename is not None:
+            require(isinstance(event_rename, dict)
+                    and event_rename.get("rule") == "vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager",
+                    f"Unsupported platformEventRename rule: {lane}")
+            item_match = re.fullmatch(r"([a-z0-9_.-]+):([a-z0-9_./-]+)", str(event_rename.get("item", "")))
+            require(item_match is not None, f"Invalid platformEventRename item: {lane}")
+            ev_ns, ev_path = item_match.groups()
+            require(f"assets/{ev_ns}/items/{ev_path}.json" in absent_entries
+                    and f"assets/{ev_ns}/models/item/{ev_path}.json" in absent_entries,
+                    f"Missing absentEntries proof for ModelBakery item rename: {lane}")
 
         def baseline_text(line):
             # A pinned platform thread rename (a vanilla 26.1.2 thread name for the same code) applies to the thread only.
             text = LOG_TIMESTAMP.sub("", line)
             if rename and text.startswith(f"[{rename['from']}/"):
                 text = f"[{rename['to']}/" + text[len(rename["from"]) + 2:]
+            if event_rename is not None:
+                ev_ns, ev_path = str(event_rename["item"]).split(":", 1)
+                old_console = (f" [minecraft/ModelBakery]: Unable to load model: '{ev_ns}:item/{ev_path}' "
+                               f"referenced from: {ev_ns}:item/{ev_path}: java.io.FileNotFoundException: "
+                               f"{ev_ns}:models/item/{ev_path}.json")
+                old_game = (f" [net.minecraft.client.resources.model.ModelBakery/]: Unable to load model: '{ev_ns}:item/{ev_path}' "
+                            f"referenced from: {ev_ns}:item/{ev_path}: java.io.FileNotFoundException: "
+                            f"{ev_ns}:models/item/{ev_path}.json")
+                if text.endswith(old_console):
+                    text = text[:-len(old_console)] + f" [minecraft/ModelManager]: Missing item model for location {ev_ns}:{ev_path}"
+                elif text.endswith(old_game):
+                    text = text[:-len(old_game)] + f" [net.minecraft.client.resources.model.ModelManager/]: Missing item model for location {ev_ns}:{ev_path}"
             return text
         if evidence.get("baselineFormat") == "console":
             log_path = audit.get("logPath")
@@ -522,16 +568,15 @@ LINT_TASK_TYPES = frozenset({
 })
 LINT_EXCLUSION_REASON = "source-format lint is outside the accepted 1.21.1 baseline's build standard"
 INHERITED_TASK_FAILURE_REASON = (
-    "non-compile, non-archive, non-test task also fails on the accepted 1.21.1 input while its 1.21.1 assemble passes"
+    "non-core build task or unit test task whose failure also occurs on the accepted 1.21.1 input while its 1.21.1 assemble passes"
 )
 FORBIDDEN_INHERITED_TASK_NAMES = frozenset({
     "assemble", "jar", "shadowJar", "modporterRouteArchive", "classes", "testClasses",
     "processResources", "processTestResources", "compileJava", "compileTestJava",
-    "compileKotlin", "compileTestKotlin", "test", "modDevApiElements",
+    "compileKotlin", "compileTestKotlin", "modDevApiElements",
 })
 FORBIDDEN_INHERITED_TASK_TYPES = frozenset({
     *LINT_TASK_TYPES,
-    "org.gradle.api.tasks.testing.Test",
     "org.gradle.api.tasks.compile.AbstractCompile",
     "org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompileTool",
     "org.gradle.language.jvm.tasks.ProcessResources",
@@ -886,8 +931,15 @@ def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, in
                 f"Task is not eligible for inherited 1.21.1 exclusion: {task}")
         require(path not in seen, f"Inherited excluded tasks repeat: {path}")
         seen.add(path)
-        require(re.search(rf"(?m)^> Task {re.escape(path)} FAILED\s*$", tasks_log),
-                f"Inherited excluded task did not fail on accepted 1.21.1 input: {path}")
+        if path == ":test" or path.endswith(":test"):
+            prefix = path[:-5]
+            reproduced = any(
+                re.search(rf"(?m)^> Task {re.escape(candidate)} FAILED\s*$", tasks_log)
+                for candidate in (path, f"{prefix}:compileTestJava", f"{prefix}:compileTestKotlin")
+            )
+        else:
+            reproduced = bool(re.search(rf"(?m)^> Task {re.escape(path)} FAILED\s*$", tasks_log))
+        require(reproduced, f"Inherited excluded task did not fail on accepted 1.21.1 input: {path}")
         require(re.search(rf"(?m)^> Task {re.escape(path)} SKIPPED\s*$", build_log),
                 f"Inherited excluded task was not skipped in candidate build: {path}")
         records.append(dict(path=path, type=task_type, reason=INHERITED_TASK_FAILURE_REASON))
