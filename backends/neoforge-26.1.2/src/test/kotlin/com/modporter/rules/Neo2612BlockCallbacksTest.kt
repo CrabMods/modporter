@@ -135,12 +135,134 @@ class Neo2612BlockCallbacksTest {
 
         val superCall = blockMigrationFixture(temp, "super", mapOf("example/BadInside.java" to """
             package example;
-            class BadInside extends net.minecraft.world.level.block.Block {
+            class BadInside extends net.minecraft.world.level.block.SweetBerryBushBlock {
                 @Override public void entityInside(net.minecraft.world.level.block.state.BlockState s, net.minecraft.world.level.Level l,
                     net.minecraft.core.BlockPos p, net.minecraft.world.entity.Entity e) { super.entityInside(s,l,p,e); }
             }
         """))
         assertFailsWith<IllegalArgumentException> { Neo2612BlockCallbacks(superCall.root, superCall.units, superCall.solver) }
+    }
+
+    @Test fun `super entityInside hierarchy, state entityInside, block onCaughtFire, and neighborChanged bridge compile and run`() {
+        val fixture = blockMigrationFixture(temp, "extended", mapOf(
+            "example/BaseFluidBlock.java" to """
+                package example;
+                public class BaseFluidBlock extends net.minecraft.world.level.block.Block {
+                    @Override public void entityInside(net.minecraft.world.level.block.state.BlockState state,
+                            net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos, net.minecraft.world.entity.Entity entity) {
+                        super.entityInside(state, level, pos, entity);
+                        net.minecraft.world.level.Level.trace += ",baseInside";
+                    }
+                    @Override public void onCaughtFire(net.minecraft.world.level.block.state.BlockState state,
+                            net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos,
+                            net.minecraft.core.Direction face, net.minecraft.world.entity.LivingEntity igniter) {
+                        for (int i = 0; i < 2; i++) {
+                            net.minecraft.world.level.Level.trace += ",fire" + i;
+                        }
+                        super.onCaughtFire(state, level, pos, face, igniter);
+                    }
+                    @Override public void neighborChanged(net.minecraft.world.level.block.state.BlockState state,
+                            net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos,
+                            net.minecraft.world.level.block.Block block, net.minecraft.core.BlockPos fromPos, boolean moving) {
+                        net.minecraft.world.level.Level.trace += ",baseNeighbor";
+                        super.neighborChanged(state, level, pos, block, fromPos, moving);
+                    }
+                    public void trigger(net.minecraft.world.level.block.state.BlockState state,
+                            net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos, net.minecraft.world.entity.Entity entity) {
+                        state.entityInside(level, pos, entity);
+                        this.neighborChanged(state, level, pos, this, pos, false);
+                    }
+                }
+            """,
+            "example/ChildFluidBlock.java" to """
+                package example;
+                public class ChildFluidBlock extends BaseFluidBlock {
+                    @Override public void entityInside(net.minecraft.world.level.block.state.BlockState state,
+                            net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos, net.minecraft.world.entity.Entity entity) {
+                        super.entityInside(state, level, pos, entity);
+                        net.minecraft.world.level.Level.trace += ",childInside";
+                    }
+                }
+            """,
+            "example/InPlaceNeighborBlock.java" to """
+                package example;
+                public class InPlaceNeighborBlock extends net.minecraft.world.level.block.Block {
+                    @Override public void neighborChanged(net.minecraft.world.level.block.state.BlockState state,
+                            net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos,
+                            net.minecraft.world.level.block.Block block, net.minecraft.core.BlockPos fromPos, boolean moving) {
+                        net.minecraft.world.level.Level.trace += ",inPlace";
+                        super.neighborChanged(state, level, pos, block, fromPos, moving);
+                    }
+                }
+            """
+        ))
+        val planner = Neo2612BlockCallbacks(fixture.root, fixture.units, fixture.solver)
+        fixture.units.forEach { unit -> planner.plan(unit).forEach { action -> action() } }
+        val basePrinted = fixture.printed()[0]
+        val childPrinted = fixture.printed()[1]
+        val inPlacePrinted = fixture.printed()[2]
+        assertPrintMatches(fixture.units[0], basePrinted)
+        assertPrintMatches(fixture.units[1], childPrinted)
+        assertPrintMatches(fixture.units[2], inPlacePrinted)
+        assertContains(basePrinted, "InsideBlockEffectApplier.NOOP, false")
+        assertContains(basePrinted, "LegacyLevelCallbacks.entityInside(state, level, pos, entity)")
+        assertContains(basePrinted, "public boolean onCaughtFire(")
+        assertContains(childPrinted, "super.entityInside(state, level, pos, entity);")
+        assertFalse(childPrinted.contains("NOOP"))
+        assertContains(inPlacePrinted, "Orientation orientation")
+        assertContains(inPlacePrinted, "super.neighborChanged(state, level, pos, block, orientation, moving);")
+
+        fixture.root.resolve("src/main/java/example/BaseFluidBlock.java").writeText(basePrinted)
+        fixture.root.resolve("src/main/java/example/ChildFluidBlock.java").writeText(childPrinted)
+        fixture.root.resolve("src/main/java/example/InPlaceNeighborBlock.java").writeText(inPlacePrinted)
+        planner.generated().forEach { (path, content) ->
+            path.parent.createDirectories()
+            path.writeText(content)
+        }
+        fixture.root.resolve("src/main/java/example/ExtendedTrace.java").writeText("""
+            package example;
+            public final class ExtendedTrace {
+                public static void verify() {
+                    var state = new net.minecraft.world.level.block.state.BlockState();
+                    var level = new net.minecraft.world.level.Level();
+                    var pos = new net.minecraft.core.BlockPos();
+                    var entity = new net.minecraft.world.entity.Entity();
+                    var block = new ChildFluidBlock();
+                    net.minecraft.world.level.Level.trace = "";
+                    block.entityInside(state, level, pos, entity, net.minecraft.world.entity.InsideBlockEffectApplier.NOOP, true);
+                    if (!net.minecraft.world.level.Level.trace.equals(",behaviourInside,baseInside,childInside")) {
+                        throw new AssertionError(net.minecraft.world.level.Level.trace);
+                    }
+                    net.minecraft.world.level.Level.trace = "";
+                    if (!block.onCaughtFire(state, level, pos, net.minecraft.core.Direction.UP, null)) {
+                        throw new AssertionError("expected true");
+                    }
+                    if (!net.minecraft.world.level.Level.trace.equals(",fire0,fire1")) {
+                        throw new AssertionError(net.minecraft.world.level.Level.trace);
+                    }
+                    net.minecraft.world.level.Level.trace = "";
+                    block.neighborChanged(state, level, pos, block, new net.minecraft.world.level.redstone.Orientation(), false);
+                    block.trigger(state, level, pos, entity);
+                    if (!net.minecraft.world.level.Level.trace.equals(",baseNeighbor,behaviourNeighbor,step0,stateInside,clear,baseNeighbor,behaviourNeighbor")) {
+                        throw new AssertionError(net.minecraft.world.level.Level.trace);
+                    }
+                }
+            }
+        """.trimIndent())
+        val classes = fixture.root.resolve("classes").createDirectories()
+        val javaFiles = listOf(fixture.root.resolve("api"), fixture.root.resolve("src/main/java")).flatMap { root ->
+            Files.walk(root).use { stream -> stream.filter { it.extension == "java" }.toList() }
+        }
+        val diagnostics = java.io.ByteArrayOutputStream()
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, diagnostics, diagnostics,
+            *(listOf("-encoding", "UTF-8", "-d", classes.toString()) + javaFiles.map { it.toString() }).toTypedArray()), diagnostics.toString("UTF-8"))
+        java.net.URLClassLoader(arrayOf(classes.toUri().toURL()), null).use { loader ->
+            loader.loadClass("example.ExtendedTrace").getMethod("verify").invoke(null)
+        }
+
+        val second = Neo2612BlockCallbacks(fixture.root, fixture.units, fixture.solver)
+        assertTrue(fixture.units.flatMap { second.plan(it) }.isEmpty())
+        assertTrue(second.generated().isEmpty())
     }
 
     @Test fun `project blockUpdated override and wrong argument order fail closed`() {

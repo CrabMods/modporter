@@ -4,10 +4,14 @@ package @PACKAGE@;
 import java.util.Objects;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.InsideBlockEffectApplier;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 
-/** The removed 1.21.1 LevelAccessor#blockUpdated default. */
+/** The removed 1.21.1 block callback helpers. */
 public final class LegacyLevelCallbacks {
     private LegacyLevelCallbacks() {}
 
@@ -16,5 +20,13 @@ public final class LegacyLevelCallbacks {
         if (level instanceof ServerLevel server && !server.isDebug()) {
             server.updateNeighborsAt(pos, block);
         }
+    }
+
+    public static void entityInside(BlockState state, Level level, BlockPos pos, Entity entity) {
+        Objects.requireNonNull(state);
+        InsideBlockEffectApplier.StepBasedCollector collector = new InsideBlockEffectApplier.StepBasedCollector();
+        collector.advanceStep(0);
+        state.entityInside(level, pos, entity, collector, true);
+        collector.applyAndClear(entity);
     }
 }

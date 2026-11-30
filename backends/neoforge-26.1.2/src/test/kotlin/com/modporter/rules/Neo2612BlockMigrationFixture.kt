@@ -62,7 +62,19 @@ private fun blockMigrationApi(): Map<String, String> = mapOf(
     "net/minecraft/world/level/LevelAccessor.java" to "package net.minecraft.world.level; public interface LevelAccessor {}",
     "net/minecraft/world/level/Explosion.java" to "package net.minecraft.world.level; public class Explosion {}",
     "net/minecraft/world/level/gameevent/GameEvent.java" to "package net.minecraft.world.level.gameevent; public class GameEvent { public static final GameEvent CONTAINER_OPEN=new GameEvent(),CONTAINER_CLOSE=new GameEvent(); }",
-    "net/minecraft/world/entity/InsideBlockEffectApplier.java" to "package net.minecraft.world.entity; public interface InsideBlockEffectApplier {}",
+    "net/minecraft/world/entity/InsideBlockEffectApplier.java" to """
+        package net.minecraft.world.entity;
+        public interface InsideBlockEffectApplier {
+            InsideBlockEffectApplier NOOP = new InsideBlockEffectApplier() {
+                public void apply() {}
+            };
+            default void apply() {}
+            class StepBasedCollector implements InsideBlockEffectApplier {
+                public void advanceStep(int step) { net.minecraft.world.level.Level.trace += ",step" + step; }
+                public void applyAndClear(Entity entity) { net.minecraft.world.level.Level.trace += ",clear"; }
+            }
+        }
+    """,
     "net/minecraft/world/entity/Entity.java" to "package net.minecraft.world.entity; public class Entity {}",
     "net/minecraft/world/entity/LivingEntity.java" to "package net.minecraft.world.entity; public class LivingEntity extends Entity {}",
     "net/minecraft/world/entity/ContainerUser.java" to "package net.minecraft.world.entity; public interface ContainerUser { boolean hasContainerOpen(net.minecraft.world.level.block.entity.ContainerOpenersCounter c,net.minecraft.core.BlockPos p); double getContainerInteractionRange(); }",
@@ -109,12 +121,26 @@ private fun blockMigrationApi(): Map<String, String> = mapOf(
             public void updateNeighborsAt(net.minecraft.core.BlockPos p, net.minecraft.world.level.block.Block b){trace += ",neighbors";}
         }
     """,
-    "net/minecraft/world/level/block/state/BlockState.java" to "package net.minecraft.world.level.block.state; public class BlockState { public net.minecraft.world.level.block.Block getBlock(){return null;} }",
+    "net/minecraft/world/level/redstone/Orientation.java" to "package net.minecraft.world.level.redstone; public class Orientation {}",
+    "net/minecraft/world/level/block/state/BlockState.java" to """
+        package net.minecraft.world.level.block.state;
+        public class BlockState {
+            public net.minecraft.world.level.block.Block getBlock(){return null;}
+            public void entityInside(net.minecraft.world.level.Level l, net.minecraft.core.BlockPos p, net.minecraft.world.entity.Entity e, net.minecraft.world.entity.InsideBlockEffectApplier a, boolean precise){
+                net.minecraft.world.level.Level.trace += ",stateInside";
+            }
+        }
+    """,
     "net/minecraft/world/level/block/state/BlockBehaviour.java" to """
         package net.minecraft.world.level.block.state;
         public class BlockBehaviour {
             protected net.minecraft.world.item.ItemStack getCloneItemStack(net.minecraft.world.level.LevelReader l, net.minecraft.core.BlockPos p, BlockState s, boolean d){return net.minecraft.world.item.ItemStack.EMPTY;}
-            protected void entityInside(BlockState s, net.minecraft.world.level.Level l, net.minecraft.core.BlockPos p, net.minecraft.world.entity.Entity e, net.minecraft.world.entity.InsideBlockEffectApplier a, boolean precise){}
+            protected void entityInside(BlockState s, net.minecraft.world.level.Level l, net.minecraft.core.BlockPos p, net.minecraft.world.entity.Entity e, net.minecraft.world.entity.InsideBlockEffectApplier a, boolean precise){
+                net.minecraft.world.level.Level.trace += ",behaviourInside";
+            }
+            protected void neighborChanged(BlockState s, net.minecraft.world.level.Level l, net.minecraft.core.BlockPos p, net.minecraft.world.level.block.Block b, net.minecraft.world.level.redstone.Orientation o, boolean m){
+                net.minecraft.world.level.Level.trace += ",behaviourNeighbor";
+            }
         }
     """,
     "net/neoforged/neoforge/common/extensions/IBlockExtension.java" to """
@@ -125,6 +151,8 @@ private fun blockMigrationApi(): Map<String, String> = mapOf(
                 net.minecraft.world.entity.player.Player player){return net.minecraft.world.item.ItemStack.EMPTY;}
             default net.minecraft.world.item.ItemStack getCloneItemStack(net.minecraft.world.level.LevelReader l, net.minecraft.core.BlockPos p,
                 net.minecraft.world.level.block.state.BlockState s, boolean d, net.minecraft.world.entity.player.Player player){return net.minecraft.world.item.ItemStack.EMPTY;}
+            default boolean onCaughtFire(net.minecraft.world.level.block.state.BlockState s, net.minecraft.world.level.Level l,
+                net.minecraft.core.BlockPos p, net.minecraft.core.Direction d, net.minecraft.world.entity.LivingEntity e){return true;}
         }
     """,
     "net/minecraft/world/level/block/Block.java" to "package net.minecraft.world.level.block; public class Block extends net.minecraft.world.level.block.state.BlockBehaviour implements net.neoforged.neoforge.common.extensions.IBlockExtension {}",
