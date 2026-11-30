@@ -828,8 +828,8 @@ class LicenseCarryOverTests(unittest.TestCase):
         self.write_tree(checkout, files)
 
         def git(*arguments):
-            return subprocess.run(["git", "-C", str(checkout), "-c", "user.name=fixture", "-c",
-                                   "user.email=fixture@example.invalid", *arguments], capture_output=True, text=True,
+            return subprocess.run(["git", "-C", str(checkout), "-c", "core.autocrlf=false", "-c", "user.name=fixture",
+                                   "-c", "user.email=fixture@example.invalid", *arguments], capture_output=True, text=True,
                                   check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
         git("init", "-q")
@@ -937,6 +937,25 @@ class LicenseCarryOverTests(unittest.TestCase):
                          ["assets/example/ASSET_LICENSE", "licenses/LICENSE-Other"])
         with self.assertRaisesRegex(ValueError, "assets/example/ASSET_LICENSE of the 1.21.1 build output is not carried"):
             self.verify(self.case(input_files=generated, archive={"assets/example/ASSET_LICENSE": b"asset terms\n"}))
+
+    def test_windows_autocrlf_checkout_of_upstream_license_material_is_accepted_when_gitattributes_allows_it(self):
+        checkout, commit = self.upstream({"README.md": b"readme\n", "TEMPLATE_LICENSE.txt": b"line 1\nline 2\n"})
+        crlf = b"line 1\r\nline 2\r\n"
+        record = self.verify(self.case(input_files={"TEMPLATE_LICENSE.txt": crlf},
+                                       candidate_files={"TEMPLATE_LICENSE.txt": crlf}), (checkout, commit))
+        self.assertEqual(len(record["upstream"]["licenseFiles"]), 1)
+        self.assertEqual(record["upstream"]["licenseFiles"][0]["checkoutFilter"], "core.autocrlf=true")
+        self.assertEqual(record["upstream"]["licenseFiles"][0]["inputSha256"],
+                         audit.hashlib.sha256(crlf).hexdigest())
+
+        lf_only_checkout, lf_only_commit = self.upstream({
+            "README.md": b"readme\n",
+            ".gitattributes": b"TEMPLATE_LICENSE.txt text eol=lf\n",
+            "TEMPLATE_LICENSE.txt": b"line 1\nline 2\n",
+        })
+        with self.assertRaisesRegex(ValueError, "TEMPLATE_LICENSE.txt of the pinned upstream commit is not in the 1.21.1 input"):
+            self.verify(self.case(input_files={"TEMPLATE_LICENSE.txt": crlf},
+                                  candidate_files={"TEMPLATE_LICENSE.txt": crlf}), (lf_only_checkout, lf_only_commit))
 
 
 class RootLicenseFileTests(unittest.TestCase):

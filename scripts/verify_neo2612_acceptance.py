@@ -663,6 +663,19 @@ def upstream_license_material(checkout, commit):
     return names, blobs
 
 
+def upstream_autocrlf_blob(checkout, commit, path):
+    """Working-tree bytes Git's core.autocrlf=true checkout filter produces for <commit>:<path> (respecting .gitattributes)."""
+    result = subprocess.run(
+        ["git", "-C", str(checkout), "--no-optional-locks", "-c", "core.autocrlf=true",
+         "cat-file", "--filters", f"--path={path}", f"{commit}:{path}"],
+        capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    require(result.returncode == 0,
+            f"git cat-file --filters failed for {path} in {checkout}: {result.stderr.decode('utf-8', 'replace').strip()}")
+    return result.stdout
+
+
 def toml_root_string(text, key, origin):
     """The one top-level `key = "..."` of a mods.toml source. Templates may hold ${...} where TOML allows none (table
     headers), so only the lines before the first table header are read, and only a one-line string without escapes."""
@@ -756,12 +769,26 @@ def verify_license_carry_over(project, input_root, module, input_module, jar, in
         names, blobs = upstream_license_material(upstream_checkout, upstream_commit)
         primary = sorted(name for name in names if LICENSE_FILE.fullmatch(name))
         require(not primary, f"The pinned upstream commit has a primary root license file: {primary}")
+        upstream_files = []
         for path, data in sorted(blobs.items()):
             local = Path(input_root) / path
-            require(local.is_file() and local.read_bytes() == data,
+            require(local.is_file(),
                     f"Root license material {path} of the pinned upstream commit is not in the 1.21.1 input byte for byte")
+            local_bytes = local.read_bytes()
+            if local_bytes == data:
+                upstream_files.append(dict(path=path, sha256=hashlib.sha256(data).hexdigest()))
+            else:
+                smudged = upstream_autocrlf_blob(upstream_checkout, upstream_commit, path)
+                require(local_bytes == smudged,
+                        f"Root license material {path} of the pinned upstream commit is not in the 1.21.1 input byte for byte")
+                upstream_files.append(dict(
+                    path=path,
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    inputSha256=hashlib.sha256(local_bytes).hexdigest(),
+                    checkoutFilter="core.autocrlf=true",
+                ))
         upstream = dict(checkout=str(Path(upstream_checkout).resolve()), commit=upstream_commit, rootEntries=names,
-                        licenseFiles=[dict(path=path, sha256=hashlib.sha256(data).hexdigest()) for path, data in sorted(blobs.items())])
+                        licenseFiles=upstream_files)
     candidate_entries = root_listing(project)
     require(not license_files(project), "The candidate root adds a primary license file the 1.21.1 input does not have")
     declared, input_chain = declared_license(input_root, input_module, "1.21.1 input")
