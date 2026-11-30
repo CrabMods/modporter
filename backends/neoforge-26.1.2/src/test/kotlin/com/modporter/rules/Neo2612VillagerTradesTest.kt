@@ -215,6 +215,92 @@ class Neo2612VillagerTradesTest {
         assertTrue(helper.message.orEmpty().contains("one return expression"), helper.message)
     }
 
+    @Test fun `inline merchant offer lambdas and wanderer trades omit optional additional_wants and drop static imports`() {
+        val combined = """
+            package example;
+            import net.minecraft.world.entity.npc.villager.VillagerProfession;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.item.trading.MerchantOffer;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.EventBusSubscriber;
+            import net.neoforged.neoforge.event.village.VillagerTradesEvent;
+            import net.neoforged.neoforge.event.village.WandererTradesEvent;
+            import static example.ExampleMod.MODID;
+            import static example.ItemRegistry.KNIFE;
+            import static example.ItemRegistry.CLEAVER;
+            @EventBusSubscriber(modid = MODID)
+            public class TradeEvents {
+                @SubscribeEvent
+                public static void onVillager(VillagerTradesEvent event) {
+                    if (event.getType() == VillagerProfession.FARMER) {
+                        event.getTrades().get(1).add((entity, random) ->
+                            new MerchantOffer(new net.minecraft.world.item.trading.ItemCost(Items.EMERALD, 10), new ItemStack(KNIFE.get(), 1), 16, 2, 0.05F));
+                    }
+                }
+                @SubscribeEvent
+                public static void onWanderer(WandererTradesEvent event) {
+                    event.getGenericTrades().add((entity, random) ->
+                        new MerchantOffer(new net.minecraft.world.item.trading.ItemCost(Items.EMERALD, 15), new ItemStack(KNIFE.get(), 1), 12, 1, 0.05F));
+                    event.getRareTrades().add((entity, random) ->
+                        new MerchantOffer(new net.minecraft.world.item.trading.ItemCost(Items.EMERALD, 25),
+                            java.util.Optional.of(new net.minecraft.world.item.trading.ItemCost(Items.EMERALD, 2)),
+                            new ItemStack(CLEAVER.get()), 4, 5, 0.2F));
+                }
+            }
+        """.trimIndent()
+        val f = fixture("inline-wanderer", combined)
+        val migration = Neo2612VillagerTrades(f.root, f.units)
+        val generated = migration.generated()
+        assertEquals(6, generated.size)
+        val farmerDef = generated.entries.single { it.key.toString().replace('\\', '/').endsWith("/farmer/level_1/knife.json") }.value
+        val farmerObj = Json.parseToJsonElement(farmerDef).jsonObject
+        assertFalse("additional_wants" in farmerObj)
+        assertEquals("10.0", farmerObj.getValue("wants").jsonObject.getValue("count").jsonPrimitive.content)
+        val commonTag = generated.entries.single { it.key.toString().replace('\\', '/').endsWith("/tags/villager_trade/wandering_trader/common.json") }.value
+        assertEquals(listOf("example:modporter/legacy_villager_trade/wandering_trader/common/knife"),
+            Json.parseToJsonElement(commonTag).jsonObject.getValue("values").jsonArray.map { it.jsonPrimitive.content })
+        val uncommonDef = generated.entries.single { it.key.toString().replace('\\', '/').endsWith("/wandering_trader/uncommon/cleaver.json") }.value
+        val uncommonObj = Json.parseToJsonElement(uncommonDef).jsonObject
+        assertEquals("2.0", uncommonObj.getValue("additional_wants").jsonObject.getValue("count").jsonPrimitive.content)
+        assertEquals("1", uncommonObj.getValue("gives").jsonObject.getValue("count").jsonPrimitive.content)
+
+        migration.plan(f.trades).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(f.trades)
+        assertFalse("@EventBusSubscriber" in printed, printed)
+        assertFalse("MODID" in printed, printed)
+        assertFalse("KNIFE" in printed, printed)
+        assertFalse("WandererTradesEvent" in printed, printed)
+        assertTrue(f.parser.parse(printed).isSuccessful, printed)
+    }
+
+    @Test fun `merchant offer lambda using entity or random parameter refuses atomically`() {
+        val dynamicLambda = """
+            package example;
+            import net.minecraft.world.entity.npc.villager.VillagerProfession;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.item.trading.ItemCost;
+            import net.minecraft.world.item.trading.MerchantOffer;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.EventBusSubscriber;
+            import net.neoforged.neoforge.event.village.VillagerTradesEvent;
+            @EventBusSubscriber
+            public class TradeEvents {
+                @SubscribeEvent
+                public static void onVillager(VillagerTradesEvent event) {
+                    if (event.getType() == VillagerProfession.FARMER) {
+                        event.getTrades().get(1).add((entity, random) ->
+                            new MerchantOffer(new ItemCost(Items.EMERALD, random.nextInt(5) + 1), new ItemStack(ItemRegistry.KNIFE.get(), 1), 16, 2, 0.05F));
+                    }
+                }
+            }
+        """.trimIndent()
+        val f = fixture("dynamic-lambda", dynamicLambda)
+        val failure = assertFailsWith<IllegalArgumentException> { Neo2612VillagerTrades(f.root, f.units) }
+        assertTrue("entity/random" in failure.message.orEmpty(), failure.message)
+    }
+
     private fun itemRegistry() = """
         package example;
         import net.minecraft.core.registries.Registries;
@@ -281,12 +367,19 @@ class Neo2612VillagerTradesTest {
 
     private fun apiSources() = mapOf(
         "net/minecraft/core/registries/Registries.java" to "package net.minecraft.core.registries; public class Registries { public static final Object ITEM = new Object(); }",
+        "net/minecraft/world/level/ItemLike.java" to "package net.minecraft.world.level; public interface ItemLike {}",
         "net/minecraft/world/item/Item.java" to """
-            package net.minecraft.world.item; public class Item { public Item(Properties p) {} public static class Properties {
+            package net.minecraft.world.item; public class Item implements net.minecraft.world.level.ItemLike { public Item(Properties p) {} public static class Properties {
             public Properties stacksTo(int n){return this;} public Properties durability(int n){return this;} public Properties rarity(Object x){return this;}
             public Properties food(Object x){return this;} public Properties fireResistant(){return this;} } }
         """.trimIndent(),
-        "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack { public ItemStack(Item item, int count) {} }",
+        "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack { public ItemStack(net.minecraft.world.level.ItemLike item) {} public ItemStack(net.minecraft.world.level.ItemLike item, int count) {} }",
+        "net/minecraft/world/item/trading/ItemCost.java" to "package net.minecraft.world.item.trading; public class ItemCost { public ItemCost(net.minecraft.world.level.ItemLike item) {} public ItemCost(net.minecraft.world.level.ItemLike item, int count) {} }",
+        "net/minecraft/world/item/trading/MerchantOffer.java" to """
+            package net.minecraft.world.item.trading; public class MerchantOffer {
+            public MerchantOffer(ItemCost buy, net.minecraft.world.item.ItemStack result, int maxUses, int xp, float mult) {}
+            public MerchantOffer(ItemCost buy, java.util.Optional<ItemCost> costB, net.minecraft.world.item.ItemStack result, int maxUses, int xp, float mult) {} }
+        """.trimIndent(),
         "net/minecraft/world/item/Items.java" to "package net.minecraft.world.item; public class Items { public static final Item EMERALD = new Item(new Item.Properties()); }",
         "net/minecraft/world/entity/npc/villager/VillagerProfession.java" to """
             package net.minecraft.world.entity.npc.villager; public class VillagerProfession {
@@ -302,6 +395,11 @@ class Neo2612VillagerTradesTest {
             public net.minecraft.world.entity.npc.villager.VillagerProfession getType(){return null;}
             public it.unimi.dsi.fastutil.ints.Int2ObjectMap<java.util.List<net.minecraft.world.entity.npc.VillagerTrades.ItemListing>> getTrades(){return null;} }
         """.trimIndent(),
+        "net/neoforged/neoforge/event/village/WandererTradesEvent.java" to """
+            package net.neoforged.neoforge.event.village; public class WandererTradesEvent {
+            public java.util.List<net.minecraft.world.entity.npc.VillagerTrades.ItemListing> getGenericTrades(){return null;}
+            public java.util.List<net.minecraft.world.entity.npc.VillagerTrades.ItemListing> getRareTrades(){return null;} }
+        """.trimIndent(),
         "it/unimi/dsi/fastutil/ints/Int2ObjectFunction.java" to "package it.unimi.dsi.fastutil.ints; public interface Int2ObjectFunction<V> { V get(int key); }",
         "it/unimi/dsi/fastutil/ints/Int2ObjectMap.java" to "package it.unimi.dsi.fastutil.ints; public interface Int2ObjectMap<V> extends Int2ObjectFunction<V> {}",
         "net/neoforged/neoforge/registries/DeferredHolder.java" to "package net.neoforged.neoforge.registries; public class DeferredHolder<T,I extends T> { public I get(){return null;} }",
@@ -312,6 +410,6 @@ class Neo2612VillagerTradesTest {
         """.trimIndent(),
         "net/neoforged/bus/api/SubscribeEvent.java" to "package net.neoforged.bus.api; public @interface SubscribeEvent {}",
         "net/neoforged/bus/api/IEventBus.java" to "package net.neoforged.bus.api; public interface IEventBus { void register(Object value); }",
-        "net/neoforged/fml/common/EventBusSubscriber.java" to "package net.neoforged.fml.common; public @interface EventBusSubscriber {}"
+        "net/neoforged/fml/common/EventBusSubscriber.java" to "package net.neoforged.fml.common; public @interface EventBusSubscriber { String modid() default \"\"; }"
     )
 }

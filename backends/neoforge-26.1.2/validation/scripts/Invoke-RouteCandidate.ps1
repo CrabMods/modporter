@@ -784,6 +784,25 @@ Invoke-Step 'target-config' {
         "pristineWorldPath=$(Get-PortablePath $PristineWorldPath)"
         "runtimeDependencies=$(@($dependencies) -join ';')"
     )
+    if (-not $LibraryGate) {
+        $archiveRecord = Get-Content -Raw -LiteralPath $archiveExport | ConvertFrom-Json
+        if (($archiveRecord.PSObject.Properties.Name -contains 'gameTestResourceRoots') -and
+                @($archiveRecord.gameTestResourceRoots).Count -gt 0) {
+            $fixtureRoot = Join-Path $evidenceRoot 'gametest-fixture-resources'
+            $fixtureData = Join-Path $fixtureRoot 'data'
+            New-Item -ItemType Directory -Path $fixtureData -Force | Out-Null
+            foreach ($resourceRoot in @($archiveRecord.gameTestResourceRoots)) {
+                $srcData = Join-Path ([string]$resourceRoot) 'data'
+                if (Test-Path -LiteralPath $srcData -PathType Container) {
+                    $roboOut = & robocopy $srcData $fixtureData /E /NFL /NDL /NJH /NJS /NC /NS /NP 2>&1
+                    if ($LASTEXITCODE -gt 7) {
+                        throw "Failed copying non-main GameTest fixture data ($srcData): $($roboOut -join ' ')"
+                    }
+                }
+            }
+            $lines += "gameTestDatapackRoot=$(Get-PortablePath $fixtureRoot)"
+        }
+    }
     [IO.File]::WriteAllLines($targetConfig, [string[]]$lines, [Text.UTF8Encoding]::new($false))
     [ordered]@{ config = Get-Artifact $targetConfig; requiredRuntimeMods = $mods; providedByCandidate = $resolution.providedByCandidate
         candidateMods = $resolution.candidateMods; portCatalogResolution = $resolution.portCatalogResolution; runtimeDependencies = $dependencies }

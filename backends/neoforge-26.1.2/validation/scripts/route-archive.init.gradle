@@ -240,6 +240,24 @@ gradle.projectsEvaluated { g ->
                 }
                 excludedGeneratedResources.sort()
             }
+            def neoForgeExt = p.extensions.findByName('neoForge')
+            def mainResourceDirs = mainResources != null ? (mainResources.srcDirs.collect { it.canonicalFile } as Set) : ([] as Set)
+            def gameTestResourceRoots = []
+            if (neoForgeExt != null && neoForgeExt.hasProperty('mods')) {
+                neoForgeExt.mods.each { mod ->
+                    def rawSourceSets = mod.respondsTo('getModSourceSets') ? mod.getModSourceSets() : []
+                    def modSourceSets = rawSourceSets instanceof org.gradle.api.provider.Provider ? rawSourceSets.getOrElse([] as Set) : rawSourceSets
+                    modSourceSets.findAll { ss -> ss.name != 'main' }.each { ss ->
+                        ss.resources.srcDirs.each { dir ->
+                            def canon = dir.canonicalFile
+                            if (!mainResourceDirs.contains(canon) && new File(canon, 'data').isDirectory()) {
+                                gameTestResourceRoots << canon.path
+                            }
+                        }
+                    }
+                }
+            }
+            gameTestResourceRoots = gameTestResourceRoots.unique().sort()
             def shadow = p.tasks.findByName('shadowJar')
             def archiveTask = shadow != null ? shadow : p.tasks.getByName('jar')
             def archive = archiveTask.archiveFile.get().asFile.canonicalFile
@@ -254,6 +272,7 @@ gradle.projectsEvaluated { g ->
                           inheritedExcludedTasks: inheritedExcluded,
                           resourceExcludes: resourceExcludes,
                           excludedGeneratedResources: excludedGeneratedResources,
+                          gameTestResourceRoots: gameTestResourceRoots,
                           shadow: null]
             if (shadow != null) {
                 def sources = []

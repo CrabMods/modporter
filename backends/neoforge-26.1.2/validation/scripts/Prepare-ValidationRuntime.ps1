@@ -478,6 +478,30 @@ if ($Lane -eq 'client') {
             -JarPaths $scanJars.ToArray() `
             -PacksDirectory (Join-Path $runtimeDirectory 'gametest-packs') `
             -FlatPresetFixturePath (Join-Path $projectRoot 'fixtures\vanilla-flat-world-preset.json') | Out-Null
+        if ($properties.ContainsKey('gameTestDatapackRoot') -and
+                -not [string]::IsNullOrWhiteSpace([string]$properties['gameTestDatapackRoot'])) {
+            $fixtureRoot = Resolve-ConfiguredPath (
+                Require-PortablePathProperty $properties 'gameTestDatapackRoot') $configDirectory
+            $fixtureData = Join-Path $fixtureRoot 'data'
+            if (-not (Test-Path -LiteralPath $fixtureData -PathType Container)) {
+                throw "GameTest fixture data directory does not exist: $fixtureData"
+            }
+            $fixturePack = Join-Path $runtimeDirectory 'gametest-packs\modporter_gametest_fixtures'
+            New-Item -ItemType Directory -Path $fixturePack -Force | Out-Null
+            ([ordered]@{
+                pack = [ordered]@{
+                    description = 'ModPorter GameTest fixture datapacks'
+                    min_format = @(101, 1)
+                    max_format = @(101, 1)
+                }
+            } | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath (
+                Join-Path $fixturePack 'pack.mcmeta') -Encoding utf8
+            $fixtureDestData = Join-Path $fixturePack 'data'
+            $roboOut = & robocopy $fixtureData $fixtureDestData /E /NFL /NDL /NJH /NJS /NC /NS /NP 2>&1
+            if ($LASTEXITCODE -gt 7) {
+                throw "Failed staging GameTest fixture datapacks (robocopy $LASTEXITCODE): $($roboOut -join ' ')"
+            }
+        }
     }
 }
 
