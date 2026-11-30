@@ -60,12 +60,12 @@ gradle.taskGraph.whenReady { graph ->
     if (archiveProj != null) {
         def seeds = [archiveProj.tasks.findByName('assemble'), archiveProj.tasks.findByName('jar'),
                      archiveProj.tasks.findByName('shadowJar'), archiveProj.tasks.findByName('modporterRouteArchive')]
-                .findAll { it != null }
+                .findAll { it != null && graph.hasTask(it) }
         def queue = new ArrayList(seeds)
         while (!queue.isEmpty()) {
             def current = queue.remove(0)
             if (!closure.add(current)) continue
-            current.taskDependencies.getDependencies(current).each { dep ->
+            graph.getDependencies(current).each { dep ->
                 if (!closure.contains(dep)) queue << dep
             }
         }

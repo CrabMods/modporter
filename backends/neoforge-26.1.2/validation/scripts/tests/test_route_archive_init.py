@@ -167,6 +167,72 @@ tasks.named('check') { dependsOn(customCheck) }
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 self.assertNotEqual(bad.returncode, 0, forbidden)
 
+    def test_multiproject_gradle9_archive_closure_uses_resolved_task_graph(self):
+        with tempfile.TemporaryDirectory(prefix='modporter-route-archive-multi-') as directory:
+            project = Path(directory) / 'multiproj'
+            (project / 'core/src/main/java/corepkg').mkdir(parents=True)
+            (project / 'mod/src/main/java/modpkg').mkdir(parents=True)
+            (project / 'settings.gradle').write_text("rootProject.name = 'multiproj'\ninclude 'core', 'mod'\n", encoding='utf-8')
+            (project / 'core/build.gradle').write_text('''plugins {
+    id 'java-library'
+}
+def corePrep = tasks.register('corePrep') {
+    doLast {}
+}
+tasks.named('compileJava') { dependsOn(corePrep) }
+''', encoding='utf-8')
+            (project / 'core/src/main/java/corepkg/CoreApi.java').write_text('package corepkg; public class CoreApi {}\n', encoding='utf-8')
+            (project / 'mod/build.gradle').write_text('''plugins {
+    id 'java'
+}
+dependencies {
+    implementation project(':core')
+}
+def customModCheck = tasks.register('customModCheck') {
+    doLast { throw new GradleException('inherited 1.21.1 failure') }
+}
+tasks.named('check') { dependsOn(customModCheck) }
+''', encoding='utf-8')
+            (project / 'mod/src/main/java/modpkg/ModEntry.java').write_text(
+                'package modpkg; import corepkg.CoreApi; public class ModEntry extends CoreApi {}\n',
+                encoding='utf-8',
+            )
+            record = Path(directory) / 'route-archive.json'
+            environment = dict(os.environ, JAVA_HOME=str(JDK), TEMP=directory, TMP=directory)
+            ok = subprocess.run(
+                [str(GRADLE), 'build', 'modporterRouteArchive', '--init-script', str(INIT),
+                 '--project-prop', 'modporterArchiveProject=:mod',
+                 '--project-prop', f'modporterArchiveExport={record.as_posix()}',
+                 '--project-prop', 'modporterInheritedExcludedTasks=:mod:customModCheck',
+                 '--offline', '--no-configuration-cache', '--no-daemon', '--console=plain', '--no-scan'],
+                cwd=project, env=environment, capture_output=True, text=True,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(ok.returncode, 0, ok.stdout[-4000:] + ok.stderr[-4000:])
+            exported = json.loads(record.read_text(encoding='utf-8'))
+            self.assertEqual([t['path'] for t in exported['inheritedExcludedTasks']], [':mod:customModCheck'])
+
+            probe = subprocess.run(
+                [str(GRADLE), 'build', '--continue', '--init-script', str(INIT),
+                 '--project-prop', 'modporterArchiveProject=:mod',
+                 '--project-prop', f'modporterArchiveExport={record.as_posix()}',
+                 '--project-prop', 'modporterInheritedExcludedTasks=:mod:customModCheck',
+                 '--offline', '--no-configuration-cache', '--no-daemon', '--console=plain', '--no-scan'],
+                cwd=project, env=environment, capture_output=True, text=True,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(probe.returncode, 0, probe.stdout[-4000:] + probe.stderr[-4000:])
+
+            blocked = subprocess.run(
+                [str(GRADLE), 'build', 'modporterRouteArchive', '--init-script', str(INIT),
+                 '--project-prop', 'modporterArchiveProject=:mod',
+                 '--project-prop', f'modporterArchiveExport={record.as_posix()}',
+                 '--project-prop', 'modporterInheritedExcludedTasks=:core:corePrep',
+                 '--offline', '--no-configuration-cache', '--no-daemon', '--console=plain', '--no-scan'],
+                cwd=project, env=environment, capture_output=True, text=True,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn('Inherited excluded task :core:corePrep is part of the archive assembly closure',
+                          blocked.stdout + blocked.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
