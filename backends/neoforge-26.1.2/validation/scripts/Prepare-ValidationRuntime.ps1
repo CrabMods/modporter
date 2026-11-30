@@ -317,6 +317,27 @@ if ($installedJars.Count -ne 1 -or
 }
 
 $worldEvidence = $null
+$fmlConfigDirectory = Join-Path $runtimeDirectory 'config'
+New-Item -ItemType Directory -Path $fmlConfigDirectory -Force |
+    Out-Null
+$disableConfigWatcher = if ($Lane -eq 'gametest') { 'true' } else { 'false' }
+@(
+    "disableConfigWatcher = $disableConfigWatcher"
+    'earlyWindowControl = false'
+    'maxThreads = -1'
+    'versionCheck = false'
+    'defaultConfigPath = "defaultconfigs"'
+    'disableOptimizedDFU = true'
+    'earlyWindowProvider = "fmlearlywindow"'
+    'earlyWindowWidth = 854'
+    'earlyWindowHeight = 480'
+    'earlyWindowMaximized = false'
+    'debugOpenGl = false'
+    'earlyLoadingScreenTheme = ""'
+    'dependencyOverrides = {}'
+) | Set-Content -LiteralPath (
+    Join-Path $fmlConfigDirectory 'fml.toml') -Encoding utf8
+
 if ($Lane -eq 'client') {
     $sourceWorld = Resolve-ConfiguredPath (
         Require-PortablePathProperty $properties 'pristineWorldPath') $configDirectory
@@ -410,26 +431,6 @@ if ($Lane -eq 'client') {
     ) | Set-Content -LiteralPath (
         Join-Path $runtimeDirectory 'options.txt') -Encoding utf8
 
-    $fmlConfigDirectory = Join-Path $runtimeDirectory 'config'
-    New-Item -ItemType Directory -Path $fmlConfigDirectory -Force |
-        Out-Null
-    @(
-        'disableConfigWatcher = false'
-        'earlyWindowControl = false'
-        'maxThreads = -1'
-        'versionCheck = false'
-        'defaultConfigPath = "defaultconfigs"'
-        'disableOptimizedDFU = true'
-        'earlyWindowProvider = "fmlearlywindow"'
-        'earlyWindowWidth = 854'
-        'earlyWindowHeight = 480'
-        'earlyWindowMaximized = false'
-        'debugOpenGl = false'
-        'earlyLoadingScreenTheme = ""'
-        'dependencyOverrides = {}'
-    ) | Set-Content -LiteralPath (
-        Join-Path $fmlConfigDirectory 'fml.toml') -Encoding utf8
-
     $worldEvidence = [ordered]@{
         sourcePath = $sourceWorld
         sourceReadOnly = $true
@@ -440,19 +441,6 @@ if ($Lane -eq 'client') {
         fileCount = $expectedFiles.Count
     }
 } else {
-    $fmlConfigDirectory = Join-Path $runtimeDirectory 'config'
-    New-Item -ItemType Directory -Path $fmlConfigDirectory -Force |
-        Out-Null
-    $disableConfigWatcher = if ($Lane -eq 'gametest') { 'true' } else { 'false' }
-    @(
-        "disableConfigWatcher = $disableConfigWatcher"
-        'maxThreads = -1'
-        'versionCheck = false'
-        'defaultConfigPath = "defaultconfigs"'
-        'disableOptimizedDFU = true'
-        'dependencyOverrides = {}'
-    ) | Set-Content -LiteralPath (
-        Join-Path $fmlConfigDirectory 'fml.toml') -Encoding utf8
     'eula=true' | Set-Content -LiteralPath (
         Join-Path $runtimeDirectory 'eula.txt') -Encoding ascii
     @(
