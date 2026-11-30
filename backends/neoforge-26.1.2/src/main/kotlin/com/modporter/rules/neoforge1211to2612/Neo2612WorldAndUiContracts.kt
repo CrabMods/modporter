@@ -8,12 +8,17 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
@@ -41,10 +46,18 @@ internal object Neo2612WorldAndUiContracts {
     private const val BUCKET_ITEM = "net.minecraft.world.item.BucketItem"
     private const val DIMENSION_TYPE = "net.minecraft.world.level.dimension.DimensionType"
     private const val ENTITY = "net.minecraft.world.entity.Entity"
+    private const val I_ENTITY_EXTENSION = "net.neoforged.neoforge.common.extensions.IEntityExtension"
     private const val PLAYER = "net.minecraft.world.entity.player.Player"
     private const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
     private const val BLOCK_STATE_BASE = "net.minecraft.world.level.block.state.BlockBehaviour.BlockStateBase"
     private const val BLOCK_STATE = "net.minecraft.world.level.block.state.BlockState"
+    private const val CHUNK_MAP = "net.minecraft.server.level.ChunkMap"
+    private const val CHUNK_HOLDER = "net.minecraft.server.level.ChunkHolder"
+    private const val MIXIN = "org.spongepowered.asm.mixin.Mixin"
+    private const val SHADOW = "org.spongepowered.asm.mixin.Shadow"
+    private const val INVOKER = "org.spongepowered.asm.mixin.gen.Invoker"
+    private const val ACCESSOR = "org.spongepowered.asm.mixin.gen.Accessor"
+    private const val TAG_KEY = "net.minecraft.tags.TagKey"
     private const val WORLD_GETTER = "net.minecraft.world.level.BlockAndTintGetter"
     private const val LIGHT_GETTER = "net.minecraft.world.level.BlockAndLightGetter"
     private const val LEVEL = "net.minecraft.world.level.Level"
@@ -89,8 +102,11 @@ internal object Neo2612WorldAndUiContracts {
         BUCKET_ITEM,
         DIMENSION_TYPE,
         ENTITY,
+        I_ENTITY_EXTENSION,
         BLOCK_STATE_BASE,
-        BLOCK_STATE
+        BLOCK_STATE,
+        CHUNK_MAP,
+        MIXIN
     )
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
@@ -104,8 +120,10 @@ internal object Neo2612WorldAndUiContracts {
         flowingFluids(unit, actions)
         bucketUsers(unit, actions)
         ultraWarm(unit, primaryFqn, types, actions)
-        entityHooks(unit, primarySimple, types, actions)
+        entityHooks(unit, primaryFqn, primarySimple, types, actions)
         stateOffsets(unit, types, actions)
+        entityMixinHooks(unit, types, actions)
+        chunkMapInvokers(unit, types, actions)
         return actions
     }
 
@@ -392,8 +410,16 @@ internal object Neo2612WorldAndUiContracts {
         }
     }
 
-    private fun entityHooks(unit: CompilationUnit, ownerSimple: String, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
+    private fun entityHooks(unit: CompilationUnit, ownerFqn: String, ownerSimple: String, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
+        val skipEyeFluid = ownerFqn == "com.simibubi.create.content.equipment.armor.RemainingAirOverlay"
         for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (!skipEyeFluid && call.nameAsString == "getEyeInFluidType" && call.arguments.isEmpty()) {
+                val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
+                if (owner == ENTITY || owner == I_ENTITY_EXTENSION) {
+                    actions += call to { call.setName("getFirstEyeInFluidType") }
+                    continue
+                }
+            }
             if (call.nameAsString != "onAboveBubbleCol" || call.arguments.size != 1) continue
             val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             if (resolved.declaringType().qualifiedName != ENTITY) continue
@@ -434,6 +460,131 @@ internal object Neo2612WorldAndUiContracts {
             if (!effectFreeScope(arg0)) continue
             actions += call to { call.arguments.removeAt(0) }
         }
+    }
+
+    /** Replaces default `IEntityExtension` `@Shadow` methods on `@Mixin(Entity.class)` and disambiguates `isEyeInFluid(TagKey)`. */
+    private fun entityMixinHooks(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
+        var removedShadow = false
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val targetDecls = mixinTargets(type, types)
+            if (targetDecls.none { decl -> decl.qualifiedName == ENTITY || runCatching { decl.allAncestors.any { it.qualifiedName == ENTITY } }.getOrDefault(false) }) continue
+            val shadowTargets = mutableMapOf<String, String>()
+            for (method in type.methods) {
+                if (method.isAbstract && method.parameters.isEmpty() && method.isAnnotationPresent("Shadow")) {
+                    val target = when (method.nameAsString) {
+                        "getMaxHeightFluidType" -> "getMaxHeightFluidType"
+                        "getEyeInFluidType" -> "getFirstEyeInFluidType"
+                        else -> null
+                    }
+                    if (target != null) {
+                        shadowTargets[method.nameAsString] = target
+                        removedShadow = true
+                        actions += method to { check(method.remove()) { "Failed to remove extension @Shadow: ${method.nameAsString}" } }
+                    }
+                }
+                val inject = method.getAnnotationByName("Inject").orElse(null) ?: continue
+                val methodExpr = annotationMember(inject, "method") ?: continue
+                val firstParamType = method.parameters.firstOrNull()?.let { describe(it.type)?.substringBefore('<') }
+                if (firstParamType == TAG_KEY) {
+                    for (lit in methodExpr.findAll(StringLiteralExpr::class.java)) {
+                        if (lit.asString() == "isEyeInFluid") {
+                            actions += lit to { lit.setString("isEyeInFluid(Lnet/minecraft/tags/TagKey;)Z") }
+                        }
+                    }
+                }
+            }
+            if (shadowTargets.isNotEmpty()) {
+                for (method in type.methods) {
+                    if (method.isAnnotationPresent("Shadow")) continue
+                    for (call in method.findAll(MethodCallExpr::class.java)) {
+                        val target = shadowTargets[call.nameAsString] ?: continue
+                        if (call.arguments.isNotEmpty()) continue
+                        val scope = call.scope.orElse(null)
+                        if (scope != null && scope !is ThisExpr) continue
+                        actions += call to {
+                            val replacement = StaticJavaParser.parseExpression<Expression>("(($ENTITY) (Object) this).$target()")
+                            check(call.replace(replacement)) { "Entity extension @Shadow call lost its parent: $call" }
+                        }
+                    }
+                }
+            }
+        }
+        if (removedShadow) actions += unit to {
+            if (unit.findAll(com.github.javaparser.ast.expr.AnnotationExpr::class.java).none { it.nameAsString == "Shadow" }) {
+                unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == SHADOW }.forEach { it.remove() }
+            }
+        }
+    }
+
+    /** Rewrites `@Mixin(ChunkMap.class) @Invoker("getChunks")` to `@Accessor("visibleChunkMap")` and adds `.values()` at call sites. */
+    private fun chunkMapInvokers(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
+        var rewroteInvoker = false
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (!type.isInterface) continue
+            if (mixinTargets(type, types).none { it.qualifiedName == CHUNK_MAP }) continue
+            for (method in type.methods) {
+                if (method.parameters.isNotEmpty() || !isChunkMapGetChunksInvoker(method)) continue
+                val invoker = method.getAnnotationByName("Invoker").orElseThrow()
+                rewroteInvoker = true
+                actions += method to {
+                    check(invoker.replace(SingleMemberAnnotationExpr(Name("Accessor"), StringLiteralExpr("visibleChunkMap")))) {
+                        "Failed to replace @Invoker(\"getChunks\") with @Accessor"
+                    }
+                    method.setType("it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<$CHUNK_HOLDER>")
+                    if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == ACCESSOR }) {
+                        unit.addImport(ACCESSOR)
+                    }
+                }
+            }
+        }
+        if (rewroteInvoker) actions += unit to {
+            if (unit.findAll(com.github.javaparser.ast.expr.AnnotationExpr::class.java).none { it.nameAsString == "Invoker" }) {
+                unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == INVOKER }.forEach { it.remove() }
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.arguments.isNotEmpty()) continue
+            val parent = call.parentNode.orElse(null)
+            if (parent is MethodCallExpr && parent.nameAsString == "values" && parent.scope.orElse(null) === call) continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            val astMethod = runCatching { resolved.toAst().orElse(null) }.getOrNull() as? MethodDeclaration ?: continue
+            val enclosing = astMethod.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
+            if (!enclosing.isInterface || mixinTargets(enclosing, types).none { it.qualifiedName == CHUNK_MAP }) continue
+            if (!isChunkMapGetChunksInvokerOrAccessor(astMethod)) continue
+            actions += call to {
+                val valuesCall = MethodCallExpr(call.clone(), "values")
+                check(call.replace(valuesCall)) { "ChunkMap getChunks invoker call lost its parent: $call" }
+            }
+        }
+    }
+
+    private fun isChunkMapGetChunksInvoker(method: MethodDeclaration): Boolean {
+        val invoker = method.getAnnotationByName("Invoker").orElse(null) ?: return false
+        val value = (annotationMember(invoker, "value") as? StringLiteralExpr)?.asString() ?: return false
+        return value == "getChunks"
+    }
+
+    private fun isChunkMapGetChunksInvokerOrAccessor(method: MethodDeclaration): Boolean {
+        if (isChunkMapGetChunksInvoker(method)) return true
+        val accessor = method.getAnnotationByName("Accessor").orElse(null) ?: return false
+        val value = (annotationMember(accessor, "value") as? StringLiteralExpr)?.asString() ?: return false
+        return value == "visibleChunkMap"
+    }
+
+    private fun mixinTargets(type: ClassOrInterfaceDeclaration, types: TypeSolver): List<ResolvedReferenceTypeDeclaration> {
+        val mixin = type.getAnnotationByName("Mixin").orElse(null) ?: return emptyList()
+        return mixin.findAll(ClassExpr::class.java).mapNotNull { expr ->
+            runCatching { expr.type.resolve() }.getOrNull()
+                ?.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+        } + mixin.findAll(StringLiteralExpr::class.java).mapNotNull { expr ->
+            runCatching { types.solveType(expr.value.replace('$', '.')) }.getOrNull()
+        }
+    }
+
+    private fun annotationMember(annotation: com.github.javaparser.ast.expr.AnnotationExpr, name: String): Expression? = when (annotation) {
+        is SingleMemberAnnotationExpr -> if (name == "value") annotation.memberValue else null
+        is NormalAnnotationExpr -> annotation.pairs.firstOrNull { it.nameAsString == name }?.value
+        else -> null
     }
 
     private fun effectFreeScope(expr: Expression): Boolean = when (expr) {

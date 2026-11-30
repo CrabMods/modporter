@@ -114,9 +114,13 @@ class Neo2612WorldAndUiContractsTest {
             public class Entity {
                 public float fallDistance;
                 public void onAboveBubbleCol(boolean dragDown) {}
+                public net.neoforged.neoforge.fluids.FluidType getEyeInFluidType() { return null; }
                 public net.minecraft.core.BlockPos blockPosition() { return net.minecraft.core.BlockPos.ZERO; }
             }
         """.trimIndent())
+        put(api, "net/minecraft/tags/TagKey.java", "package net.minecraft.tags; public class TagKey<T> {}")
+        put(api, "net/minecraft/server/level/ChunkHolder.java", "package net.minecraft.server.level; public class ChunkHolder {}")
+        put(api, "net/minecraft/server/level/ChunkMap.java", "package net.minecraft.server.level; public class ChunkMap {}")
         put(api, "net/minecraft/world/entity/LivingEntity.java", "package net.minecraft.world.entity; public class LivingEntity extends Entity {}")
         put(api, "net/minecraft/world/entity/player/Player.java", "package net.minecraft.world.entity.player; public class Player extends net.minecraft.world.entity.LivingEntity {}")
         put(api, "net/minecraft/world/level/block/BucketPickup.java", """
@@ -183,6 +187,8 @@ class Neo2612WorldAndUiContractsTest {
             }
         """.trimIndent())
         put(api, "org/spongepowered/asm/mixin/Mixin.java", "package org.spongepowered.asm.mixin; public @interface Mixin { Class<?>[] value(); }")
+        put(api, "org/spongepowered/asm/mixin/Shadow.java", "package org.spongepowered.asm.mixin; public @interface Shadow { boolean remap() default true; }")
+        put(api, "org/spongepowered/asm/mixin/gen/Invoker.java", "package org.spongepowered.asm.mixin.gen; public @interface Invoker { String value() default \"\"; }")
         put(api, "org/spongepowered/asm/mixin/injection/Inject.java", "package org.spongepowered.asm.mixin.injection; public @interface Inject { String[] method(); boolean cancellable() default false; }")
         put(api, "org/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable.java",
             "package org.spongepowered.asm.mixin.injection.callback; public class CallbackInfoReturnable<R> { public void setReturnValue(R value) {} }")
@@ -329,6 +335,50 @@ class Neo2612WorldAndUiContractsTest {
                 }
             }
         """.trimIndent())
+        val entityMixinFile = put(source, "src/main/java/example/EntityFluidMixin.java", """
+            package example;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.entity.Entity;
+            import net.neoforged.neoforge.fluids.FluidType;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+            @Mixin(Entity.class)
+            public abstract class EntityFluidMixin {
+                @Shadow(remap = false) public abstract FluidType getMaxHeightFluidType();
+                @Shadow(remap = false) public abstract FluidType getEyeInFluidType();
+                @Inject(method = "isEyeInFluid", cancellable = true)
+                private void checkEye(TagKey<?> tag, CallbackInfoReturnable<Boolean> cir) {
+                    FluidType a = this.getMaxHeightFluidType();
+                    FluidType b = this.getEyeInFluidType();
+                }
+                public void nonMixin(Entity entity) {
+                    FluidType c = entity.getEyeInFluidType();
+                }
+            }
+        """.trimIndent())
+        val chunkAccessorFile = put(source, "src/main/java/example/ChunkMapAccessor.java", """
+            package example;
+            import net.minecraft.server.level.ChunkHolder;
+            import net.minecraft.server.level.ChunkMap;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Invoker;
+            @Mixin(ChunkMap.class)
+            public interface ChunkMapAccessor {
+                @Invoker("getChunks")
+                Iterable<ChunkHolder> loadedChunks();
+            }
+        """.trimIndent())
+        val chunkCallerFile = put(source, "src/main/java/example/ChunkCaller.java", """
+            package example;
+            import net.minecraft.server.level.ChunkHolder;
+            public class ChunkCaller {
+                public void scan(ChunkMapAccessor accessor) {
+                    for (ChunkHolder h : accessor.loadedChunks()) {}
+                }
+            }
+        """.trimIndent())
 
         val result = apply(source, api)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
@@ -375,5 +425,22 @@ class Neo2612WorldAndUiContractsTest {
         assertFalse(mixin.contains("InteractionResultHolder"), mixin)
         assertTrue(mixin.contains("CallbackInfoReturnable<net.minecraft.world.InteractionResult> cir"), mixin)
         assertTrue(mixin.contains("heldItemTransformedTo(ItemStack.EMPTY)"), mixin)
+
+        val entityMixin = entityMixinFile.readText()
+        assertFalse(entityMixin.contains("import org.spongepowered.asm.mixin.Shadow;"), entityMixin)
+        assertFalse(entityMixin.contains("@Shadow"), entityMixin)
+        assertTrue(entityMixin.contains("method = \"isEyeInFluid(Lnet/minecraft/tags/TagKey;)Z\""), entityMixin)
+        assertTrue(entityMixin.contains("((net.minecraft.world.entity.Entity) (Object) this).getMaxHeightFluidType()"), entityMixin)
+        assertTrue(entityMixin.contains("((net.minecraft.world.entity.Entity) (Object) this).getFirstEyeInFluidType()"), entityMixin)
+        assertTrue(entityMixin.contains("entity.getFirstEyeInFluidType()"), entityMixin)
+
+        val accessor = chunkAccessorFile.readText()
+        assertFalse(accessor.contains("@Invoker"), accessor)
+        assertTrue(accessor.contains("@Accessor(\"visibleChunkMap\")"), accessor)
+        assertTrue(accessor.contains("import org.spongepowered.asm.mixin.gen.Accessor;"), accessor)
+        assertTrue(accessor.contains("Long2ObjectLinkedOpenHashMap<net.minecraft.server.level.ChunkHolder> loadedChunks()"), accessor)
+
+        val chunkCaller = chunkCallerFile.readText()
+        assertTrue(chunkCaller.contains("accessor.loadedChunks().values()"), chunkCaller)
     }
 }
