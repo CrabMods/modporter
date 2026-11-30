@@ -170,8 +170,14 @@ class Neo2612ItemVisuals {
                 hasColors = true
                 rewritten += call
                 boundEvents += parameter.type
+                val isMixinInject = method.annotations.any { it.nameAsString.substringAfterLast('.') == "Inject" }
+                val targetEventType = if (isMixinInject) {
+                    "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.ItemTintSources"
+                } else {
+                    "net.neoforged.fml.event.lifecycle.FMLClientSetupEvent"
+                }
                 actions += {
-                    parameter.setType("net.neoforged.fml.event.lifecycle.FMLClientSetupEvent")
+                    parameter.setType(targetEventType)
                     call.setScope(StaticJavaParser.parseExpression(helpers)); call.setName("registerColor")
                 }
             }

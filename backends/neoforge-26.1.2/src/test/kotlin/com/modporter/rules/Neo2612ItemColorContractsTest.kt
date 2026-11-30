@@ -53,6 +53,15 @@ class Neo2612ItemColorContractsTest {
             "net/minecraft/world/item/BlockItem.java" to "package net.minecraft.world.item; public class BlockItem extends Item { public BlockItem(net.minecraft.world.level.block.Block block, Object properties) {} }",
             "net/neoforged/bus/api/IEventBus.java" to "package net.neoforged.bus.api; public interface IEventBus {}",
             "net/neoforged/neoforge/registries/DeferredHolder.java" to "package net.neoforged.neoforge.registries; public class DeferredHolder<R, T extends R> { public T get() { return null; } }",
+            "net/neoforged/neoforge/registries/DeferredItem.java" to "package net.neoforged.neoforge.registries; public class DeferredItem<T extends net.minecraft.world.item.Item> extends DeferredHolder<net.minecraft.world.item.Item, T> {}",
+            "external/mod/ExternalItems.java" to """
+                package external.mod;
+                import net.minecraft.world.item.Item;
+                import net.neoforged.neoforge.registries.DeferredItem;
+                public class ExternalItems {
+                    public static final DeferredItem<Item> FLASK = null;
+                }
+            """,
             "net/neoforged/neoforge/registries/DeferredRegister.java" to """
                 package net.neoforged.neoforge.registries;
                 public class DeferredRegister<T> {
@@ -72,12 +81,14 @@ class Neo2612ItemColorContractsTest {
                         public void register(net.minecraft.client.color.item.ItemColor color, net.minecraft.world.level.ItemLike... items) {}
                         public net.minecraft.client.color.block.BlockColors getBlockColors() { return null; }
                     }
+                    public static class ItemTintSources {}
                     public static class Block {
                         public void register(net.minecraft.client.color.block.BlockColor color, net.minecraft.world.level.block.Block... blocks) {}
                         public net.minecraft.client.color.block.BlockColors getBlockColors() { return null; }
                     }
                 }
-            """
+            """,
+            "org/spongepowered/asm/mixin/injection/Inject.java" to "package org.spongepowered.asm.mixin.injection; public @interface Inject {}"
         ).forEach { (path, code) -> put(api, path, code) }
     }
 
@@ -102,6 +113,24 @@ class Neo2612ItemColorContractsTest {
         val output = root.resolve("src/main/java/example/Colors.java").readText()
         assertTrue(output.contains("items(net.neoforged.fml.event.lifecycle.FMLClientSetupEvent event)"), output)
         assertTrue(output.contains("com.modporter.generated.example.v2612.client.LegacyItemVisuals.registerColor((stack, layer) -> 0x112233, ITEM);"), output)
+
+        val mixinColors = project("mod-mixin", true, mapOf("FlaskColorMixin.java" to """
+            package example;
+            import external.mod.ExternalItems;
+            import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            public class FlaskColorMixin {
+                @Inject
+                private static void fixFlask(RegisterColorHandlersEvent.Item event) {
+                    event.register((stack, layer) -> 0x112233, ExternalItems.FLASK.get());
+                }
+            }
+        """))
+        val mixinResult = run(mixinColors)
+        assertTrue(mixinResult.errors.isEmpty(), mixinResult.errors.joinToString())
+        val mixinOutput = mixinColors.resolve("src/main/java/example/FlaskColorMixin.java").readText()
+        assertTrue(mixinOutput.contains("fixFlask(net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.ItemTintSources event)"), mixinOutput)
+        assertTrue(mixinOutput.contains("registerColor((stack, layer) -> 0x112233, ExternalItems.FLASK.get())"), mixinOutput)
     }
 
     private val registration = """

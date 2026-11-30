@@ -320,8 +320,70 @@ internal class Neo2612FluidStorage {
                 val context = JavaParserFactory.getContext(scope, types)
                 !((scope is NameExpr || scope is FieldAccessExpr) && !context.solveSymbol(text.substringBefore('.')).isSolved && context.solveType(text).isSolved)
             } else false
-            if (field.name == "ITEM" || call.nameAsString == "registerItem") {
-                require(field.name == "ITEM" && !evaluatedQualifier && owner in ITEM_CAPABILITY_OWNERS &&
+            if (call.nameAsString == "registerItem") {
+                require(field.name == "ITEM" && !evaluatedQualifier &&
+                    owner == "net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent" &&
+                    call.arguments.size >= 3 && call.scope.isPresent) {
+                    "Fluid item capability provider requires RegisterCapabilitiesEvent#registerItem: $call"
+                }
+                require(!JavaParserFactory.getContext(call, types).solveSymbol("com").isSolved) {
+                    "Fluid item capability helper package is shadowed: $call"
+                }
+                val provider = call.getArgument(1) as? LambdaExpr
+                    ?: throw IllegalArgumentException("Fluid item capability provider needs a source factory lambda: $call")
+                require(provider.parameters.size == 2) {
+                    "Fluid item capability provider lambda must accept (stack, context): $provider"
+                }
+                val contextParam = provider.getParameter(1)
+                val contextUsed = provider.body.findAll(NameExpr::class.java).any { ref ->
+                    ref.nameAsString == contextParam.nameAsString &&
+                        runCatching { ref.resolve() }.getOrNull().let { resolved ->
+                            resolved == null || (resolved as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserParameterDeclaration)?.wrappedNode === contextParam
+                        }
+                }
+                require(!contextUsed) {
+                    "Fluid item capability provider cannot read the removed Void context parameter: $provider"
+                }
+                val returns = if (provider.body is ExpressionStmt) {
+                    listOf((provider.body as ExpressionStmt).expression)
+                } else {
+                    provider.body.findAll(ReturnStmt::class.java).filter { returned ->
+                        generateSequence(returned.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                            .firstOrNull { it is LambdaExpr || it is CallableDeclaration<*> } === provider
+                    }.map { returned ->
+                        returned.expression.orElseThrow {
+                            IllegalArgumentException("Fluid item capability provider must return a handler: $returned")
+                        }
+                    }
+                }
+                require(returns.isNotEmpty()) { "Fluid item capability provider has no explicit return: $provider" }
+                fun validItemHandlerExpr(expr: Expression): Boolean = when (expr) {
+                    is NullLiteralExpr -> true
+                    is EnclosedExpr -> validItemHandlerExpr(expr.inner)
+                    is ConditionalExpr -> validItemHandlerExpr(expr.thenExpr) && validItemHandlerExpr(expr.elseExpr)
+                    else -> {
+                        val resolved = runCatching { Neo2612Resolution.type(expr, types) }.getOrNull()
+                        resolved != null && resolved.isReferenceType && resolved.asReferenceType().let { ref ->
+                            ref.qualifiedName == FLUID_HANDLER_ITEM || ref.allAncestors.any { it.qualifiedName == FLUID_HANDLER_ITEM }
+                        }
+                    }
+                }
+                require(returns.all(::validItemHandlerExpr)) {
+                    "Fluid item capability provider must return IFluidHandlerItem: $provider"
+                }
+                val eventScope = call.scope.orElseThrow()
+                actions += {
+                    val eventArg = eventScope.clone()
+                    call.setScope(StaticJavaParser.parseExpression(itemBridge))
+                    call.setArgument(0, eventArg)
+                    provider.getParameter(1).remove()
+                }
+                itemHandlerUsed = true
+                used = true
+                continue
+            }
+            if (field.name == "ITEM") {
+                require(!evaluatedQualifier && owner in ITEM_CAPABILITY_OWNERS &&
                     call.nameAsString == "getCapability" && call.arguments.size == 1 &&
                     call.scope.orElse(null).let { it != null && it !is SuperExpr }) {
                     "Fluid item capability needs ItemAccess and container identity transport: $call"
@@ -332,7 +394,7 @@ internal class Neo2612FluidStorage {
                     itemPresenceUsed = true
                 } else {
                     val entry = requireNotNull(createItems?.access?.get(call)
-                        ?: Neo2612FluidItemConsumers.entry(call, Neo2612Datagen().modId(project), types)) {
+                        ?: Neo2612FluidItemConsumers.entry(call, Neo2612Datagen().modId(project), types, projectUnits)) {
                         "Fluid item capability needs ItemAccess and container identity transport: $call"
                     }
                     require(!JavaParserFactory.getContext(call, types).solveSymbol("com").isSolved) {
@@ -425,6 +487,7 @@ internal class Neo2612FluidStorage {
     }
 
     private companion object {
+        const val FLUID_HANDLER_ITEM = "net.neoforged.neoforge.fluids.capability.IFluidHandlerItem"
         const val CREATE_CREATIVE_TANK = "com.simibubi.create.content.fluids.tank.CreativeFluidTankBlockEntity.CreativeSmartFluidTank"
         val ITEM_CAPABILITY_OWNERS = setOf("net.minecraft.world.item.ItemStack",
             "net.neoforged.neoforge.common.extensions.IItemStackExtension")

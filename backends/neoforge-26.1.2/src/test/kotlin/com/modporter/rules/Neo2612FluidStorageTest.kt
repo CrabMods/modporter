@@ -361,4 +361,105 @@ class Neo2612FluidStorageTest {
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/transfer/LegacyFluidHandler.java").exists())
         assertFalse(source.resolve("src/main/java/com/modporter/generated/example/v2612/transfer/LegacyFluidTank.java").exists())
     }
+
+    @Test fun `item fluid providers, var simulation readers, and private helper consumers migrate cleanly`() {
+        val api = api()
+        put(api, "net/minecraft/world/level/ItemLike.java", "package net.minecraft.world.level; public interface ItemLike {}")
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            import net.neoforged.neoforge.fluids.capability.IFluidHandlerItem;
+            public class ItemStack {
+                public IFluidHandlerItem getCapability(Object key) { return null; }
+                public ItemStack copy() { return this; }
+                public ItemStack copyWithCount(int count) { return this; }
+                public void setCount(int count) {}
+            }
+        """)
+        put(api, "net/neoforged/neoforge/fluids/capability/IFluidHandler.java", """
+            package net.neoforged.neoforge.fluids.capability;
+            import net.neoforged.neoforge.fluids.FluidStack;
+            public interface IFluidHandler {
+                enum FluidAction { SIMULATE, EXECUTE }
+                int fill(FluidStack resource, FluidAction action);
+            }
+        """)
+        put(api, "net/neoforged/neoforge/fluids/capability/IFluidHandlerItem.java", """
+            package net.neoforged.neoforge.fluids.capability;
+            import net.minecraft.world.item.ItemStack;
+            import net.neoforged.neoforge.fluids.FluidStack;
+            public interface IFluidHandlerItem extends IFluidHandler {
+                int getTanks();
+                FluidStack getFluidInTank(int index);
+                FluidStack drain(int amount, FluidAction action);
+                ItemStack getContainer();
+            }
+        """)
+        put(api, "net/neoforged/neoforge/capabilities/RegisterCapabilitiesEvent.java", """
+            package net.neoforged.neoforge.capabilities;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.ItemLike;
+            import java.util.function.BiFunction;
+            public class RegisterCapabilitiesEvent {
+                public <T,C,B> void registerBlockEntity(BlockCapability<T,C> capability,Object type,BiFunction<B,C,T> provider) {}
+                public <T,C> void registerItem(Object capability, BiFunction<ItemStack, C, T> provider, ItemLike... items) {}
+            }
+        """)
+
+        val source = project("item-providers")
+        val caps = put(source, "src/main/java/example/ItemCaps.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.ItemLike;
+            import net.neoforged.neoforge.capabilities.Capabilities;
+            import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
+            import net.neoforged.neoforge.fluids.FluidStack;
+            import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
+            import net.neoforged.neoforge.fluids.capability.IFluidHandlerItem;
+            class CustomWrapper implements IFluidHandlerItem {
+                private final ItemStack container;
+                CustomWrapper(ItemStack container) { this.container = container; }
+                public int getTanks() { return 1; }
+                public FluidStack getFluidInTank(int index) { return new FluidStack(); }
+                public int fill(FluidStack resource, FluidAction action) { return 0; }
+                public FluidStack drain(int amount, FluidAction action) { return new FluidStack(); }
+                public ItemStack getContainer() { return container; }
+            }
+            class ItemCaps {
+                static void register(RegisterCapabilitiesEvent event, ItemLike... items) {
+                    event.registerItem(Capabilities.FluidHandler.ITEM, (stack, context) -> new CustomWrapper(stack), items);
+                }
+                int simulateFill(ItemStack stack, FluidStack fluid) {
+                    var handler = stack.copyWithCount(1).getCapability(Capabilities.FluidHandler.ITEM);
+                    if (!(handler instanceof CustomWrapper)) return 0;
+                    return handler.fill(fluid, FluidAction.SIMULATE);
+                }
+                void roundTrip() {
+                    ItemStack input = new ItemStack();
+                    ItemStack copy = input.copy();
+                    IFluidHandlerItem h = openHandler(copy);
+                    h.drain(1000, FluidAction.EXECUTE);
+                    ItemStack out = h.getContainer();
+                    IFluidHandlerItem sim = openHandler(out);
+                    sim.drain(1000, FluidAction.SIMULATE);
+                    out.hashCode();
+                }
+                private static IFluidHandlerItem openHandler(ItemStack stack) {
+                    IFluidHandlerItem handler = stack.getCapability(Capabilities.FluidHandler.ITEM);
+                    if (handler == null) throw new AssertionError();
+                    return handler;
+                }
+            }
+        """)
+        val accepted = migrate(source)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        val text = caps.readText()
+        StaticJavaParser.parse(text)
+        assertContains(text, "LegacyFluidItemHandler.registerItem(event, (stack) -> new CustomWrapper(stack), items);")
+        assertContains(text, "LegacyFluidItemHandler.read(stack.copyWithCount(1))")
+        assertContains(text, "LegacyFluidItemHandler.open(stack)")
+        val helper = source.resolve("src/main/java/com/modporter/generated/example/v2612/transfer/LegacyFluidItemHandler.java").readText()
+        assertContains(helper, "public static void registerItem(")
+        assertContains(helper, "public static IFluidHandlerItem open(ItemStack stack)")
+        assertContains(helper, "public static IFluidHandlerItem inPlace(ItemStack stack)")
+    }
 }

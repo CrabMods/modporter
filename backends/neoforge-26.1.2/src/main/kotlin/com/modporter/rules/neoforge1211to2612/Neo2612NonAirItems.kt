@@ -105,9 +105,35 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
             return null
         }
         val holder = holderField(argument) ?: return "`$argument` (${where(argument)}) is an Item value this port cannot trace to a registration"
-        val variable = declarator(holder) ?: return "`$argument` (${where(argument)}) reads $holder, which is no project field"
+        val variable = declarator(holder) ?: run {
+            if (externalItemHolder(argument)) return null
+            return "`$argument` (${where(argument)}) reads $holder, which is no project field"
+        }
         val initializer = variable.initializer.orElse(null) ?: return "$holder has no initializer"
         return freshRegistration(initializer, HashSet())?.let { "`$argument` (${where(argument)}): $it" }
+    }
+
+    /** External non-vanilla `DeferredItem` or `DeferredHolder<Item, ...>` fields always bind a Registries.ITEM key rather than Items.AIR. */
+    private fun externalItemHolder(argument: Expression): Boolean {
+        val call = unwrap(argument) as? MethodCallExpr ?: return false
+        val scope = call.scope.orElse(null) ?: return false
+        val resolved = staticField(scope)?.second ?: return false
+        if (!resolved.isField) return false
+        val field = resolved.asField()
+        val declaring = runCatching { field.declaringType() }.getOrNull() ?: return false
+        if (declaring.qualifiedName.startsWith("net.minecraft.")) return false
+        if (declaring.toAst().map { ast ->
+            val cu = ast.findCompilationUnit().orElse(null)
+            cu != null && units.any { it === cu }
+        }.orElse(false)) return false
+        val fieldType = runCatching { field.type.asReferenceType() }.getOrNull() ?: return false
+        return when (fieldType.qualifiedName) {
+            DEFERRED_ITEM -> true
+            DEFERRED_HOLDER -> fieldType.typeParametersValues().firstOrNull()?.let {
+                it.isReferenceType && it.asReferenceType().qualifiedName == ITEM
+            } == true
+            else -> false
+        }
     }
 
     /** The initializer of the local variable [expression] names, when the local is never reassigned, or null. */
@@ -337,6 +363,8 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         const val BLOCKS = "net.minecraft.world.level.block.Blocks"
         const val BLOCK_ITEM = "net.minecraft.world.item.BlockItem"
         const val DEFERRED_REGISTER = "net.neoforged.neoforge.registries.DeferredRegister"
+        const val DEFERRED_HOLDER = "net.neoforged.neoforge.registries.DeferredHolder"
+        const val DEFERRED_ITEM = "net.neoforged.neoforge.registries.DeferredItem"
         const val EVENT_BUS = "net.neoforged.bus.api.IEventBus"
     }
 }
