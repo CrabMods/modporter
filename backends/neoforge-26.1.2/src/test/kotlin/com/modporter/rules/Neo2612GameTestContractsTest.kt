@@ -154,7 +154,14 @@ class Neo2612GameTestContractsTest {
         "net/neoforged/neoforge/gametest/GameTestHooks.java" to "package net.neoforged.neoforge.gametest; public class GameTestHooks { public static boolean enabled = true; public static boolean isGametestEnabled() { return enabled; } }",
         "net/neoforged/fml/common/EventBusSubscriber.java" to "package net.neoforged.fml.common; public @interface EventBusSubscriber { String modid(); }",
         "net/neoforged/bus/api/SubscribeEvent.java" to "package net.neoforged.bus.api; public @interface SubscribeEvent {}",
-        "net/minecraft/world/item/Item.java" to "package net.minecraft.world.item; public class Item {}"
+        "net/minecraft/world/item/Item.java" to "package net.minecraft.world.item; public class Item {}",
+        "net/minecraft/world/level/ChunkPos.java" to "package net.minecraft.world.level; public record ChunkPos(int x, int z) {}",
+        "net/minecraft/server/level/TicketType.java" to "package net.minecraft.server.level; public record TicketType(long timeout, int flags, boolean forceNaturalSpawning) { public static final long NO_TIMEOUT = 0L; public static final int FLAG_LOADING = 2; public static final int FLAG_SIMULATION = 4; public TicketType(long timeout, int flags) { this(timeout, flags, false); } }",
+        "net/minecraft/server/level/ServerChunkCache.java" to "package net.minecraft.server.level; import net.minecraft.world.level.ChunkPos; public class ServerChunkCache { public ChunkPos ticketPos; public int ticketRadius; public TicketType ticketType; public void addTicketWithRadius(TicketType type, ChunkPos pos, int radius) { this.ticketType = type; this.ticketPos = pos; this.ticketRadius = radius; } }",
+        "net/minecraft/server/level/ServerLevel.java" to "package net.minecraft.server.level; import java.util.*; public class ServerLevel { public final ServerChunkCache chunkSource = new ServerChunkCache(); public final Set<String> loadedChunks = new LinkedHashSet<>(); public ServerChunkCache getChunkSource() { return chunkSource; } public void getChunk(int cx, int cz) { loadedChunks.add(cx + \",\" + cz); } }",
+        "net/minecraft/server/MinecraftServer.java" to "package net.minecraft.server; import net.minecraft.server.level.ServerLevel; public class MinecraftServer { public final ServerLevel level = new ServerLevel(); public ServerLevel overworld() { return level; } }",
+        "net/minecraft/gametest/framework/GameTestServer.java" to "package net.minecraft.gametest.framework; import net.minecraft.server.MinecraftServer; public class GameTestServer extends MinecraftServer {}",
+        "net/neoforged/neoforge/event/server/ServerStartingEvent.java" to "package net.neoforged.neoforge.event.server; import net.minecraft.server.MinecraftServer; public class ServerStartingEvent { private final MinecraftServer server; public ServerStartingEvent(MinecraftServer server) { this.server = server; } public MinecraftServer getServer() { return server; } }"
     )
 
     private val tests = """
@@ -293,6 +300,15 @@ class Neo2612GameTestContractsTest {
                     LegacyGameTests.registerFunctions(functions);
                     if (!functions.entries.isEmpty()) throw new AssertionError("functions registered while GameTests are disabled");
                     net.neoforged.neoforge.gametest.GameTestHooks.enabled = true;
+                    var nonGameTestServer = new net.minecraft.server.MinecraftServer();
+                    LegacyGameTests.prepareLegacySpawnChunks(new net.neoforged.neoforge.event.server.ServerStartingEvent(nonGameTestServer));
+                    if (!nonGameTestServer.level.loadedChunks.isEmpty()) throw new AssertionError("non-GameTestServer loaded spawn chunks");
+                    var gameTestServer = new net.minecraft.gametest.framework.GameTestServer();
+                    LegacyGameTests.prepareLegacySpawnChunks(new net.neoforged.neoforge.event.server.ServerStartingEvent(gameTestServer));
+                    if (gameTestServer.level.chunkSource.ticketRadius != 3 || !new net.minecraft.world.level.ChunkPos(0, 0).equals(gameTestServer.level.chunkSource.ticketPos)) {
+                        throw new AssertionError("spawn chunk ticket missing");
+                    }
+                    if (gameTestServer.level.loadedChunks.size() != 49) throw new AssertionError("expected 49 loaded spawn chunks, got " + gameTestServer.level.loadedChunks.size());
                     LegacyGameTests.registerFunctions(functions);
                     var event = new net.neoforged.neoforge.event.RegisterGameTestsEvent();
                     LegacyGameTests.registerTests(event);

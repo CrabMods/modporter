@@ -440,6 +440,19 @@ if ($Lane -eq 'client') {
         fileCount = $expectedFiles.Count
     }
 } else {
+    $fmlConfigDirectory = Join-Path $runtimeDirectory 'config'
+    New-Item -ItemType Directory -Path $fmlConfigDirectory -Force |
+        Out-Null
+    $disableConfigWatcher = if ($Lane -eq 'gametest') { 'true' } else { 'false' }
+    @(
+        "disableConfigWatcher = $disableConfigWatcher"
+        'maxThreads = -1'
+        'versionCheck = false'
+        'defaultConfigPath = "defaultconfigs"'
+        'disableOptimizedDFU = true'
+        'dependencyOverrides = {}'
+    ) | Set-Content -LiteralPath (
+        Join-Path $fmlConfigDirectory 'fml.toml') -Encoding utf8
     'eula=true' | Set-Content -LiteralPath (
         Join-Path $runtimeDirectory 'eula.txt') -Encoding ascii
     @(
