@@ -478,12 +478,87 @@ internal object Neo2612ItemContracts {
                 }
             }
         }
-        if (replaced.isNotEmpty()) {
-            val remaining = unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
-                .filter { it.nameAsString == "InteractionResultHolder" }
-                .any { type -> replaced.none { it === type || it.isAncestorOf(type) } }
-            if (!remaining) unit.imports.filter { it.nameAsString == "net.minecraft.world.InteractionResultHolder" }
-                .forEach { imported -> actions += { imported.remove() } }
+        actions += useMixinHooks(unit, types, sides, replaced)
+        val holderImports = unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.world.InteractionResultHolder" }
+        if (holderImports.isNotEmpty()) {
+            actions += {
+                val remainingType = unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
+                    .any { it.nameAsString == "InteractionResultHolder" }
+                val remainingName = unit.findAll(NameExpr::class.java)
+                    .any { it.nameAsString == "InteractionResultHolder" }
+                if (!remainingType && !remainingName) holderImports.forEach { it.remove() }
+            }
+        }
+        return actions
+    }
+
+    /** `@Inject(method = "use", cancellable = true)` on `Item` subclasses: `CallbackInfoReturnable<InteractionResultHolder<ItemStack>>` -> `InteractionResult`. */
+    private fun useMixinHooks(unit: CompilationUnit, types: TypeSolver, sides: Neo2612InteractionResults.ItemUse,
+                              replaced: MutableSet<com.github.javaparser.ast.Node>): List<() -> Unit> {
+        val actions = mutableListOf<() -> Unit>()
+        for (type in unit.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)) {
+            val mixin = type.getAnnotationByName("Mixin").orElse(null) ?: continue
+            val targetDecls = mixin.findAll(com.github.javaparser.ast.expr.ClassExpr::class.java).mapNotNull { expr ->
+                runCatching { expr.type.resolve() }.getOrNull()
+                    ?.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+            } + mixin.findAll(com.github.javaparser.ast.expr.StringLiteralExpr::class.java).mapNotNull { expr ->
+                runCatching { types.solveType(expr.value.replace('$', '.')) }.getOrNull()
+            }
+            val targetsItem = targetDecls.any { decl -> decl.qualifiedName == ITEM || decl.allAncestors.any { it.qualifiedName == ITEM } }
+            if (!targetsItem) continue
+            for (method in type.methods) {
+                val inject = method.getAnnotationByName("Inject").orElse(null) ?: continue
+                if (!Regex("""method\s*=\s*\{?\s*"use\b""").containsMatchIn(inject.toString())) continue
+                val cir = method.parameters.firstOrNull { param ->
+                    val t = param.type as? com.github.javaparser.ast.type.ClassOrInterfaceType ?: return@firstOrNull false
+                    t.nameAsString == "CallbackInfoReturnable" &&
+                        t.typeArguments.orElse(null)?.firstOrNull()?.let { arg ->
+                            arg is com.github.javaparser.ast.type.ClassOrInterfaceType && arg.nameAsString == "InteractionResultHolder"
+                        } == true
+                } ?: continue
+                val holderType = (cir.type as com.github.javaparser.ast.type.ClassOrInterfaceType).typeArguments.get()[0]
+                replaced += holderType
+                val resultNode = StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.InteractionResult")
+                actions += { check(holderType.replace(resultNode)) { "Mixin Item#use CallbackInfoReturnable lost its holder type: $holderType" } }
+                val paramName = cir.nameAsString
+                for (call in method.findAll(MethodCallExpr::class.java)) {
+                    if (call.nameAsString != "setReturnValue" || call.arguments.size != 1) continue
+                    if (call.scope.orElse(null)?.toString() != paramName) continue
+                    val value = call.getArgument(0) as? MethodCallExpr ?: continue
+                    val scopeName = (value.scope.orElse(null) as? NameExpr)?.nameAsString
+                        ?: (value.scope.orElse(null) as? FieldAccessExpr)?.toString()
+                    if (scopeName != "InteractionResultHolder" && scopeName != "net.minecraft.world.InteractionResultHolder") continue
+                    val name = value.nameAsString
+                    val arity = if (name == "sidedSuccess") 2 else 1
+                    if (name !in setOf("pass", "fail", "consume", "success", "sidedSuccess") || value.arguments.size != arity) continue
+                    replaced += value
+                    when (name) {
+                        "pass" -> actions += { check(value.replace(StaticJavaParser.parseExpression("net.minecraft.world.InteractionResult.PASS"))) { "Mixin setReturnValue lost its holder factory: $value" } }
+                        "fail" -> actions += { check(value.replace(StaticJavaParser.parseExpression("net.minecraft.world.InteractionResult.FAIL"))) { "Mixin setReturnValue lost its holder factory: $value" } }
+                        "consume" -> actions += {
+                            val replacement = MethodCallExpr(StaticJavaParser.parseExpression("net.minecraft.world.InteractionResult.CONSUME"), "heldItemTransformedTo")
+                                .addArgument(value.getArgument(0).clone())
+                            check(value.replace(replacement)) { "Mixin setReturnValue lost its holder factory: $value" }
+                        }
+                        "success" -> {
+                            val success = sides.success(value)
+                            actions += {
+                                val replacement = MethodCallExpr(StaticJavaParser.parseExpression(success), "heldItemTransformedTo")
+                                    .addArgument(value.getArgument(0).clone())
+                                check(value.replace(replacement)) { "Mixin setReturnValue lost its holder factory: $value" }
+                            }
+                        }
+                        "sidedSuccess" -> {
+                            val sided = sides.sided(value, value.getArgument(1))
+                            actions += {
+                                val replacement = MethodCallExpr(sided(value.getArgument(1)), "heldItemTransformedTo")
+                                    .addArgument(value.getArgument(0).clone())
+                                check(value.replace(replacement)) { "Mixin setReturnValue lost its holder factory: $value" }
+                            }
+                        }
+                    }
+                }
+            }
         }
         return actions
     }

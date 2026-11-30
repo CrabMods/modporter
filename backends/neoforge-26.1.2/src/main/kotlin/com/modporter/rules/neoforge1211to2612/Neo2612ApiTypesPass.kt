@@ -217,24 +217,7 @@ class Neo2612ApiTypesPass(
             TypeDelta("dev.engine_room.flywheel.lib.util.RecyclingPoseStack", "com.mojang.blaze3d.vertex.PoseStack",
                 "com/mojang/blaze3d/vertex/PoseStack.java",
                 "671901688a1871af51561fa908ac40e68f02d60b3b2dc086a30c991195a31c9f")
-        ),
-        methods = base.methods + listOf(
-            MethodDelta("net.minecraft.util.RandomSource", "createNewThreadLocalInstance", emptyList(), "createThreadLocalInstance",
-                targetSource = "net/minecraft/util/RandomSource.java",
-                targetSourceSha256 = "c877282d472960362698997d1bb8a7c6891b1a7bd629aeac18e9affd0060fb0e"),
-            MethodDelta("net.minecraft.world.entity.Entity", "getCommandSenderWorld", emptyList(), "level",
-                targetSource = "net/minecraft/world/entity/Entity.java",
-                targetSourceSha256 = "f03d8ba41fc253b97855aea7f39e058e003c76eabd22df41229d95f0c3b7e1cd"),
-            MethodDelta("net.minecraft.network.FriendlyByteBuf", "readResourceLocation", emptyList(), "readIdentifier",
-                targetSource = "net/minecraft/network/FriendlyByteBuf.java",
-                targetSourceSha256 = "de65a66521ea8052d3c61f7c1cb659d3d9e571ceae539351475161b57dbe6bc5"),
-            MethodDelta("net.minecraft.network.FriendlyByteBuf", "writeResourceLocation", listOf("net.minecraft.resources.ResourceLocation"),
-                "writeIdentifier", targetSource = "net/minecraft/network/FriendlyByteBuf.java",
-                targetSourceSha256 = "de65a66521ea8052d3c61f7c1cb659d3d9e571ceae539351475161b57dbe6bc5")
-        ),
-        fields = base.fields + FieldDelta("net.minecraft.client.Minecraft", "cameraEntity", getter = "getCameraEntity",
-            targetSource = "net/minecraft/client/Minecraft.java",
-            targetSourceSha256 = "a4fe3103cebcc922747eca227b8d0118103b4a6fb721b5e7e271e92f1726b231")
+        )
     )
 
     private fun renamedType(root: ClassOrInterfaceType, renames: List<TypeRename>): ClassOrInterfaceType {
@@ -1877,6 +1860,7 @@ class Neo2612ApiTypesPass(
                     "net.minecraft.nbt.TagParser", "parseTag",
                     // Neo2612ItemRecipeContracts
                     "net.minecraft.world.item.crafting.RecipeHolder", "net.minecraft.world.item.ItemStack",
+                    "net.minecraft.world.item.crafting.CraftingRecipe",
                     "net.neoforged.neoforge.common.loot.LootModifier", "net.minecraft.world.food.FoodProperties",
                     "net.minecraft.world.item.crafting.Ingredient",
                     // Neo2612ClientFluids and Neo2612LightCoords

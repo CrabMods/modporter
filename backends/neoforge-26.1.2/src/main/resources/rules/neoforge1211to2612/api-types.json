@@ -1393,6 +1393,12 @@
       "to": "net.minecraft.world.entity.animal.fox.Fox.Variant",
       "targetSource": "net/minecraft/world/entity/animal/fox/Fox.java",
       "targetSourceSha256": "1b75ceb904dff95589b52250b5d4a0de1e17abce72256ef7231431f8e82eacf2"
+    },
+    {
+      "from": "net.minecraft.advancements.critereon.CriterionValidator",
+      "to": "net.minecraft.world.level.storage.loot.ValidationContextSource",
+      "targetSource": "net/minecraft/world/level/storage/loot/ValidationContextSource.java",
+      "targetSourceSha256": "a2cf75050cb2777d9370aff39c773430546f29493191631cd2a531e5ec0bfc2e"
     }
   ],
   "methods": [
@@ -3187,6 +3193,81 @@
       "overrides": true,
       "targetSource": "net/minecraft/world/item/Item.java",
       "targetSourceSha256": "ef86298f06ad1b1db649e668d1eedaa7a703a07f2cab154994f3df76086f6885"
+    },
+    {
+      "owner": "net.minecraft.sounds.SoundEvent",
+      "name": "getLocation",
+      "parameters": [],
+      "targetName": "location",
+      "targetSource": "net/minecraft/sounds/SoundEvent.java",
+      "targetSourceSha256": "8caa9949b7a364beb6a31925a73c6a6273efbd723ae7d01b2668afb8a135e79c"
+    },
+    {
+      "owner": "net.minecraft.server.level.ServerChunkCache",
+      "name": "broadcastAndSend",
+      "parameters": [
+        "net.minecraft.world.entity.Entity",
+        "net.minecraft.network.protocol.Packet<?>"
+      ],
+      "targetName": "sendToTrackingPlayersAndSelf",
+      "targetSource": "net/minecraft/server/level/ServerChunkCache.java",
+      "targetSourceSha256": "7b0df7d76aa30c4be4bd9eeef42a6db225f9d8a5be3821e2e97b9c61709b7b32"
+    },
+    {
+      "owner": "net.minecraft.server.level.ServerChunkCache",
+      "name": "broadcast",
+      "parameters": [
+        "net.minecraft.world.entity.Entity",
+        "net.minecraft.network.protocol.Packet<?>"
+      ],
+      "targetName": "sendToTrackingPlayers",
+      "targetSource": "net/minecraft/server/level/ServerChunkCache.java",
+      "targetSourceSha256": "7b0df7d76aa30c4be4bd9eeef42a6db225f9d8a5be3821e2e97b9c61709b7b32"
+    },
+    {
+      "owner": "net.minecraft.server.level.ChunkMap",
+      "name": "broadcast",
+      "parameters": [
+        "net.minecraft.world.entity.Entity",
+        "net.minecraft.network.protocol.Packet<?>"
+      ],
+      "targetName": "sendToTrackingPlayers",
+      "targetSource": "net/minecraft/server/level/ChunkMap.java",
+      "targetSourceSha256": "98fa8ea6b18d93c96d0e2f007cda1beac890f399e0407b43a8fb06ea7274163a"
+    },
+    {
+      "owner": "net.minecraft.util.RandomSource",
+      "name": "createNewThreadLocalInstance",
+      "parameters": [],
+      "targetName": "createThreadLocalInstance",
+      "targetSource": "net/minecraft/util/RandomSource.java",
+      "targetSourceSha256": "c877282d472960362698997d1bb8a7c6891b1a7bd629aeac18e9affd0060fb0e"
+    },
+    {
+      "owner": "net.minecraft.world.entity.Entity",
+      "name": "getCommandSenderWorld",
+      "parameters": [],
+      "targetName": "level",
+      "targetSource": "net/minecraft/world/entity/Entity.java",
+      "targetSourceSha256": "f03d8ba41fc253b97855aea7f39e058e003c76eabd22df41229d95f0c3b7e1cd"
+    },
+    {
+      "owner": "net.minecraft.network.FriendlyByteBuf",
+      "name": "readResourceLocation",
+      "parameters": [],
+      "targetName": "readIdentifier",
+      "targetSource": "net/minecraft/network/FriendlyByteBuf.java",
+      "targetSourceSha256": "de65a66521ea8052d3c61f7c1cb659d3d9e571ceae539351475161b57dbe6bc5"
+    },
+    {
+      "owner": "net.minecraft.network.FriendlyByteBuf",
+      "name": "writeResourceLocation",
+      "parameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetName": "writeIdentifier",
+      "targetSource": "net/minecraft/network/FriendlyByteBuf.java",
+      "targetSourceSha256": "de65a66521ea8052d3c61f7c1cb659d3d9e571ceae539351475161b57dbe6bc5"
     }
   ],
   "fields": [
@@ -3384,6 +3465,13 @@
       "targetSource": "net/minecraft/world/effect/MobEffects.java",
       "targetSourceSha256": "824b544957e0315db0c51fb9130d921efaeae8c5cb2871f351210d67e8b2331b",
       "evidence": "Both native MobEffects sources register the same minecraft:strength registry entry as Holder<MobEffect>; only the Java field name changed from DAMAGE_BOOST to STRENGTH. Source net/minecraft/world/effect/MobEffects.java sha256 52f5ef18217cb13c169d2c1a2883f49143c24064d889e13bf67c0f08b0e783ff."
+    },
+    {
+      "owner": "net.minecraft.client.Minecraft",
+      "name": "cameraEntity",
+      "getter": "getCameraEntity",
+      "targetSource": "net/minecraft/client/Minecraft.java",
+      "targetSourceSha256": "a4fe3103cebcc922747eca227b8d0118103b4a6fb721b5e7e271e92f1726b231"
     }
   ]
 }

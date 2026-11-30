@@ -35,35 +35,40 @@ class Neo2612Recipes {
         assemblyMixins(project, unit, actions)
         assemblyCalls(project, unit, actions)
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
-            if (type.extendedTypes.none { it.resolve().asReferenceType().qualifiedName == "net.minecraft.world.item.crafting.CustomRecipe" }) continue
-            require(type.methods.none { it.nameAsString == "isSpecial" }) { "Custom recipe visibility override needs a target recipe-book placement contract: ${type.nameAsString}" }
-            var category = "modporterRecipeCategory"
-            var suffix = 0
-            while (type.fields.any { it.variables.any { variable -> variable.nameAsString == category } }) category = "modporterRecipeCategory${++suffix}"
-            val name = category
-            for (constructor in type.constructors) {
-                val invocation = constructor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt
-                    ?: throw IllegalArgumentException("Custom recipe constructor has no source category invocation: $constructor")
-                if (invocation.isThis) continue
-                require(invocation.arguments.size == 1)
+            val isCustom = type.extendedTypes.any { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == "net.minecraft.world.item.crafting.CustomRecipe" }
+            val isDirectCrafting = !isCustom && !type.isInterface && !type.isAbstract &&
+                type.implementedTypes.any { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == "net.minecraft.world.item.crafting.CraftingRecipe" }
+            if (!isCustom && !isDirectCrafting) continue
+            if (isCustom) {
+                require(type.methods.none { it.nameAsString == "isSpecial" }) { "Custom recipe visibility override needs a target recipe-book placement contract: ${type.nameAsString}" }
+                var category = "modporterRecipeCategory"
+                var suffix = 0
+                while (type.fields.any { it.variables.any { variable -> variable.nameAsString == category } }) category = "modporterRecipeCategory${++suffix}"
+                val name = category
+                for (constructor in type.constructors) {
+                    val invocation = constructor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt
+                        ?: throw IllegalArgumentException("Custom recipe constructor has no source category invocation: $constructor")
+                    if (invocation.isThis) continue
+                    require(invocation.arguments.size == 1)
+                    actions += {
+                        val value = invocation.getArgument(0).clone()
+                        invocation.arguments.clear()
+                        constructor.body.statements.add(1, StaticJavaParser.parseStatement("this.$name = $value;"))
+                    }
+                }
+                require(type.constructors.isNotEmpty())
                 actions += {
-                    val value = invocation.getArgument(0).clone()
-                    invocation.arguments.clear()
-                    constructor.body.statements.add(1, StaticJavaParser.parseStatement("this.$name = $value;"))
+                    type.addField("net.minecraft.world.item.crafting.CraftingBookCategory", name, Modifier.Keyword.PRIVATE, Modifier.Keyword.FINAL)
+                    if (type.methods.none { it.nameAsString == "category" && it.parameters.isEmpty() }) {
+                        type.addMember(StaticJavaParser.parseMethodDeclaration("@Override public net.minecraft.world.item.crafting.CraftingBookCategory category() { return this.$name; }"))
+                    }
                 }
+                type.findAll(MethodCallExpr::class.java).filter { it.scope.orElse(null) is SuperExpr && it.nameAsString == "category" && it.arguments.isEmpty() }
+                    .forEach { call ->
+                        require(call.resolve().declaringType().qualifiedName == "net.minecraft.world.item.crafting.CustomRecipe")
+                        actions += { call.replace(StaticJavaParser.parseExpression("this.$name")) }
+                    }
             }
-            require(type.constructors.isNotEmpty())
-            actions += {
-                type.addField("net.minecraft.world.item.crafting.CraftingBookCategory", name, Modifier.Keyword.PRIVATE, Modifier.Keyword.FINAL)
-                if (type.methods.none { it.nameAsString == "category" && it.parameters.isEmpty() }) {
-                    type.addMember(StaticJavaParser.parseMethodDeclaration("@Override public net.minecraft.world.item.crafting.CraftingBookCategory category() { return this.$name; }"))
-                }
-            }
-            type.findAll(MethodCallExpr::class.java).filter { it.scope.orElse(null) is SuperExpr && it.nameAsString == "category" && it.arguments.isEmpty() }
-                .forEach { call ->
-                    require(call.resolve().declaringType().qualifiedName == "net.minecraft.world.item.crafting.CustomRecipe")
-                    actions += { call.replace(StaticJavaParser.parseExpression("this.$name")) }
-                }
             for (method in type.methods) {
                 if (method.nameAsString == "assemble" && method.parameters.size == 2 &&
                     method.getParameter(1).type.resolve().describe() == "net.minecraft.core.HolderLookup.Provider") {
@@ -87,13 +92,30 @@ class Neo2612Recipes {
                         type.addMember(target)
                     }
                 }
-                if (method.nameAsString == "canCraftInDimensions" && method.parameters.size == 2) {
-                    // In 1.21.1 this is a recipe-book fit predicate, not part of matching.
-                    // CustomRecipe is special in both versions and has no book placement.
+                if ((method.nameAsString == "canCraftInDimensions" && method.parameters.size == 2) ||
+                    (isDirectCrafting && ((method.nameAsString == "getResultItem" && method.parameters.size == 1) ||
+                        (method.nameAsString == "isSpecial" && method.parameters.isEmpty()) ||
+                        (method.nameAsString == "getIngredients" && method.parameters.isEmpty())))) {
+                    // In 1.21.1 these are legacy Recipe defaults not declared on 26.1.2 CraftingRecipe.
                     actions += { method.annotations.removeIf { it.nameAsString == "Override" } }
                 }
                 if (method.nameAsString == "getSerializer" && method.parameters.isEmpty()) {
-                    actions += { method.setType("net.minecraft.world.item.crafting.RecipeSerializer<? extends net.minecraft.world.item.crafting.CustomRecipe>") }
+                    val bound = if (isCustom) "net.minecraft.world.item.crafting.CustomRecipe" else "net.minecraft.world.item.crafting.CraftingRecipe"
+                    actions += { method.setType("net.minecraft.world.item.crafting.RecipeSerializer<? extends $bound>") }
+                }
+            }
+            if (isDirectCrafting) {
+                if (type.methods.none { it.nameAsString == "showNotification" && it.parameters.isEmpty() }) {
+                    actions += { type.addMember(StaticJavaParser.parseMethodDeclaration("@Override public boolean showNotification() { return true; }")) }
+                }
+                if (type.methods.none { it.nameAsString == "group" && it.parameters.isEmpty() }) {
+                    actions += { type.addMember(StaticJavaParser.parseMethodDeclaration("@Override public java.lang.String group() { return \"\"; }")) }
+                }
+                if (type.methods.none { it.nameAsString == "placementInfo" && it.parameters.isEmpty() }) {
+                    actions += {
+                        type.addMember(StaticJavaParser.parseMethodDeclaration(
+                            "@Override public net.minecraft.world.item.crafting.PlacementInfo placementInfo() { return net.minecraft.world.item.crafting.PlacementInfo.NOT_PLACEABLE; }"))
+                    }
                 }
             }
         }

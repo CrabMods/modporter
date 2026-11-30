@@ -21,11 +21,11 @@ generated examples are not separately hand-maintained feature forks.
    rule can be fixed and the project regenerated.
 
 ```sh
-java -jar build/libs/modporter-0.4.0-all.jar inspect --src /path/to/forge-mod
-java -jar build/libs/modporter-0.4.0-all.jar routes
-java -jar build/libs/modporter-0.4.0-all.jar plan \
+java -jar build/libs/modporter-0.5.0-all.jar inspect --src /path/to/forge-mod
+java -jar build/libs/modporter-0.5.0-all.jar routes
+java -jar build/libs/modporter-0.5.0-all.jar plan \
   --src /path/to/forge-mod --from forge@1.20.1 --to neoforge@1.21.1
-java -jar build/libs/modporter-0.4.0-all.jar port \
+java -jar build/libs/modporter-0.5.0-all.jar port \
   --src /path/to/forge-mod --out /path/to/neoforge-candidate \
   --from forge@1.20.1 --to neoforge@1.21.1 --add-tool-credit
 ```
@@ -39,7 +39,7 @@ in progress; a generated project or successful compilation is a separate result
 from server, GameTest, saved-world and client acceptance.
 
 ```sh
-java -jar build/libs/modporter-0.4.0-all.jar port \
+java -jar build/libs/modporter-0.5.0-all.jar port \
   --src /path/to/neoforge-1.21.1 --out /path/to/neoforge-26.1.2 \
   --from neoforge@1.21.1 --to neoforge@26.1.2 --experimental
 ```

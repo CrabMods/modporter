@@ -28,12 +28,14 @@ internal object Neo2612LoaderContracts {
     private const val SUBSCRIBER = "net.neoforged.fml.common.EventBusSubscriber"
     private const val SIDED = "net.neoforged.neoforge.common.util.LogicalSidedProvider"
     private const val TRI_STATE = "net.neoforged.neoforge.common.util.TriState"
-    val names = listOf(SUBSCRIBER, SIDED, TRI_STATE)
+    private const val FML_LOADER = "net.neoforged.fml.loading.FMLLoader"
+    val names = listOf(SUBSCRIBER, SIDED, TRI_STATE, FML_LOADER)
 
     fun plan(unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
         subscriberBuses(unit, actions)
         serverWorkQueues(unit, actions)
+        loaderGetters(unit, types, actions)
         triStateOrder(unit, types)
         return actions
     }
@@ -93,6 +95,27 @@ internal object Neo2612LoaderContracts {
         val uses = unit.findAll(NameExpr::class.java).count { it.nameAsString == "LogicalSidedProvider" } +
             unit.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "LogicalSidedProvider" }
         if (uses == migrated) unit.imports.filter { !it.isStatic && it.nameAsString == SIDED }.forEach { import -> actions += import to { import.remove() } }
+    }
+
+    private fun loaderGetters(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
+        val targets = mapOf(
+            "getLoadingModList" to "getLoadingModList",
+            "versionInfo" to "getVersionInfo",
+            "getGamePath" to "getGameDir",
+            "getGameDir" to "getGameDir",
+            "getGameLayer" to "getGameLayer",
+            "getBindings" to "getBindings"
+        )
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            val target = targets[call.nameAsString] ?: continue
+            if (call.arguments.isNotEmpty()) continue
+            val scope = call.scope.orElse(null) ?: continue
+            if (typeName(scope, types) != FML_LOADER) continue
+            actions += call to {
+                call.setName(target)
+                call.setScope(StaticJavaParser.parseExpression("$FML_LOADER.getCurrent()"))
+            }
+        }
     }
 
     private fun triStateOrder(unit: CompilationUnit, types: TypeSolver) {

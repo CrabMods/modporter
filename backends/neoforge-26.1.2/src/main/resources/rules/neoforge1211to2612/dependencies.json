@@ -97,12 +97,6 @@
       "note": "CurseForge file of the same build as Modrinth mYUbCfgT (97820 bytes); game versions NeoForge 26.1.2."
     },
     {
-      "module": "curse.maven:the-twilight-forest-227639",
-      "coordinate": "curse.maven:the-twilight-forest-227639:9556075",
-      "repository": "https://www.cursemaven.com",
-      "evidence": "https://www.curseforge.com/minecraft/mc-mods/the-twilight-forest/files/9556075"
-    },
-    {
       "module": "com.aetherteam.cumulus:cumulus_menus",
       "coordinate": "com.aetherteam.cumulus:cumulus_menus:26.1.2-2.0.15-neoforge",
       "repository": "https://packages.aether-mod.net/Cumulus",
@@ -468,6 +462,14 @@
         "https://maven.gegy.dev/com/tterrag/registrate/Registrate/maven-metadata.xml"
       ],
       "note": "Upstream MC26.1-1.5.x removed the BlockStateProvider/ItemModelProvider API of the 1.21.1 line. Dependents need a generated port candidate (--port-catalog)."
+    },
+    {
+      "module": "curse.maven:the-twilight-forest-227639",
+      "checked": "2026-11-30",
+      "evidence": [
+        "https://www.curseforge.com/minecraft/mc-mods/the-twilight-forest/files/9556075"
+      ],
+      "note": "Upstream 26.1.2 build removed 1.21.1/4.8.x API classes (such as twilightforest.item.BrittleFlaskItem). Dependents need a generated port candidate (--port-catalog)."
     }
   ]
 }

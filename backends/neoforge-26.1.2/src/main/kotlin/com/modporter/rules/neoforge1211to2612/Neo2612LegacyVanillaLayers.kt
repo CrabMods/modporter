@@ -710,6 +710,7 @@ internal class Neo2612LegacyVanillaLayers(units: List<CompilationUnit>, private 
                 }
             }
         }
+        if (retyped.isNotEmpty()) unitActions += { dropImports(unit) }
         for (call in declaration.findAll(MethodCallExpr::class.java)) {
             require(call.nameAsString != "cameraOrientation") {
                 "${declaration.nameAsString} is added to a 26.1.2 vanilla renderer, whose layers receive no camera state, and reads the dispatcher camera: $call"

@@ -1245,18 +1245,21 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
         }
     }
 
-    /** getModelData(level, pos, state, data): 26.1.2 hands the client BlockAndTintGetter. */
+    /** getModelData(level, pos, state, data) and private model helpers: 26.1.2 hands the client BlockAndTintGetter. */
     private fun retypeGetters(methods: List<MethodDeclaration>, unitActions: MutableList<() -> Unit>) {
-        for (method in methods.filter { it.nameAsString == "getModelData" && it.parameters.size == 4 }) {
-            val type = method.getParameter(0).type as? ClassOrInterfaceType ?: continue
-            if (qualified(type) != GETTER) continue
-            unitActions += { type.replace(StaticJavaParser.parseClassOrInterfaceType(TARGET_GETTER)) }
-            unitActions += {
-                // 26.1.2 has no net.minecraft.world.level.BlockAndTintGetter: an import nothing else names goes.
-                val unit = method.findCompilationUnit().orElseThrow()
-                if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "BlockAndTintGetter" && !it.scope.isPresent }) {
-                    unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == GETTER }.toList().forEach { it.remove() }
-                }
+        val modelDataRetyped = methods.filter { it.nameAsString == "getModelData" && it.parameters.size == 4 }
+            .mapNotNull { (it.getParameter(0).type as? ClassOrInterfaceType)?.takeIf { t -> qualified(t) == GETTER } }
+        val helperRetyped = if (modelDataRetyped.isEmpty()) emptyList() else methods.filter { it.isPrivate && !it.isStatic }
+            .flatMap { it.parameters }
+            .mapNotNull { (it.type as? ClassOrInterfaceType)?.takeIf { t -> qualified(t) == GETTER } }
+        val targets = modelDataRetyped + helperRetyped
+        if (targets.isEmpty()) return
+        val unit = targets.first().findCompilationUnit().orElseThrow()
+        for (type in targets) unitActions += { type.replace(StaticJavaParser.parseClassOrInterfaceType(TARGET_GETTER)) }
+        unitActions += {
+            // 26.1.2 has no net.minecraft.world.level.BlockAndTintGetter: an import nothing else names goes.
+            if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "BlockAndTintGetter" && !it.scope.isPresent }) {
+                unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == GETTER }.toList().forEach { it.remove() }
             }
         }
     }
