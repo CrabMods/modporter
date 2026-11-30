@@ -16,8 +16,11 @@ import net.minecraft.client.renderer.item.ItemModelResolver;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
 import net.minecraft.client.renderer.item.ModelRenderProperties;
 import net.minecraft.client.renderer.special.SpecialModelRenderer;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.minecraft.client.resources.model.ModelBaker;
 import net.minecraft.client.resources.model.ResolvedModel;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.client.resources.model.sprite.TextureSlots;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.ItemOwner;
@@ -131,7 +134,15 @@ public final class LegacyItemRendererModel implements ItemModel {
         public ItemModel bake(ItemModel.BakingContext context, Matrix4fc transformation) {
             ModelBaker baker = context.blockModelBaker();
             ResolvedModel model = baker.getModel(this.base);
-            return new LegacyItemRendererModel(ModelRenderProperties.fromResolvedModel(baker, model, model.getTopTextureSlots()),
+            TextureSlots slots = model.getTopTextureSlots();
+            Material particleSlot = slots.getMaterial("particle");
+            ModelRenderProperties properties = particleSlot != null
+                ? ModelRenderProperties.fromResolvedModel(baker, model, slots)
+                : new ModelRenderProperties(
+                    model.getTopGuiLight().lightLikeBlock(),
+                    baker.materials().get(new Material(MissingTextureAtlasSprite.getLocation()), model),
+                    model.getTopTransforms());
+            return new LegacyItemRendererModel(properties,
                 Transformation.compose(transformation, this.transformation), this.base, this.customRendererRequired);
         }
 

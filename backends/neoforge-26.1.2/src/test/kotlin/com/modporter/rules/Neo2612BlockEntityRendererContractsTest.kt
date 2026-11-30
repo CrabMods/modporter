@@ -271,6 +271,8 @@ class Neo2612BlockEntityRendererContractsTest {
         val model = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/render/LegacyItemRendererModel.java").readText()
         assertTrue(model.contains("if (item instanceof example.MortarItem source) {"), model)
         assertTrue(model.contains("Identifier.fromNamespaceAndPath(\"example\", \"modporter_legacy_item_renderer\")"), model)
+        assertTrue(model.contains("slots.getMaterial(\"particle\")"), model)
+        assertTrue(model.contains("MissingTextureAtlasSprite.getLocation()"), model)
         assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/client/render/LegacyClientItemExtensions.java").exists())
     }
 
@@ -279,6 +281,9 @@ class Neo2612BlockEntityRendererContractsTest {
         put(root, "gradle.properties", "mod_id=example\n")
         val model = put(root, "src/main/resources/assets/example/models/item/mortar.json", """
             {"parent": "builtin/entity", "textures": {"particle": "block/cobblestone"}, "display": {"gui": {"rotation": [30, 45, 0], "scale": [0.625, 0.625, 0.625]}}}
+        """)
+        val texturelessModel = put(root, "src/main/resources/assets/example/models/item/plain_custom.json", """
+            {"parent": "builtin/entity", "gui_light": "front"}
         """)
         val before = model.readText()
         val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
@@ -293,6 +298,10 @@ class Neo2612BlockEntityRendererContractsTest {
         assertTrue(base.contains("\"display\""), base)
         val definition = legacyItemDefinitionPayload(root.resolve("src/main/resources/assets/example/items/mortar.json").readText(), "example:mortar")
         assertEquals("""{"model":{"type":"example:modporter_legacy_item_renderer","base":"example:item/mortar"}}""", definition)
+        val texturelessBase = kotlinx.serialization.json.Json.parseToJsonElement(texturelessModel.readText()).toString()
+        assertFalse(texturelessBase.contains("builtin/entity"), texturelessBase)
+        assertEquals("""{"model":{"type":"example:modporter_legacy_item_renderer","base":"example:item/plain_custom"}}""",
+            legacyItemDefinitionPayload(root.resolve("src/main/resources/assets/example/items/plain_custom.json").readText(), "example:plain_custom"))
     }
 
     @Test fun `item models reaching builtin entity through a vanilla parent bind to the custom renderer of a proven item`() {
