@@ -1,14 +1,10 @@
 name: CI
 
 on:
-  push:
-    branches:
-      - main
-      - strict-11
-      - "codex/**"
   pull_request:
     branches:
       - main
+  workflow_dispatch:
   workflow_call:
 
 permissions:
