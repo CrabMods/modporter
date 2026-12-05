@@ -1393,6 +1393,7 @@ class StructuralRefactorPass : Pass {
 
         try {
             changes.addAll(LegacyMixinMemberMoves.migrate(this, projectDir, dryRun))
+            changes.addAll(LegacyAetherDatagen.migrate(projectDir, dryRun))
         } catch (e: Exception) {
             errors.add("Legacy Mixin member move error: ${e.message}")
             return PassResult(name, changes, errors, skipped)

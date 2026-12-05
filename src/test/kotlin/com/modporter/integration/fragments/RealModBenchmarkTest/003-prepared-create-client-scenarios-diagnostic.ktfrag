@@ -819,6 +819,11 @@
             }
             .joinToString("\n")
 
+    // Use a populated dependency cache without changing the requested build or runtime checks.
+    private fun benchmarkGradleOfflineArgs(): List<String> =
+        if (System.getenv("MODPORTER_BENCHMARK_OFFLINE").equals("true", ignoreCase = true)) listOf("--offline")
+        else emptyList()
+
     private fun runGradleTask(
         projectDir: Path,
         reportsDir: Path,
@@ -832,7 +837,7 @@
         val logFile = reportsDir.resolve("$caseId-$task.log")
 
         return runProcess(
-            command + listOf(task) + additionalArguments + listOf("--no-daemon", "--stacktrace"),
+            command + listOf(task) + additionalArguments + listOf("--no-daemon", "--stacktrace") + benchmarkGradleOfflineArgs(),
             projectDir,
             logFile,
             timeoutSeconds,
@@ -867,7 +872,7 @@
                 "--stacktrace",
                 "--console=plain",
                 "-PminecraftModTestingRuntimeDirectory=$normalizedRuntimeDirectory"
-            ),
+            ) + benchmarkGradleOfflineArgs(),
             MinecraftRuntimeLease.kindForTask(task),
             sessionReceipt = MinecraftRuntimeLease.SessionReceiptContract(
                 runtimeDirectory = normalizedRuntimeDirectory,
@@ -922,7 +927,7 @@
         val result = runRuntimeProcess(
             MinecraftRuntimeLease.guard(
                 projectDir,
-                command + listOf(task, "--no-daemon", "--stacktrace") + gameTestWorld?.gradleArguments.orEmpty(),
+                command + listOf(task, "--no-daemon", "--stacktrace") + benchmarkGradleOfflineArgs() + gameTestWorld?.gradleArguments.orEmpty(),
                 MinecraftRuntimeLease.kindForTask(task),
                 harnessReceipt
             ),
