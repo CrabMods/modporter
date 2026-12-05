@@ -223,6 +223,12 @@ public class BlockModelBuilder extends ModelBuilder<BlockModelBuilder> {
             elements.forEach(element -> array.add(element.toJson(getUncheckedLocation())));
             root.add("elements", array);
         }
+        if (root.size() == 0) {
+            // An empty legacy model has no faces and used the missing sprite as its particle.
+            JsonObject particle = new JsonObject();
+            particle.addProperty("particle", "minecraft:missingno");
+            root.add("textures", particle);
+        }
         return root;
     }
 

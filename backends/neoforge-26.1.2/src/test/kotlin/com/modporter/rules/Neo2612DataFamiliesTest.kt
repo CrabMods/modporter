@@ -39,6 +39,68 @@ class Neo2612DataFamiliesTest {
         }.isEmpty())
     }
 
+    @Test fun `smithing accessory mixin keeps its legacy mannequin on the native render state`() {
+        val unit = com.github.javaparser.StaticJavaParser.parse("""
+            import net.minecraft.client.gui.screens.inventory.SmithingScreen;
+            import net.minecraft.world.entity.decoration.ArmorStand;
+            import net.minecraft.world.item.ItemStack;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin(SmithingScreen.class)
+            class PreviewMixin {
+                @Shadow @javax.annotation.Nullable private ArmorStand armorStandPreview;
+                @Inject(at = @At("HEAD"), method = "updateArmorStandPreview(Lnet/minecraft/world/item/ItemStack;)V", cancellable = true)
+                private void preview(ItemStack stack, CallbackInfo ci) {
+                    if (this.armorStandPreview != null && !stack.isEmpty()) {
+                        draw(this.armorStandPreview, stack);
+                        ci.cancel();
+                    }
+                }
+                private void draw(ArmorStand stand, ItemStack stack) {}
+            }
+        """.trimIndent())
+        val actions = com.modporter.rules.neoforge1211to2612.Neo2612SmithingPreview.plan(unit, "example.LegacyVanillaLayers")
+        assertEquals(1, actions.size)
+        actions.forEach { it() }
+        val migrated = com.github.javaparser.StaticJavaParser.parse(unit.toString()).toString()
+        assertContains(migrated, "ArmorStandRenderState armorStandPreview")
+        assertContains(migrated, "setRenderData(example.LegacyVanillaLayers.ENTITY, this.modporterSmithingStand)")
+        assertContains(migrated, "draw(this.modporterSmithingStand, stack)")
+        assertTrue(migrated.indexOf("leftHandItemState.clear()") < migrated.indexOf("ci.cancel()"))
+        assertFalse("Nullable private ArmorStandRenderState" in migrated, migrated)
+    }
+
+    @Test fun `Cumulus worker screen retires only an unread duplicate cube map`() {
+        val title = """
+            package example;
+            import net.minecraft.client.renderer.CubeMap;
+            class MenuScreen {
+                public final CubeMap CUBE_MAP = new CubeMap(EXAMPLE_CUBE);
+            }
+        """.trimIndent()
+        val menu = com.github.javaparser.StaticJavaParser.parse("""
+            package example;
+            import net.minecraft.client.renderer.CubeMap;
+            import com.aetherteam.cumulus.api.Menu;
+            class Menus {
+                static final Menu EXAMPLE = new Menu(ICON, LABEL, new MenuScreen(), new Menu.Properties().panorama(new CubeMap(EXAMPLE_CUBE)));
+            }
+        """.trimIndent())
+        val unit = com.github.javaparser.StaticJavaParser.parse(title)
+        val actions = com.modporter.rules.neoforge1211to2612.Neo2612CumulusCubeMap.plan(unit, listOf(unit, menu))
+        assertEquals(1, actions.size)
+        actions.forEach { it() }
+        assertFalse("new CubeMap" in unit.toString())
+        assertContains(menu.toString(), "panorama(new CubeMap(EXAMPLE_CUBE))")
+
+        val retained = com.github.javaparser.StaticJavaParser.parse(title.replace("CUBE_MAP = new CubeMap(EXAMPLE_CUBE);",
+            "CUBE_MAP = new CubeMap(EXAMPLE_CUBE); CubeMap renderInput() { return this.CUBE_MAP; }"))
+        assertTrue(com.modporter.rules.neoforge1211to2612.Neo2612CumulusCubeMap.plan(retained, listOf(retained, menu)).isEmpty())
+    }
+
     private fun fixture(base: Path = temp): Pair<Path, Path> {
         val source = base.resolve("input").createDirectories()
         put(source, "gradle.properties", "mod_id=example\n")

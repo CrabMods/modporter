@@ -35,6 +35,15 @@ class Neo2612LegacyModelMaterialDefaultsTest {
         assertTrue(plan().isEmpty())
         assertTrue(explicit.readText().contains("#custom")); assertTrue(custom.readText().contains("example:custom"))
     }
+    @Test fun `a model with no geometry serializes the 1_21_1 missing particle explicitly`() {
+        val empty = put("assets/example/models/block/invisible.json", "{}")
+        val updated = Json.parseToJsonElement(plan().getValue(empty)).jsonObject
+        assertEquals(setOf("textures"), updated.keys)
+        assertEquals(JsonPrimitive("minecraft:missingno"), updated.getValue("textures").jsonObject["particle"])
+        empty.writeText(updated.toString())
+        assertTrue(plan().isEmpty())
+    }
+
     @Test fun `a malformed material object is refused rather than repaired`() {
         put("assets/example/models/block/test.json", """{"parent":"block/cube_all","textures":[]}""")
         assertFailsWith<IllegalArgumentException> { plan() }

@@ -98,7 +98,7 @@ internal object Neo2612LegacyModelMaterialDefaults {
                     (node["loader"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::normId) in ALLOWED_LOADERS
                 }
                 val hasElements = chain.any { "elements" in it }
-                val needsParticle = hasAllowedLoader ||
+                val needsParticle = modelObj.isEmpty() || hasAllowedLoader ||
                     (extParent == null && hasElements) ||
                     (extParent != null && extParent in PARTICLELESS_PARENTS)
                 if (needsParticle) {

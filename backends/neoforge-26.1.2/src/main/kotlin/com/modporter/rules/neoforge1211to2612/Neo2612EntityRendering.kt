@@ -909,7 +909,8 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         // The Curios renames come first: later retypes copy the types they name. A first-person hand mixin is retargeted last.
         return curios.plan(unit) + shadowHelpers.actions[unit].orEmpty() + actions[unit].orEmpty() + boatActions + saddleActions + layerActions + firstPerson.plan(unit) +
             createHandRenderers.plan(unit) + createBacktankLayer.plan(unit) + createHatLayer?.plan(unit).orEmpty() + renderEvents.plan(unit) +
-            factoryValues.plan(unit)
+            factoryValues.plan(unit) +
+            Neo2612SmithingPreview.plan(unit, "$pkg.LegacyVanillaLayers".takeIf { vanillaLayers.used })
     }
 
     /**
