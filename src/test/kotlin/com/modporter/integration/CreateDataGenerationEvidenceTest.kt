@@ -60,6 +60,17 @@ class CreateDataGenerationEvidenceTest {
     }
 
     @Test
+    fun `seals offline datagen and rejects other launcher arguments`() {
+        val offline = fixture()
+        offline.writeRuntimeLease(listOf("--offline"))
+        CreateDataGenerationEvidence.verifyReference(offline.seal(), offline.reportsDir)
+
+        val extra = fixture()
+        extra.writeRuntimeLease(listOf("--offline", "--quiet"))
+        assertFailsWith<IllegalArgumentException> { extra.seal() }
+    }
+
+    @Test
     fun `rejects missing empty wrong-count and generated-packaged mismatch`() {
         val missing = fixture()
         Files.delete(missing.generated("oxidizables.json"))
@@ -188,10 +199,10 @@ class CreateDataGenerationEvidenceTest {
             }
         }
 
-        fun writeRuntimeLease() {
+        fun writeRuntimeLease(additionalArguments: List<String> = emptyList()) {
             val projectRoot = modDir.toAbsolutePath().normalize()
             val runtimeDirectory = projectRoot.resolve("run")
-            val source = launcherSource(projectRoot, runtimeDirectory)
+            val source = launcherSource(projectRoot, runtimeDirectory, additionalArguments)
             runDataLauncher = projectRoot.resolve(
                 "build/minecraft-mod-testing/nested-launchers/command-${sha256(source.toByteArray())}.ps1"
             )
@@ -251,14 +262,18 @@ class CreateDataGenerationEvidenceTest {
         private fun jsonString(value: String): String =
             "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
-        private fun launcherSource(projectRoot: Path, runtimeDirectory: Path): String =
-            listOf(
+        private fun launcherSource(
+            projectRoot: Path,
+            runtimeDirectory: Path,
+            additionalArguments: List<String>
+        ): String =
+            (listOf(
                 "runData",
                 "--no-daemon",
                 "--stacktrace",
                 "--console=plain",
                 "-PminecraftModTestingRuntimeDirectory=$runtimeDirectory"
-            ).joinToString(",\n") { "    ${powerShellLiteral(it)}" }.let { arguments ->
+            ) + additionalArguments).joinToString(",\n") { "    ${powerShellLiteral(it)}" }.let { arguments ->
                 """
                     ${'$'}ErrorActionPreference = 'Stop'
                     & 'preflight.ps1' -Guard 'runtime_process_guard.ps1' -ExpectedGuardSha256 'fixture' -Scope ${powerShellLiteral(projectRoot.toString())}

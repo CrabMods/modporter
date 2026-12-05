@@ -274,7 +274,7 @@ object CreateDataGenerationEvidence {
             "--console=plain",
             "-PminecraftModTestingRuntimeDirectory=$runtimeDirectory"
         )
-        require(actualArguments == expectedArguments) {
+        require(actualArguments == expectedArguments || actualArguments == expectedArguments + "--offline") {
             "Create runData nested launcher command differs"
         }
         return FileEvidence(path, bytes.size.toLong(), sha256(bytes))
