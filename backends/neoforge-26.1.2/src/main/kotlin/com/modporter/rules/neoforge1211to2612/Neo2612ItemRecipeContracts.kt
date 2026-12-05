@@ -131,6 +131,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
+        Neo2612AetherRepairTemplates.plan(unit).takeIf { it.isNotEmpty() }?.let { late.getOrPut(unit) { mutableListOf() } += it }
         itemNameBlockItems(unit)
         craftingRemainders(unit, actions)
         craftNotifications(unit, actions)

@@ -1160,6 +1160,41 @@ class Neo2612ItemRecipeContractsTest {
         assertTrue(provider.readText().contains("new Drops(new net.minecraft.world.level.storage.loot.predicates.LootItemCondition[0], net.neoforged.neoforge.common.loot.IGlobalLootModifier.DEFAULT_PRIORITY, \"x\")"), provider.readText())
     }
 
+    @Test fun `Aether repair constructors leave item component loading until native template materialization`() {
+        val parent = com.github.javaparser.StaticJavaParser.parse("""
+            package com.aetherteam.aether.recipe.recipes.item;
+            public abstract class AbstractAetherCookingRecipe extends AbstractCookingRecipe {
+                public AbstractAetherCookingRecipe(RecipeType<?> type, String group, AetherBookCategory category, Ingredient ingredient, ItemStack result, float experience, int ticks) {
+                    super(type, group, CookingBookCategory.MISC, ingredient, result, experience, ticks);
+                    this.category = category;
+                }
+            }
+        """.trimIndent())
+        val repair = com.github.javaparser.StaticJavaParser.parse("""
+            package com.aetherteam.aether.recipe.recipes.item;
+            public class AltarRepairRecipe extends AbstractAetherCookingRecipe {
+                public AltarRepairRecipe(String group, AetherBookCategory category, Ingredient ingredient, int ticks) {
+                    super(TYPE, group, category, ingredient, ingredient.getItems()[0], 0.0F, ticks);
+                }
+            }
+        """.trimIndent())
+        val rule = com.modporter.rules.neoforge1211to2612.Neo2612AetherRepairTemplates
+        val late = rule.plan(parent) + rule.plan(repair)
+        val constructor = parent.types.single().asClassOrInterfaceDeclaration().constructors.single()
+        val invocation = constructor.body.statements.first().asExplicitConstructorInvocationStmt()
+        val nativeArguments = listOf(
+            "info", "book", "ingredient", "LegacyRecipeCompat.templateFromStack(result)", "experience", "ticks"
+        ).map { com.github.javaparser.StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>(it) }
+        invocation.arguments = com.github.javaparser.ast.NodeList(nativeArguments)
+        late.forEach { it() }
+        val migrated = parent.toString()
+        assertContains(migrated, "ItemStackTemplate result")
+        assertContains(migrated, "this(type, group, category, ingredient, LegacyRecipeCompat.templateFromStack(result), experience, ticks);")
+        assertContains(migrated, "super(info, book, ingredient, result, experience, ticks);")
+        assertContains(repair.toString(), "new net.minecraft.world.item.ItemStackTemplate(ingredient.items().findFirst().orElseThrow())")
+        assertFalse("getItems()" in repair.toString())
+    }
+
     @Test fun `loot codecs store stack templates and materialize only during loot application`() {
         val (source, api) = fixture("loot-stack")
         put(api, "net/minecraft/core/Holder.java", "package net.minecraft.core; public interface Holder<T> {}")
