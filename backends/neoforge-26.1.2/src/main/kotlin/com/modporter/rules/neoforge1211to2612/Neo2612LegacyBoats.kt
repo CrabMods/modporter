@@ -464,6 +464,15 @@ internal class Neo2612LegacyBoats(private val project: Path, units: List<Compila
                         "this project's Boat.Type extension; it must choose its own model and texture (getModelWithLocation)"
                 }
             }
+            val isProjectBoat = declaration.fullyQualifiedName.orElse(null) in projectBoats && !mixin
+            if (isProjectBoat && base != BOAT && base != CHEST_BOAT) {
+                for (method in declaration.methods) {
+                    if (method.nameAsString == "getDropItem" && method.parameters.isEmpty()) add(unit) { method.setName("legacyDropItem") }
+                }
+            }
+            if (!mixin && isContainerEntityOrVehicle(declaration)) {
+                migrateContainerAndVehicle(unit, declaration)
+            }
             if (base != BOAT && base != CHEST_BOAT || mixin) continue
             used = true
             val legacy = if (base == BOAT) "LegacyBoat" else "LegacyChestBoat"
@@ -544,6 +553,76 @@ internal class Neo2612LegacyBoats(private val project: Path, units: List<Compila
                         val replacement = MethodCallExpr(StaticJavaParser.parseExpression("$entity.LegacyBoat"), "variantOf")
                         call.replace(replacement)
                         replacement.addArgument(if (self) StaticJavaParser.parseExpression("($ABSTRACT_BOAT) (Object) this") else scope)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isContainerEntityOrVehicle(declaration: ClassOrInterfaceDeclaration): Boolean =
+        runCatching {
+            val resolved = declaration.resolve()
+            resolved.allAncestors.any {
+                it.qualifiedName == "net.minecraft.world.entity.vehicle.ContainerEntity" ||
+                    it.qualifiedName == "net.minecraft.world.entity.vehicle.VehicleEntity"
+            }
+        }.getOrDefault(false)
+
+    private fun migrateContainerAndVehicle(unit: CompilationUnit, declaration: ClassOrInterfaceDeclaration) {
+        val lootRenames = mapOf(
+            "getLootTable" to "getContainerLootTable",
+            "setLootTable" to "setContainerLootTable",
+            "getLootTableSeed" to "getContainerLootTableSeed",
+            "setLootTableSeed" to "setContainerLootTableSeed"
+        )
+        for (method in declaration.methods) {
+            lootRenames[method.nameAsString]?.let { renamed ->
+                if (method.parameters.size <= 1) add(unit) { method.setName(renamed) }
+            }
+            if (method.nameAsString == "destroy" && method.parameters.size == 1 &&
+                runCatching { method.getParameter(0).type.resolve().describe() }.getOrNull() == "net.minecraft.world.damagesource.DamageSource"
+            ) {
+                val srcParam = method.getParameter(0).nameAsString
+                add(unit) {
+                    val levelParam = "modporterServerLevel"
+                    method.parameters.addFirst(com.github.javaparser.ast.body.Parameter(
+                        StaticJavaParser.parseType("net.minecraft.server.level.ServerLevel"), levelParam
+                    ))
+                    for (call in method.findAll(MethodCallExpr::class.java)) {
+                        if (call.scope.orElse(null) is SuperExpr && call.nameAsString == "destroy" && call.arguments.size == 1) {
+                            call.arguments.addFirst(NameExpr(levelParam))
+                        } else if (call.nameAsString == "chestVehicleDestroyed" && call.arguments.size == 3) {
+                            call.setArgument(1, NameExpr(levelParam))
+                        }
+                    }
+                }
+            }
+        }
+        for (call in declaration.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString in lootRenames && call.arguments.size <= 1) {
+                val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
+                if (resolved != null && resolved.declaringType().let {
+                        it.qualifiedName == "net.minecraft.world.entity.vehicle.ContainerEntity" ||
+                            it.qualifiedName == declaration.fullyQualifiedName.orElse(null)
+                    }
+                ) {
+                    add(unit) { call.setName(lootRenames.getValue(call.nameAsString)) }
+                }
+            }
+            if (call.nameAsString == "angerNearbyPiglins" && call.arguments.size == 2) {
+                val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
+                if (resolved != null && resolved.isStatic &&
+                    resolved.declaringType().qualifiedName == "net.minecraft.world.entity.monster.piglin.PiglinAi"
+                ) {
+                    add(unit) {
+                        val player = call.getArgument(0).clone()
+                        val anger = call.getArgument(1).clone()
+                        val stmt = call.findAncestor(com.github.javaparser.ast.stmt.ExpressionStmt::class.java).orElse(null)
+                        if (stmt != null && player is NameExpr) {
+                            stmt.replace(StaticJavaParser.parseStatement(
+                                "if (${player.nameAsString}.level() instanceof net.minecraft.server.level.ServerLevel) net.minecraft.world.entity.monster.piglin.PiglinAi.angerNearbyPiglins((net.minecraft.server.level.ServerLevel) ${player.nameAsString}.level(), ${player.nameAsString}, $anger);"
+                            ))
+                        }
                     }
                 }
             }

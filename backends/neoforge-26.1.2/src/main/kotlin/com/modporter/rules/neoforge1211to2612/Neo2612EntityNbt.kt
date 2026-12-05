@@ -59,6 +59,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
     private val users = mutableSetOf<Path>()
     private val checked = mutableSetOf<Path>()
     private val keyUsers = mutableSetOf<Path>()
+    private val flyingMobUsers = mutableSetOf<Path>()
     private val createSnapshot = Neo2612CreateSourceSnapshot()
     private val notes = mutableMapOf<Path, MutableSet<com.modporter.core.pipeline.ReportNote>>()
 
@@ -90,6 +91,18 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
                 unit.storage.map { it.path.fileName.toString() }.orElse("?")
         }
         overrides(unit)
+        if (!Neo2612EntityRendering.isMixinUnit(unit) && (
+                unit.imports.any {
+                    !it.isStatic && (it.nameAsString == FLYING_MOB || (it.isAsterisk && it.nameAsString == "net.minecraft.world.entity" &&
+                        unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { t -> t.nameAsString == "FlyingMob" }))
+                } ||
+                unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any {
+                    (it.nameAsString == "FlyingMob" || it.toString().endsWith("FlyingMob")) &&
+                        runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == FLYING_MOB
+                }
+            )) {
+            flyingMobUsers.add(key(project))
+        }
         val helper = lazy { use(project); "${packageName(project)}.LegacyEntityNbt" }
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             val write = dataMethod(method) ?: continue
@@ -100,8 +113,9 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             val name = call.nameAsString
             if (name !in CALL_NAMES) continue
             // Cheap source gates: every migrated compound member is named with a tag type, an entity type or its builder.
-            if (name in setOf("create", "build") && !text.contains("EntityType")) continue
-            if (name in setOf("save", "load", "createTag", "fromTag", "loadWithComponents") && !text.contains("Tag")) continue
+            if (name == "build" && !text.contains("EntityType")) continue
+            if (name == "create" && call.arguments.size != 1 && !text.contains("EntityType")) continue
+            if (name in setOf("save", "load", "createTag", "fromTag") && !text.contains("Tag")) continue
             val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             val owner = resolved.declaringType()
             val params = parameters(resolved)
@@ -129,7 +143,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
                     require(scope != null && scope.toString() in setOf(EFFECT, "MobEffectInstance")) { "Static MobEffectInstance#load needs a type receiver: $call" }
                     actions += call to { call.setScope(StaticJavaParser.parseExpression(helper.value)); call.setName("loadEffect") }
                 }
-                name == "loadWithComponents" && params == listOf(COMPOUND, PROVIDER) && owner.qualifiedName == BLOCK_ENTITY -> {
+                name == "loadWithComponents" && params == listOf(COMPOUND, PROVIDER) && isA(owner, BLOCK_ENTITY) -> {
                     note(project, unit, call, "26.1.2 BlockEntity#loadWithComponents (BlockEntity.java:106-109) sets the components to EMPTY when the " +
                         "stored components do not parse, where 1.21.1 (BlockEntity.java:82-88) warned and kept the parsed part (platform change, lead decision 5)")
                     instance(call, BLOCK_ENTITY, "loadWithComponents", helper, types, actions)
@@ -170,6 +184,9 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
     fun generated(project: Path): Map<Path, String> {
         val pkg = packageName(project)
         val output = linkedMapOf<Path, String>()
+        if (key(project) in flyingMobUsers) {
+            output[project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyFlyingMob.java")] = template("LegacyFlyingMob").replace("@PACKAGE@", pkg)
+        }
         if (key(project) in keyUsers) {
             output[project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyEntityTypeKeys.java")] = template("LegacyEntityTypeKeys").replace("@PACKAGE@", pkg)
         }
@@ -220,6 +237,14 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
                 (if (write) "new ${tag.type}();" else "${helper.value}.tag($name);"))
             method.setParameters(NodeList(Parameter(StaticJavaParser.parseClassOrInterfaceType(
                 if (write) "net.minecraft.world.level.storage.ValueOutput" else "net.minecraft.world.level.storage.ValueInput"), name)))
+            val chestMethod = if (write) "addChestVehicleSaveData" else "readChestVehicleSaveData"
+            for (chestCall in body.findAll(MethodCallExpr::class.java)) {
+                if (chestCall.nameAsString == chestMethod && chestCall.arguments.size == 2 &&
+                    chestCall.getArgument(0).let { it is NameExpr && it.nameAsString == tag.nameAsString }
+                ) {
+                    chestCall.setArguments(NodeList(NameExpr(name)))
+                }
+            }
             if (write) {
                 val store = StaticJavaParser.parseStatement("$name.store(${tag.nameAsString});")
                 if (returns) body.setStatements(NodeList(header, TryStmt(BlockStmt(NodeList(body.statements.toList())), NodeList(), BlockStmt(NodeList(store)))))
@@ -250,19 +275,34 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             method?.nameAsString == "verifyInitialEntity" &&
             enclosingClass(call)?.fullyQualifiedName?.orElse(null) == "com.simibubi.create.content.logistics.box.PackageEntity" &&
             receiver.toString() == "itemEntity" && call.getArgument(0).toString() == "nbt" && createSnapshot.matches(project)
-        val invoker = if (packageSave) mixins.register(project, Neo2612GeneratedMixins.Mixin(
-            "LegacyPackageItemSave", template("LegacyPackageItemSave"), owner,
-            "net/minecraft/world/entity/item/ItemEntity.java",
-            "f7bf28cd189136b340f65f6c7be26da1c586a0aa858d8f753eb1e7687ab2aa50",
-            family = "Create package source item save"
-        )) else null
+        val externalAccess = !packageSave && scope != null && scope !is SuperExpr && scope !is ThisExpr
+        val invoker = when {
+            packageSave -> mixins.register(project, Neo2612GeneratedMixins.Mixin(
+                "LegacyPackageItemSave", template("LegacyPackageItemSave"), owner,
+                "net/minecraft/world/entity/item/ItemEntity.java",
+                "f7bf28cd189136b340f65f6c7be26da1c586a0aa858d8f753eb1e7687ab2aa50",
+                family = "Create package source item save"
+            ))
+            externalAccess -> mixins.register(project, Neo2612GeneratedMixins.Mixin(
+                "LegacyEntityDataAccess", template("LegacyEntityDataAccess"), ENTITY,
+                "net/minecraft/world/entity/Entity.java",
+                "f03d8ba41fc253b97855aea7f39e058e003c76eabd22df41229d95f0c3b7e1cd",
+                family = "External entity additional save data access"
+            ))
+            else -> null
+        }
         actions += call to {
             val entity: Expression = when (val current = call.scope.orElse(null)) {
                 null, is SuperExpr -> ThisExpr()
                 else -> current
             }
-            val target = if (invoker == null) MethodReferenceExpr(receiver, null, call.nameAsString) else
-                MethodReferenceExpr(EnclosedExpr(CastExpr(StaticJavaParser.parseType(invoker), receiver)), null, "modporter${'$'}saveAdditional")
+            val methodName = when {
+                packageSave -> "modporter${'$'}saveAdditional"
+                externalAccess -> if (write) "modporter${'$'}saveAdditional" else "modporter${'$'}readAdditional"
+                else -> call.nameAsString
+            }
+            val target = if (invoker == null) MethodReferenceExpr(receiver, null, methodName) else
+                MethodReferenceExpr(EnclosedExpr(CastExpr(StaticJavaParser.parseType(invoker), receiver)), null, methodName)
             call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), if (write) "save" else "load",
                 NodeList(call.getArgument(0), entity, target)))
         }
@@ -418,6 +458,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         private const val PROVIDER = "net.minecraft.core.HolderLookup.Provider"
         private const val DEFERRED_REGISTER = "net.neoforged.neoforge.registries.DeferredRegister"
         private const val MOB_SPAWN_TYPE = "net.minecraft.world.entity.MobSpawnType"
+        private const val FLYING_MOB = "net.minecraft.world.entity.FlyingMob"
         /** The item stack version key of LegacyNbt / LegacyEntityNbt (their templates declare it as DATA_VERSION). */
         const val ITEM_DATA_VERSION = "modporter:data_version"
         /** minecraft-patched-26.1.2.126-sources.jar net/minecraft/world/food/FoodData.java */
@@ -427,6 +468,6 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             "loadWithComponents", "getExhaustionLevel", "setExhaustion", "build")
 
         /** Source APIs this family migrates, for the per-file symbol gate. */
-        val names = listOf(ENTITY, ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, BLOCK_ENTITY)
+        val names = listOf(ENTITY, ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, BLOCK_ENTITY, FLYING_MOB)
     }
 }

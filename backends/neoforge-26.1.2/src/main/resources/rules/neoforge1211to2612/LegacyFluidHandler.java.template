@@ -8,12 +8,25 @@ import net.neoforged.neoforge.transfer.ResourceHandlerUtil;
 import net.neoforged.neoforge.transfer.TransferPreconditions;
 import net.neoforged.neoforge.transfer.fluid.FluidResource;
 import net.neoforged.neoforge.transfer.fluid.FluidUtil;
+import net.neoforged.neoforge.transfer.transaction.SnapshotJournal;
 import net.neoforged.neoforge.transfer.transaction.Transaction;
 import net.neoforged.neoforge.transfer.transaction.TransactionContext;
 
 /** Source fluid operations and native transactional resources share one journaled storage. */
 @SuppressWarnings({"removal", "deprecation"})
 public interface LegacyFluidHandler extends IFluidHandler, ResourceHandler<FluidResource> {
+    static void afterCommit(Runnable observer) {
+        TransactionContext transaction = Transaction.getCurrentOpenedTransaction();
+        if (transaction == null) {
+            observer.run();
+            return;
+        }
+        new SnapshotJournal<Boolean>() {
+            @Override protected Boolean createSnapshot() { return Boolean.TRUE; }
+            @Override protected void revertToSnapshot(Boolean unused) {}
+            @Override protected void onRootCommit(Boolean unused) { observer.run(); }
+        }.updateSnapshots(transaction);
+    }
     static LegacyFluidHandler wrap(ResourceHandler<FluidResource> resources) {
         return resources == null ? null : resources instanceof LegacyFluidHandler legacy ? legacy : new Native(resources);
     }

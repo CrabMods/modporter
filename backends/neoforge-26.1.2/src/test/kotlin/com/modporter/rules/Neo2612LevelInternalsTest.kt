@@ -6,6 +6,7 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.*
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.neoforge1211to2612.Neo2612AccessWidenings
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
 import com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins
 import org.junit.jupiter.api.Test
@@ -143,6 +144,12 @@ class Neo2612LevelInternalsTest {
             "net/minecraft/world/level/chunk/ChunkGeneratorStructureState.java" to "package net.minecraft.world.level.chunk; public class ChunkGeneratorStructureState {}",
             "net/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager.java" to
                 "package net.minecraft.world.level.levelgen.structure.templatesystem; public class StructureTemplateManager {}",
+            "net/minecraft/resources/ResourceKey.java" to "package net.minecraft.resources; public class ResourceKey<T> {}",
+            "net/minecraft/core/SectionPos.java" to "package net.minecraft.core; public class SectionPos {}",
+            "net/minecraft/world/level/levelgen/structure/StructureSet.java" to """
+                package net.minecraft.world.level.levelgen.structure;
+                public class StructureSet { public static class StructureSelectionEntry {} }
+            """.trimIndent(),
             "net/minecraft/world/level/chunk/ChunkGenerator.java" to """
                 package net.minecraft.world.level.chunk;
                 public abstract class ChunkGenerator {
@@ -151,6 +158,11 @@ class Neo2612LevelInternalsTest {
                         net.minecraft.world.level.levelgen.GenerationStep.Carving step);
                     public void createStructures(net.minecraft.core.RegistryAccess access, ChunkGeneratorStructureState state, net.minecraft.world.level.StructureManager structures,
                         ChunkAccess chunk, net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager templates) {}
+                    protected boolean tryGenerateStructure(net.minecraft.world.level.levelgen.structure.StructureSet.StructureSelectionEntry entry,
+                        net.minecraft.world.level.StructureManager structures, net.minecraft.core.RegistryAccess access,
+                        net.minecraft.world.level.levelgen.RandomState random,
+                        net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager templates,
+                        long seed, ChunkAccess chunk, net.minecraft.world.level.ChunkPos pos, net.minecraft.core.SectionPos section) { return false; }
                 }
             """.trimIndent(),
             "net/minecraft/world/entity/Entity.java" to """
@@ -169,12 +181,12 @@ class Neo2612LevelInternalsTest {
         return source to api
     }
 
-    private fun pass(source: Path, api: Path) = run {
+    private fun pass(source: Path, api: Path, widenings: Neo2612AccessWidenings = Neo2612AccessWidenings()) = run {
         val solver = CombinedTypeSolver()
         val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
         solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
         val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
-        Neo2612ApiTypesPass(context, { config }, { solver }, mixins = Neo2612GeneratedMixins()).apply(source)
+        Neo2612ApiTypesPass(context, { config }, { solver }, mixins = Neo2612GeneratedMixins(), widenings = widenings).apply(source)
     }
 
     private val helper = "com.modporter.generated.example.v2612.server.LegacyServerApis"
@@ -446,5 +458,56 @@ class Neo2612LevelInternalsTest {
             val result = pass(source, api)
             assertTrue(result.errors.any { case.second in it }, "$name: " + result.errors.joinToString())
         }
+    }
+
+    @Test fun `tryGenerateStructure inside createStructures lambdas receives the level key and records widening while outside calls fail closed`() {
+        val (source, api) = fixture()
+        val gen = put(source, "src/main/java/example/StructureGen.java", """
+            package example;
+            import java.util.List;
+            import net.minecraft.core.RegistryAccess;
+            import net.minecraft.core.SectionPos;
+            import net.minecraft.world.level.ChunkPos;
+            import net.minecraft.world.level.StructureManager;
+            import net.minecraft.world.level.chunk.ChunkAccess;
+            import net.minecraft.world.level.chunk.ChunkGenerator;
+            import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
+            import net.minecraft.world.level.levelgen.RandomState;
+            import net.minecraft.world.level.levelgen.structure.StructureSet;
+            import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
+            abstract class StructureGen extends ChunkGenerator {
+                @Override
+                public void createStructures(RegistryAccess access, ChunkGeneratorStructureState state, StructureManager structures,
+                                             ChunkAccess chunk, StructureTemplateManager templates) {
+                    List<StructureSet.StructureSelectionEntry> entries = List.of();
+                    entries.forEach(entry -> this.tryGenerateStructure(entry, structures, access, null, templates, 0L, chunk, null, null));
+                }
+            }
+        """.trimIndent())
+        val widenings = Neo2612AccessWidenings()
+        val result = pass(source, api, widenings)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = gen.readText()
+        assertTrue(text.contains("ResourceKey<net.minecraft.world.level.Level> level"), text)
+        assertTrue(text.contains("this.tryGenerateStructure(entry, structures, access, null, templates, 0L, chunk, null, null, level)"), text)
+        val atLines = widenings.entries(source).map { it.line }
+        assertTrue(atLines.any { it.startsWith("public net.minecraft.world.level.chunk.ChunkGenerator tryGenerateStructure(") }, atLines.toString())
+
+        val (badSource, badApi) = fixture(temp.resolve("outside-try").createDirectories())
+        put(badSource, "src/main/java/example/Outside.java", """
+            package example;
+            import net.minecraft.world.level.chunk.ChunkGenerator;
+            abstract class Outside extends ChunkGenerator {
+                void helper(net.minecraft.world.level.levelgen.structure.StructureSet.StructureSelectionEntry entry,
+                            net.minecraft.world.level.StructureManager structures, net.minecraft.core.RegistryAccess access,
+                            net.minecraft.world.level.levelgen.RandomState random,
+                            net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager templates,
+                            net.minecraft.world.level.chunk.ChunkAccess chunk) {
+                    this.tryGenerateStructure(entry, structures, access, random, templates, 0L, chunk, null, null);
+                }
+            }
+        """.trimIndent())
+        val badResult = pass(badSource, badApi)
+        assertTrue(badResult.errors.isNotEmpty(), "Expected outside tryGenerateStructure call to fail closed")
     }
 }

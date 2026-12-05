@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.LinkedHashMap;
 import net.minecraft.CrashReport;
 import net.minecraft.CrashReportCategory;
 import net.minecraft.ReportedException;
@@ -10,9 +12,13 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.debug.DebugScreenEntries;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
+import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -53,16 +59,15 @@ public final class LegacyEntityDispatcher {
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static <E extends Entity> void render(EntityRenderDispatcher dispatcher, E entity, double x, double y, double z, float yRot, float partialTick,
                                                  PoseStack poseStack, MultiBufferSource buffers, int packedLight) {
-        LegacySubmissions.Active active = LegacySubmissions.current();
-        if (active.buffers() != buffers) {
-            throw new IllegalStateException("A 1.21.1 dispatcher render inside a legacy render body must draw into that body's buffers");
-        }
+        LegacySubmissions.Active active = LegacySubmissions.currentOrNull();
+        boolean sameSubmission = active != null && active.buffers() == buffers;
         EntityRenderer renderer = dispatcher.getRenderer(entity);
         try {
             EntityRenderState state = renderer.createRenderState(entity, partialTick);
             if (state instanceof LegacySubmissions.Yawed yawed) {
                 yawed.modporterYaw(yRot);
-            } else if (!LegacyVanillaLayers.vanillaLiving(renderer, entity)) {
+            } else if (!LegacyVanillaLayers.vanillaLiving(renderer, entity)
+                    && !(renderer.getClass().getPackageName().startsWith("net.minecraft.client.renderer.entity") && yRot == 0.0F)) {
                 // Another mod's renderer: its 26.1.2 extraction takes no yaw, and its 1.21.1 use of the yaw argument is unknown.
                 throw new IllegalStateException("The renderer " + renderer.getClass().getName() + " of " + entity.getType()
                     + " is neither a legacy renderer nor a vanilla living renderer, so a 1.21.1 dispatcher render's yaw has no exact 26.1.2 form");
@@ -70,29 +75,76 @@ public final class LegacyEntityDispatcher {
             // A 26.1.2 vanilla living renderer draws the entity as 26.1.2 vanilla does, with the passed light (its submit draws the
             // state's lightCoords); its 1.21.1 counterpart never read the yaw argument.
             state.lightCoords = packedLight;
-            state.outlineColor = active.buffers().outlineColor();
+            state.outlineColor = sameSubmission ? active.buffers().outlineColor() : 0;
             Minecraft minecraft = Minecraft.getInstance();
             CameraRenderState camera = new CameraRenderState();
             minecraft.gameRenderer.getMainCamera().extractRenderState(camera, partialTick);
             Vec3 offset = renderer.getRenderOffset(state);
             poseStack.pushPose();
             poseStack.translate(x + offset.x(), y + offset.y(), z + offset.z());
-            renderer.submit(state, poseStack, active.collector(), camera);
-            if (entity.displayFireAnimation()) {
-                renderFlame(poseStack, buffers, entity, Mth.rotationAroundAxis(Mth.Y_AXIS, camera.orientation, new Quaternionf()));
-            }
-            poseStack.translate(-offset.x(), -offset.y(), -offset.z());
-            // 1.21.1 GUI entity renders (InventoryScreen.renderEntityInInventory) turned the dispatcher's shadows off around their
-            // render; a 26.1.2 GUI entity render submits with a camera state no level frame extracted (GuiEntityRenderer:
-            // new CameraRenderState(), initialized false; Camera#extractRenderState copies the initialized level camera).
-            CameraRenderState submitted = LegacySubmissions.submitCamera(active);
-            boolean gui = submitted != null && !submitted.initialized;
-            if (!gui && !state.shadowPieces.isEmpty()) {
-                active.collector().submitShadow(poseStack, state.shadowRadius, state.shadowPieces);
-            }
-            if (minecraft.debugEntries.isCurrentlyEnabled(DebugScreenEntries.ENTITY_HITBOXES) && !entity.isInvisible() && !minecraft.showOnlyReducedInfo()) {
-                float width = Math.max(2.5F, (float) minecraft.getWindow().getWidth() / 1920.0F * 2.5F);
-                renderHitbox(poseStack, buffers.getBuffer(RenderTypes.lines()), entity, partialTick, width);
+            if (sameSubmission) {
+                SubmitNodeCollector collector = active.collector();
+                renderer.submit(state, poseStack, collector, camera);
+                if (entity.displayFireAnimation()) {
+                    renderFlame(poseStack, buffers, entity, Mth.rotationAroundAxis(Mth.Y_AXIS, camera.orientation, new Quaternionf()));
+                }
+                poseStack.translate(-offset.x(), -offset.y(), -offset.z());
+                // 1.21.1 GUI entity renders (InventoryScreen.renderEntityInInventory) turned the dispatcher's shadows off around their
+                // render; a 26.1.2 GUI entity render submits with a camera state no level frame extracted (GuiEntityRenderer:
+                // new CameraRenderState(), initialized false; Camera#extractRenderState copies the initialized level camera).
+                CameraRenderState submitted = LegacySubmissions.submitCamera(active);
+                boolean gui = submitted != null && !submitted.initialized;
+                if (!gui && !state.shadowPieces.isEmpty()) {
+                    collector.submitShadow(poseStack, state.shadowRadius, state.shadowPieces);
+                }
+                if (minecraft.debugEntries.isCurrentlyEnabled(DebugScreenEntries.ENTITY_HITBOXES) && !entity.isInvisible() && !minecraft.showOnlyReducedInfo()) {
+                    float width = Math.max(2.5F, (float) minecraft.getWindow().getWidth() / 1920.0F * 2.5F);
+                    renderHitbox(poseStack, buffers.getBuffer(RenderTypes.lines()), entity, partialTick, width);
+                }
+            } else {
+                SubmitNodeStorage nodes = new SubmitNodeStorage();
+                ByteBufferBuilder unusedBuffer = new ByteBufferBuilder(1);
+                MultiBufferSource.BufferSource forwarding = new MultiBufferSource.BufferSource(unusedBuffer, new LinkedHashMap<>()) {
+                    @Override
+                    public VertexConsumer getBuffer(RenderType type) {
+                        return buffers.getBuffer(type);
+                    }
+                };
+                FeatureRenderDispatcher features = new FeatureRenderDispatcher(nodes, minecraft.getModelManager(), forwarding,
+                    minecraft.getAtlasManager(), minecraft.renderBuffers().outlineBufferSource(), forwarding, minecraft.font,
+                    minecraft.gameRenderer.getGameRenderState());
+                LegacyEntityBuffers standaloneBuffers = new LegacyEntityBuffers(nodes, 0);
+                CameraRenderState submitCamera = LegacySubmissions.cameraFor(buffers);
+                if (submitCamera == null) {
+                    submitCamera = camera;
+                }
+                LegacySubmissions.Active standaloneActive = LegacySubmissions.push(state, entity, nodes, submitCamera, standaloneBuffers);
+                try {
+                    renderer.submit(state, poseStack, nodes, camera);
+                    if (entity.displayFireAnimation()) {
+                        renderFlame(poseStack, buffers, entity, Mth.rotationAroundAxis(Mth.Y_AXIS, camera.orientation, new Quaternionf()));
+                    }
+                    poseStack.translate(-offset.x(), -offset.y(), -offset.z());
+                    if (!state.shadowPieces.isEmpty()) {
+                        nodes.submitShadow(poseStack, state.shadowRadius, state.shadowPieces);
+                    }
+                    if (minecraft.debugEntries.isCurrentlyEnabled(DebugScreenEntries.ENTITY_HITBOXES) && !entity.isInvisible() && !minecraft.showOnlyReducedInfo()) {
+                        float width = Math.max(2.5F, (float) minecraft.getWindow().getWidth() / 1920.0F * 2.5F);
+                        renderHitbox(poseStack, buffers.getBuffer(RenderTypes.lines()), entity, partialTick, width);
+                    }
+                    standaloneBuffers.submit();
+                    features.renderAllFeatures();
+                } finally {
+                    try {
+                        LegacySubmissions.pop(standaloneActive);
+                    } finally {
+                        try {
+                            features.close();
+                        } finally {
+                            unusedBuffer.close();
+                        }
+                    }
+                }
             }
             poseStack.popPose();
         } catch (Throwable throwable) {

@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.util.List;
+import java.util.Objects;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.util.ExtraCodecs;
+import net.minecraft.util.random.WeightedList;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.level.biome.MobSpawnSettings;
+
+public final class LegacySpawnerData extends LegacyWeightedEntry.IntrusiveBase {
+    public static final MapCodec<LegacySpawnerData> MAP_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
+        BuiltInRegistries.ENTITY_TYPE.byNameCodec().fieldOf("type").forGetter(data -> data.type),
+        LegacyWeight.CODEC.fieldOf("weight").forGetter(LegacyWeightedEntry::getWeight),
+        ExtraCodecs.POSITIVE_INT.fieldOf("minCount").forGetter(data -> data.minCount),
+        ExtraCodecs.POSITIVE_INT.fieldOf("maxCount").forGetter(data -> data.maxCount)
+    ).apply(instance, LegacySpawnerData::new));
+    public static final Codec<LegacySpawnerData> CODEC = MAP_CODEC.codec();
+
+    public final EntityType<?> type;
+    public final int minCount;
+    public final int maxCount;
+
+    public LegacySpawnerData(EntityType<?> type, int weight, int minCount, int maxCount) {
+        this(type, LegacyWeight.of(weight), minCount, maxCount);
+    }
+
+    public LegacySpawnerData(EntityType<?> type, LegacyWeight weight, int minCount, int maxCount) {
+        super(weight);
+        this.type = type;
+        this.minCount = minCount;
+        this.maxCount = maxCount;
+    }
+
+    public EntityType<?> type() {
+        return this.type;
+    }
+
+    public int minCount() {
+        return this.minCount;
+    }
+
+    public int maxCount() {
+        return this.maxCount;
+    }
+
+    public MobSpawnSettings.SpawnerData toVanilla() {
+        return new MobSpawnSettings.SpawnerData(this.type, this.minCount, this.maxCount);
+    }
+
+    public static WeightedList<MobSpawnSettings.SpawnerData> toVanillaWeightedList(List<? extends LegacySpawnerData> entries) {
+        WeightedList.Builder<MobSpawnSettings.SpawnerData> builder = WeightedList.builder();
+        for (LegacySpawnerData entry : entries) {
+            builder.add(entry.toVanilla(), entry.getWeight().asInt());
+        }
+        return builder.build();
+    }
+
+    public static WeightedList<MobSpawnSettings.SpawnerData> toVanillaWeightedList(LegacyWeightedRandomList<? extends LegacySpawnerData> list) {
+        WeightedList.Builder<MobSpawnSettings.SpawnerData> builder = WeightedList.builder();
+        for (LegacySpawnerData entry : list.unwrap()) {
+            builder.add(entry.toVanilla(), entry.getWeight().asInt());
+        }
+        return builder.build();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || (other instanceof LegacySpawnerData that
+            && this.minCount == that.minCount
+            && this.maxCount == that.maxCount
+            && Objects.equals(this.type, that.type)
+            && Objects.equals(this.getWeight(), that.getWeight()));
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(this.type, this.getWeight(), this.minCount, this.maxCount);
+    }
+
+    @Override
+    public String toString() {
+        return EntityType.getKey(this.type) + "*(" + this.minCount + "-" + this.maxCount + "):" + this.getWeight();
+    }
+}

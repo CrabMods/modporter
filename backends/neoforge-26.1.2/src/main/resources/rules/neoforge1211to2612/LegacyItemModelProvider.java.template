@@ -38,6 +38,10 @@ public abstract class LegacyItemModelProvider implements DataProvider {
         this.visuals = ItemVisuals.load(resources, modId);
     }
 
+    private static final String LEGACY_ITEM_RENDERER_TYPE = "@LEGACY_ITEM_RENDERER_TYPE@";
+    private static final Set<String> VANILLA_BUILTIN_ITEM_MODELS = Set.of(@VANILLA_BUILTIN_ITEM_MODELS@);
+    private enum BuiltinEntityOrigin { NONE, MOD_BUILTIN, VANILLA_BUILTIN }
+
     private record ItemVisuals(Set<Identifier> properties, boolean colors) {
         private static final ItemVisuals EMPTY = new ItemVisuals(Set.of(), false);
         private static final Codec<Set<Identifier>> PROPERTIES = Identifier.CODEC.listOf().xmap(Set::copyOf, List::copyOf);
@@ -85,6 +89,9 @@ public abstract class LegacyItemModelProvider implements DataProvider {
             return getBuilder(name).parent(new ModelFile.UncheckedModelFile("item/generated"))
                     .texture("layer0", Identifier.fromNamespaceAndPath(modId, "item/modporter_spawn_egg"))
                     .texture("layer1", Identifier.fromNamespaceAndPath(modId, "item/modporter_spawn_egg_overlay"));
+        }
+        if (parent.equals(Identifier.withDefaultNamespace("builtin/entity"))) {
+            return getBuilder(name).parent(new ModelFile.UncheckedModelFile(parent));
         }
         return getBuilder(name).parent(getExistingFile(parent));
     }
@@ -180,17 +187,44 @@ public abstract class LegacyItemModelProvider implements DataProvider {
         var modelPaths = output.createPathProvider(PackOutput.Target.RESOURCE_PACK, "models");
         var itemPaths = output.createPathProvider(PackOutput.Target.RESOURCE_PACK, "items");
         for (Builder builder : models.values()) {
-            JsonObject geometry = new JsonObject();
-            if (builder.parent != null) geometry.addProperty("parent", builder.parent.getLocation().toString());
-            JsonObject textures = new JsonObject(); builder.textures.forEach(textures::addProperty);
-            if (builder.itemLayers != null) builder.itemLayers.write(textures, builder.getLocation());
-            // 1.21.1 BlockModel.findTextureEntry used the blocks missing sprite for an absent cube_all leaf.
-            if (builder.parent != null && builder.parent.getLocation().equals(Identifier.withDefaultNamespace("block/cube_all")) && !textures.has("all"))
-                textures.addProperty("all", "minecraft:missingno");
-            if (textures.size() != 0) geometry.add("textures", textures);
-            tasks.add(DataProvider.saveStable(cache, geometry, modelPaths.json(builder.getLocation())));
+            boolean isSeparateItem = builder.getLocation().getPath().startsWith("item/") &&
+                    builder.customLoader instanceof SeparateTransformsModelBuilder<?> sep &&
+                    sep.baseModel() != null &&
+                    !sep.perspectivesMap().isEmpty();
+            if (isSeparateItem) {
+                @SuppressWarnings("unchecked")
+                SeparateTransformsModelBuilder<Builder> sep = (SeparateTransformsModelBuilder<Builder>) builder.customLoader;
+                JsonObject redirect = new JsonObject();
+                redirect.addProperty("parent", sep.baseModel().getLocation().toString());
+                tasks.add(DataProvider.saveStable(cache, redirect, modelPaths.json(builder.getLocation())));
+                if (!models.containsKey(sep.baseModel().getLocation())) {
+                    saveModelGeometry(cache, modelPaths, tasks, sep.baseModel());
+                }
+                sep.perspectivesMap().values().forEach(child -> {
+                    if (!models.containsKey(child.getLocation())) {
+                        saveModelGeometry(cache, modelPaths, tasks, child);
+                    }
+                });
+            } else {
+                saveModelGeometry(cache, modelPaths, tasks, builder);
+            }
             if (builder.getLocation().getPath().startsWith("item/")) {
                 JsonObject selected = model(builder.getLocation(), layers);
+                if (builder.customLoader instanceof SeparateTransformsModelBuilder<?> sep && sep.baseModel() != null && !sep.perspectivesMap().isEmpty()) {
+                    JsonObject select = new JsonObject();
+                    select.addProperty("type", "minecraft:select");
+                    select.addProperty("property", "minecraft:display_context");
+                    JsonArray entries = new JsonArray();
+                    sep.perspectivesMap().forEach((ctx, child) -> {
+                        JsonObject entry = new JsonObject();
+                        entry.addProperty("when", ctx.getSerializedName());
+                        entry.add("model", model(child.getLocation(), layers));
+                        entries.add(entry);
+                    });
+                    select.add("cases", entries);
+                    select.add("fallback", model(sep.baseModel().getLocation(), layers));
+                    selected = select;
+                }
                 JsonObject trimmed = builder.overrides.isEmpty() ? null : trimSelect(builder, selected, layers);
                 if (trimmed != null) {
                     selected = trimmed;
@@ -289,7 +323,55 @@ public abstract class LegacyItemModelProvider implements DataProvider {
         return chosen == null || chosen.equals(builder.getLocation()) ? null : chosen;
     }
 
+    private void saveModelGeometry(
+            CachedOutput cache,
+            PackOutput.PathProvider modelPaths,
+            List<CompletableFuture<?>> tasks,
+            Builder builder) {
+        JsonObject geometry = builder.toJson();
+        if (needsParticleFallback(builder) && geometry.has("textures")) {
+            JsonObject texObj = geometry.getAsJsonObject("textures");
+            if (!texObj.has("particle") && texObj.size() > 0) {
+                String chosenKey = texObj.has("all") ? "all" : texObj.keySet().iterator().next();
+                texObj.addProperty("particle", "#" + chosenKey);
+            }
+        }
+        tasks.add(DataProvider.saveStable(cache, geometry, modelPaths.json(builder.getLocation())));
+    }
+
+    private boolean needsParticleFallback(Builder builder) {
+        Builder current = builder;
+        boolean needsCubeOrElements = false;
+        for (int hop = 0; hop < 16 && current != null; hop++) {
+            if (current.textures.containsKey("particle")) {
+                return false;
+            }
+            if (!current.elements.isEmpty()) {
+                needsCubeOrElements = true;
+            }
+            if (current.parent == null) {
+                break;
+            }
+            Identifier parentId = current.parent.getLocation();
+            if (parentId.equals(Identifier.withDefaultNamespace("block/cube"))) {
+                needsCubeOrElements = true;
+            }
+            current = models.get(parentId);
+        }
+        return needsCubeOrElements;
+    }
+
     private JsonObject model(Identifier id, int layers) {
+        BuiltinEntityOrigin builtin = resolveBuiltinEntityOrigin(id);
+        if (builtin != BuiltinEntityOrigin.NONE && !LEGACY_ITEM_RENDERER_TYPE.isEmpty()) {
+            JsonObject value = new JsonObject();
+            value.addProperty("type", LEGACY_ITEM_RENDERER_TYPE);
+            value.addProperty("base", id.toString());
+            if (builtin == BuiltinEntityOrigin.VANILLA_BUILTIN) {
+                value.addProperty("custom_renderer_required", true);
+            }
+            return value;
+        }
         JsonObject value = new JsonObject(); value.addProperty("type", "minecraft:model"); value.addProperty("model", id.toString());
         if (visuals.colors()) {
             JsonArray tints = new JsonArray();
@@ -298,40 +380,216 @@ public abstract class LegacyItemModelProvider implements DataProvider {
         }
         return value;
     }
+
+    private BuiltinEntityOrigin resolveBuiltinEntityOrigin(Identifier start) {
+        Set<Identifier> seen = new java.util.HashSet<>();
+        Identifier current = start;
+        for (int hop = 0; hop < 16 && current != null && seen.add(current); hop++) {
+            if (current.equals(Identifier.withDefaultNamespace("builtin/entity"))) {
+                return BuiltinEntityOrigin.MOD_BUILTIN;
+            }
+            if (VANILLA_BUILTIN_ITEM_MODELS.contains(current.toString())) {
+                return BuiltinEntityOrigin.VANILLA_BUILTIN;
+            }
+            Builder local = models.get(current);
+            if (local != null) {
+                current = local.parent == null ? null : local.parent.getLocation();
+                continue;
+            }
+            if (current.getPath().startsWith("item/") && hasLegacyItemRenderer(current.withPath("items/" + current.getPath().substring(5) + ".json"))) {
+                return BuiltinEntityOrigin.MOD_BUILTIN;
+            }
+            current = readResourceModelParent(current);
+        }
+        return BuiltinEntityOrigin.NONE;
+    }
+
+    private boolean hasLegacyItemRenderer(Identifier itemDef) {
+        var resource = resources.getResource(itemDef);
+        if (resource.isEmpty()) {
+            return false;
+        }
+        try (var reader = resource.get().openAsReader()) {
+            return containsLegacyItemRenderer(JsonParser.parseReader(reader));
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean containsLegacyItemRenderer(com.google.gson.JsonElement element) {
+        if (element == null || element.isJsonNull()) {
+            return false;
+        }
+        if (element.isJsonObject()) {
+            JsonObject obj = element.getAsJsonObject();
+            var type = obj.get("type");
+            if (type != null && type.isJsonPrimitive() && type.getAsJsonPrimitive().isString()
+                    && type.getAsString().endsWith(":modporter_legacy_item_renderer")) {
+                return true;
+            }
+            for (var entry : obj.entrySet()) {
+                if (containsLegacyItemRenderer(entry.getValue())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (element.isJsonArray()) {
+            for (var item : element.getAsJsonArray()) {
+                if (containsLegacyItemRenderer(item)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private Identifier readResourceModelParent(Identifier modelId) {
+        var resource = resources.getResource(modelId.withPrefix("models/").withSuffix(".json"));
+        if (resource.isEmpty()) {
+            return null;
+        }
+        try (var reader = resource.get().openAsReader()) {
+            com.google.gson.JsonElement parsed = JsonParser.parseReader(reader);
+            if (!parsed.isJsonObject()) {
+                return null;
+            }
+            var parent = parsed.getAsJsonObject().get("parent");
+            if (parent == null || !parent.isJsonPrimitive() || !parent.getAsJsonPrimitive().isString()) {
+                return null;
+            }
+            String raw = parent.getAsString();
+            return raw.contains(":") ? Identifier.parse(raw) : Identifier.withDefaultNamespace(raw);
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
+    }
     public class Builder extends ModelBuilder<Builder> {
         private ModelFile parent;
-        private final Map<String,String> textures = new LinkedHashMap<>();
+        private boolean ambientOcclusion = true;
+        private String renderType;
+        private final List<ElementBuilder<Builder>> elements = new ArrayList<>();
         private final List<ModelOverride> overrides = new ArrayList<>();
         private Builder(Identifier id) { super(id); }
+
+        public Builder renderType(String renderType) {
+            java.util.Objects.requireNonNull(renderType, "Render type must not be null");
+            return renderType(Identifier.parse(renderType));
+        }
+
+        public Builder renderType(Identifier renderType) {
+            java.util.Objects.requireNonNull(renderType, "Render type must not be null");
+            this.renderType = renderType.toString();
+            return this;
+        }
+        public Builder ao(boolean ambientOcclusion) {
+            this.ambientOcclusion = ambientOcclusion;
+            return this;
+        }
+        public ElementBuilder<Builder> element() {
+            ElementBuilder<Builder> element = new ElementBuilder<>(this);
+            elements.add(element);
+            return element;
+        }
         public Builder parent(ModelFile value) {
             Objects.requireNonNull(value, "Parent must not be null");
             value.assertExistence();
             this.parent = value;
             return this;
         }
-        public Builder texture(String key, Identifier texture) {
-            Objects.requireNonNull(key, "Key must not be null");
-            Objects.requireNonNull(texture, "Texture must not be null");
+        @Override
+        protected Identifier checkAndResolveTexture(Identifier texture) {
+            texture = LegacyGeneratedResources.resolveTexture(resources, texture);
             if (!LegacyGeneratedResources.exists(resources, texture.withPrefix("textures/").withSuffix(".png"))) {
                 throw new IllegalArgumentException("Texture " + texture + " does not exist in any known resource pack");
             }
-            textures.put(key, texture.toString());
-            return this;
-        }
-        public Builder texture(String key, String texture) {
-            Objects.requireNonNull(texture, "Texture must not be null");
-            if (texture.startsWith("#")) { textures.put(Objects.requireNonNull(key, "Key must not be null"), texture); return this; }
-            return texture(key, texture.contains(":") ? Identifier.parse(texture) : Identifier.fromNamespaceAndPath(getLocation().getNamespace(), texture));
+            return texture;
         }
         public ModelOverride override() { ModelOverride value = new ModelOverride(this); overrides.add(value); return value; }
         private ItemLayerModelBuilder<Builder> itemLayers;
-        /** 1.21.1 ModelBuilder#customLoader: the item layer loader is the one custom loader item models carry here. */
+        private CustomLoaderBuilder<Builder> customLoader;
+        /** 1.21.1 ModelBuilder#customLoader: supports ItemLayerModelBuilder and CustomLoaderBuilder subclasses. */
         public <L> L customLoader(java.util.function.BiFunction<Builder, ResourceManager, L> factory) {
             L loader = factory.apply(this, resources);
-            if (!(loader instanceof ItemLayerModelBuilder<?>)) throw new IllegalStateException("Custom item model loader " + loader + " has no 26.1.2 model contract");
-            @SuppressWarnings("unchecked") ItemLayerModelBuilder<Builder> layers = (ItemLayerModelBuilder<Builder>) loader;
-            this.itemLayers = layers;
-            return loader;
+            if (loader instanceof ItemLayerModelBuilder<?>) {
+                @SuppressWarnings("unchecked") ItemLayerModelBuilder<Builder> layers = (ItemLayerModelBuilder<Builder>) loader;
+                this.itemLayers = layers;
+                return loader;
+            }
+            if (loader instanceof CustomLoaderBuilder<?>) {
+                @SuppressWarnings("unchecked") CustomLoaderBuilder<Builder> custom = (CustomLoaderBuilder<Builder>) loader;
+                this.customLoader = custom;
+                return loader;
+            }
+            throw new IllegalStateException("Custom item model loader " + loader + " has no 26.1.2 model contract");
+        }
+        @Override
+        public JsonObject toJson() {
+            JsonObject geometry = new JsonObject();
+            if (parent != null && !parent.getLocation().equals(Identifier.withDefaultNamespace("builtin/entity"))) {
+                geometry.addProperty("parent", parent.getLocation().toString());
+            }
+            if (!ambientOcclusion) geometry.addProperty("ambientocclusion", false);
+            if (guiLightName() != null) geometry.addProperty("gui_light", guiLightName());
+            if (renderType != null) geometry.addProperty("render_type", renderType);
+            JsonObject display = displayJson();
+            if (display.size() > 0) geometry.add("display", display);
+            JsonObject textures = new JsonObject();
+            this.textures.forEach(textures::addProperty);
+            if (itemLayers != null) itemLayers.write(textures, getLocation());
+            unifyMixedAtlasTextures(textures);
+            if (parent != null && parent.getLocation().equals(Identifier.withDefaultNamespace("block/cube_all")) && !textures.has("all"))
+                textures.addProperty("all", "minecraft:missingno");
+            if (textures.size() != 0) geometry.add("textures", textures);
+            if (!elements.isEmpty()) {
+                JsonArray elementsJson = new JsonArray();
+                elements.forEach(element -> elementsJson.add(element.toJson(getLocation())));
+                geometry.add("elements", elementsJson);
+            }
+            if (customLoader != null) {
+                return customLoader.toJson(geometry);
+            }
+            return geometry;
+        }
+
+        private void unifyMixedAtlasTextures(JsonObject textures) {
+            boolean hasBlock = false;
+            boolean hasItem = false;
+            for (String key : textures.keySet()) {
+                String raw = extractTextureValue(textures.get(key));
+                if (raw == null || raw.startsWith("#")) continue;
+                String path = raw.contains(":") ? raw.substring(raw.indexOf(':') + 1) : raw;
+                if (path.startsWith("block/")) hasBlock = true;
+                else if (path.startsWith("item/")) hasItem = true;
+            }
+            if (!hasBlock || !hasItem) return;
+            for (String key : new ArrayList<>(textures.keySet())) {
+                com.google.gson.JsonElement el = textures.get(key);
+                String raw = extractTextureValue(el);
+                if (raw == null || raw.startsWith("#")) continue;
+                String ns = raw.contains(":") ? raw.substring(0, raw.indexOf(':')) : "minecraft";
+                String path = raw.contains(":") ? raw.substring(raw.indexOf(':') + 1) : raw;
+                if (!path.startsWith("item/")) continue;
+                String alias = modId + ":block/modporter_legacy_atlas/" + ns + "/" + path;
+                if (el.isJsonPrimitive()) {
+                    textures.addProperty(key, alias);
+                } else if (el.isJsonObject()) {
+                    el.getAsJsonObject().addProperty("sprite", alias);
+                }
+            }
+        }
+
+        private String extractTextureValue(com.google.gson.JsonElement element) {
+            if (element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
+                return element.getAsString();
+            }
+            if (element != null && element.isJsonObject()) {
+                com.google.gson.JsonElement sprite = element.getAsJsonObject().get("sprite");
+                if (sprite != null && sprite.isJsonPrimitive() && sprite.getAsJsonPrimitive().isString()) {
+                    return sprite.getAsString();
+                }
+            }
+            return null;
         }
     }
     public static class ModelOverride {

@@ -18,6 +18,7 @@ import com.github.javaparser.ast.expr.*
  *   and whose 26.1.2 press reads the input; it fails closed.
  */
 internal object Neo2612ButtonContracts {
+    private const val ABSTRACT_WIDGET = "net.minecraft.client.gui.components.AbstractWidget"
     private const val ABSTRACT_BUTTON = "net.minecraft.client.gui.components.AbstractButton"
     private const val BUTTON = "net.minecraft.client.gui.components.Button"
     private const val INPUT = "modporter\$input"
@@ -76,6 +77,55 @@ internal object Neo2612ButtonContracts {
                 "Button press through a receiver typed above Button may reach CycleButton, whose 26.1.2 press reads the input modifiers its 1.21.1 press read globally: $call"
             }
             actions += { call.addArgument(StaticJavaParser.parseExpression(NEUTRAL)) }
+        }
+        for (method in unit.findAll(MethodDeclaration::class.java)) {
+            if (method.nameAsString != "renderWidget" || method.parameters.size != 4 || method.isStatic || !method.type.isVoidType) continue
+            val ownerClass = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
+            val fqn = ownerClass.fullyQualifiedName.orElse("")
+            if (fqn.startsWith("com.simibubi.create.")) continue
+            if (ownerClass.getMethodsByName("extractContents").isNotEmpty() || ownerClass.getMethodsByName("extractWidgetRenderState").isNotEmpty()) continue
+            val lineage = owner(method) ?: continue
+            val pTypes = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() }
+            if (pTypes[0] !in setOf("net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.gui.GuiGraphicsExtractor") ||
+                pTypes.drop(1) != listOf("int", "int", "float")) continue
+            val superCalls = method.findAll(MethodCallExpr::class.java).filter {
+                it.nameAsString == "renderWidget" && it.arguments.size == 4 && it.scope.orElse(null) is SuperExpr
+            }
+            if (ABSTRACT_BUTTON !in lineage) {
+                if (ABSTRACT_WIDGET !in lineage) continue
+                actions += {
+                    method.setName("extractWidgetRenderState")
+                    for (superCall in superCalls) {
+                        superCall.setName("extractWidgetRenderState")
+                    }
+                }
+                continue
+            }
+            actions += {
+                method.setName("extractContents")
+                for (superCall in superCalls) {
+                    val stmt = superCall.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: continue
+                    val block = stmt.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.BlockStmt ?: continue
+                    val idx = block.statements.indexOf(stmt)
+                    if (idx >= 0) {
+                        val gArg = superCall.getArgument(0).toString()
+                        block.statements.set(idx, StaticJavaParser.parseStatement("this.extractDefaultSprite($gArg);"))
+                        block.statements.add(idx + 1, StaticJavaParser.parseStatement(
+                            "this.extractDefaultLabel($gArg.textRendererForWidget(this, net.minecraft.client.gui.GuiGraphicsExtractor.HoveredTextEffects.NONE));"))
+                    }
+                }
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "setGuiScale" || call.arguments.size != 1) continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (resolved.declaringType().qualifiedName != "com.mojang.blaze3d.platform.Window") continue
+            val argType = runCatching { call.getArgument(0).calculateResolvedType().describe() }.getOrNull() ?: continue
+            if (argType in setOf("double", "float", "java.lang.Double", "java.lang.Float")) {
+                actions += {
+                    call.setArgument(0, StaticJavaParser.parseExpression("(int) Math.max(1L, Math.round(${call.getArgument(0)}))"))
+                }
+            }
         }
         return actions
     }

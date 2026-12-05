@@ -50,12 +50,23 @@ internal object Neo2612ScreenContracts {
                 }
             }
         }
-        // Calls bound to a renamed source declaration follow it; SDK owners use the API deltas.
+        // Calls bound to a renamed source declaration follow it; SDK/external Screen super.render/renderBackground also follow.
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString !in setOf("render", "renderBackground") || call.arguments.size != 4) continue
-            val resolved = call.resolve()
-            if (resolved.toAst().orElse(null) !is MethodDeclaration) continue
-            extractionName(resolved)?.let { target -> actions += { call.setName(target) } }
+            val isSuper = call.scope.orElse(null) is com.github.javaparser.ast.expr.SuperExpr
+            val resolved = runCatching { call.resolve() }.getOrNull()
+            if (resolved != null && resolved.toAst().orElse(null) is MethodDeclaration) {
+                extractionName(resolved)?.let { target -> actions += { call.setName(target) } }
+                continue
+            }
+            if (isSuper) {
+                val enc = call.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
+                val encAncestors = runCatching { enc.resolve().allAncestors.map { it.qualifiedName } }.getOrDefault(emptyList())
+                if ("net.minecraft.client.gui.screens.Screen" in encAncestors) {
+                    val target = if (call.nameAsString == "render") "extractRenderState" else "extractBackground"
+                    actions += { call.setName(target) }
+                }
+            }
         }
         return actions
     }

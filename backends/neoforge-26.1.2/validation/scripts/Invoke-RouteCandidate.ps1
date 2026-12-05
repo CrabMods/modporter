@@ -483,7 +483,7 @@ Invoke-Step 'datagen' {
     # run: a development-only dependency's line, attributed and bound to its pinned JAR (modporter.datagen-log-audit.v1).
     $logAuditPath = Join-Path $evidenceRoot 'datagen-log-audit.json'
     & $python -B -I (Join-Path $PSScriptRoot 'datagen_log_audit.py') --candidate $ProjectRoot @auditModule `
-        --runtime-log $runtimeLog @controlArguments --output $logAuditPath | Out-Null
+        --input $InputRoot --runtime-log $runtimeLog @controlArguments --output $logAuditPath | Out-Null
     if ($LASTEXITCODE -notin @(0, 2) -or -not (Test-Path -LiteralPath $logAuditPath -PathType Leaf)) {
         throw "The data-run log audit failed ($LASTEXITCODE) for $runtimeLog"
     }
@@ -496,7 +496,14 @@ Invoke-Step 'datagen' {
         foreach ($file in @(Get-ChildItem -LiteralPath $generated -Recurse -File | Sort-Object FullName)) {
             $relative = [IO.Path]::GetRelativePath($generated, $file.FullName).Replace('\', '/')
             if ($relative.Split('/') -contains '.cache') { continue }
-            if ($file.Extension -ne '.json') { throw "Generated output is not JSON: $relative" }
+            if ($file.Extension -ne '.json') {
+                if ($relative -cne 'pack.mcmeta') { throw "Generated output is not JSON: $relative" }
+                try {
+                    Get-Content -Raw -LiteralPath $file.FullName | ConvertFrom-Json | Out-Null
+                } catch {
+                    throw "Generated output is not JSON: $relative"
+                }
+            }
             $files[$relative] = Get-Sha256 $file.FullName
         }
     }

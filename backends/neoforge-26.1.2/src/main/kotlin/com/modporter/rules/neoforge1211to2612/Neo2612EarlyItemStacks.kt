@@ -30,6 +30,7 @@ import com.github.javaparser.ast.expr.LiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
@@ -40,6 +41,7 @@ import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedFieldDeclaration
@@ -541,14 +543,14 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     private class Then(val exec: Exec, val what: String) : Pred
     private class Leaf(val post: Boolean, val reason: String) : Pred
 
-    private fun predecessors(exec: Exec): List<Pred> = when (exec) {
-        is InMethod -> methodPredecessors(exec.method)
+    private fun predecessors(exec: Exec, allowUncalled: Boolean = true): List<Pred> = when (exec) {
+        is InMethod -> methodPredecessors(exec.method, allowUncalled)
         is InConstruction -> constructionPredecessors(exec)
         is InClassInit -> initializationPredecessors(exec.type)
         is InFunction -> functionPredecessors(exec.function)
     }
 
-    private fun methodPredecessors(method: MethodDeclaration): List<Pred> {
+    private fun methodPredecessors(method: MethodDeclaration, allowUncalled: Boolean = true): List<Pred> {
         val out = mutableListOf<Pred>()
         root(method)?.let { out += it }
         val own = signature(method) ?: return out + Leaf(false, "cannot resolve ${method.nameAsString} (${where(method)})")
@@ -567,7 +569,7 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
                 out += Then(InFunction(reference), "referenced at ${where(reference)}")
             }
         }
-        if (out.isEmpty()) out += uncalledEntry(method)?.let { Leaf(true, it) }
+        if (out.isEmpty()) out += (if (allowUncalled) uncalledEntry(method)?.let { Leaf(true, it) } else null)
             ?: Leaf(false, "${method.nameAsString} (${where(method)}) has no caller in the project and is no classified platform callback")
         return out
     }
@@ -1062,22 +1064,24 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     // ---- Proof search ---------------------------------------------------------------------------------------------------
 
     private val provenAfterBinding = HashSet<String>()
+    private val provenInWorld = HashSet<String>()
 
     /** Null when every path to [node] runs after binding, else the first path that does not. */
-    private fun afterBinding(node: Node): String? {
+    private fun afterBinding(node: Node, allowUncalled: Boolean = true): String? {
         val start = contextOf(node) ?: return "${where(node)} is in no classified context"
-        return afterBinding(start)
+        return afterBinding(start, allowUncalled)
     }
 
-    private fun afterBinding(start: Exec): String? {
+    private fun afterBinding(start: Exec, allowUncalled: Boolean = true): String? {
+        val proven = if (allowUncalled) provenAfterBinding else provenInWorld
         val visited = HashSet<String>()
         var steps = 0
         fun search(exec: Exec, path: List<String>): String? {
             val id = execKey(exec)
-            if (id in provenAfterBinding || !visited.add(id)) return null
+            if (id in proven || !visited.add(id)) return null
             if (++steps > STEP_BUDGET) return (path + "proof budget of $STEP_BUDGET contexts exhausted").joinToString(" <- ")
             val here = path + describe(exec)
-            for (pred in predecessors(exec)) {
+            for (pred in predecessors(exec, allowUncalled)) {
                 when (pred) {
                     is Leaf -> if (!pred.post) return (here + pred.reason).joinToString(" <- ")
                     is Site -> {
@@ -1090,7 +1094,7 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             return null
         }
         val failure = search(start, emptyList())
-        if (failure == null) provenAfterBinding += visited
+        if (failure == null) proven += visited
         // MODPORTER_DEBUG_EARLY_STACKS=full keeps whole chains in diagnostics of partial ports.
         if (System.getenv("MODPORTER_DEBUG_EARLY_STACKS") == "full") return failure
         return failure?.let { chain -> chain.split(" <- ").let { if (it.size > 14) (it.take(5) + "..." + it.takeLast(8)).joinToString(" <- ") else chain } }
@@ -1101,7 +1105,10 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     fun analyze() = Neo2612Resolution.memoized { analyzeTypes() }
 
     /** Null when every path to [node] provably runs after item components are bound, else the first path that may not. */
-    fun afterBindingOf(node: Node): String? = Neo2612Resolution.memoized { afterBinding(node) }
+    fun afterBindingOf(node: Node): String? = Neo2612Resolution.memoized { afterBinding(node, allowUncalled = true) }
+
+    /** Null when every path to [node] provably runs in a loaded/bound runtime world (excluding uncalled third-party assumptions). */
+    fun inWorldOf(node: Node): String? = Neo2612Resolution.memoized { afterBinding(node, allowUncalled = false) }
 
     private fun analyzeTypes() {
         for (type in typeIndex.values) {
@@ -1591,7 +1598,20 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
         // printer does not observe edits inside a node created by a rule).
         for (variable in unit.findAll(VariableDeclarator::class.java)) {
             if (key(variable) in lazyInstanceFields) {
-                actions += { variable.setType(StaticJavaParser.parseClassOrInterfaceType("java.util.function.Supplier<${variable.type}>")) }
+                actions += {
+                    val supplierType = StaticJavaParser.parseClassOrInterfaceType("java.util.function.Supplier<${variable.type}>")
+                    val field = variable.parentNode.orElse(null) as? FieldDeclaration
+                    if (field != null && field.variables.size == 1 && variable.initializer.isEmpty) {
+                        val skeleton = field.clone()
+                        skeleton.getVariable(0).setType(supplierType)
+                        val freshField = LexicalPreservingPrinter.setup(
+                            StaticJavaParser.parseBodyDeclaration(skeleton.toString()).asFieldDeclaration()
+                        )
+                        check(field.replace(freshField)) { "cannot replace field declaration of ${variable.nameAsString}" }
+                    } else {
+                        variable.setType(supplierType)
+                    }
+                }
                 continue
             }
             if (key(variable) !in lazyFields) continue
@@ -1600,8 +1620,23 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             actions += {
                 val initializer = variable.initializer.orElseThrow()
                 val declared = variable.type.toString()
-                variable.setType(StaticJavaParser.parseClassOrInterfaceType("java.util.function.Supplier<$declared>"))
-                check(initializer.replace(memoized)) { "cannot replace the initializer of ${variable.nameAsString}" }
+                val supplierType = StaticJavaParser.parseClassOrInterfaceType("java.util.function.Supplier<$declared>")
+                val field = variable.parentNode.orElse(null) as? FieldDeclaration
+                if (field != null && field.variables.size == 1) {
+                    val skeleton = field.clone()
+                    skeleton.getVariable(0).setType(supplierType)
+                    skeleton.getVariable(0).setInitializer(NullLiteralExpr())
+                    val freshField = LexicalPreservingPrinter.setup(
+                        StaticJavaParser.parseBodyDeclaration(skeleton.toString()).asFieldDeclaration()
+                    )
+                    check(field.replace(freshField)) { "cannot replace field declaration of ${variable.nameAsString}" }
+                    check(freshField.getVariable(0).initializer.orElseThrow().replace(memoized)) {
+                        "cannot replace the initializer of ${variable.nameAsString}"
+                    }
+                } else {
+                    variable.setType(supplierType)
+                    check(initializer.replace(memoized)) { "cannot replace the initializer of ${variable.nameAsString}" }
+                }
                 ((memoized.getArgument(0) as LambdaExpr).body as ExpressionStmt).setExpression(initializer)
             }
         }

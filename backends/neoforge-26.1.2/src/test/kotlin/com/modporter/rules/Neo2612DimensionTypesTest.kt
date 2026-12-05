@@ -605,4 +605,118 @@ class Neo2612DimensionTypesTest {
         val recorded = Neo2612DimensionTypes().also { it.levelData(root, null) }
         assertTrue(Neo2612ResourcesPass(context, dimensionTypes = recorded).apply(root).errors.isEmpty())
     }
+
+    @Test fun `custom DimensionSpecialEffects with SkyType NONE fixed_time renderSky and rain migrates cleanly`() {
+        val source = temp.resolve("custom-fx").createDirectories().also { put(it, "gradle.properties", "mod_id=example\n") }
+        val api = temp.resolve("custom-fx-api").also { bootstrapApi(it) }
+        put(api, "net/minecraft/client/renderer/DimensionSpecialEffects.java", """
+            package net.minecraft.client.renderer;
+            public abstract class DimensionSpecialEffects {
+                public enum SkyType { NONE, NORMAL, END }
+                public DimensionSpecialEffects(float cloudLevel, boolean hasGround, SkyType skyType, boolean forceBrightLightmap, boolean constantAmbientLight) {}
+                public float[] getSunriseColor(float timeOfDay, float partialTicks) { return null; }
+                public net.minecraft.world.phys.Vec3 getBrightnessDependentFogColor(net.minecraft.world.phys.Vec3 color, float daylight) { return color; }
+                public boolean isFoggyAt(int x, int z) { return false; }
+            }
+        """)
+        put(api, "net/minecraft/world/phys/Vec3.java", "package net.minecraft.world.phys; public class Vec3 { public Vec3 multiply(double x, double y, double z) { return this; } }")
+        put(api, "net/neoforged/neoforge/client/event/RegisterDimensionSpecialEffectsEvent.java", """
+            package net.neoforged.neoforge.client.event;
+            public class RegisterDimensionSpecialEffectsEvent {
+                public boolean register(net.minecraft.resources.ResourceLocation id, net.minecraft.client.renderer.DimensionSpecialEffects effects) { return true; }
+            }
+        """)
+        put(source, "src/main/java/example/CustomEffects.java", """
+            package example;
+            import net.minecraft.client.renderer.DimensionSpecialEffects;
+            import net.minecraft.world.phys.Vec3;
+            public class CustomEffects extends DimensionSpecialEffects {
+                public CustomEffects(float cloudHeight, boolean placebo, SkyType fogType, boolean brightenLightMap, boolean entityLightingBottomsLit) {
+                    super(cloudHeight, placebo, fogType, brightenLightMap, entityLightingBottomsLit);
+                }
+                @Override public float[] getSunriseColor(float daycycle, float partialTicks) { return null; }
+                @Override public Vec3 getBrightnessDependentFogColor(Vec3 color, float daylight) {
+                    return color.multiply(daylight * 0.94F + 0.06F, daylight * 0.94F + 0.06F, daylight * 0.91F + 0.09F);
+                }
+                @Override public boolean isFoggyAt(int x, int y) { return y < 0; }
+                public boolean renderSky(Object level, int ticks, float partialTick, Object mvm, Object cam, Object proj, boolean foggy, Runnable setupFog) {
+                    setupFog.run(); setupFog.run(); return true;
+                }
+                public boolean renderSnowAndRain(Object level, int ticks, float partialTick, Object lt, double x, double y, double z) { return true; }
+            }
+        """)
+        put(source, "src/main/java/example/ClientReg.java", """
+            package example;
+            import net.minecraft.client.renderer.DimensionSpecialEffects;
+            import net.minecraft.resources.ResourceLocation;
+            import net.neoforged.neoforge.client.event.RegisterDimensionSpecialEffectsEvent;
+            public class ClientReg {
+                static void register(RegisterDimensionSpecialEffectsEvent event) {
+                    event.register(ResourceLocation.fromNamespaceAndPath("example", "renderer"),
+                        new CustomEffects(128.0F, false, DimensionSpecialEffects.SkyType.NONE, false, false));
+                }
+            }
+        """)
+        val customJson = natural.replace("\"effects\": \"minecraft:overworld\"", "\"effects\": \"example:renderer\",\n  \"fixed_time\": 13000")
+        put(source, "src/generated/resources/data/example/dimension_type/custom.json", customJson)
+        put(source, "src/main/java/example/Types.java", bootstrapSource("example", "custom")
+            .replace("BuiltinDimensionTypes.OVERWORLD_EFFECTS", "net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(\"example\", \"renderer\")")
+            .replace("OptionalLong.empty()", "java.util.OptionalLong.of(13000L)"))
+        put(source, "src/main/resources/META-INF/neoforge.mods.toml", "modLoader=\"javafml\"\nloaderVersion=\"[1,)\"\n[[mods]]\nmodId=\"example\"\n")
+        val mixins = com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins()
+        val dimTypes = Neo2612DimensionTypes()
+        val apiResult = apiPass(source, api, "src/main/java", mixins, dimTypes)
+        assertTrue(apiResult.errors.isEmpty(), apiResult.errors.joinToString())
+        val typesJava = source.resolve("src/main/java/example/Types.java").readText()
+        assertTrue("NeoForgeEnvironmentAttributes.CUSTOM_SKYBOX" in typesJava && "NeoForgeEnvironmentAttributes.CUSTOM_WEATHER_EFFECTS" in typesJava, typesJava)
+        val resResult = Neo2612ResourcesPass(context, mixins = mixins, dimensionTypes = dimTypes).apply(source)
+        assertTrue(resResult.errors.isEmpty(), resResult.errors.joinToString())
+        val migrated = Json.parseToJsonElement(source.resolve("src/generated/resources/data/example/dimension_type/custom.json").readText()).jsonObject
+        val attrs = migrated["attributes"]!!.jsonObject
+        assertEquals("example:renderer", attrs["neoforge:custom_skybox"]?.jsonPrimitive?.content)
+        assertEquals("example:renderer", attrs["neoforge:custom_weather_effects"]?.jsonPrimitive?.content)
+        assertEquals("none", migrated["skybox"]?.jsonPrimitive?.content)
+
+        // An effects class overriding adjustLightmapColors still fails closed.
+        val lightmapSource = temp.resolve("custom-fx-lightmap").createDirectories().also { put(it, "gradle.properties", "mod_id=example\n") }
+        put(lightmapSource, "src/main/java/example/CustomEffects.java", """
+            package example;
+            import net.minecraft.client.renderer.DimensionSpecialEffects;
+            import net.minecraft.world.phys.Vec3;
+            public class CustomEffects extends DimensionSpecialEffects {
+                public CustomEffects(float cloudHeight, boolean placebo, SkyType fogType, boolean brightenLightMap, boolean entityLightingBottomsLit) {
+                    super(cloudHeight, placebo, fogType, brightenLightMap, entityLightingBottomsLit);
+                }
+                @Override public float[] getSunriseColor(float daycycle, float partialTicks) { return null; }
+                @Override public Vec3 getBrightnessDependentFogColor(Vec3 color, float daylight) {
+                    return color.multiply(daylight * 0.94F + 0.06F, daylight * 0.94F + 0.06F, daylight * 0.91F + 0.09F);
+                }
+                public void adjustLightmapColors(Object a, float b, float c, float d, float e, Object f) {}
+                @Override public boolean isFoggyAt(int x, int y) { return y < 0; }
+                public boolean renderSky(Object level, int ticks, float partialTick, Object mvm, Object cam, Object proj, boolean foggy, Runnable setupFog) {
+                    setupFog.run(); setupFog.run(); return true;
+                }
+                public boolean renderSnowAndRain(Object level, int ticks, float partialTick, Object lt, double x, double y, double z) { return true; }
+            }
+        """)
+        put(lightmapSource, "src/main/java/example/ClientReg.java", """
+            package example;
+            import net.minecraft.client.renderer.DimensionSpecialEffects;
+            import net.minecraft.resources.ResourceLocation;
+            import net.neoforged.neoforge.client.event.RegisterDimensionSpecialEffectsEvent;
+            public class ClientReg {
+                static void register(RegisterDimensionSpecialEffectsEvent event) {
+                    event.register(ResourceLocation.fromNamespaceAndPath("example", "renderer"),
+                        new CustomEffects(128.0F, false, DimensionSpecialEffects.SkyType.NONE, false, false));
+                }
+            }
+        """)
+        put(lightmapSource, "src/generated/resources/data/example/dimension_type/custom.json", customJson)
+        put(lightmapSource, "src/main/java/example/Types.java", bootstrapSource("example", "custom")
+            .replace("BuiltinDimensionTypes.OVERWORLD_EFFECTS", "net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(\"example\", \"renderer\")")
+            .replace("OptionalLong.empty()", "java.util.OptionalLong.of(13000L)"))
+        val lightmapDimTypes = Neo2612DimensionTypes()
+        val lightmapApi = apiPass(lightmapSource, api, "src/main/java", com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins(), lightmapDimTypes)
+        assertTrue(lightmapApi.errors.any { "adjustLightmapColors" in it }, lightmapApi.errors.joinToString())
+    }
 }

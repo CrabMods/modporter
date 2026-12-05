@@ -85,7 +85,7 @@ internal object Neo2612RecipeData {
             require(!legacyIngredient(recipe)) { "Recipe type $type holds 1.21.1 ingredient JSON but its serializer binds no ingredient keys ($reason): $where" }
         }
         val contract = custom?.contracts?.get(type)
-        val fields = vanilla[type] ?: contract?.let { Fields(nullable = it.single, list = it.list) } ?: return null
+        val fields = vanilla[type] ?: contract?.let { Fields(nullable = it.single, list = it.list, map = it.map) } ?: return null
         val result = recipe.toMutableMap()
         if (type == "minecraft:smithing_trim") {
             val patterns = trimPatterns ?: throw IllegalArgumentException("Smithing trim recipe needs a source-bound trim pattern: $where")
@@ -110,7 +110,7 @@ internal object Neo2612RecipeData {
         }
         for (name in fields.map) {
             val values = recipe[name] as? JsonObject ?: throw IllegalArgumentException("Recipe $name is not an ingredient map: $where")
-            result[name] = JsonObject(values.mapValues { (key, value) -> ingredient(value, "$where#$name.$key") })
+            result[name] = JsonObject(values.mapValues { (key, value) -> customIngredient(value, "$where#$name.$key") })
         }
         for (name in fields.optional) {
             val value = recipe[name] ?: continue

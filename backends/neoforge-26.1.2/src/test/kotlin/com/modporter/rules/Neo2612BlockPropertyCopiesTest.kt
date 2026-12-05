@@ -20,17 +20,40 @@ class Neo2612BlockPropertyCopiesTest {
     private fun put(root:Path,name:String,text:String)=root.resolve(name).also { it.parent.createDirectories();it.writeText(text.trimIndent()) }
     private fun properties(target:Boolean)="""
         package net.minecraft.world.level.block.state;
+        import java.util.Optional;
         import net.minecraft.world.level.material.MapColor;
         public class BlockBehaviour {
+            public Properties properties;
+            public Optional<String> getLootTable() {
+                if (properties != null && "fixed:empty".equals(properties.drops)) return Optional.empty();
+                return Optional.of("minecraft:blocks/standing");
+            }
             public static class Properties {
                 public MapColor color;
-                public static Properties ofFullCopy(BlockBehaviour block) { return ofLegacyCopy(block); }
+                private String drops = "default";
+                private String descriptionId = "default";
+                public static Properties of() { return new Properties(); }
+                public static Properties ofFullCopy(BlockBehaviour block) {
+                    Properties properties = ofLegacyCopy(block);
+                    if (${target}) {
+                        properties.drops = block.properties.drops;
+                        properties.descriptionId = block.properties.descriptionId;
+                    } else if (block.getLootTable().isEmpty()) {
+                        properties.drops = "fixed:empty";
+                    }
+                    return properties;
+                }
                 public static Properties ofLegacyCopy(BlockBehaviour block) {
                     Properties properties=new Properties();
                     properties.color=block==net.minecraft.world.level.block.Blocks.WHEAT?MapColor.${if(target) "COLOR_YELLOW" else "PLANT"}:MapColor.OTHER;
                     return properties;
                 }
                 public Properties mapColor(MapColor color) { this.color=color;return this; }
+                public Properties noLootTable() { this.drops = "fixed:empty"; return this; }
+                public Properties overrideLootTable(String value) { this.drops = value; return this; }
+                public Properties overrideDescription(String value) { this.descriptionId = value; return this; }
+                public String effectiveDrops() { return drops; }
+                public String effectiveDescriptionId() { return descriptionId; }
             }
         }
     """
@@ -45,7 +68,17 @@ class Neo2612BlockPropertyCopiesTest {
         val source=temp.resolve("source").createDirectories();put(source,"gradle.properties","mod_id=example\n")
         val api=temp.resolve("api")
         put(api,"net/minecraft/world/level/material/MapColor.java","package net.minecraft.world.level.material; public enum MapColor { PLANT,COLOR_YELLOW,OTHER }")
-        put(api,"net/minecraft/world/level/block/Blocks.java","package net.minecraft.world.level.block; public class Blocks { public static final net.minecraft.world.level.block.state.BlockBehaviour WHEAT=new net.minecraft.world.level.block.state.BlockBehaviour(),OTHER=new net.minecraft.world.level.block.state.BlockBehaviour(); }")
+        put(api,"net/minecraft/world/level/block/Blocks.java","""
+            package net.minecraft.world.level.block;
+            import net.minecraft.world.level.block.state.BlockBehaviour;
+            public class Blocks {
+                public static final BlockBehaviour WHEAT = block(BlockBehaviour.Properties.of());
+                public static final BlockBehaviour OTHER = block(BlockBehaviour.Properties.of());
+                public static final BlockBehaviour WALL_VARIANT = block(BlockBehaviour.Properties.of().overrideLootTable("fixed:minecraft:blocks/standing").overrideDescription("fixed:block.minecraft.standing"));
+                public static final BlockBehaviour NO_LOOT = block(BlockBehaviour.Properties.of().noLootTable().overrideDescription("fixed:block.minecraft.no_loot"));
+                private static BlockBehaviour block(BlockBehaviour.Properties p) { BlockBehaviour b = new BlockBehaviour(); b.properties = p; return b; }
+            }
+        """)
         val propertyApi=put(api,"net/minecraft/world/level/block/state/BlockBehaviour.java",properties(false))
         val file=put(source,"src/main/java/example/Copies.java","""
             package example;
@@ -62,6 +95,10 @@ class Neo2612BlockPropertyCopiesTest {
                     order="";
                     if(qualifier().ofFullCopy(selected()).color!=MapColor.PLANT || !order.equals("qb"))throw new AssertionError("qualifier/argument order/default");
                     if(Properties.ofFullCopy(Blocks.WHEAT).mapColor(MapColor.COLOR_YELLOW).color!=MapColor.COLOR_YELLOW)throw new AssertionError("explicit override");
+                    if(!Properties.ofFullCopy(Blocks.WALL_VARIANT).effectiveDrops().equals("default") || !Properties.ofFullCopy(Blocks.WALL_VARIANT).effectiveDescriptionId().equals("default"))throw new AssertionError("wallVariant leak");
+                    if(!Properties.ofFullCopy(Blocks.NO_LOOT).effectiveDrops().equals("fixed:empty") || !Properties.ofFullCopy(Blocks.NO_LOOT).effectiveDescriptionId().equals("default"))throw new AssertionError("noLootTable copy");
+                    Properties custom=Properties.ofFullCopy(Blocks.WALL_VARIANT).noLootTable().overrideDescription("custom");
+                    if(!custom.effectiveDrops().equals("fixed:empty") || !custom.effectiveDescriptionId().equals("custom"))throw new AssertionError("explicit identity override");
                     if(factory().apply(Blocks.WHEAT).color!=MapColor.PLANT || factory().apply(Blocks.OTHER).color!=MapColor.OTHER)throw new AssertionError("method reference/dynamic argument");
                     if(Other.ofFullCopy(Blocks.WHEAT)!=17)throw new AssertionError("unrelated owner");
                 }

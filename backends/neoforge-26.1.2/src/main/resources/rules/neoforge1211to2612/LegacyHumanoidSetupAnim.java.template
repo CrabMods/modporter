@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.context.ContextKey;
+import net.minecraft.world.entity.LivingEntity;
+
+public final class LegacyHumanoidSetupAnim {
+    public static final ContextKey<LivingEntity> ENTITY_KEY =
+        new ContextKey<>(Identifier.fromNamespaceAndPath("@MODID@", "humanoid_render_entity"));
+
+    private LegacyHumanoidSetupAnim() {
+    }
+}

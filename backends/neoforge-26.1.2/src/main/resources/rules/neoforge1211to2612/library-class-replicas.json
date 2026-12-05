@@ -60,6 +60,350 @@
         "@RENDERER@": "LegacyNitrogenBlockEntityWithoutLevelRenderer",
         "@ITEM@": "LegacyEntityBlockItem"
       }
+    },
+    {
+      "module": "com.aetherteam.nitrogen:nitrogen_internals",
+      "sourceVersion": "1.21.1-1.1.25-neoforge",
+      "sourceJarSha256": "00cf0e032076f1220c4a8c760a392e12aacb52e4d8e779b9aaf63cd561b40341",
+      "targetCoordinate": "com.aetherteam.nitrogen:nitrogen_internals:26.1.2-1.3.5-neoforge",
+      "targetJarSha256": "2627303c102e6728607c670db8a568c0e9fe59c6310e3178865295177a039c0e",
+      "targetEvidence": "nitrogen_internals-26.1.2-1.3.5-neoforge.jar has no com/aetherteam/nitrogen/data/providers/NitrogenBlockStateProvider class",
+      "license": "Nitrogen code LGPL-3.0 (The Aether Team)",
+      "licenseEvidence": "META-INF/neoforge.mods.toml of both jars: license = \"Assets: All Rights Reserved; Code: LGPL-3.0\"; the replicas are written from bytecode behaviour and carry this port's Apache-2.0 SPDX header with attribution",
+      "classes": [
+        {
+          "name": "com.aetherteam.nitrogen.data.providers.NitrogenBlockStateProvider",
+          "classSha256": "7ba2e36c241b2bff513d1ca9583bc2ffab219acd539a1434f02e095822a0d6c5",
+          "replica": "LegacyNitrogenBlockStateProvider",
+          "side": "common",
+          "template": "LegacyNitrogenBlockStateProvider.java.template",
+          "templateSha256": "acac13aca6d017203edc540b3617c2068529643214be2d8cfcdbb0a53a5c50b8",
+          "projectReferences": true,
+          "evidence": "javap: abstract helper subclass of BlockStateProvider providing block, portal, translucentBlock, log, wood, pane, torchBlock, signBlock, crossBlock, pottedPlant, saplingBlock, chest, fence, fenceGateBlock, doorBlock, trapdoorBlock, buttonBlock, pressurePlateBlock, wallBlock, logWallBlock, stairs, slab, bookshelf, craftingTable, furnace, and ladder builders on LegacyBlockStateProvider"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.data.providers.NitrogenBlockStateProvider$1",
+          "classSha256": "a7293c9da8c8436cc541b36d22b9af49e5a5f97b7f39e2016b660d76f230b7ff",
+          "replica": null,
+          "projectReferences": false,
+          "evidence": "javap: synthetic Direction switch-map table for NitrogenBlockStateProvider#rotateModel; folded into LegacyNitrogenBlockStateProvider switch"
+        }
+      ],
+      "placeholders": {}
+    },
+    {
+      "module": "com.aetherteam.nitrogen:nitrogen_internals",
+      "sourceVersion": "1.21.1-1.1.25-neoforge",
+      "sourceJarSha256": "00cf0e032076f1220c4a8c760a392e12aacb52e4d8e779b9aaf63cd561b40341",
+      "targetCoordinate": "com.aetherteam.nitrogen:nitrogen_internals:26.1.2-1.3.5-neoforge",
+      "targetJarSha256": "2627303c102e6728607c670db8a568c0e9fe59c6310e3178865295177a039c0e",
+      "targetEvidence": "nitrogen_internals-26.1.2-1.3.5-neoforge.jar has no com/aetherteam/nitrogen/data/providers/NitrogenItemModelProvider class",
+      "license": "Nitrogen code LGPL-3.0 (The Aether Team)",
+      "licenseEvidence": "META-INF/neoforge.mods.toml of both jars: license = \"Assets: All Rights Reserved; Code: LGPL-3.0\"; the replicas are written from bytecode behaviour and carry this port's Apache-2.0 SPDX header with attribution",
+      "classes": [
+        {
+          "name": "com.aetherteam.nitrogen.data.providers.NitrogenItemModelProvider",
+          "classSha256": "cc447c4801c55a63fe1e4d1fd6a4874ae535edbd5bd9b3c417431d330632b075",
+          "replica": "LegacyNitrogenItemModelProvider",
+          "side": "common",
+          "template": "LegacyNitrogenItemModelProvider.java.template",
+          "templateSha256": "7c9ae846408bf2d3e58a15b3b677f86615d0158bce21c4f945dff1c77500b9e6",
+          "projectReferences": true,
+          "evidence": "javap: abstract helper subclass of ItemModelProvider providing item, handheldItem, bowItem, armor trim helpers, dyedItem, eggItem, itemBlock, pane, itemFence, itemButton, itemWallBlock, itemLogWallBlock, and itemWoodWallBlock on LegacyItemModelProvider"
+        }
+      ],
+      "placeholders": {}
+    },
+    {
+      "module": "com.aetherteam.nitrogen:nitrogen_internals",
+      "sourceVersion": "1.21.1-1.1.25-neoforge",
+      "sourceJarSha256": "00cf0e032076f1220c4a8c760a392e12aacb52e4d8e779b9aaf63cd561b40341",
+      "targetCoordinate": "com.aetherteam.nitrogen:nitrogen_internals:26.1.2-1.3.5-neoforge",
+      "targetJarSha256": "2627303c102e6728607c670db8a568c0e9fe59c6310e3178865295177a039c0e",
+      "targetEvidence": "nitrogen_internals-26.1.2-1.3.5-neoforge.jar has no com/aetherteam/nitrogen/data/resources/builders/NitrogenConfiguredFeatureBuilders class",
+      "license": "Nitrogen code LGPL-3.0 (The Aether Team)",
+      "licenseEvidence": "META-INF/neoforge.mods.toml of both jars: license = \"Assets: All Rights Reserved; Code: LGPL-3.0\"; the replicas are written from bytecode behaviour and carry this port's Apache-2.0 SPDX header with attribution",
+      "classes": [
+        {
+          "name": "com.aetherteam.nitrogen.data.resources.builders.NitrogenConfiguredFeatureBuilders",
+          "classSha256": "f4df2b82342707a7719f1a12e4b6d1a93392676ef8222bf5b61d51d2af00115b",
+          "replica": "LegacyNitrogenConfiguredFeatureBuilders",
+          "side": "common",
+          "template": "LegacyNitrogenConfiguredFeatureBuilders.java.template",
+          "templateSha256": "6c55becf33bc13d08cb32da1bc25359ca547b0fd5149399db2ce81fc22796ea7",
+          "projectReferences": true,
+          "evidence": "javap: static grassPatch and tallGrassPatch factories returning RandomPatchConfiguration via FeatureUtils / LegacyFeatureUtils"
+        }
+      ],
+      "placeholders": {}
+    },
+    {
+      "module": "com.aetherteam.nitrogen:nitrogen_internals",
+      "sourceVersion": "1.21.1-1.1.25-neoforge",
+      "sourceJarSha256": "00cf0e032076f1220c4a8c760a392e12aacb52e4d8e779b9aaf63cd561b40341",
+      "targetCoordinate": "com.aetherteam.nitrogen:nitrogen_internals:26.1.2-1.3.5-neoforge",
+      "targetJarSha256": "2627303c102e6728607c670db8a568c0e9fe59c6310e3178865295177a039c0e",
+      "targetEvidence": "nitrogen_internals-26.1.2-1.3.5-neoforge.jar removed INBTSynchable, AttachmentUtil, SyncPacket, SyncEntityPacket, and SyncLevelPacket",
+      "license": "Nitrogen code LGPL-3.0 (The Aether Team)",
+      "licenseEvidence": "META-INF/neoforge.mods.toml of both jars: license = \"Assets: All Rights Reserved; Code: LGPL-3.0\"; the replicas are written from bytecode behaviour and carry this port's Apache-2.0 SPDX header with attribution",
+      "classes": [
+        {
+          "name": "com.aetherteam.nitrogen.attachment.INBTSynchable",
+          "classSha256": "cf46ad794797b644a33aabe496cff2248de018f514df629ef15889ffd5d95f3d",
+          "replica": "LegacyINBTSynchable",
+          "side": "common",
+          "template": "LegacyINBTSynchable.java.template",
+          "templateSha256": "4fc28fb08361ee915a5d99b3be4359cc1104dddf24277f22bd753890ca558743",
+          "projectReferences": true,
+          "evidence": "javap: interface with default setSynched / forceSync dispatching via ClientPacketDistributor / PacketDistributor and abstract getSynchableFunctions / getSyncPacket"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.attachment.INBTSynchable$Direction",
+          "classSha256": "7abccf9b4b17d7d9bc1d2bf281b1f01a0ecdf54255707f33d713f9a8fac38d71",
+          "replica": null,
+          "projectReferences": true,
+          "evidence": "javap: Direction enum nested inside INBTSynchable; emitted in LegacyINBTSynchable"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.attachment.INBTSynchable$Type",
+          "classSha256": "6a8ad8eaa47ea591e0028266af90e9c5feb96cb01f46f5870af9779f2a72d23d",
+          "replica": null,
+          "projectReferences": true,
+          "evidence": "javap: Type enum nested inside INBTSynchable; emitted in LegacyINBTSynchable"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.attachment.AttachmentUtil",
+          "classSha256": "b2a691c203dd57ebc90d0754f8acac6bc267d15fe56340f775ac6f9552674c66",
+          "replica": "LegacyAttachmentUtil",
+          "side": "common",
+          "template": "LegacyAttachmentUtil.java.template",
+          "templateSha256": "ec3d08dffd51e2df0bccaae322f4a56998ca85a9e7740e062488460d5731a567",
+          "projectReferences": true,
+          "evidence": "javap: syncLevelCapability updating client or player level INBTSynchable attachment via Triple middle consumer"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.network.packet.SyncPacket",
+          "classSha256": "10f0d0055992152766327764643e63903aa76eadb536572d166c486c31fa5cd5",
+          "replica": "LegacySyncPacket",
+          "side": "common",
+          "template": "LegacySyncPacket.java.template",
+          "templateSha256": "ca72c73077da78a7922a403148882da6b71c52c7355ffaab881f06bc67dac20d",
+          "projectReferences": true,
+          "evidence": "javap: CustomPacketPayload base serializing key, INBTSynchable$Type, and typed payload values on RegistryFriendlyByteBuf"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.network.packet.SyncPacket$1",
+          "classSha256": "01aa834271657b625d6213e3d7f03ba0266cac315655dcef9359aeca5e391c7b",
+          "replica": null,
+          "projectReferences": false,
+          "evidence": "javap: synthetic switch-map table for INBTSynchable$Type in SyncPacket; folded into LegacySyncPacket switch"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.network.packet.SyncEntityPacket",
+          "classSha256": "343bbdf777ff271f2569bb1ce90aaac6a4f5ac292911b287564f3cb7d3f17db2",
+          "replica": "LegacySyncEntityPacket",
+          "side": "common",
+          "template": "LegacySyncEntityPacket.java.template",
+          "templateSha256": "88b9818970a83975c6b7e561cf2a8b5a20eef023fe1bbcb508c625440be263a4",
+          "projectReferences": true,
+          "evidence": "javap: SyncPacket subclass carrying entityID, decodeEntityValues, and execute applying synced values to entity attachments"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.network.packet.SyncLevelPacket",
+          "classSha256": "c10a6d32a92935430337bee77ae61965a55d07c3a11b73577de05c685bd8a2ae",
+          "replica": "LegacySyncLevelPacket",
+          "side": "common",
+          "template": "LegacySyncLevelPacket.java.template",
+          "templateSha256": "f602295d840669263a2f3670eeb6c21865cbf0f615f9365e31dc533168eaa4ea",
+          "projectReferences": true,
+          "evidence": "javap: SyncPacket subclass executing level capability updates through AttachmentUtil.syncLevelCapability"
+        }
+      ],
+      "placeholders": {
+        "@INBT_SYNCHABLE@": "LegacyINBTSynchable",
+        "@ATTACHMENT_UTIL@": "LegacyAttachmentUtil",
+        "@SYNC_PACKET@": "LegacySyncPacket",
+        "@SYNC_ENTITY_PACKET@": "LegacySyncEntityPacket",
+        "@SYNC_LEVEL_PACKET@": "LegacySyncLevelPacket"
+      }
+    },
+    {
+      "module": "com.aetherteam.nitrogen:nitrogen_internals",
+      "sourceVersion": "1.21.1-1.1.25-neoforge",
+      "sourceJarSha256": "00cf0e032076f1220c4a8c760a392e12aacb52e4d8e779b9aaf63cd561b40341",
+      "targetCoordinate": "com.aetherteam.nitrogen:nitrogen_internals:26.1.2-1.3.5-neoforge",
+      "targetJarSha256": "2627303c102e6728607c670db8a568c0e9fe59c6310e3178865295177a039c0e",
+      "targetEvidence": "nitrogen_internals-26.1.2-1.3.5-neoforge.jar has no com/aetherteam/nitrogen/integration/jei/categories/AbstractRecipeCategory class",
+      "license": "Nitrogen code LGPL-3.0 (The Aether Team)",
+      "licenseEvidence": "META-INF/neoforge.mods.toml of both jars: license = \"Assets: All Rights Reserved; Code: LGPL-3.0\"; the replicas are written from bytecode behaviour and carry this port's Apache-2.0 SPDX header with attribution",
+      "classes": [
+        {
+          "name": "com.aetherteam.nitrogen.integration.jei.categories.AbstractRecipeCategory",
+          "classSha256": "9bf8f31ef510f410bdf8532af232d907c38910de6ad0b2236d0d849f23ef101e",
+          "replica": "LegacyNitrogenJeiRecipeCategory",
+          "side": "common",
+          "template": "LegacyNitrogenJeiRecipeCategory.java.template",
+          "templateSha256": "5b90c081e79e191c80f619a240ce966c0a7e17fbde3300fd1f3898745c329b64",
+          "projectReferences": true,
+          "evidence": "javap: abstract IRecipeCategory base holding id, uid, background, icon, recipeType, getBackground, getIcon, getUid, getRecipeType, plus 26.1.2 getWidth/getHeight/createRecipeExtras"
+        }
+      ],
+      "placeholders": {}
+    },
+    {
+      "module": "com.aetherteam.nitrogen:nitrogen_internals",
+      "sourceVersion": "1.21.1-1.1.25-neoforge",
+      "sourceJarSha256": "00cf0e032076f1220c4a8c760a392e12aacb52e4d8e779b9aaf63cd561b40341",
+      "targetCoordinate": "com.aetherteam.nitrogen:nitrogen_internals:26.1.2-1.3.5-neoforge",
+      "targetJarSha256": "2627303c102e6728607c670db8a568c0e9fe59c6310e3178865295177a039c0e",
+      "targetEvidence": "nitrogen_internals-26.1.2-1.3.5-neoforge.jar has no com/aetherteam/nitrogen/integration/jei/categories/fuel/ package",
+      "license": "Nitrogen code LGPL-3.0 (The Aether Team)",
+      "licenseEvidence": "META-INF/neoforge.mods.toml of both jars: license = \"Assets: All Rights Reserved; Code: LGPL-3.0\"; the replicas are written from bytecode behaviour and carry this port's Apache-2.0 SPDX header with attribution",
+      "classes": [
+        {
+          "name": "com.aetherteam.nitrogen.integration.jei.categories.fuel.FuelRecipe",
+          "classSha256": "8ec77dbb0fca10b1f7e6ef893d05e500964250f2cdca39df1fc8a985134fcc7a",
+          "replica": "LegacyNitrogenJeiFuelRecipe",
+          "side": "common",
+          "template": "LegacyNitrogenJeiFuelRecipe.java.template",
+          "templateSha256": "688d8211e3b5a10ce676395dd6ea1f933fefec0e9282a3ba35ae95438d83bb61",
+          "projectReferences": true,
+          "evidence": "javap: immutable holder for Collection<ItemStack> inputs, int burnTime > 0, and Block usage"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.integration.jei.categories.fuel.AbstractFuelCategory",
+          "classSha256": "1aec15dfe53b4e65e1fc6253f27fd079f0448543692403c1165e8e272127ff93",
+          "replica": "LegacyNitrogenJeiFuelCategory",
+          "side": "common",
+          "template": "LegacyNitrogenJeiFuelCategory.java.template",
+          "templateSha256": "b1dd28f2e97ac17b51d51fb2d81cd62a60f60fb6614c6028e3c7a8c4d6f0befd",
+          "projectReferences": true,
+          "evidence": "javap: abstract JEI fuel IRecipeCategory with LoadingCache<Integer, IDrawableAnimated>, getBackgroundTexture, getIconTexture, setRecipe, draw, and 26.1.2 getWidth/getHeight/createRecipeExtras"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.integration.jei.categories.fuel.AbstractFuelCategory$1",
+          "classSha256": "df7354d8e86d19f76fea8ff8bd5267f88bfead0c8ed2294ea399ceaffb2cf8dc",
+          "replica": null,
+          "projectReferences": false,
+          "evidence": "javap: CacheLoader<Integer, IDrawableAnimated> building animated flame drawable; folded into LegacyNitrogenJeiFuelCategory"
+        }
+      ],
+      "placeholders": {
+        "@FUEL_RECIPE@": "LegacyNitrogenJeiFuelRecipe"
+      }
+    },
+    {
+      "module": "com.aetherteam.nitrogen:nitrogen_internals",
+      "sourceVersion": "1.21.1-1.1.25-neoforge",
+      "sourceJarSha256": "00cf0e032076f1220c4a8c760a392e12aacb52e4d8e779b9aaf63cd561b40341",
+      "targetCoordinate": "com.aetherteam.nitrogen:nitrogen_internals:26.1.2-1.3.5-neoforge",
+      "targetJarSha256": "2627303c102e6728607c670db8a568c0e9fe59c6310e3178865295177a039c0e",
+      "targetEvidence": "nitrogen_internals-26.1.2-1.3.5-neoforge.jar has no com/aetherteam/nitrogen/integration/rei/ package",
+      "license": "Nitrogen code LGPL-3.0 (The Aether Team)",
+      "licenseEvidence": "META-INF/neoforge.mods.toml of both jars: license = \"Assets: All Rights Reserved; Code: LGPL-3.0\"; the replicas are written from bytecode behaviour and carry this port's Apache-2.0 SPDX header with attribution",
+      "classes": [
+        {
+          "name": "com.aetherteam.nitrogen.integration.rei.REIUtils",
+          "classSha256": "e151660dd7d808cc015f5f123a98814fa1b8d8cf46ea437f0edf5d3054763fb3",
+          "replica": "LegacyNitrogenReiUtils",
+          "side": "common",
+          "template": "LegacyNitrogenReiUtils.java.template",
+          "templateSha256": "9df46b536956ee851fcc8cf2e59f71617713ebb72a1c117acd1466f94c30e211",
+          "projectReferences": true,
+          "evidence": "javap: static toIngredientList(BlockPropertyPair...) converting LiquidBlock fluids and BlockPropertyPair item stacks into EntryIngredient"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.integration.rei.BlockStateRenderer",
+          "classSha256": "c7b2fa0ceaeff641545e53123734d142b14d5f0cc926ac756671bed6f8205b6e",
+          "replica": "LegacyNitrogenReiBlockStateRenderer",
+          "side": "common",
+          "template": "LegacyNitrogenReiBlockStateRenderer.java.template",
+          "templateSha256": "9e14319603fac1a3642d57f229c3ce79ba9c4d4cff48445cff4d800be0a6be4d",
+          "projectReferences": true,
+          "evidence": "javap: EntryRenderer<ItemStack> record rendering BlockState via Nitrogen BlockStateRenderState and building property tooltips"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.integration.rei.FluidStateRenderer",
+          "classSha256": "e4a786c7e3ae7cae88f8634a0af9a556b598eb77b16cf09f4112f1ccdb19ec16",
+          "replica": "LegacyNitrogenReiFluidStateRenderer",
+          "side": "common",
+          "template": "LegacyNitrogenReiFluidStateRenderer.java.template",
+          "templateSha256": "3e2cfec1f7e6755b2d40f1d818915732136f767442047b4ff6405848284cdff9",
+          "projectReferences": true,
+          "evidence": "javap: EntryRenderer<FluidStack> rendering FluidState via Nitrogen FluidStateRenderState and delegating tooltips"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.integration.rei.REIClientUtils",
+          "classSha256": "46668f921def96fa693bfbf0ea6f23e1a68ccd53a954d305909ae8475bb463a4",
+          "replica": "LegacyNitrogenReiClientUtils",
+          "side": "common",
+          "template": "LegacyNitrogenReiClientUtils.java.template",
+          "templateSha256": "7b44e260deace0b8c2e10e352e956f273f41ce5a390a515b86fa3342e747a4bc",
+          "projectReferences": true,
+          "evidence": "javap: setupRendering overloads attaching tooltip processors and block/fluid EntryRenderers"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.integration.rei.categories.AbstractRecipeCategory",
+          "classSha256": "3362ffb4e461b372bdbb872847fbb182e55a358fd2856f3874e62c936e6b6504",
+          "replica": "LegacyNitrogenReiRecipeCategory",
+          "side": "common",
+          "template": "LegacyNitrogenReiRecipeCategory.java.template",
+          "templateSha256": "21c053cc888079b1226b1c43c8cec54334ac36c1afc4dbcc6ed8816b3fd2461b",
+          "projectReferences": true,
+          "evidence": "javap: abstract DisplayCategory<T> with id, uid, width, height, padding=5, icon, setupDisplay base, startingOffset"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.integration.rei.categories.block.AbstractBlockStateRecipeCategory",
+          "classSha256": "15b1b5005d4a38c0a53e80cfab789ce0043c65c0638510f922065464ce4b1ceb",
+          "replica": "LegacyNitrogenReiBlockStateCategory",
+          "side": "common",
+          "template": "LegacyNitrogenReiBlockStateCategory.java.template",
+          "templateSha256": "8abec4ead0d2f16782ee8ed7497fcdcc24751e549dcd87b7891577bebc77cfe1",
+          "projectReferences": true,
+          "evidence": "javap: abstract BlockStateRecipeDisplay<R> category setting input/output slots and arrow with populateTooltip hook"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.integration.rei.categories.fuel.AbstractFuelCategory",
+          "classSha256": "6c1366e3b79c929aaea9f29e5dbc10c71a8d4b8138adf2acd9c87e226ef0fef6",
+          "replica": "LegacyNitrogenReiFuelCategory",
+          "side": "common",
+          "template": "LegacyNitrogenReiFuelCategory.java.template",
+          "templateSha256": "ada086aae481995b48ec2514a4877e8fa78cdc22df40ffe62dc252a263fd1300",
+          "projectReferences": true,
+          "evidence": "javap: abstract FuelDisplay category drawing sprite icon, burn time label, animated sprite scissor, and fuel input slot"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.integration.rei.displays.BlockStateRecipeDisplay",
+          "classSha256": "5af6a5ac5bfb0d831b2c5a5b030c838fb63751a372a5eed5156afa912d61946b",
+          "replica": "LegacyNitrogenReiBlockStateDisplay",
+          "side": "common",
+          "template": "LegacyNitrogenReiBlockStateDisplay.java.template",
+          "templateSha256": "47be309db37559d70fa541cb33b16200bcad4a36034b13cc5ffd8145ea306e08",
+          "projectReferences": true,
+          "evidence": "javap: BasicDisplay wrapping AbstractBlockStateRecipe with getRecipe, getCategoryIdentifier, and 26.1.2 getSerializer"
+        },
+        {
+          "name": "com.aetherteam.nitrogen.integration.rei.displays.FuelDisplay",
+          "classSha256": "7c2ae83b981d22e561ce6987e0b3987a973e582926f7416fe900ba75a4532d1e",
+          "replica": "LegacyNitrogenReiFuelDisplay",
+          "side": "common",
+          "template": "LegacyNitrogenReiFuelDisplay.java.template",
+          "templateSha256": "11d8bd9f008d459e1d4f80ef421c85e6d81c1e3fa2517d7f5bea12d44a219866",
+          "projectReferences": true,
+          "evidence": "javap: BasicDisplay carrying ItemStack inputs, burnTime, usage Block, getCategoryIdentifier, and 26.1.2 getSerializer"
+        }
+      ],
+      "placeholders": {
+        "@REI_UTILS@": "LegacyNitrogenReiUtils",
+        "@REI_CLIENT_UTILS@": "LegacyNitrogenReiClientUtils",
+        "@BLOCK_RENDERER@": "LegacyNitrogenReiBlockStateRenderer",
+        "@FLUID_RENDERER@": "LegacyNitrogenReiFluidStateRenderer",
+        "@RECIPE_CATEGORY@": "LegacyNitrogenReiRecipeCategory",
+        "@BLOCK_CATEGORY@": "LegacyNitrogenReiBlockStateCategory",
+        "@FUEL_CATEGORY@": "LegacyNitrogenReiFuelCategory",
+        "@BLOCK_DISPLAY@": "LegacyNitrogenReiBlockStateDisplay",
+        "@FUEL_DISPLAY@": "LegacyNitrogenReiFuelDisplay"
+      }
     }
   ]
 }

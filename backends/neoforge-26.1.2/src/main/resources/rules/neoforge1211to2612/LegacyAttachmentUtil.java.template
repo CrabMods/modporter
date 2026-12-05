@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.attachment.AttachmentUtil (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
+
+public class @CLASS@ {
+    public static void syncLevelCapability(@SYNC_LEVEL_PACKET@<?> packet, Player player, String key, Object value, boolean isClientSide) {
+        Level level = isClientSide ? ClientLevelAccess.get() : player.level();
+        level.getData(packet.getAttachment()).getSynchableFunctions().get(key).getMiddle().accept(value);
+    }
+
+    private static final class ClientLevelAccess {
+        static Level get() {
+            return Minecraft.getInstance().level;
+        }
+    }
+}

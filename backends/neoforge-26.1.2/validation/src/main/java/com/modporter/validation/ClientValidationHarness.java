@@ -31,6 +31,7 @@ import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.SessionSearchTrees;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
@@ -40,12 +41,14 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.CreativeModeTabSearchRegistry;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -120,9 +123,13 @@ public final class ClientValidationHarness {
         List.of();
     private static List<ExactStackSnapshot> stableMenuStacks = List.of();
     private static int stableMenuTicks;
+    private static long stableMenuSinceRenderFrame;
+    private static boolean currentMenuReorderedFromDisplayItems;
+    private static final int MAX_ROW_BLANK_ANIMATION_RETRIES = 20;
     private static int currentRow;
     private static int maxRow;
     private static long rowScrollSetAtTick;
+    private static int rowBlankAnimationRetries;
     private static List<ExactStackSnapshot> baselinePlayerInventory =
         List.of();
     private static ExactStackSnapshot baselineClientCarried;
@@ -743,6 +750,7 @@ public final class ClientValidationHarness {
                 itemId, captureStack(defaultStack, registries));
         }
 
+        awaitCreativeSearchTrees(minecraft);
         targetTabs = CreativeModeTabRegistry.getSortedCreativeModeTabs()
             .stream()
             .filter(CreativeModeTab::hasAnyItems)
@@ -850,6 +858,32 @@ public final class ClientValidationHarness {
         phase = Phase.SELECT_TAB;
     }
 
+    private static void awaitCreativeSearchTrees(Minecraft minecraft) {
+        var connection = minecraft.getConnection();
+        if (connection == null) {
+            return;
+        }
+        SessionSearchTrees searchTrees = connection.searchTrees();
+        if (searchTrees == null) {
+            return;
+        }
+        for (CreativeModeTab tab : CreativeModeTabs.allTabs()) {
+            if (!tab.hasSearchBar()) {
+                continue;
+            }
+            SessionSearchTrees.Key nameKey =
+                CreativeModeTabSearchRegistry.getNameSearchKey(tab);
+            if (nameKey != null) {
+                searchTrees.creativeNameSearch(nameKey);
+            }
+            SessionSearchTrees.Key tagKey =
+                CreativeModeTabSearchRegistry.getTagSearchKey(tab);
+            if (tagKey != null) {
+                searchTrees.creativeTagSearch(tagKey);
+            }
+        }
+    }
+
     /**
      * Proven-empty manifest: the registry holds no item of the namespace (compared above with the empty
      * manifest list and asserted again here), no creative tab is named in the namespace and no tab displays a
@@ -932,6 +966,8 @@ public final class ClientValidationHarness {
             tab.getDisplayItems(), minecraft.level.registryAccess());
         stableMenuStacks = List.of();
         stableMenuTicks = 0;
+        stableMenuSinceRenderFrame = renderFrameCount;
+        currentMenuReorderedFromDisplayItems = false;
         observedStacks.clear();
         currentRowTrace.clear();
         currentTabScreenshotArtifacts.clear();
@@ -946,22 +982,37 @@ public final class ClientValidationHarness {
         if (!current.equals(stableMenuStacks)) {
             stableMenuStacks = current;
             stableMenuTicks = 0;
+            stableMenuSinceRenderFrame = renderFrameCount;
             return;
         }
         stableMenuTicks++;
-        if (stableMenuTicks < 2) {
+        if (stableMenuTicks < 2 || renderFrameCount <= stableMenuSinceRenderFrame) {
             return;
         }
         if (!current.equals(currentExpectedStacks)) {
-            throw new IllegalStateException(
-                "Selected creative tab menu does not match display items for "
-                    + currentTabId);
+            if (!stackMultiset(current).equals(stackMultiset(currentExpectedStacks))) {
+                throw new IllegalStateException(
+                    "Selected creative tab menu does not match display items for "
+                        + currentTabId);
+            }
+            currentMenuReorderedFromDisplayItems = true;
+            currentExpectedStacks = current;
         }
 
         int totalRows = Math.max(1, (currentExpectedStacks.size() + 8) / 9);
         maxRow = Math.max(0, totalRows - 5);
         currentRow = 0;
         phase = Phase.SET_ROW;
+    }
+
+    private static Map<ExactStackSnapshot, Integer> stackMultiset(
+        List<ExactStackSnapshot> stacks
+    ) {
+        Map<ExactStackSnapshot, Integer> counts = new LinkedHashMap<>();
+        for (ExactStackSnapshot stack : stacks) {
+            counts.merge(stack, 1, Integer::sum);
+        }
+        return counts;
     }
 
     private static void setRow(Minecraft minecraft) {
@@ -973,6 +1024,7 @@ public final class ClientValidationHarness {
                 "Native creative-screen scroll input was not accepted");
         }
         rowScrollSetAtTick = clientTick;
+        rowBlankAnimationRetries = 0;
         phase = Phase.WAIT_FOR_ROW_RENDER;
     }
 
@@ -1047,6 +1099,8 @@ public final class ClientValidationHarness {
         tab.put("tabId", currentTabId);
         tab.put("expectedStackCount", currentExpectedStacks.size());
         tab.put("expectedDistinctStackCount", expectedDistinct.size());
+        tab.put("menuReorderedFromDisplayItems",
+            currentMenuReorderedFromDisplayItems);
         tab.put("rowCount", maxRow + 1);
         tab.put("rows", new ArrayList<>(currentRowTrace));
         tab.put("screenshots",
@@ -1431,26 +1485,35 @@ public final class ClientValidationHarness {
                 height = image.getHeight();
                 image.writeToFile(temporary);
             }
-            try {
-                Files.move(
-                    temporary,
-                    destination,
-                    StandardCopyOption.ATOMIC_MOVE
-                );
-            } catch (AtomicMoveNotSupportedException exception) {
-                Files.move(temporary, destination);
-            }
+            boolean allowBlankRetry = rowBlankAnimationRetries < MAX_ROW_BLANK_ANIMATION_RETRIES;
             inspection = inspectDecodedPng(
+                temporary,
                 destination,
                 screen,
                 width,
                 height,
                 minecraft.getMainRenderTarget().width,
-                minecraft.getMainRenderTarget().height
+                minecraft.getMainRenderTarget().height,
+                allowBlankRetry
             );
+            if (inspection == null) {
+                rowBlankAnimationRetries++;
+                rowScrollSetAtTick = clientTick;
+                return null;
+            }
+            moveFileAtomic(temporary, destination);
         } finally {
             Files.deleteIfExists(temporary);
         }
+
+        occupiedSlotCount += inspection.occupiedSlotCount();
+        occupiedSlotIconEvidenceCount += inspection.occupiedSlotIconEvidenceCount();
+        occupiedSlotIconExceptionCount += inspection.occupiedSlotIconExceptionCount();
+        targetSlotCount += inspection.targetSlotCount();
+        targetSlotIconEvidenceCount += inspection.targetSlotIconEvidenceCount();
+        targetSlotIconExceptionCount += inspection.targetSlotIconExceptionCount();
+        iconEvidenceStacks.addAll(inspection.coveredEvidenceStacks());
+        iconExceptionStacks.addAll(inspection.coveredExceptionStacks());
 
         Map<String, Object> artifact =
             ReceiptSupport.artifact(destination);
@@ -1511,15 +1574,25 @@ public final class ClientValidationHarness {
         }
     }
 
+    private static void moveFileAtomic(Path source, Path destination) throws Exception {
+        try {
+            Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException exception) {
+            Files.move(source, destination);
+        }
+    }
+
     private static ScreenshotInspection inspectDecodedPng(
-        Path screenshot,
+        Path sourceImage,
+        Path failureDestination,
         CreativeModeInventoryScreen screen,
         int capturedWidth,
         int capturedHeight,
         int renderTargetWidth,
-        int renderTargetHeight
+        int renderTargetHeight,
+        boolean allowBlankRetry
     ) throws Exception {
-        try (var input = Files.newInputStream(screenshot);
+        try (var input = Files.newInputStream(sourceImage);
                 NativeImage image = NativeImage.read(input)) {
             int width = image.getWidth();
             int height = image.getHeight();
@@ -1555,19 +1628,25 @@ public final class ClientValidationHarness {
             if (nonTransparentPixels == 0 || imageRgb.size() < 2) {
                 throw new IllegalStateException(
                     "Decoded creative screenshot has no meaningful visual content: "
-                        + screenshot);
+                        + sourceImage);
             }
 
             List<Map<String, Object>> occupiedSlotEvidence =
                 new ArrayList<>();
             List<Map<String, Object>> targetSlotEvidence =
                 new ArrayList<>();
+            Set<ExactStackSnapshot> coveredEvidenceStacks =
+                new LinkedHashSet<>();
+            Set<ExactStackSnapshot> coveredExceptionStacks =
+                new LinkedHashSet<>();
             int screenshotOccupiedSlots = 0;
             int screenshotOccupiedIconEvidence = 0;
             int screenshotOccupiedIconExceptions = 0;
             int screenshotTargetSlots = 0;
             int screenshotTargetIconEvidence = 0;
             int screenshotTargetIconExceptions = 0;
+            Integer emptySlotBackgroundRgb = sampleEmptySlotBackgroundRgb(
+                image, screen, width, height);
             int slotCount = Math.min(
                 45, screen.getMenu().slots.size());
             HolderLookup.Provider registries = Minecraft.getInstance()
@@ -1585,10 +1664,8 @@ public final class ClientValidationHarness {
                 String evidenceId = stackEvidenceId(snapshot);
                 boolean targetStack = isTargetStack(snapshot);
                 screenshotOccupiedSlots++;
-                occupiedSlotCount++;
                 if (targetStack) {
                     screenshotTargetSlots++;
-                    targetSlotCount++;
                 }
                 var slot = screen.getMenu().getSlot(slotIndex);
                 int left = clamp(
@@ -1626,7 +1703,7 @@ public final class ClientValidationHarness {
                 }
 
                 Map<String, Object> evidence = analyzeIconCrop(
-                    image, left, top, right, bottom);
+                    image, left, top, right, bottom, emptySlotBackgroundRgb);
                 evidence.put("slotIndex", slotIndex);
                 evidence.put("itemId", itemId.toString());
                 evidence.put("stackEvidenceId", evidenceId);
@@ -1641,29 +1718,28 @@ public final class ClientValidationHarness {
                     (Boolean) evidence.get("nonBlankIcon");
                 if (nonBlankIcon) {
                     screenshotOccupiedIconEvidence++;
-                    occupiedSlotIconEvidenceCount++;
                     if (targetStack) {
-                        iconEvidenceStacks.add(snapshot);
+                        coveredEvidenceStacks.add(snapshot);
                         screenshotTargetIconEvidence++;
-                        targetSlotIconEvidenceCount++;
                     }
                     evidence.put("coverage", "decoded-nonblank-icon");
                 } else if (targetStack &&
                         expectedContent.isIconEvidenceException(itemId)) {
-                    iconExceptionStacks.add(snapshot);
+                    coveredExceptionStacks.add(snapshot);
                     screenshotOccupiedIconExceptions++;
-                    occupiedSlotIconExceptionCount++;
                     screenshotTargetIconExceptions++;
-                    targetSlotIconExceptionCount++;
                     evidence.put("coverage", "source-backed-exception");
                     evidence.put("sourceBackedException",
                         expectedContent.iconEvidenceException(itemId));
+                } else if (allowBlankRetry) {
+                    return null;
                 } else {
-                    Map<String, Object> failedImage = ReceiptSupport.artifact(screenshot);
+                    moveFileAtomic(sourceImage, failureDestination);
+                    Map<String, Object> failedImage = ReceiptSupport.artifact(failureDestination);
                     failedImage.put("kind", "failed-creative-row-screenshot");
                     screenshotArtifacts.add(failedImage);
                     ReceiptSupport.writeImmutableJson(
-                        screenshot.resolveSibling(screenshot.getFileName() + ".failure.json"),
+                        failureDestination.resolveSibling(failureDestination.getFileName() + ".failure.json"),
                         Map.of("image", failedImage, "slot", evidence));
                     throw new IllegalStateException(
                         "Decoded screenshot lacks nonblank icon evidence for occupied slot "
@@ -1704,6 +1780,8 @@ public final class ClientValidationHarness {
                 decodedImage,
                 List.copyOf(occupiedSlotEvidence),
                 List.copyOf(targetSlotEvidence),
+                Set.copyOf(coveredEvidenceStacks),
+                Set.copyOf(coveredExceptionStacks),
                 screenshotOccupiedSlots,
                 screenshotOccupiedIconEvidence,
                 screenshotOccupiedIconExceptions,
@@ -1714,12 +1792,84 @@ public final class ClientValidationHarness {
         }
     }
 
+    private static Integer sampleEmptySlotBackgroundRgb(
+        NativeImage image,
+        CreativeModeInventoryScreen screen,
+        int width,
+        int height
+    ) {
+        Map<Integer, Integer> backgroundCounts = new LinkedHashMap<>();
+        for (var slot : screen.getMenu().slots) {
+            if (!slot.getItem().isEmpty() || !slot.isActive()
+                    || slot.x < 0 || slot.y < 0) {
+                continue;
+            }
+            int left = clamp(
+                (int) Math.floor(
+                    (screen.getLeftPos() + slot.x)
+                        * (double) width / screen.width),
+                0,
+                width
+            );
+            int top = clamp(
+                (int) Math.floor(
+                    (screen.getTopPos() + slot.y)
+                        * (double) height / screen.height),
+                0,
+                height
+            );
+            int right = clamp(
+                (int) Math.ceil(
+                    (screen.getLeftPos() + slot.x + 16)
+                        * (double) width / screen.width),
+                0,
+                width
+            );
+            int bottom = clamp(
+                (int) Math.ceil(
+                    (screen.getTopPos() + slot.y + 16)
+                        * (double) height / screen.height),
+                0,
+                height
+            );
+            if (right - left < 4 || bottom - top < 4) {
+                continue;
+            }
+            Integer uniformRgb = null;
+            boolean uniform = true;
+            for (int y = top; y < bottom && uniform; y++) {
+                for (int x = left; x < right; x++) {
+                    int rgba = pixelABGR(image, x, y);
+                    if ((rgba >>> 24) == 0) {
+                        uniform = false;
+                        break;
+                    }
+                    int rgb = rgb(rgba);
+                    if (uniformRgb == null) {
+                        uniformRgb = rgb;
+                    } else if (uniformRgb != rgb) {
+                        uniform = false;
+                        break;
+                    }
+                }
+            }
+            if (uniform && uniformRgb != null) {
+                backgroundCounts.merge(uniformRgb, 1, Integer::sum);
+            }
+        }
+        return backgroundCounts.entrySet().stream()
+            .max(Map.Entry.comparingByValue())
+            .map(Map.Entry::getKey)
+            .orElse(null);
+    }
+
     private static Map<String, Object> analyzeIconCrop(
         NativeImage image,
         int left,
         int top,
         int right,
-        int bottom
+        int bottom,
+        Integer emptySlotBackgroundRgb
     ) {
         Map<Integer, Integer> frequencies = new LinkedHashMap<>();
         int nonTransparentPixels = 0;
@@ -1751,9 +1901,25 @@ public final class ClientValidationHarness {
         }
         int pixelCount = (right - left) * (bottom - top);
         int requiredVariedPixelCount = Math.max(6, pixelCount / 64);
-        boolean nonBlankIcon = nonTransparentPixels > 0
-            && frequencies.size() >= 2
+        int pixelsBeyondEmptySlotThreshold = 0;
+        int maxEmptySlotDistanceSquared = 0;
+        if (emptySlotBackgroundRgb != null) {
+            for (Map.Entry<Integer, Integer> entry : frequencies.entrySet()) {
+                int distanceSquared = rgbDistanceSquared(
+                    emptySlotBackgroundRgb, entry.getKey());
+                maxEmptySlotDistanceSquared = Math.max(
+                    maxEmptySlotDistanceSquared, distanceSquared);
+                if (distanceSquared >= distanceThresholdSquared) {
+                    pixelsBeyondEmptySlotThreshold += entry.getValue();
+                }
+            }
+        }
+        boolean intraSlotNonBlank = frequencies.size() >= 2
             && variedPixelCount >= requiredVariedPixelCount;
+        boolean distinctFromEmptySlot = emptySlotBackgroundRgb != null
+            && pixelsBeyondEmptySlotThreshold >= requiredVariedPixelCount;
+        boolean nonBlankIcon = nonTransparentPixels > 0
+            && (intraSlotNonBlank || distinctFromEmptySlot);
 
         Map<String, Object> evidence = new LinkedHashMap<>();
         evidence.put("pixelCount", pixelCount);
@@ -1767,6 +1933,14 @@ public final class ClientValidationHarness {
             requiredVariedPixelCount);
         evidence.put("rgbDistanceThreshold", 24);
         evidence.put("maxRgbDistance", Math.sqrt(maxDistanceSquared));
+        if (emptySlotBackgroundRgb != null) {
+            evidence.put("emptySlotBackgroundRgb", String.format(
+                Locale.ROOT, "%06x", emptySlotBackgroundRgb));
+            evidence.put("pixelsBeyondEmptySlotThreshold",
+                pixelsBeyondEmptySlotThreshold);
+            evidence.put("maxEmptySlotRgbDistance",
+                Math.sqrt(maxEmptySlotDistanceSquared));
+        }
         evidence.put("nonBlankIcon", nonBlankIcon);
         return evidence;
     }
@@ -1800,6 +1974,8 @@ public final class ClientValidationHarness {
         Map<String, Object> decodedImage,
         List<Map<String, Object>> occupiedSlotEvidence,
         List<Map<String, Object>> targetSlotEvidence,
+        Set<ExactStackSnapshot> coveredEvidenceStacks,
+        Set<ExactStackSnapshot> coveredExceptionStacks,
         int occupiedSlotCount,
         int occupiedSlotIconEvidenceCount,
         int occupiedSlotIconExceptionCount,

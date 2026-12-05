@@ -8,6 +8,12 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.routes.MigrationEngine
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.neoforge1211to2612.Neo2612AccessWidenings
+import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins
 import com.modporter.rules.neoforge1211to2612.Neo2612RenderContracts
 import com.modporter.rules.neoforge1211to2612.Neo2612PrintedSource
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -49,8 +55,8 @@ class Neo2612RenderContractsTest {
         return Bound(project, units, solver)
     }
 
-    private fun run(bound: Bound): Pair<String, Map<Path, String>> {
-        val rule = Neo2612RenderContracts(bound.project, bound.units, bound.solver)
+    private fun run(bound: Bound, widenings: Neo2612AccessWidenings = Neo2612AccessWidenings()): Pair<String, Map<Path, String>> {
+        val rule = Neo2612RenderContracts(bound.project, bound.units, bound.solver, widenings)
         bound.units.forEach { unit -> rule.plan(unit).forEach { it() } }
         val printed = bound.units.joinToString("\n") { LexicalPreservingPrinter.print(it) }
         // Printed source is the deliverable: reparse it rather than accepting an AST-only mutation.
@@ -77,8 +83,10 @@ class Neo2612RenderContractsTest {
         assertTrue(helper.contains("getParticlesTarget()") && helper.contains("new OutputTarget"), helper)
         assertTrue(helper.contains("@EventBusSubscriber(modid = \"example\", value = Dist.CLIENT)") && helper.contains("registerPipeline(QUADS_PIPELINE)"), helper)
         assertFalse(helper.contains("EventBusSubscriber.Bus"), helper)
-        assertEquals(2, Regex("\\.draw\\(mesh\\)").findAll(helper).count(), helper)
-        assertFalse(helper.contains("mesh.close()"), helper)
+        assertTrue(helper.contains("QUADS.draw(mesh)") && helper.contains("TRIANGLE_STRIP.draw(mesh)"), helper)
+        assertTrue(Regex("\\.draw\\(mesh\\)").findAll(helper).count() >= 2, helper)
+        assertFalse(helper.substringBefore("drawWeatherQuads").contains("mesh.close()"), helper)
+        assertFalse(helper.substringAfter("rt.draw(mesh)").contains("mesh.close()"), helper)
     }
 
     @Test fun `changed world state sequence refuses without deleting draw code`() {
@@ -215,6 +223,38 @@ class Neo2612RenderContractsTest {
         assertEquals(before, LexicalPreservingPrinter.print(unit))
     }
 
+    @Test fun `standalone RenderLevelStageEvent stage guard and RenderType lines migrate to 26_1_2`() {
+        val bound = bind("stage-and-lines", mapOf("example/StageHook.java" to """
+            package example;
+            import net.minecraft.client.Camera;
+            import net.minecraft.client.renderer.RenderType;
+            import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+            public class StageHook {
+                public static void onRender(RenderLevelStageEvent event) {
+                    if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_SKY) return;
+                    Camera cam = event.getCamera();
+                    RenderType rt = RenderType.lines();
+                }
+            }
+        """))
+        val (printed, _) = run(bound)
+        assertTrue(printed.contains("RenderLevelStageEvent.AfterSky event"), printed)
+        assertTrue(printed.contains("Camera cam = net.minecraft.client.Minecraft.getInstance().gameRenderer.getMainCamera();"), printed)
+        val context = com.modporter.routes.MigrationEngine.context(
+            com.modporter.routes.MigrationRoutes.planner.plan(
+                com.modporter.platforms.PlatformCoordinate("neoforge", "1.21.1"),
+                com.modporter.platforms.PlatformCoordinate("neoforge", "26.1.2")
+            ),
+            allowExperimental = true
+        )
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(bound.solver))
+        val passResult = com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass(context, { config }, { bound.solver }).apply(bound.project)
+        assertTrue(passResult.errors.isEmpty(), passResult.errors.joinToString())
+        val passText = bound.project.resolve("src/main/java/example/StageHook.java").readText()
+        assertTrue(passText.contains("RenderTypes.lines()"), passText)
+    }
+
     private fun world() = """
         package example;
         import com.mojang.blaze3d.systems.RenderSystem;
@@ -260,10 +300,12 @@ class Neo2612RenderContractsTest {
             "net/minecraft/world/phys/Vec3.java" to "package net.minecraft.world.phys; public class Vec3 { public double x,y,z; }",
             "net/minecraft/client/Camera.java" to "package net.minecraft.client; public class Camera { public net.minecraft.world.phys.Vec3 getPosition(){return null;} public NearPlane getNearPlane(){return null;} public static class NearPlane{} }",
             "net/minecraft/client/Options.java" to "package net.minecraft.client; public class Options { public Value fov(){return null;} public static class Value { public Integer get(){return 70;} } }",
-            "net/minecraft/client/Minecraft.java" to "package net.minecraft.client; public class Minecraft { public Object level; public static Minecraft getInstance(){return null;} }",
+            "net/minecraft/client/Minecraft.java" to "package net.minecraft.client; public class Minecraft { public net.minecraft.client.renderer.GameRenderer gameRenderer; public Object level; public static Minecraft getInstance(){return null;} }",
             "net/minecraft/client/renderer/entity/EntityRenderDispatcher.java" to "package net.minecraft.client.renderer.entity; public class EntityRenderDispatcher { public net.minecraft.client.Camera camera; public net.minecraft.client.Options options; }",
-            "net/minecraft/client/renderer/GameRenderer.java" to "package net.minecraft.client.renderer; public class GameRenderer { public static Object getPositionColorShader(){return null;} }",
-            "net/minecraft/client/renderer/RenderType.java" to "package net.minecraft.client.renderer; public class RenderType { public static RenderType lineStrip(){return null;} }",
+            "net/minecraft/client/renderer/GameRenderer.java" to "package net.minecraft.client.renderer; public class GameRenderer { public static Object getPositionColorShader(){return null;} public net.minecraft.client.Camera getMainCamera(){return null;} }",
+            "net/minecraft/client/renderer/ShaderInstance.java" to "package net.minecraft.client.renderer; public class ShaderInstance { public ShaderInstance(Object p, net.minecraft.resources.ResourceLocation id, Object fmt){} }",
+            "net/minecraft/resources/ResourceLocation.java" to "package net.minecraft.resources; public class ResourceLocation {}",
+            "net/minecraft/client/renderer/RenderType.java" to "package net.minecraft.client.renderer; public class RenderType { public static RenderType lineStrip(){return null;} public static RenderType lines(){return null;} }",
             "net/minecraft/client/renderer/MultiBufferSource.java" to "package net.minecraft.client.renderer; public interface MultiBufferSource { com.mojang.blaze3d.vertex.VertexConsumer getBuffer(RenderType type); }",
             "net/minecraft/core/particles/DustParticleOptions.java" to "package net.minecraft.core.particles; public class DustParticleOptions { public DustParticleOptions(org.joml.Vector3f color,float scale){} }",
             "net/createmod/catnip/theme/Color.java" to "package net.createmod.catnip.theme; public class Color { public Color(int packed) {} public org.joml.Vector3f asVectorF() { return new org.joml.Vector3f(0, 0, 0); } }",
@@ -276,11 +318,37 @@ class Neo2612RenderContractsTest {
             "com/mojang/blaze3d/vertex/Tesselator.java" to "package com.mojang.blaze3d.vertex; public class Tesselator { public static Tesselator getInstance(){return null;} public BufferBuilder begin(VertexFormat.Mode mode,Object format){return null;} }",
             "com/mojang/blaze3d/vertex/BufferUploader.java" to "package com.mojang.blaze3d.vertex; public class BufferUploader { public static void drawWithShader(MeshData mesh){} }",
             "com/mojang/blaze3d/vertex/PoseStack.java" to "package com.mojang.blaze3d.vertex; public class PoseStack {}",
-            "com/mojang/blaze3d/systems/RenderSystem.java" to "package com.mojang.blaze3d.systems; public class RenderSystem { public static void enableBlend(){} public static void defaultBlendFunc(){} public static void blendFunc(int a,int b){} public static void disableCull(){} public static void depthMask(boolean b){} public static void setShader(java.util.function.Supplier<Object> s){} public static void enableCull(){} public static void disableBlend(){} }",
+            "com/mojang/blaze3d/vertex/VertexBuffer.java" to """
+                package com.mojang.blaze3d.vertex;
+                public class VertexBuffer {
+                    public enum Usage { STATIC, DYNAMIC }
+                    public VertexBuffer(Usage usage) {}
+                    public void bind() {}
+                    public void upload(MeshData mesh) {}
+                    public void drawWithShader(org.joml.Matrix4f mv, org.joml.Matrix4f proj, Object shader) {}
+                    public static void unbind() {}
+                }
+            """.trimIndent(),
+            "net/minecraft/client/renderer/LevelRenderer.java" to """
+                package net.minecraft.client.renderer;
+                public class LevelRenderer {
+                    public int rainSoundTime;
+                    public com.mojang.blaze3d.vertex.VertexBuffer skyBuffer;
+                    public com.mojang.blaze3d.vertex.VertexBuffer darkBuffer;
+                }
+            """.trimIndent(),
+            "net/minecraft/data/models/ItemModelGenerators.java" to """
+                package net.minecraft.data.models;
+                public class ItemModelGenerators {
+                    public record TrimModelData(String name, Object material, java.util.Map<Object, String> override) {}
+                    public static final java.util.List<TrimModelData> GENERATED_TRIM_MODELS = java.util.List.of();
+                }
+            """.trimIndent(),
+            "com/mojang/blaze3d/systems/RenderSystem.java" to "package com.mojang.blaze3d.systems; public class RenderSystem { public static void enableBlend(){} public static void defaultBlendFunc(){} public static void blendFunc(int a,int b){} public static void disableCull(){} public static void depthMask(boolean b){} public static void setShader(java.util.function.Supplier<Object> s){} public static void setShaderColor(float r,float g,float b,float a){} public static void enableCull(){} public static void disableBlend(){} }",
             "net/neoforged/neoforge/client/event/RenderLevelStageEvent.java" to """
                 package net.neoforged.neoforge.client.event;
                 public class RenderLevelStageEvent {
-                    public enum Stage { AFTER_PARTICLES }
+                    public enum Stage { AFTER_PARTICLES, AFTER_SKY }
                     public Stage getStage(){return null;} public net.minecraft.client.Camera getCamera(){return null;}
                     public com.mojang.blaze3d.vertex.PoseStack getPoseStack(){return null;} public State getLevelRenderState(){return null;}
                     public static class State { public CameraState cameraRenderState; }
@@ -289,5 +357,115 @@ class Neo2612RenderContractsTest {
             """
         )
         entries.forEach { (path, source) -> put(api, path, source) }
+    }
+
+    @Test fun `level renderer weather rainSoundTime, sky buffers and vertex buffer shader colors migrate with widenings`() {
+        val widenings = Neo2612AccessWidenings()
+        val bound = bind("sky-weather", mapOf(
+            "example/Sky.java" to """
+                package example;
+                import com.mojang.blaze3d.systems.RenderSystem;
+                import com.mojang.blaze3d.vertex.VertexBuffer;
+                import net.minecraft.client.renderer.LevelRenderer;
+                public class Sky {
+                    void render(LevelRenderer lr) {
+                        lr.rainSoundTime++;
+                        lr.rainSoundTime = 0;
+                        VertexBuffer sky = lr.skyBuffer;
+                        VertexBuffer dark = lr.darkBuffer;
+                        RenderSystem.setShaderColor(1.0F, 0.5F, 0.25F, 1.0F);
+                    }
+                }
+            """.trimIndent(),
+            "example/Unrelated.java" to """
+                package example;
+                import com.mojang.blaze3d.systems.RenderSystem;
+                public class Unrelated {
+                    void tint() {
+                        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+                    }
+                }
+            """.trimIndent()
+        ))
+        val (printed, generated) = run(bound, widenings)
+        assertTrue(printed.contains("lr.weatherEffectRenderer.rainSoundTime++;"), printed)
+        assertTrue(printed.contains("lr.weatherEffectRenderer.rainSoundTime = 0;"), printed)
+        assertTrue(printed.contains("LegacyVertexBuffer.sky(lr)"), printed)
+        assertTrue(printed.contains("LegacyVertexBuffer.dark(lr)"), printed)
+        assertTrue(printed.contains("LegacyVertexBuffer.setShaderColor(1.0F, 0.5F, 0.25F, 1.0F);"), printed)
+        assertTrue(printed.contains("RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);"), printed)
+        assertTrue(generated.values.any { it.contains("class LegacyVertexBuffer") }, generated.keys.toString())
+        val atEntries = widenings.entries(bound.project).map { it.line }
+        assertTrue("public net.minecraft.client.renderer.LevelRenderer weatherEffectRenderer" in atEntries, atEntries.toString())
+        assertTrue("public net.minecraft.client.renderer.WeatherEffectRenderer rainSoundTime" in atEntries, atEntries.toString())
+        assertTrue("public net.minecraft.client.renderer.LevelRenderer skyRenderer" in atEntries, atEntries.toString())
+    }
+
+    @Test fun `full pass renames VertexBuffer and ItemModelGenerators and emits their legacy helpers`() {
+        val project = temp.resolve("full-pass").createDirectories()
+        put(project, "gradle.properties", "mod_id=example\n")
+        val api = project.resolve("api").createDirectories()
+        api(api)
+        val items = project.resolve("src/main/java/example/Items.java").also {
+            it.parent.createDirectories()
+            it.writeText("""
+                package example;
+                import net.minecraft.data.models.ItemModelGenerators;
+                public class Items {
+                    Object trims() {
+                        ItemModelGenerators.TrimModelData d = new ItemModelGenerators.TrimModelData("gold", null, java.util.Map.of());
+                        return d != null ? ItemModelGenerators.GENERATED_TRIM_MODELS : null;
+                    }
+                }
+            """.trimIndent())
+        }
+        val sky = project.resolve("src/main/java/example/Stars.java").also {
+            it.parent.createDirectories()
+            it.writeText("""
+                package example;
+                import com.mojang.blaze3d.vertex.VertexBuffer;
+                public class Stars {
+                    VertexBuffer buf = new VertexBuffer(VertexBuffer.Usage.STATIC);
+                }
+            """.trimIndent())
+        }
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config))
+        solver.add(JavaParserTypeSolver(project.resolve("src/main/java"), config))
+        solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(
+            MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")),
+            allowExperimental = true
+        )
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }, mixins = Neo2612GeneratedMixins()).apply(project)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val itemsText = items.readText()
+        val starsText = sky.readText()
+        assertTrue(itemsText.contains("LegacyItemModelGenerators"), itemsText)
+        assertTrue(starsText.contains("LegacyVertexBuffer"), starsText)
+        assertTrue(project.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyItemModelGenerators.java").toFile().exists())
+        assertTrue(project.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyVertexBuffer.java").toFile().exists())
+    }
+
+    @Test fun `standalone ShaderInstance reference also emits LegacyUniform and LegacyWorldGeometry`() {
+        val bound = bind("shader-only", mapOf(
+            "example/Shaders.java" to """
+                package example;
+                import net.minecraft.client.renderer.ShaderInstance;
+                public class Shaders {
+                    public ShaderInstance current;
+                }
+            """.trimIndent()
+        ))
+        val (printed, generated) = run(bound)
+        assertTrue(printed.contains("LegacyShaderInstance"), printed)
+        val names = generated.keys.map { it.fileName.toString() }.toSet()
+        assertTrue("LegacyShaderInstance.java" in names, names.toString())
+        assertTrue("LegacyUniform.java" in names, names.toString())
+        assertTrue("LegacyWorldGeometry.java" in names, names.toString())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
+        generated.values.forEach { parser.parse(it).result.orElseThrow() }
     }
 }

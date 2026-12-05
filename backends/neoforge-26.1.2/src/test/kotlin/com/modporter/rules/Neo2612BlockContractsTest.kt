@@ -66,6 +66,7 @@ class Neo2612BlockContractsTest {
             "net/minecraft/world/entity/Entity.java" to "package net.minecraft.world.entity; public class Entity { public net.minecraft.world.level.Level level() { return null; } }",
             "net/minecraft/world/entity/player/Player.java" to "package net.minecraft.world.entity.player; public class Player extends net.minecraft.world.entity.Entity { public boolean isShiftKeyDown() { return false; } }",
             "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack { public boolean isEmpty() { return false; } }",
+            "net/minecraft/world/item/BlockItem.java" to "package net.minecraft.world.item; public class BlockItem { public static void setBlockEntityData(ItemStack stack, net.minecraft.world.level.block.entity.BlockEntityType<?> type, net.minecraft.nbt.CompoundTag tag) {} }",
             "net/minecraft/world/phys/BlockHitResult.java" to "package net.minecraft.world.phys; public class BlockHitResult {}",
             "com/mojang/datafixers/types/Type.java" to "package com.mojang.datafixers.types; public class Type<A> {}",
             "net/minecraft/world/level/block/state/BlockBehaviour.java" to """
@@ -97,7 +98,8 @@ class Neo2612BlockContractsTest {
                 import net.minecraft.core.HolderLookup; import net.minecraft.nbt.CompoundTag;
                 public abstract class BlockEntity implements net.neoforged.neoforge.common.extensions.IBlockEntityExtension { protected net.minecraft.world.level.Level level;
                     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {}
-                    protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {} }
+                    protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {}
+                    public void loadWithComponents(CompoundTag tag, HolderLookup.Provider registries) {} }
             """.trimIndent(),
             "net/neoforged/neoforge/event/entity/player/PlayerInteractEvent.java" to """
                 package net.neoforged.neoforge.event.entity.player;
@@ -1218,5 +1220,43 @@ class Neo2612BlockContractsTest {
         assertTrue(output.contains("public static BlockState connection(BlockPos pos) { return null; }"), output)
         assertTrue(output.contains("return connection((net.minecraft.world.level.LevelReader) level, pos);"), output)
         assertTrue(block.readText().contains("return Connections.connection(world, pos);"), block.readText())
+    }
+
+    @Test fun `BlockItem setBlockEntityData and BlockEntity loadWithComponents route through LegacyValueIO`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/TileSync.java", """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.item.BlockItem;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            class TileSync {
+                void apply(ItemStack stack, BlockEntityType<?> type, BlockEntity be, CompoundTag tag, HolderLookup.Provider registries) {
+                    BlockItem.setBlockEntityData(stack, type, tag);
+                    be.loadWithComponents(tag, registries);
+                }
+            }
+        """.trimIndent())
+        val subFile = put(source, "src/main/java/example/SubReload.java", """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            class SubBe extends BlockEntity {}
+            class SubReload {
+                void reload(SubBe sub, HolderLookup.Provider lookup) {
+                    sub.loadWithComponents(null, lookup);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        val io = "com.modporter.generated.example.v2612.storage.LegacyValueIO"
+        val nbt = "com.modporter.generated.example.v2612.entity.LegacyEntityNbt"
+        assertTrue(output.contains("$io.setBlockEntityData(stack, type, tag);"), output)
+        assertTrue(output.contains("$nbt.loadWithComponents(be, tag, registries);"), output)
+        assertTrue(subFile.readText().contains("$nbt.loadWithComponents(sub, null, lookup);"), subFile.readText())
     }
 }

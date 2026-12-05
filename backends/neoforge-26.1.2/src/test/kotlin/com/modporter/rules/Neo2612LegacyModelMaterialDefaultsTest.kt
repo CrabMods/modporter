@@ -69,4 +69,21 @@ class Neo2612LegacyModelMaterialDefaultsTest {
         for ((p, text) in changes) p.writeText(text)
         assertTrue(plan(extra = listOf(generated)).isEmpty())
     }
+
+    @Test fun `elements with #missing face texture bind missingno once on parent and stay idempotent`() {
+        val parent = put("assets/example/models/block/pod.json",
+            """{"textures":{"0":"example:block/pod"},"elements":[{"from":[0,0,0],"to":[1,1,1],"faces":{"west":{"texture":"#missing"}}}]}""")
+        val child = put("assets/example/models/item/pod.json", """{"parent":"example:block/pod"}""")
+        val explicit = put("assets/example/models/block/pod_explicit.json",
+            """{"textures":{"0":"example:block/pod","particle":"example:block/pod","missing":"example:block/custom"},"elements":[{"from":[0,0,0],"to":[1,1,1],"faces":{"west":{"texture":"#missing"}}}]}""")
+        val changes = plan()
+        assertEquals(setOf(parent), changes.keys)
+        assertFalse(child in changes)
+        assertFalse(explicit in changes)
+        val parentJson = Json.parseToJsonElement(changes.getValue(parent)).jsonObject
+        assertEquals(JsonPrimitive("minecraft:missingno"), parentJson.getValue("textures").jsonObject["missing"])
+        assertEquals(JsonPrimitive("minecraft:missingno"), parentJson.getValue("textures").jsonObject["particle"])
+        parent.writeText(changes.getValue(parent))
+        assertTrue(plan().isEmpty())
+    }
 }

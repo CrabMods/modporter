@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonObject;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
+
+/** Common custom loader builder for migrated 1.21.1 model datagen providers. */
+public abstract class CustomLoaderBuilder<T extends ModelBuilder<T>> {
+    protected final Identifier loaderId;
+    protected final T parent;
+    protected final ResourceManager existingFileHelper;
+    protected final Map<String, Boolean> visibility = new LinkedHashMap<>();
+    protected final boolean allowInlineElements;
+
+    protected CustomLoaderBuilder(Identifier loaderId, T parent, ResourceManager existingFileHelper) {
+        this(loaderId, parent, existingFileHelper, false);
+    }
+
+    protected CustomLoaderBuilder(Identifier loaderId, T parent, ResourceManager existingFileHelper, boolean allowInlineElements) {
+        this.loaderId = Objects.requireNonNull(loaderId, "loaderId must not be null");
+        this.parent = Objects.requireNonNull(parent, "parent must not be null");
+        this.existingFileHelper = existingFileHelper;
+        this.allowInlineElements = allowInlineElements;
+    }
+
+    public CustomLoaderBuilder<T> visibility(String partName, boolean show) {
+        Objects.requireNonNull(partName, "partName must not be null");
+        this.visibility.put(partName, show);
+        return this;
+    }
+
+    public T end() {
+        return this.parent;
+    }
+
+    public JsonObject toJson(JsonObject json) {
+        json.addProperty("loader", loaderId.toString());
+        if (!allowInlineElements && json.has("elements")) {
+            json.remove("elements");
+        }
+        if (!visibility.isEmpty()) {
+            JsonObject vis = new JsonObject();
+            visibility.forEach(vis::addProperty);
+            json.add("visibility", vis);
+        }
+        return json;
+    }
+}

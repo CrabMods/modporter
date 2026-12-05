@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.Map;
+import net.minecraft.resources.Identifier;
+
+/**
+ * 1.21.1 {@code ItemModelGenerators.GENERATED_TRIM_MODELS} and {@code TrimModelData} for data generators.
+ */
+public final class LegacyItemModelGenerators {
+    public static final Identifier TRIM_TYPE_PREDICATE_ID = Identifier.withDefaultNamespace("trim_type");
+
+    public static final List<TrimModelData> GENERATED_TRIM_MODELS = List.of(
+        new TrimModelData("quartz", 0.1F, Map.of()),
+        new TrimModelData("iron", 0.2F, Map.of()),
+        new TrimModelData("netherite", 0.3F, Map.of()),
+        new TrimModelData("redstone", 0.4F, Map.of()),
+        new TrimModelData("copper", 0.5F, Map.of()),
+        new TrimModelData("gold", 0.6F, Map.of()),
+        new TrimModelData("emerald", 0.7F, Map.of()),
+        new TrimModelData("diamond", 0.8F, Map.of()),
+        new TrimModelData("lapis", 0.9F, Map.of()),
+        new TrimModelData("amethyst", 1.0F, Map.of())
+    );
+
+    private LegacyItemModelGenerators() {
+    }
+
+    public record TrimModelData(String name, float itemModelIndex, Map<Object, String> overrideArmorMaterials) {
+        public String name(Object material) {
+            return overrideArmorMaterials.getOrDefault(material, name);
+        }
+    }
+}

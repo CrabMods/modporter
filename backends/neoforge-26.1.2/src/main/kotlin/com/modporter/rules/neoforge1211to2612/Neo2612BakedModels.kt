@@ -43,6 +43,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
         const val BAKED_MODEL = "net.minecraft.client.resources.model.BakedModel"
         const val WRAPPER = "net.neoforged.neoforge.client.model.BakedModelWrapper"
         const val MODEL_BAKER = "net.minecraft.client.resources.model.ModelBaker"
+        const val MODEL_BAKER_EXT = "net.neoforged.neoforge.client.extensions.IModelBakerExtension"
         const val MODIFY = "net.neoforged.neoforge.client.event.ModelEvent.ModifyBakingResult"
         const val MINECRAFT = "net.minecraft.client.Minecraft"
         const val DISPATCHER = "net.minecraft.client.renderer.block.BlockRenderDispatcher"
@@ -71,6 +72,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             UNBAKED_GEOMETRY_HELPER to setOf("bakeElementFace"),
             FACE_BAKERY to setOf("bakeQuad"),
             MODEL_BAKER to setOf("getModelTextureGetter"),
+            MODEL_BAKER_EXT to emptySet(),
             GEOMETRY_EVENT to setOf("register"),
             "net.minecraft.client.renderer.block.model.BlockElement" to setOf("from", "to", "faces", "rotation", "shade", "uvsByFace", "getFaceData", "setFaceData"),
             "net.minecraft.client.renderer.block.model.BlockElementFace" to setOf("cullForDirection", "tintIndex", "texture", "uv", "faceData", "parent", "NO_TINT"),
@@ -550,7 +552,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             if (BAKED_MODEL in names) {
                 used = true
                 checkModel(declaration.nameAsString, ancestry, declaration.methods)
-                retypeGetters(declaration.methods, unitActions)
+                retypeGetters(declaration.methods, unitActions, declaration)
             }
             if (UNBAKED_GEOMETRY in names) checkGeometry(declaration.nameAsString, declaration.methods, parents)
             if (MODEL_BAKER in names) bakers += declaration
@@ -1183,7 +1185,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val owner = declaringType(call)
-            if (owner == MODEL_BAKER && call.nameAsString == "bake") bakeDependency(call) else check(owner, call.nameAsString, call)
+            if ((owner == MODEL_BAKER || owner == MODEL_BAKER_EXT) && call.nameAsString == "bake") bakeDependency(call) else check(owner, call.nameAsString, call)
         }
         for (access in unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java)) {
             val value = runCatching { access.resolve() }.getOrNull() ?: continue
@@ -1246,16 +1248,37 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
     }
 
     /** getModelData(level, pos, state, data) and private model helpers: 26.1.2 hands the client BlockAndTintGetter. */
-    private fun retypeGetters(methods: List<MethodDeclaration>, unitActions: MutableList<() -> Unit>) {
+    private fun retypeGetters(
+        methods: List<MethodDeclaration>,
+        unitActions: MutableList<() -> Unit>,
+        owner: ClassOrInterfaceDeclaration? = null
+    ) {
         val modelDataRetyped = methods.filter { it.nameAsString == "getModelData" && it.parameters.size == 4 }
             .mapNotNull { (it.getParameter(0).type as? ClassOrInterfaceType)?.takeIf { t -> qualified(t) == GETTER } }
         val helperRetyped = if (modelDataRetyped.isEmpty()) emptyList() else methods.filter { it.isPrivate && !it.isStatic }
             .flatMap { it.parameters }
             .mapNotNull { (it.type as? ClassOrInterfaceType)?.takeIf { t -> qualified(t) == GETTER } }
-        val targets = modelDataRetyped + helperRetyped
+        val nestedRetyped = if (modelDataRetyped.isEmpty() || owner == null) emptyList() else {
+            (owner.fields.flatMap { it.variables.map { v -> v.type } } +
+                owner.members.filterIsInstance<com.github.javaparser.ast.body.RecordDeclaration>().flatMap { rec ->
+                    rec.parameters.map { it.type } + rec.fields.flatMap { it.variables.map { v -> v.type } }
+                })
+                .mapNotNull { (it as? ClassOrInterfaceType)?.takeIf { t -> qualified(t) == GETTER } }
+        }
+        val targets = buildList {
+            for (t in modelDataRetyped + helperRetyped + nestedRetyped) {
+                if (none { it === t }) add(t)
+            }
+        }
         if (targets.isEmpty()) return
         val unit = targets.first().findCompilationUnit().orElseThrow()
-        for (type in targets) unitActions += { type.replace(StaticJavaParser.parseClassOrInterfaceType(TARGET_GETTER)) }
+        for (type in targets) unitActions += {
+            when (val parent = type.parentNode.orElse(null)) {
+                is com.github.javaparser.ast.body.Parameter -> parent.setType(StaticJavaParser.parseClassOrInterfaceType(TARGET_GETTER))
+                is com.github.javaparser.ast.body.VariableDeclarator -> parent.setType(StaticJavaParser.parseClassOrInterfaceType(TARGET_GETTER))
+                else -> type.replace(StaticJavaParser.parseClassOrInterfaceType(TARGET_GETTER))
+            }
+        }
         unitActions += {
             // 26.1.2 has no net.minecraft.world.level.BlockAndTintGetter: an import nothing else names goes.
             if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "BlockAndTintGetter" && !it.scope.isPresent }) {
@@ -1407,9 +1430,11 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
 
     private fun modelId(raw: String) = if (':' in raw) raw else "minecraft:$raw"
 
-    /** This mod's item models without a custom loader in their parent chain, with the render_type 1.21.1 resolved through parents. */
+    /** This mod's item models whose 26.1.2 model JSON bakes into a single quad collection, with the render_type 1.21.1 resolved through parents. */
     private fun itemModels(): Map<String, String> {
         val mod = modId ?: return emptyMap()
+        val resources = resourceRoots()
+        val builtins = Neo2612BuiltinModelLoaders()
         val result = sortedMapOf<String, String>()
         for (root in roots) {
             val folder = root.resolve("assets/$mod/models/item")
@@ -1418,16 +1443,37 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
                 val id = "$mod:item/" + folder.relativize(file).toString().replace('\\', '/').removeSuffix(".json")
                 var current: String? = id
                 var hint: String? = null
-                var loader = false
+                var nearestLoader: Triple<String, String, JsonObject>? = null
                 val overrides = model(id)?.get("overrides")?.let { it is JsonArray && it.isNotEmpty() } == true
                 var depth = 0
                 while (current != null && depth++ < 64) {
                     val content = model(current) ?: break
-                    if ("loader" in content) loader = true
+                    if (nearestLoader == null && "loader" in content) {
+                        val raw = (content["loader"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::modelId).orEmpty()
+                        nearestLoader = Triple(raw, current, content)
+                    }
                     if (hint == null) content["render_type"]?.jsonPrimitive?.content?.let { hint = modelId(it) }
                     current = content["parent"]?.jsonPrimitive?.content?.let(::modelId)
                 }
-                if (loader) return@forEach
+                if (nearestLoader != null) {
+                    val (loaderId, ownerId, ownerContent) = nearestLoader
+                    val baseObj = ownerContent["base"] as? JsonObject
+                    val baseLoader = (baseObj?.get("loader") as? JsonPrimitive)
+                        ?.takeIf { it.isString }?.content?.let(::modelId)
+                    val perspectives = ownerContent["perspectives"] as? JsonObject
+                    val native = loaderId == "neoforge:obj" ||
+                        loaderId == "neoforge:empty" ||
+                        loaderId == Neo2612BuiltinModelLoaders.ITEM_LAYERS ||
+                        (loaderId == Neo2612BuiltinModelLoaders.SEPARATE_TRANSFORMS &&
+                            baseObj != null &&
+                            perspectives != null && perspectives.isNotEmpty() &&
+                            (baseLoader == null || baseLoader in setOf("neoforge:obj", "neoforge:empty", Neo2612BuiltinModelLoaders.ITEM_LAYERS))) ||
+                        (loaderId == Neo2612BuiltinModelLoaders.COMPOSITE &&
+                            id !in hints &&
+                            ownerId !in hints &&
+                            builtins.compositeDifference(resources, ownerId, ownerContent) == null)
+                    if (!native) return@forEach
+                }
                 result[id] = (hint?.let { HINTS[it] ?: "UNKNOWN" } ?: "") + if (overrides) ";overrides" else ""
             }
         }
@@ -1449,7 +1495,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
         val cutout = if (!cutoutRuntime) emptyMap() else mapOf(
             project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyCutoutSprites.java") to template("LegacyCutoutSprites")
                 .replace("@PACKAGE@", pkg).replace("@MODID@", requireNotNull(modId))
-                .replace("@LEGACY_COPIES@", ((used && registry) || layers.copyNativeCutoutSprites).toString()),
+                .replace("@LEGACY_COPIES@", ((used && registry) || layers.usesNativeCutoutSprites).toString()),
             project.resolve("src/main/resources/assets/$modId/modporter/cutout-contract.json") to buildJsonObject {
                 put("version", 1); put("runtime", "$pkg.LegacyCutoutSprites"); put("source", "$modId:modporter_cutout_copies")
             }.toString() + "\n")

@@ -68,9 +68,11 @@ internal class Neo2612ServerCommandContracts(
     private val descriptions = Neo2612ItemDescriptions(units)
     private val dimensions = Neo2612DimensionTravel(units, { supportPackage(it, Support.PLAYERS) }, ::playerTeleports,
         { project, name, target, source, sha -> register(project, name, target, source, sha) }, { name, project -> template(name, project) })
-    private val serverApis = Neo2612ServerApis(units, { supportPackage(it, Support.PLAYERS) }, { name, project -> template(name, project) }) { project, mixin ->
+    private val serverApis = Neo2612ServerApis(units, { supportPackage(it, Support.PLAYERS) }, { name, project -> template(name, project) }, widenings) { project, mixin ->
         mixins.register(project, mixin)
     }
+    internal val legacyLevelData: Neo2612LegacyLevelData get() = serverApis.legacyLevelData
+    internal fun ownsMirrorEffects(unit: CompilationUnit, types: TypeSolver): Boolean = serverApis.ownsMirrorEffects(unit, types)
     private val savedData = Neo2612SavedData(mixins, units)
     private val gameRules = Neo2612GameRules(units, mixins, gameRuleFunctions, serverApis::gameRulesTransported, serverApis::dataRules)
     private val entityNbt = Neo2612EntityNbt(mixins, units)
@@ -104,6 +106,7 @@ internal class Neo2612ServerCommandContracts(
         }
         commandSources(project, unit, types, actions)
         overrides(unit, types, actions)
+        recordFields(unit, types, actions)
         serializerTypes(unit)
         mixinConstructors(unit, types, actions)
         descriptions.plan(project, unit, types, actions)
@@ -461,8 +464,36 @@ internal class Neo2612ServerCommandContracts(
             if (declaration.accessSpecifier() != com.github.javaparser.ast.AccessSpecifier.PUBLIC || migrated(owner, ".${declaration.name}")) continue
             val binary = binaryName(owner)
             val target = candidates.firstOrNull { it.owner == binary } ?: continue
+            if (isRecordAccessor(binary, declaration.name, target.descriptor)) continue
             widenings.record(project, Neo2612AccessWidenings.Entry("public $binary ${declaration.name}",
                 "${owner.qualifiedName}.${declaration.name} is public in 1.21.1 and ${target.access} in 26.1.2"))
+        }
+    }
+
+    /** Rewrites reads of 1.21.1 public fields converted into 26.1.2 Java record accessors outside mixins; writes fail closed. */
+    private fun recordFields(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
+        for (access in unit.findAll(FieldAccessExpr::class.java)) {
+            val candidates = narrowed[Triple('F', access.nameAsString, -1)] ?: continue
+            val field = runCatching { Neo2612Resolution.field(access, types) }.getOrNull() ?: continue
+            if (!field.isField) continue
+            val declaration = field.asField()
+            if (declaration.isStatic) continue
+            val owner = declaration.declaringType()
+            if (declaration.accessSpecifier() != com.github.javaparser.ast.AccessSpecifier.PUBLIC || migrated(owner, ".${declaration.name}")) continue
+            val binary = binaryName(owner)
+            val target = candidates.firstOrNull { it.owner == binary } ?: continue
+            if (!isRecordAccessor(binary, declaration.name, target.descriptor)) continue
+            if (access.findAncestor(ClassOrInterfaceDeclaration::class.java).map { mixinTargets(it, types) != null }.orElse(false)) continue
+            val parent = access.parentNode.orElse(null)
+            val mutated = (parent as? AssignExpr)?.target === access ||
+                (parent as? UnaryExpr)?.let {
+                    it.expression === access && it.operator in setOf(
+                        UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_INCREMENT,
+                        UnaryExpr.Operator.PREFIX_DECREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT
+                    )
+                } == true
+            require(!mutated) { "A 1.21.1 write to ${owner.qualifiedName}.${declaration.name} has no 26.1.2 record setter: $access" }
+            actions += access to { access.replace(MethodCallExpr(access.scope.clone(), declaration.name)) }
         }
     }
 
@@ -544,7 +575,8 @@ internal class Neo2612ServerCommandContracts(
                     "Mixin constructor of ${declaration.nameAsString} passes its parameters to a ${owner.qualifiedName} constructor 26.1.2 removed, " +
                         "and 26.1.2 declares ${accessible.size} accessible constructors instead of one"
                 }
-                val parameterTypes = javaParameterTypes(accessible.single().signature ?: accessible.single().descriptor)
+                val targetEntry = accessible.single()
+                val parameterTypes = javaParameterTypes(targetEntry.signature ?: targetEntry.descriptor, targetEntry.descriptor)
                 actions += constructor to {
                     val names = parameterTypes.indices.map { "arg$it" }
                     constructor.setParameters(NodeList(parameterTypes.zip(names).map { (type, name) -> Parameter(StaticJavaParser.parseType(type), name) }))
@@ -555,15 +587,30 @@ internal class Neo2612ServerCommandContracts(
     }
 
     /** The Java source types of a JVM method descriptor or generic signature's parameters (nested types dotted). */
-    private fun javaParameterTypes(signature: String): List<String> {
+    private fun javaParameterTypes(signature: String, fallbackDescriptor: String? = null): List<String> {
         require(signature.startsWith("(")) { "Superclass constructor with type parameters needs explicit transport: $signature" }
+        val erasedTypes = if (fallbackDescriptor != null && signature != fallbackDescriptor) {
+            javaParameterTypes(fallbackDescriptor, null)
+        } else null
         var index = 1
-        fun type(): String {
+        var currentParamIndex = 0
+        fun type(topLevel: Boolean): String {
             val c = signature[index++]
             return when (c) {
                 'B' -> "byte"; 'C' -> "char"; 'D' -> "double"; 'F' -> "float"; 'I' -> "int"; 'J' -> "long"; 'S' -> "short"; 'Z' -> "boolean"
-                '[' -> type() + "[]"
-                'T' -> throw IllegalArgumentException("Superclass constructor parameter is a type variable: $signature")
+                '[' -> type(false) + "[]"
+                'T' -> {
+                    val semi = signature.indexOf(';', index)
+                    require(semi > index) { "Unreadable type variable in constructor signature: $signature" }
+                    index = semi + 1
+                    if (topLevel && erasedTypes != null && currentParamIndex < erasedTypes.size) {
+                        erasedTypes[currentParamIndex]
+                    } else if (fallbackDescriptor != null) {
+                        "java.lang.Object"
+                    } else {
+                        throw IllegalArgumentException("Superclass constructor parameter is a type variable: $signature")
+                    }
+                }
                 'L' -> {
                     val name = StringBuilder()
                     while (signature[index] != ';' && signature[index] != '<') name.append(signature[index++])
@@ -574,9 +621,9 @@ internal class Neo2612ServerCommandContracts(
                         while (signature[index] != '>') {
                             arguments += when (signature[index]) {
                                 '*' -> { index++; "?" }
-                                '+' -> { index++; "? extends " + type() }
-                                '-' -> { index++; "? super " + type() }
-                                else -> type()
+                                '+' -> { index++; "? extends " + type(false) }
+                                '-' -> { index++; "? super " + type(false) }
+                                else -> type(false)
                             }
                         }
                         index++
@@ -590,7 +637,10 @@ internal class Neo2612ServerCommandContracts(
             }
         }
         val parameters = mutableListOf<String>()
-        while (signature[index] != ')') parameters += type()
+        while (signature[index] != ')') {
+            parameters += type(true)
+            currentParamIndex++
+        }
         return parameters
     }
 
@@ -742,9 +792,35 @@ internal class Neo2612ServerCommandContracts(
             return count
         }
 
+        /**
+         * Classes in narrowed-members-26.1.2.tsv that remained regular non-record classes while adding a same-named
+         * zero-argument method (verified across all 69 entries against 26.1.2 ACC_RECORD in task-9582.log).
+         */
+        private val NON_RECORD_NARROWED_FIELD_OWNERS = setOf(
+            "net.minecraft.client.Options",
+            "net.minecraft.world.level.Level"
+        )
+
+        private fun isRecordAccessor(ownerBinary: String, name: String, fieldDescriptor: String): Boolean =
+            ownerBinary !in NON_RECORD_NARROWED_FIELD_OWNERS &&
+                Neo2612AccessTransformers.targetMembers('M', ownerBinary, name)
+                    .any { it.access == "public" && it.descriptor == "()$fieldDescriptor" }
+
+        private val recordAccessorOwners: List<String> by lazy {
+            narrowed.entries.asSequence()
+                .filter { (key, _) -> key.first == 'F' }
+                .flatMap { (key, entries) ->
+                    entries.asSequence()
+                        .filter { isRecordAccessor(it.owner, key.second, it.descriptor) }
+                        .map { it.owner.replace('$', '.') }
+                }
+                .distinct().toList()
+        }
+
         /** Source APIs these contracts migrate, for the per-file symbol gate. */
         val names = listOf(SERVER_PLAYER, BASE_COMMAND_BLOCK, COMMAND_SOURCE_STACK, COMPONENT, "net.minecraft.world.level.chunk.LevelChunk", CHUNK_ACCESS,
-            BLOCK_ENTITY, ITEM_STACK, "net.minecraft.server.MinecraftServer", MIXIN) + Neo2612DimensionTravel.names + Neo2612ServerApis.names +
+            BLOCK_ENTITY, ITEM_STACK, "net.minecraft.server.MinecraftServer", MIXIN, "net.neoforged.neoforge.capabilities.Capabilities") +
+            recordAccessorOwners + Neo2612DimensionTravel.names + Neo2612ServerApis.names +
             Neo2612SavedData.names + Neo2612GameRules.names + Neo2612EntityNbt.names
     }
 }

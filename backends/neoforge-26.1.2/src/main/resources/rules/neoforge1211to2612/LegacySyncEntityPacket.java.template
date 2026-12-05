@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.network.packet.SyncEntityPacket (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import java.util.function.Supplier;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
+import net.neoforged.neoforge.attachment.AttachmentType;
+import org.apache.commons.lang3.tuple.Triple;
+import oshi.util.tuples.Quartet;
+
+public abstract class @CLASS@<T extends @INBT_SYNCHABLE@> extends @SYNC_PACKET@ {
+    private final int entityID;
+
+    public @CLASS@(Quartet<Integer, String, @INBT_SYNCHABLE@.Type, Object> values) {
+        this(values.getA(), values.getB(), values.getC(), values.getD());
+    }
+
+    public @CLASS@(int entityID, String key, @INBT_SYNCHABLE@.Type type, Object value) {
+        super(key, type, value);
+        this.entityID = entityID;
+    }
+
+    @Override
+    public void write(RegistryFriendlyByteBuf buffer) {
+        buffer.writeInt(this.entityID);
+        super.write(buffer);
+    }
+
+    public static Quartet<Integer, String, @INBT_SYNCHABLE@.Type, Object> decodeEntityValues(RegistryFriendlyByteBuf buffer) {
+        int entityID = buffer.readInt();
+        Triple<String, @INBT_SYNCHABLE@.Type, Object> values = decodeValues(buffer);
+        return new Quartet<>(entityID, values.getLeft(), values.getMiddle(), values.getRight());
+    }
+
+    public static <T extends @INBT_SYNCHABLE@> void execute(@CLASS@<T> packet, Player player) {
+        if (player != null && player.level().getServer() != null && packet.value != null) {
+            Entity entity = player.level().getEntity(packet.entityID);
+            if (entity != null && !entity.level().isClientSide()) {
+                entity.getData(packet.getAttachment()).getSynchableFunctions().get(packet.key).getMiddle().accept(packet.value);
+            }
+        } else if (packet.value != null && ClientSide.ready()) {
+            Entity entity = ClientSide.level().getEntity(packet.entityID);
+            if (entity != null && entity.level().isClientSide()) {
+                entity.getData(packet.getAttachment()).getSynchableFunctions().get(packet.key).getMiddle().accept(packet.value);
+            }
+        }
+    }
+
+    public abstract Supplier<AttachmentType<T>> getAttachment();
+
+    private static final class ClientSide {
+        static boolean ready() {
+            Minecraft mc = Minecraft.getInstance();
+            return mc.player != null && mc.level != null;
+        }
+
+        static Level level() {
+            return Minecraft.getInstance().level;
+        }
+    }
+}

@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import java.util.function.Supplier;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.rendertype.RenderSetup;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.TextureTransform;
+import net.minecraft.resources.Identifier;
+import org.joml.Matrix4f;
+import org.jspecify.annotations.Nullable;
+
+/** 1.21.1 {@code RenderStateShard} and custom {@code RenderType.create(..., CompositeState)} facade on 26.1.2. */
+public class LegacyRenderStateShard {
+    private static Matrix4f currentTextureMatrix = new Matrix4f();
+
+    public static final ShaderStateShard RENDERTYPE_ENERGY_SWIRL_SHADER = new ShaderStateShard(RenderPipelines.ENERGY_SWIRL);
+    public static final TransparencyStateShard TRANSLUCENT_TRANSPARENCY = new TransparencyStateShard(true);
+    public static final TransparencyStateShard NO_TRANSPARENCY = new TransparencyStateShard(false);
+    public static final CullStateShard NO_CULL = new CullStateShard(false);
+    public static final CullStateShard CULL = new CullStateShard(true);
+    public static final LightmapStateShard LIGHTMAP = new LightmapStateShard(true);
+    public static final LightmapStateShard NO_LIGHTMAP = new LightmapStateShard(false);
+    public static final OverlayStateShard OVERLAY = new OverlayStateShard(true);
+    public static final OverlayStateShard NO_OVERLAY = new OverlayStateShard(false);
+
+    protected LegacyRenderStateShard(
+        String name,
+        VertexFormat format,
+        VertexFormat.Mode mode,
+        int bufferSize,
+        boolean affectsCrumbling,
+        boolean sortOnUpload,
+        Runnable setupState,
+        Runnable clearState
+    ) {
+    }
+
+    public static void setTextureMatrix(Matrix4f matrix) {
+        currentTextureMatrix = new Matrix4f(matrix);
+    }
+
+    public static void resetTextureMatrix() {
+        currentTextureMatrix = new Matrix4f();
+    }
+
+    public static RenderType create(
+        String name,
+        VertexFormat format,
+        VertexFormat.Mode mode,
+        int bufferSize,
+        boolean affectsCrumbling,
+        boolean sortOnUpload,
+        CompositeState state
+    ) {
+        RenderPipeline pipeline = state.shader != null && state.shader.pipeline != null
+            ? state.shader.pipeline
+            : (state.transparency != null && state.transparency.translucent
+                ? RenderPipelines.ENTITY_TRANSLUCENT
+                : RenderPipelines.ENTITY_CUTOUT_CULL);
+        RenderSetup.RenderSetupBuilder builder = RenderSetup.builder(pipeline).bufferSize(bufferSize);
+        if (state.texture != null) {
+            builder.withTexture("Sampler0", state.texture.texture);
+        }
+        if (state.texturing != null) {
+            builder.setTextureTransform(new TextureTransform(state.texturing.name, () -> {
+                state.texturing.setupState.run();
+                return new Matrix4f(currentTextureMatrix);
+            }));
+        }
+        if (state.lightmap != null && state.lightmap.enabled) {
+            builder.useLightmap();
+        }
+        if (state.overlay != null && state.overlay.enabled) {
+            builder.useOverlay();
+        }
+        if (affectsCrumbling) {
+            builder.affectsCrumbling();
+        }
+        if (sortOnUpload) {
+            builder.sortOnUpload();
+        }
+        return RenderType.create(name, builder.createRenderSetup());
+    }
+
+    public static class TextureStateShard {
+        final Identifier texture;
+
+        public TextureStateShard(Identifier texture, boolean blur, boolean mipmap) {
+            this.texture = texture;
+        }
+    }
+
+    public static class TexturingStateShard {
+        final String name;
+        final Runnable setupState;
+        final Runnable clearState;
+
+        public TexturingStateShard(String name, Runnable setupState, Runnable clearState) {
+            this.name = name;
+            this.setupState = setupState;
+            this.clearState = clearState;
+        }
+    }
+
+    public static class LightmapStateShard {
+        final boolean enabled;
+
+        public LightmapStateShard(boolean enabled) {
+            this.enabled = enabled;
+        }
+    }
+
+    public static class OverlayStateShard {
+        final boolean enabled;
+
+        public OverlayStateShard(boolean enabled) {
+            this.enabled = enabled;
+        }
+    }
+
+    public static class CullStateShard {
+        final boolean enabled;
+
+        public CullStateShard(boolean enabled) {
+            this.enabled = enabled;
+        }
+    }
+
+    public static class DepthTestStateShard {
+        public DepthTestStateShard(String name, int func) {
+        }
+    }
+
+    public static class ShaderStateShard {
+        final @Nullable RenderPipeline pipeline;
+
+        public ShaderStateShard() {
+            this.pipeline = null;
+        }
+
+        public ShaderStateShard(RenderPipeline pipeline) {
+            this.pipeline = pipeline;
+        }
+
+        public ShaderStateShard(Supplier<? extends @Nullable LegacyShaderInstance> supplier) {
+            this.pipeline = RenderPipelines.ENTITY_TRANSLUCENT_EMISSIVE;
+        }
+    }
+
+    public static class TransparencyStateShard {
+        final boolean translucent;
+
+        public TransparencyStateShard(boolean translucent) {
+            this.translucent = translucent;
+        }
+    }
+
+    public static final class CompositeState {
+        final @Nullable ShaderStateShard shader;
+        final @Nullable TextureStateShard texture;
+        final @Nullable TexturingStateShard texturing;
+        final @Nullable TransparencyStateShard transparency;
+        final @Nullable CullStateShard cull;
+        final @Nullable LightmapStateShard lightmap;
+        final @Nullable OverlayStateShard overlay;
+
+        private CompositeState(Builder builder) {
+            this.shader = builder.shader;
+            this.texture = builder.texture;
+            this.texturing = builder.texturing;
+            this.transparency = builder.transparency;
+            this.cull = builder.cull;
+            this.lightmap = builder.lightmap;
+            this.overlay = builder.overlay;
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        public static final class Builder {
+            private @Nullable ShaderStateShard shader;
+            private @Nullable TextureStateShard texture;
+            private @Nullable TexturingStateShard texturing;
+            private @Nullable TransparencyStateShard transparency;
+            private @Nullable CullStateShard cull;
+            private @Nullable LightmapStateShard lightmap;
+            private @Nullable OverlayStateShard overlay;
+
+            public Builder setShaderState(ShaderStateShard shader) { this.shader = shader; return this; }
+            public Builder setTextureState(TextureStateShard texture) { this.texture = texture; return this; }
+            public Builder setTexturingState(TexturingStateShard texturing) { this.texturing = texturing; return this; }
+            public Builder setTransparencyState(TransparencyStateShard transparency) { this.transparency = transparency; return this; }
+            public Builder setCullState(CullStateShard cull) { this.cull = cull; return this; }
+            public Builder setLightmapState(LightmapStateShard lightmap) { this.lightmap = lightmap; return this; }
+            public Builder setOverlayState(OverlayStateShard overlay) { this.overlay = overlay; return this; }
+            public Builder setDepthTestState(DepthTestStateShard depth) { return this; }
+            public CompositeState createCompositeState(boolean outline) { return new CompositeState(this); }
+        }
+    }
+}

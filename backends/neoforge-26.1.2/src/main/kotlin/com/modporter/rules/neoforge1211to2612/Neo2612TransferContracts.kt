@@ -26,8 +26,11 @@ class Neo2612TransferContracts {
     fun plan(project: Path, unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         val unitOwner = unit.types.singleOrNull()?.fullyQualifiedName?.orElse(null)
-        if (unitOwner in CREATE_LEGACY_CAPABILITY_CLASSES && createSnapshot.matches(project)) {
-            actions += planCreateEnergyDispatch(unit)
+        val pinnedCreate = unitOwner in CREATE_LEGACY_CAPABILITY_CLASSES && createSnapshot.matches(project)
+        val generatedQuery = Neo2612ModMetadata.modIdOrNull(project)
+            ?.let { "com.modporter.generated.$it.compat.LegacyBlockEntityCapabilityQueries" }
+        if (pinnedCreate || (unitOwner != null && unitOwner == generatedQuery)) {
+            actions += planEnergyDispatches(unit, requireSingle = pinnedCreate)
         }
         if (unitOwner in Neo2612CreateCargoTransfers.storageOwners && createSnapshot.matches(project)) {
             actions += Neo2612CreateCargoTransfers.planExternalStorage(unit, transferPackage(project))
@@ -45,6 +48,8 @@ class Neo2612TransferContracts {
                 used = true
             }
         }
+        val componentHandlers = unit.findAll(ClassOrInterfaceDeclaration::class.java)
+            .mapNotNull { Neo2612ItemComponentHandlers.matchComponentHandler(it, unit) }
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
             val sourceType = type.fullyQualifiedName.orElse(null)
             if (sourceType != null && sourceType in Neo2612CreateItemSlotTransfers.sourceTypes && createSnapshot.matches(project)) {
@@ -78,6 +83,11 @@ class Neo2612TransferContracts {
                 continue
             }
             if (type.resolve().allAncestors.none { it.qualifiedName == old }) continue
+            val compMatch = componentHandlers.firstOrNull { it.type === type }
+            if (compMatch != null) {
+                actions += Neo2612ItemComponentHandlers.applyComponentHandlerEdits(compMatch)
+                continue
+            }
             // A named ItemStackHandler subclass is journaled storage itself (Neo2612ItemStorageContracts rebases it on the
             // generated LegacyItemStackHandler, a native resource handler): no provider delegate to verify.
             if (Neo2612ItemStorageContracts.storageSubclass(type, project)) continue
@@ -143,6 +153,18 @@ class Neo2612TransferContracts {
                 used = true
                 continue
             }
+            val compositeCallbacks = Neo2612ItemComponentHandlers.matchCompositeBlockEntityHandler(
+                type, old, "net.neoforged.neoforge.items.ItemStackHandler"
+            )
+            if (compositeCallbacks != null) {
+                val bridge = "${transferPackage(project)}.LegacyItemHandler"
+                actions += { type.addImplementedType(bridge) }
+                for (cb in compositeCallbacks) {
+                    actions += { check(cb.replace(StaticJavaParser.parseExpression<MethodCallExpr>("$bridge.afterCommit(() -> $cb)"))) }
+                }
+                used = true
+                continue
+            }
             val delegateType = type.implementedTypes.map { it.resolve().asReferenceType().qualifiedName }
                 .singleOrNull { it == old || it == Neo2612ItemHandlerProviders.MODIFIABLE }
             require(!type.isInterface && delegateType != null) {
@@ -157,6 +179,84 @@ class Neo2612TransferContracts {
             used = true
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString == "create" && call.arguments.isNotEmpty()) {
+                val argument = call.getArgument(0) as? FieldAccessExpr ?: continue
+                val field = runCatching { argument.resolve() }.getOrNull() ?: continue
+                if (!field.isField || field.asField().declaringType().qualifiedName != "net.neoforged.neoforge.capabilities.Capabilities.ItemHandler") continue
+                val owner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
+                if (owner != "net.neoforged.neoforge.capabilities.BlockCapabilityCache") continue
+                val target = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.transfer.LegacyItemHandler"
+                used = true
+                val parentQuery = (call.parentNode.orElse(null) as? MethodCallExpr)
+                    ?.takeIf { it.nameAsString == "getCapability" && it.arguments.isEmpty() && it.scope.orElse(null) === call }
+                actions += {
+                    argument.setScope(StaticJavaParser.parseExpression("net.neoforged.neoforge.capabilities.Capabilities.Item"))
+                    if (parentQuery != null) {
+                        val inner = parentQuery.clone()
+                        parentQuery.replace(MethodCallExpr(StaticJavaParser.parseExpression(target), "wrap").addArgument(inner))
+                    }
+                }
+                continue
+            }
+            if (call.nameAsString == "getCapability" && call.arguments.isEmpty() && call.scope.isPresent) {
+                val scope = call.scope.get()
+                if (scope !is MethodCallExpr || scope.nameAsString != "create") {
+                    val scopeType = runCatching { scope.calculateResolvedType().describe() }.getOrNull() ?: continue
+                    if (scopeType.startsWith("net.neoforged.neoforge.capabilities.BlockCapabilityCache<net.neoforged.neoforge.items.IItemHandler")) {
+                        val target = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.transfer.LegacyItemHandler"
+                        used = true
+                        actions += {
+                            val inner = call.clone()
+                            call.replace(MethodCallExpr(StaticJavaParser.parseExpression(target), "wrap").addArgument(inner))
+                        }
+                        continue
+                    }
+                }
+            }
+            if (call.nameAsString == "getCapability" && call.scope.orElse(null) is FieldAccessExpr && call.arguments.isNotEmpty()) {
+                val capExpr = call.scope.get().asFieldAccessExpr()
+                val field = runCatching { capExpr.resolve() }.getOrNull()
+                if (field != null && field.isField && field.asField().declaringType().qualifiedName == "net.neoforged.neoforge.capabilities.Capabilities.ItemHandler") {
+                    val owner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+                    if (owner in setOf(
+                            "net.neoforged.neoforge.capabilities.BlockCapability",
+                            "net.neoforged.neoforge.capabilities.EntityCapability",
+                            "net.neoforged.neoforge.capabilities.ItemCapability"
+                        )
+                    ) {
+                        val target = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.transfer.LegacyItemHandler"
+                        used = true
+                        actions += {
+                            when {
+                                field.name == "BLOCK" && call.arguments.size in setOf(3, 5) -> {
+                                    val replaced = MethodCallExpr(StaticJavaParser.parseExpression(target), "block")
+                                    call.arguments.forEach { replaced.addArgument(it.clone()) }
+                                    call.replace(replaced)
+                                }
+                                field.name == "ENTITY" && call.arguments.size in setOf(1, 2) -> {
+                                    val replaced = MethodCallExpr(StaticJavaParser.parseExpression(target), "entity")
+                                    call.arguments.forEach { replaced.addArgument(it.clone()) }
+                                    call.replace(replaced)
+                                }
+                                field.name == "ENTITY_AUTOMATION" && call.arguments.size == 2 -> {
+                                    val replaced = MethodCallExpr(StaticJavaParser.parseExpression(target), "entityAutomation")
+                                    call.arguments.forEach { replaced.addArgument(it.clone()) }
+                                    call.replace(replaced)
+                                }
+                                field.name == "ITEM" && call.arguments.size == 1 -> {
+                                    call.replace(MethodCallExpr(StaticJavaParser.parseExpression(target), "of").addArgument(call.getArgument(0).clone()))
+                                }
+                                else -> {
+                                    val raw = call.clone()
+                                    raw.scope.orElseThrow().asFieldAccessExpr().setScope(StaticJavaParser.parseExpression("net.neoforged.neoforge.capabilities.Capabilities.Item"))
+                                    call.replace(MethodCallExpr(StaticJavaParser.parseExpression(target), "wrap").addArgument(raw))
+                                }
+                            }
+                        }
+                        continue
+                    }
+                }
+            }
             if (call.nameAsString !in setOf("getCapability", "registerBlockEntity", "registerEntity", "registerItem") || call.arguments.isEmpty()) continue
             val argument = call.getArgument(0) as? FieldAccessExpr ?: continue
             val field = argument.resolve()
@@ -203,8 +303,24 @@ class Neo2612TransferContracts {
                 }
             } else {
                 require(owner == "net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent") { "Capability registration owner is not bound: $call" }
-                require(call.nameAsString != "registerItem") {
-                    "Item capability provider needs explicit ItemAccess context transport: $call"
+                if (call.nameAsString == "registerItem") {
+                    val factory = (if (call.arguments.size >= 3) call.getArgument(1) else null) as? LambdaExpr
+                    val creation = (factory?.body as? ExpressionStmt)?.expression as? ObjectCreationExpr
+                    val compMatch = creation?.takeIf {
+                        Neo2612ItemComponentHandlers.isComponentRegisterItemLambda(it) === factory
+                    }?.let { expr ->
+                        val fqn = runCatching { expr.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+                        componentHandlers.firstOrNull { it.qualifiedName == fqn }
+                    }
+                    require(compMatch != null && creation != null && factory != null) {
+                        "Item capability provider needs explicit ItemAccess context transport: $call"
+                    }
+                    val accessParam = factory.getParameter(1).nameAsString
+                    actions += {
+                        argument.setScope(StaticJavaParser.parseExpression("net.neoforged.neoforge.capabilities.Capabilities.Item"))
+                        creation.setArgument(0, com.github.javaparser.ast.expr.NameExpr(accessParam))
+                    }
+                    continue
                 }
                 require(call.arguments.size == 3) { "Capability registration has an unknown source overload: $call" }
                 val factory = call.arguments.last() as? LambdaExpr
@@ -225,36 +341,47 @@ class Neo2612TransferContracts {
         return actions
     }
 
-    private fun planCreateEnergyDispatch(unit: CompilationUnit): () -> Unit {
-        val capability = unit.findAll(FieldAccessExpr::class.java).single {
+    private fun planEnergyDispatches(unit: CompilationUnit, requireSingle: Boolean): List<() -> Unit> {
+        val capabilities = unit.findAll(FieldAccessExpr::class.java).filter {
             it.toString() == "Capabilities.EnergyStorage.BLOCK" &&
                 it.resolve().asField().declaringType().qualifiedName ==
                     "net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage"
         }
-        val query = capability.parentNode.orElseThrow() as MethodCallExpr
-        if (query.nameAsString == "registerBlockEntity") {
-            val callStatement = query.parentNode.orElseThrow() as ExpressionStmt
-            require(query.arguments.size == 3 && query.getArgument(1).toString() == "type" &&
-                query.getArgument(2).toString() ==
-                    "(be, side) -> be instanceof LegacyCapabilityProvider provider ? provider.getCapability(LegacyCapabilities.ENERGY, side).orElse(null) : null") {
-                "Create's generated energy registration changed its dispatch"
+        val queryCalls = capabilities.mapNotNull { it.parentNode.orElse(null) as? MethodCallExpr }
+        if (requireSingle) {
+            require(queryCalls.size == 1) { "Expected a single generated energy capability dispatch in ${unit.types.singleOrNull()?.fullyQualifiedName}" }
+        }
+        return capabilities.map { capability ->
+            val parent = capability.parentNode.orElse(null)
+            if (parent !is MethodCallExpr) {
+                return@map ({ capability.replace(StaticJavaParser.parseExpression("Capabilities.Energy.BLOCK")) })
             }
-            // The pinned Create snapshot exposes no energy provider for this registrar to forward to.
-            return { check(callStatement.remove()) }
-        }
-        val cast = query.parentNode.orElseThrow() as CastExpr
-        val returned = cast.parentNode.orElseThrow() as ReturnStmt
-        val block = returned.parentNode.orElseThrow() as BlockStmt
-        require(query.nameAsString == "getCapability" && query.scope.orElseThrow().toString() == "level" &&
-            query.arguments.size == 5 && cast.type.asString() == "T" && block.statements.single() === returned) {
-            "Create's generated energy fallback changed its level query"
-        }
-        return {
-            val target = query.clone()
-            target.setArgument(0, StaticJavaParser.parseExpression("Capabilities.Energy.BLOCK"))
-            block.addStatement(0, StaticJavaParser.parseStatement("var energy = $target;"))
-            returned.setExpression(StaticJavaParser.parseExpression(
-                "energy == null ? null : (T) net.neoforged.neoforge.energy.IEnergyStorage.of(energy)"))
+            val query = parent
+            if (query.nameAsString == "registerBlockEntity") {
+                val callStatement = query.parentNode.orElseThrow() as ExpressionStmt
+                require(query.arguments.size == 3 && query.getArgument(1).toString() == "type" &&
+                    query.getArgument(2).toString() ==
+                        "(be, side) -> be instanceof LegacyCapabilityProvider provider ? provider.getCapability(LegacyCapabilities.ENERGY, side).orElse(null) : null") {
+                    "Create's generated energy registration changed its dispatch"
+                }
+                // The pinned Create snapshot exposes no energy provider for this registrar to forward to.
+                ({ check(callStatement.remove()) })
+            } else {
+                val cast = query.parentNode.orElseThrow() as CastExpr
+                val returned = cast.parentNode.orElseThrow() as ReturnStmt
+                val block = returned.parentNode.orElseThrow() as BlockStmt
+                require(query.nameAsString == "getCapability" && query.scope.orElseThrow().toString() == "level" &&
+                    query.arguments.size == 5 && cast.type.asString() == "T" && block.statements.single() === returned) {
+                    "Create's generated energy fallback changed its level query"
+                }
+                ({
+                    val target = query.clone()
+                    target.setArgument(0, StaticJavaParser.parseExpression("Capabilities.Energy.BLOCK"))
+                    block.addStatement(0, StaticJavaParser.parseStatement("var energy = $target;"))
+                    returned.setExpression(StaticJavaParser.parseExpression(
+                        "energy == null ? null : (T) net.neoforged.neoforge.energy.IEnergyStorage.of(energy)"))
+                })
+            }
         }
     }
 

@@ -10,6 +10,7 @@ import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
 import com.modporter.core.pipeline.ReportNote
+import java.util.Collections
 import java.util.IdentityHashMap
 
 /** Source boolean damage uses the native split dispatcher; source-owned callbacks retain their two side bodies. */
@@ -22,10 +23,25 @@ internal class Neo2612DamageCalls(private val units: List<CompilationUnit>, priv
         (0 until method.numberOfParams).map { method.getParam(it).type.erasure().describe() }
     private fun isA(type: ResolvedReferenceTypeDeclaration, name: String) = type.qualifiedName == name || type.allAncestors.any { it.qualifiedName == name }
     private fun hurt(method: ResolvedMethodDeclaration) = method.name == "hurt" && parameters(method) == listOf(DAMAGE, "float") && isA(method.declaringType(), ENTITY)
+    private fun pureSideFreeExpr(expr: Expression): Boolean =
+        expr is NameExpr || (expr is FieldAccessExpr && expr.scope.let { it is ThisExpr && it.typeName.isEmpty })
+    private fun inGoalContext(call: MethodCallExpr): Boolean {
+        val enclosingClass = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+        val resolved = runCatching { enclosingClass.resolve() }.getOrNull() ?: return false
+        return isA(resolved, GOAL)
+    }
+    private val java17Parser = com.github.javaparser.JavaParser(
+        com.github.javaparser.ParserConfiguration().setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_17)
+    )
+    private fun parseJava17Stmt(code: String) =
+        com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(java17Parser.parseStatement(code).result.orElseThrow())
+    private fun parseJava17Expr(code: String) =
+        com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(java17Parser.parseExpression<Expression>(code).result.orElseThrow())
     private fun add(unit: CompilationUnit, action: () -> Unit) { actions.getOrPut(unit) { mutableListOf() } += action }
 
     init {
         val attacks = mutableListOf<Triple<CompilationUnit, ClassOrInterfaceDeclaration, MethodDeclaration>>()
+        val attackMethods = Collections.newSetFromMap(IdentityHashMap<MethodDeclaration, Boolean>())
         val levelOverrides = mutableListOf<MethodDeclaration>()
         for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.isStatic) continue
@@ -41,7 +57,7 @@ internal class Neo2612DamageCalls(private val units: List<CompilationUnit>, priv
             }
             if (method.nameAsString != "doHurtTarget" || method.parameters.size != 1) continue
             val declaration = method.resolve()
-            if (parameters(declaration) != listOf(ENTITY) || !isA(declaration.declaringType(), MOB)) continue
+            if (parameters(declaration) != listOf(ENTITY) || !isA(declaration.declaringType(), LIVING_ENTITY)) continue
             require(!Neo2612EntityRendering.isMixinUnit(unit)) { "A mixin doHurtTarget override needs target-descriptor transport: $method" }
             val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
                 ?: throw IllegalArgumentException("Anonymous mob attack overrides need a named compatibility callback: $method")
@@ -52,6 +68,7 @@ internal class Neo2612DamageCalls(private val units: List<CompilationUnit>, priv
                 "Source mob class already has the target doHurtTarget(ServerLevel,Entity) hook: ${owner.nameAsString}"
             }
             attacks += Triple(unit, owner, method)
+            attackMethods += method
         }
         val attackOwners = attacks.map { it.second.resolve().qualifiedName }.toSet()
         for ((unit, owner, method) in attacks) {
@@ -66,26 +83,93 @@ internal class Neo2612DamageCalls(private val units: List<CompilationUnit>, priv
             }
             if (!inheritedBridge) bridges++
         }
+        val superHurtBridges = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
         for (unit in units) {
             for (call in unit.findAll(MethodCallExpr::class.java)) {
                 if (call.nameAsString == "hurt" && call.arguments.size == 2 && !overrides.owns(call)) {
                     val method = Neo2612Resolution.method(call, types)
                     if (!hurt(method)) continue
-                    require(call.scope.orElse(null) !is SuperExpr) {
-                        "A source super.hurt outside a transported server override needs its exact base body: $call"
+                    val scope = call.scope.orElse(null)
+                    if (scope is SuperExpr) {
+                        val enclosingClass = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        val resolvedEnclosing = enclosingClass?.takeIf { !it.isInterface && !Neo2612EntityRendering.isMixinUnit(unit) }
+                            ?.let { runCatching { it.resolve() }.getOrNull() }
+                        require(
+                            scope.typeName.isEmpty &&
+                                enclosingClass != null &&
+                                resolvedEnclosing != null &&
+                                isA(resolvedEnclosing, LIVING_ENTITY) &&
+                                enclosingClass.methods.none { it.nameAsString == "modporterSuperHurt" }
+                        ) {
+                            "A source super.hurt outside a transported server override needs its exact base body: $call"
+                        }
+                        if (superHurtBridges.add(enclosingClass)) {
+                            add(unit) {
+                                enclosingClass.addMember(StaticJavaParser.parseBodyDeclaration(
+                                    "private boolean modporterSuperHurt($DAMAGE modporterSource, float modporterAmount) { " +
+                                        "return this.level() instanceof $SERVER_LEVEL " +
+                                        "? super.hurtServer(($SERVER_LEVEL) this.level(), modporterSource, modporterAmount) " +
+                                        ": super.hurtClient(modporterSource); }"
+                                ))
+                            }
+                            bridges++
+                        }
+                        add(unit) {
+                            call.setScope(ThisExpr())
+                            call.setName("modporterSuperHurt")
+                        }
+                        calls++
+                        continue
                     }
                     add(unit) { call.setName("hurtOrSimulate") }
                     calls++
                 } else if (call.nameAsString == "doHurtTarget" && call.arguments.size == 1) {
                     val method = Neo2612Resolution.method(call, types)
-                    if (parameters(method) != listOf(ENTITY) || !isA(method.declaringType(), MOB)) continue
+                    if (parameters(method) != listOf(ENTITY) || !isA(method.declaringType(), LIVING_ENTITY)) continue
                     if (method.declaringType().qualifiedName !in attackOwners) {
                         val scope = call.scope.orElse(null)
-                        require((scope == null || scope is ThisExpr && scope.typeName.isEmpty) &&
-                            call.getArgument(0) is NameExpr && serverContext(call, mutableSetOf())) {
-                            "A native mob attack call needs a proven ServerLevel or a source-compatible native body: $call"
+                        val arg = call.getArgument(0)
+                        val stmt = call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt
+                        when {
+                            scope is SuperExpr && scope.typeName.isEmpty && pureSideFreeExpr(arg) -> {
+                                if (stmt != null) {
+                                    add(unit) {
+                                        check(stmt.replace(parseJava17Stmt(
+                                            "if (this.level() instanceof $SERVER_LEVEL modporterSl) { super.doHurtTarget(modporterSl, $arg); }")))
+                                    }
+                                } else {
+                                    add(unit) {
+                                        check(call.replace(parseJava17Expr(
+                                            "(this.level() instanceof $SERVER_LEVEL modporterSl && super.doHurtTarget(modporterSl, $arg))")))
+                                    }
+                                }
+                            }
+                            inGoalContext(call) && (scope == null || pureSideFreeExpr(scope)) && pureSideFreeExpr(arg) -> {
+                                val receiver = if (scope == null) "this" else scope.toString()
+                                add(unit) { call.arguments.addFirst(StaticJavaParser.parseExpression("($SERVER_LEVEL)$receiver.level()")) }
+                            }
+                            scope != null && scope !is ThisExpr && pureSideFreeExpr(scope) && pureSideFreeExpr(arg) &&
+                                call.findAncestor(MethodDeclaration::class.java).orElse(null) in attackMethods -> {
+                                if (stmt != null) {
+                                    add(unit) {
+                                        check(stmt.replace(parseJava17Stmt(
+                                            "if ($scope.level() instanceof $SERVER_LEVEL modporterSl) { $scope.doHurtTarget(modporterSl, $arg); }")))
+                                    }
+                                } else {
+                                    add(unit) {
+                                        check(call.replace(parseJava17Expr(
+                                            "($scope.level() instanceof $SERVER_LEVEL modporterSl && $scope.doHurtTarget(modporterSl, $arg))")))
+                                    }
+                                }
+                            }
+                            else -> {
+                                require((scope == null || scope is ThisExpr && scope.typeName.isEmpty) &&
+                                    arg is NameExpr && serverContext(call, mutableSetOf())) {
+                                    "A native mob attack call needs a proven ServerLevel or a source-compatible native body: $call"
+                                }
+                                add(unit) { call.arguments.addFirst(StaticJavaParser.parseExpression("($SERVER_LEVEL)this.level()")) }
+                            }
                         }
-                        add(unit) { call.arguments.addFirst(StaticJavaParser.parseExpression("($SERVER_LEVEL)this.level()")) }
                     }
                 }
             }
@@ -98,7 +182,7 @@ internal class Neo2612DamageCalls(private val units: List<CompilationUnit>, priv
                     calls++
                 } else if (reference.identifier == "doHurtTarget") {
                     val method = reference.resolve()
-                    if (parameters(method) == listOf(ENTITY) && isA(method.declaringType(), MOB)) require(method.declaringType().qualifiedName in attackOwners) {
+                    if (parameters(method) == listOf(ENTITY) && isA(method.declaringType(), LIVING_ENTITY)) require(method.declaringType().qualifiedName in attackOwners) {
                         "A native mob attack method reference needs captured server context: $reference"
                     }
                 }
@@ -154,7 +238,8 @@ internal class Neo2612DamageCalls(private val units: List<CompilationUnit>, priv
 
     private companion object {
         const val ENTITY = "net.minecraft.world.entity.Entity"
-        const val MOB = "net.minecraft.world.entity.Mob"
+        const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
+        const val GOAL = "net.minecraft.world.entity.ai.goal.Goal"
         const val DAMAGE = "net.minecraft.world.damagesource.DamageSource"
         const val SERVER_LEVEL = "net.minecraft.server.level.ServerLevel"
     }

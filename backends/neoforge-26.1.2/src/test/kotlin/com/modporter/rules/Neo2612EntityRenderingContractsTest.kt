@@ -2465,6 +2465,39 @@ class Neo2612EntityRenderingContractsTest {
         renderEventApi(refusedApi)
         val refused = run(refusedRoot, refusedApi).errors.joinToString()
         assertTrue(refused.contains("render event member getRenderer"), refused)
+
+        // Head/hat visibility reads on Pre via getRenderer().getModel() instanceof HeadedModel / HumanoidModel<?> reuse LegacyRenderEvents.modelForVisibility.
+        val visBody = """
+            if (event.getRenderer().getModel() instanceof net.minecraft.client.model.HeadedModel headed) {
+                headed.getHead().visible = false;
+                if (event.getRenderer().getModel() instanceof net.minecraft.client.model.HumanoidModel<?> humanoid) {
+                    humanoid.hat.visible = false;
+                }
+            }
+        """.trimIndent()
+        val (visRoot, visApi) = fixture("render-events-visibility", mapOf("Listeners.java" to renderListeners(visBody)))
+        renderEventApi(visApi)
+        put(visApi, "net/minecraft/client/model/HeadedModel.java", """
+            package net.minecraft.client.model;
+            public interface HeadedModel { net.minecraft.client.model.geom.ModelPart getHead(); }
+        """)
+        put(visApi, "net/minecraft/client/model/HumanoidModel.java", """
+            package net.minecraft.client.model;
+            public class HumanoidModel<T extends net.minecraft.world.entity.LivingEntity> extends EntityModel<T> implements HeadedModel {
+                public net.minecraft.client.model.geom.ModelPart head = new net.minecraft.client.model.geom.ModelPart();
+                public net.minecraft.client.model.geom.ModelPart hat = new net.minecraft.client.model.geom.ModelPart();
+                public net.minecraft.client.model.geom.ModelPart getHead() { return head; }
+            }
+        """)
+        val visResult = run(visRoot, visApi)
+        assertTrue(visResult.errors.isEmpty(), visResult.errors.joinToString())
+        val visOut = visRoot.resolve("src/main/java/example/Listeners.java").readText()
+        assertTrue(visOut.contains("$pkg.LegacyRenderEvents.modelForVisibility(event) instanceof net.minecraft.client.model.HeadedModel headed"), visOut)
+        assertTrue(visOut.contains("$pkg.LegacyRenderEvents.modelForVisibility(event) instanceof $pkg.LegacyHumanoidModel<?> humanoid"), visOut)
+        val visMixin = visRoot.resolve("src/main/java/com/modporter/generated/example/v2612/mixin/LegacyModelVisibility.java")
+        assertTrue(visMixin.exists() && visMixin.readText().contains("@Mixin(ModelFeatureRenderer.class)"), visMixin.toString())
+        val visHelper = visRoot.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity/LegacyRenderEvents.java").readText()
+        assertTrue(visHelper.contains("existing.targetModel() == model") && visHelper.contains("restoreLegacyVisibility"), visHelper)
     }
 
     private fun renderBodies(extra: String = "") = """

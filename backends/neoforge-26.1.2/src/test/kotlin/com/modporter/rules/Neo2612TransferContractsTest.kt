@@ -335,4 +335,62 @@ class Neo2612TransferContractsTest {
         assertContains(generated, "class ModifiableDoubleChest extends CombinedInvWrapper implements LegacyItemHandler")
         assertContains(generated, "class ModifiablePlayerInventory extends PlayerInvWrapper implements LegacyItemHandler")
     }
+
+    @Test fun `generated LegacyBlockEntityCapabilityQueries rewrites energy capability lookup for any mod`() {
+        val source = temp.resolve("energy-input").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("energy-api")
+        mapOf(
+            "net/minecraft/core/BlockPos.java" to "package net.minecraft.core; public class BlockPos {}",
+            "net/minecraft/core/Direction.java" to "package net.minecraft.core; public enum Direction { UP; }",
+            "net/minecraft/world/level/block/state/BlockState.java" to "package net.minecraft.world.level.block.state; public class BlockState {}",
+            "net/minecraft/world/level/block/entity/BlockEntity.java" to "package net.minecraft.world.level.block.entity; public class BlockEntity {}",
+            "net/neoforged/neoforge/energy/IEnergyStorage.java" to "package net.neoforged.neoforge.energy; public interface IEnergyStorage {}",
+            "net/neoforged/neoforge/capabilities/BlockCapability.java" to "package net.neoforged.neoforge.capabilities; public class BlockCapability<T, C> {}",
+            "net/neoforged/neoforge/capabilities/Capabilities.java" to """
+                package net.neoforged.neoforge.capabilities;
+                public class Capabilities { public static class EnergyStorage {
+                    public static final BlockCapability<net.neoforged.neoforge.energy.IEnergyStorage, net.minecraft.core.Direction> BLOCK = new BlockCapability<>();
+                } }
+            """.trimIndent(),
+            "net/minecraft/world/level/Level.java" to """
+                package net.minecraft.world.level;
+                import net.minecraft.core.BlockPos;
+                import net.minecraft.world.level.block.entity.BlockEntity;
+                import net.minecraft.world.level.block.state.BlockState;
+                import net.neoforged.neoforge.capabilities.BlockCapability;
+                public class Level {
+                    public <T, C> T getCapability(BlockCapability<T, C> cap, BlockPos pos, BlockState state, BlockEntity be, C ctx) { return null; }
+                }
+            """.trimIndent()
+        ).forEach { (name, value) -> put(api, name, value) }
+        val queries = put(source, "src/main/java/com/modporter/generated/example/compat/LegacyBlockEntityCapabilityQueries.java", """
+            package com.modporter.generated.example.compat;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.Direction;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.neoforged.neoforge.capabilities.BlockCapability;
+            import net.neoforged.neoforge.capabilities.Capabilities;
+            public class LegacyBlockEntityCapabilityQueries {
+                @SuppressWarnings("unchecked")
+                public static <T> T query(Level level, BlockCapability<T, Direction> cap, BlockPos pos, BlockState state, BlockEntity be, Direction side) {
+                    if (cap == Capabilities.EnergyStorage.BLOCK) {
+                        return (T) level.getCapability(Capabilities.EnergyStorage.BLOCK, pos, state, be, side);
+                    }
+                    return null;
+                }
+            }
+        """.trimIndent())
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = queries.readText()
+        assertContains(output, "Capabilities.Energy.BLOCK")
+        assertContains(output, "IEnergyStorage.of(energy)")
+    }
 }

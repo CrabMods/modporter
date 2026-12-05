@@ -77,6 +77,10 @@ internal class Neo2612BlockCloneContracts(
         }
 
         val threeSignatures = threes.mapNotNullTo(mutableSetOf()) { runCatching { it.method.resolve().qualifiedSignature }.getOrNull() }
+        val threeDataNames = IdentityHashMap<MethodDeclaration, String>()
+        for (entry in threes) threeDataNames[entry.method] = freshName(entry.method, "includeData")
+        val sourceTypeNames = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
+            .mapNotNullTo(mutableSetOf()) { runCatching { it.resolve().qualifiedName }.getOrNull() }
         val sensitiveSignatures = sensitive.mapNotNullTo(mutableSetOf()) { runCatching { it.method.resolve().qualifiedSignature }.getOrNull() }
         val forwarded = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
         val faceForwarders = java.util.Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
@@ -168,8 +172,42 @@ internal class Neo2612BlockCloneContracts(
                     else -> unresolvedOwned || unresolvedNative
                 }
                 if (!match) continue
-                require(call.scope.orElse(null) !is SuperExpr) {
-                    "super.getCloneItemStack(LevelReader, BlockPos, BlockState) has no proven target transport: $call"
+                val superScope = call.scope.orElse(null) as? SuperExpr
+                if (superScope != null) {
+                    require(!superScope.typeName.isPresent) {
+                        "Qualified super.getCloneItemStack(LevelReader, BlockPos, BlockState) has no proven target transport: $call"
+                    }
+                    val enclosingThree = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                        ?.let { candidate -> threes.firstOrNull { it.method === candidate } }
+                    val directThree = enclosingThree != null && generateSequence(call.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                        .takeWhile { it !== enclosingThree.method }
+                        .none { it is TypeDeclaration<*> || it is ObjectCreationExpr && it.anonymousClassBody.isPresent }
+                    require(directThree) {
+                        "super.getCloneItemStack(LevelReader, BlockPos, BlockState) outside an overriding three-argument clone hook has no proven target transport: $call"
+                    }
+                    val owner = enclosingThree!!.owner.resolve()
+                    var ancestor = runCatching { owner.asClass().superClass.orElse(null) }.getOrNull()
+                    while (ancestor != null) {
+                        val ancestorDecl = ancestor.typeDeclaration.orElse(null)
+                            ?: throw IllegalArgumentException("Cannot resolve superclass of ${owner.qualifiedName} for super.getCloneItemStack: $call")
+                        val ancestorName = ancestorDecl.qualifiedName
+                        val oldThreeOnAncestor = ancestorDecl.declaredMethods.filter { legacyThreeShape(it) }
+                        if (ancestorName in sourceTypeNames) {
+                            require(oldThreeOnAncestor.all { it.qualifiedSignature in threeSignatures }) {
+                                "Project superclass ${ancestorName} three-argument getCloneItemStack has no target includeData parameter: $call"
+                            }
+                        } else if (!ancestorName.startsWith("net.minecraft.")) {
+                            require(oldThreeOnAncestor.isEmpty()) {
+                                "Non-Minecraft dependency superclass ${ancestorName} three-argument getCloneItemStack has no proven target transport: $call"
+                            }
+                        }
+                        ancestor = runCatching { ancestorDecl.asClass().superClass.orElse(null) }.getOrNull()
+                    }
+                    used = true
+                    add(unit) {
+                        call.addArgument(NameExpr(threeDataNames.getValue(enclosingThree.method)))
+                    }
+                    continue
                 }
                 val receiver = call.scope.orElse(null) ?: run {
                     val owner = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
@@ -195,7 +233,7 @@ internal class Neo2612BlockCloneContracts(
 
         for (entry in threes) {
             used = true
-            val name = freshName(entry.method, "includeData")
+            val name = threeDataNames.getValue(entry.method)
             add(entry.method.findCompilationUnit().orElseThrow()) {
                 entry.method.addParameter(Parameter(StaticJavaParser.parseType("boolean"), name))
             }

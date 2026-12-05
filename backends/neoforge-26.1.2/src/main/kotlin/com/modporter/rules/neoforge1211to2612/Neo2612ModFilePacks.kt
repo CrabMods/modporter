@@ -80,6 +80,8 @@ internal class Neo2612ModFilePacks(private val project: Path, units: List<Compil
     private var helperUsed = false
     private val candidates = mutableListOf<Candidate>()
 
+    fun hasCandidates(): Boolean = candidates.isNotEmpty()
+
     init {
         if (owner != null) {
         val classes = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }

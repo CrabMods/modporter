@@ -30,6 +30,10 @@ class Neo2612BlockLayers {
     /** Classes whose getRenderShape chose ENTITYBLOCK_ANIMATED by state (binary name), with the canonical owner of their 1.21.1 twin. */
     private val stateShapes = sortedMapOf<String, String>()
     private val cutoutTargets = linkedSetOf<String?>()
+    private val nonSolidTargets = linkedSetOf<String?>()
+    private var hasNonSolidLinked = false
+    private val registeredBlockPaths = linkedSetOf<String>()
+    private val maybeLeavesBlockPaths = linkedSetOf<String>()
     /** Block layer tables of linked libraries (Neo2612LinkedClientContracts) the generated hook consults after this mod's own. */
     private val linked = linkedSetOf<String>()
     private val perQuadModels = sortedSetOf<String>()
@@ -124,6 +128,7 @@ class Neo2612BlockLayers {
         require(layer in FACTORIES.values)
         linked += table
         if (layer == "CUTOUT") cutoutTargets += block
+        if (layer != "SOLID") hasNonSolidLinked = true
         used = true
     }
 
@@ -164,7 +169,10 @@ class Neo2612BlockLayers {
                 require(layer == "SOLID" || layer == "TRANSLUCENT") { "1.21.1 $layer fluid layer has no proven 26.1.2 pipeline counterpart (cutout alpha 0.1 against 0.5): $call" }
                 claimFluidOwner(null)
                 fluids = true
-            } else if (layer == "CUTOUT") cutoutTargets += blockName(call.getArgument(0))
+            } else {
+                if (layer == "CUTOUT") cutoutTargets += blockName(call.getArgument(0))
+                if (layer != "SOLID") nonSolidTargets += blockName(call.getArgument(0))
+            }
             used = true
             actions += {
                 call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBlockLayers"))
@@ -174,6 +182,29 @@ class Neo2612BlockLayers {
         }
         if (calls.isNotEmpty()) actions += {
             if (unit.findAll(NameExpr::class.java).none { it.nameAsString == "ItemBlockRenderTypes" }) unit.imports.filter { it.nameAsString == RENDER_TYPES }.forEach { it.remove() }
+        }
+        // Scan literal-named block registrations to know which blocks are proven not to extend LeavesBlock.
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.arguments.size < 2) continue
+            val literal = call.getArgument(0) as? StringLiteralExpr ?: continue
+            val supplier = call.getArgument(1)
+            val createdTypes = when (supplier) {
+                is LambdaExpr -> supplier.findAll(ObjectCreationExpr::class.java)
+                    .filter { it.findAncestor(LambdaExpr::class.java).orElse(null) === supplier }.map { it.type }
+                is MethodReferenceExpr -> if (supplier.identifier == "new" && supplier.scope.isTypeExpr) listOf(supplier.scope.asTypeExpr().type) else emptyList()
+                else -> emptyList()
+            }
+            if (createdTypes.isEmpty()) continue
+            val resolvedTypes = createdTypes.map { type -> runCatching { type.resolve().asReferenceType() }.getOrNull() }
+            if (resolvedTypes.any { rt -> rt != null && (rt.qualifiedName == "net.minecraft.world.level.block.Block" ||
+                    runCatching { rt.allAncestors.any { it.qualifiedName == "net.minecraft.world.level.block.Block" } }.getOrDefault(false)) }) {
+                val path = literal.asString()
+                registeredBlockPaths += path
+                if (resolvedTypes.any { rt -> rt == null || rt.qualifiedName == "net.minecraft.world.level.block.LeavesBlock" ||
+                        runCatching { rt.allAncestors.any { it.qualifiedName == "net.minecraft.world.level.block.LeavesBlock" } }.getOrDefault(true) }) {
+                    maybeLeavesBlockPaths += path
+                }
+            }
         }
         // A mod's own fluids drew solid in 1.21.1 unless it set their layer; 26.1.2 would choose by texture transparency.
         if (!fluids && !Neo2612LibraryClientContracts.isLibrary(project) && Neo2612ModMetadata.modIdOrNull(project) != null && definesFluids(unit)) {
@@ -185,6 +216,7 @@ class Neo2612BlockLayers {
         // state's own properties and constants keeps its 1.21.1 body as a static twin (Neo2612RenderShapeTwins).
         val twins = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodDeclaration, Boolean>())
         for (access in unit.findAll(FieldAccessExpr::class.java).filter { it.nameAsString == "ENTITYBLOCK_ANIMATED" }) {
+            if (Neo2612RenderShapeQueries.isComparisonOperand(access)) continue
             val declaration = runCatching { access.resolve() }.getOrNull() ?: continue
             if (!declaration.isEnumConstant && !declaration.isField) continue
             val owner = if (declaration.isEnumConstant) declaration.asEnumConstant().type.describe() else declaration.asField().declaringType().qualifiedName
@@ -260,6 +292,12 @@ class Neo2612BlockLayers {
     /** Binary names of the [provenEntitySceneBlocks] this mod declares; the entity-scene model asserts their custom renderer. */
     val entitySceneFamilies = linkedSetOf<String>()
 
+    internal fun animatedEntries(): String = animated.joinToString(", ") { "\"$it\"" }
+
+    internal fun stateShapeEntries(): String = stateShapes.entries.joinToString(",\n        ") { (binary, canonical) ->
+        "Map.entry(\"$binary\", (java.util.function.Function<BlockState, String>) $canonical::${Neo2612RenderShapeTwins.TWIN})"
+    }
+
     private fun entitySceneFamily(type: ClassOrInterfaceDeclaration, qualified: String): Boolean =
         (qualified in provenEntitySceneBlocks).also { if (it) entitySceneFamilies += binaryName(type, qualified) }
 
@@ -313,6 +351,14 @@ class Neo2612BlockLayers {
     /** Model id -> the 26.1.2 layer of its 1.21.1 render_type ("" when it has none), for every model a blockstate of this mod names. */
     private val modelHintLayers = linkedMapOf<String, String>()
 
+    private data class MultipartSelectorSpec(val whenJson: String, val layer: String)
+
+    /**
+     * Blocks whose multipart selectors use different 1.21.1 render_types across selectors: ordered selector specs
+     * (when JSON, or "" when unconditional, plus layer name, or "" when falling back to block's default layer).
+     */
+    private val multipartLayers = linkedMapOf<String, List<MultipartSelectorSpec>>()
+
     /**
      * Blocks whose models disagree on their 1.21.1 render_type: blockstate variant key -> the layer of that variant's model
      * ("" when the model has none). NeoForge 1.21.1 chose the chunk layer per baked model: SimpleBakedModel.getRenderTypes
@@ -320,6 +366,24 @@ class Neo2612BlockLayers {
      * SectionCompiler drew each block state's model in the layers it returned.
      */
     private val variantLayers = linkedMapOf<String, Map<String, String>>()
+
+    private fun isProvenDefaultSolid(modId: String, blockId: String): Boolean {
+        if (!blockId.startsWith("$modId:")) return false
+        val path = blockId.substringAfter(':')
+        return !hasNonSolidLinked && null !in nonSolidTargets && path !in nonSolidTargets &&
+            path in registeredBlockPaths && path !in maybeLeavesBlockPaths
+    }
+
+    private fun hasCustomLoader(project: Path, modelId: String, modId: String): Boolean {
+        var current: String? = modelId
+        var depth = 0
+        while (current != null && depth++ < 64) {
+            val model = asset(project, current, "models", "json")?.let(::json) ?: return false
+            if ("loader" in model) return true
+            current = model["parent"]?.jsonPrimitive?.content?.let { modelId(it, modId) }
+        }
+        return false
+    }
 
     /** Project errors and the block -> layer table of model render_type, resolved as NeoForge 1.21.1 did. */
     private fun modelLayers(project: Path, modId: String, errors: MutableList<String>): Map<String, String> {
@@ -331,18 +395,55 @@ class Neo2612BlockLayers {
         }.ifEmpty { null }
         for (block in blockModels(project, modId)) {
             for (model in block.value.distinct()) layerOf(model, block.key)
+            val defaultSolid = isProvenDefaultSolid(modId, block.key)
+            fun effectiveLayer(model: String): String? = layerOf(model, block.key) ?: if (defaultSolid) "SOLID" else null
             // Unreadable chains are errors from layerOf.
-            val hints = block.value.map { runCatching { hint(project, it, modId) }.getOrNull() }.toSet()
-            if (hints.size > 1) {
-                variantTable(project, modId, block.key, ::layerOf)?.let { variantLayers[block.key] = it }
-                    ?: run { errors += "Block models of ${block.key} disagree on their 1.21.1 render_type within one block state (multipart parts, weighted variants or differing blockstate files): ${hints.joinToString()}" }
+            val effective = block.value.map { effectiveLayer(it) ?: "" }.toSet()
+            if (effective.size > 1) {
+                variantTable(project, modId, block.key) { model, _ -> effectiveLayer(model) }?.let { variantLayers[block.key] = it }
+                    ?: multipartTable(project, modId, block.key) { model, _ -> effectiveLayer(model) }?.let { multipartLayers[block.key] = it }
+                    ?: run { errors += "Block models of ${block.key} disagree on their 1.21.1 render_type within one block state (multipart parts, weighted variants or differing blockstate files): ${block.value.map { runCatching { hint(project, it, modId) }.getOrNull() }.toSet().joinToString()}" }
                 continue
             }
-            val name = hints.singleOrNull() ?: continue
-            val layer = HINTS[name] ?: continue
-            result[block.key] = layer
+            val single = effective.singleOrNull() ?: continue
+            if (single.isEmpty() || single == "?" || block.value.none { layerOf(it, block.key) != null }) continue
+            result[block.key] = single
         }
         return result
+    }
+
+    /**
+     * Per-selector layer table of a multipart blockstate whose selectors use distinct 1.21.1 render_types while every
+     * selector's own models agree on one layer. In 26.1.2 MultiPartModel.collectParts emits one part per matched selector
+     * (SingleVariant and WeightedVariants each add one part) so MultipartLayered maps parts 1:1 with matched selectors.
+     */
+    private fun multipartTable(project: Path, modId: String, block: String, layerOf: (String, String) -> String?): List<MultipartSelectorSpec>? {
+        val path = block.substringAfter(':')
+        val states = roots(project).mapNotNull { root -> root.resolve("assets/$modId/blockstates/$path.json").takeIf { it.isRegularFile() }?.let(::json) }
+        val state = states.distinct().singleOrNull() ?: return null
+        if ("variants" in state) return null
+        val parts = (state["multipart"] as? JsonArray)?.takeIf { it.isNotEmpty() } ?: return null
+        val specs = mutableListOf<MultipartSelectorSpec>()
+        for (part in parts) {
+            val obj = part as? JsonObject ?: return null
+            val apply = obj["apply"] ?: return null
+            val models = when (apply) {
+                is JsonObject -> listOf(apply)
+                is JsonArray -> apply.takeIf { it.isNotEmpty() }?.map { it as? JsonObject ?: return null } ?: return null
+                else -> return null
+            }.map { modelId(it["model"]?.jsonPrimitive?.content ?: return null, modId) }
+            if (models.any { hasCustomLoader(project, it, modId) }) return null
+            val singleLayer = models.map { layerOf(it, block) ?: "" }.toSet().singleOrNull() ?: return null
+            if (singleLayer == "?") return null
+            val whenElem = obj["when"]
+            val whenJson = when {
+                whenElem == null -> ""
+                whenElem is JsonObject -> Json.encodeToString(JsonObject.serializer(), whenElem)
+                else -> return null
+            }
+            specs += MultipartSelectorSpec(whenJson, singleLayer)
+        }
+        return specs
     }
 
     /**
@@ -428,6 +529,41 @@ class Neo2612BlockLayers {
      * particle slot, unless a face references #particle) never reaches a chunk layer. Both versions' element choices are
      * scanned.
      */
+    private fun drawnTexturesFromChain(chain: List<JsonObject>, complete: Boolean, modId: String, fallback: () -> Set<String>?): Set<String>? {
+        // NeoForge custom geometry (1.21.1 BlockGeometryBakingContext inherits it through parents) has no element faces to read here.
+        if (chain.isEmpty() || chain.any { "loader" in it }) return fallback()
+        val legacy = chain.firstOrNull { (it["elements"] as? JsonArray)?.isNotEmpty() == true }
+        val target = chain.firstOrNull { "elements" in it }
+        if ((legacy == null || target == null) && !complete) return fallback()
+        val maps = chain.mapNotNull { it["textures"] as? JsonObject }
+        val result = linkedSetOf<String>()
+        for (geometry in listOfNotNull(legacy, target).distinct()) {
+            val elements = geometry["elements"] as? JsonArray ?: return fallback()
+            for (element in elements) {
+                val faces = (element as? JsonObject)?.get("faces") as? JsonObject ?: continue
+                for (face in faces.values) {
+                    val reference = ((face as? JsonObject)?.get("texture") as? JsonPrimitive)?.content ?: return fallback()
+                    // An unresolvable slot is the opaque missing sprite on both sides, unless a parent outside this project defines it.
+                    result += slot(maps, reference.removePrefix("#"), modId) ?: if (complete) continue else return fallback()
+                }
+            }
+        }
+        return result
+    }
+
+    private fun vanillaDrawnTextures(modelId: String): Set<String>? {
+        val chain = mutableListOf<JsonObject>()
+        var current: String? = modelId
+        while (current != null && chain.size < 64) {
+            val model = Neo2612VanillaModelRoots.lookup(current) ?: break
+            chain += model
+            current = model["parent"]?.jsonPrimitive?.content?.let { modelId(it, "minecraft") }
+        }
+        if (chain.isEmpty()) return null
+        val maps = chain.mapNotNull { it["textures"] as? JsonObject }
+        return drawnTexturesFromChain(chain, current == null, "minecraft") { resolve(maps, "minecraft") }
+    }
+
     private fun drawnTextures(project: Path, modelId: String, modId: String): Set<String>? {
         val chain = mutableListOf<JsonObject>()
         var current: String? = modelId
@@ -436,26 +572,8 @@ class Neo2612BlockLayers {
             chain += model
             current = model["parent"]?.jsonPrimitive?.content?.let { modelId(it, modId) }
         }
-        val complete = current == null
-        // NeoForge custom geometry (1.21.1 BlockGeometryBakingContext inherits it through parents) has no element faces to read here.
-        if (chain.isEmpty() || chain.any { "loader" in it }) return textures(project, modelId, modId)
-        val legacy = chain.firstOrNull { (it["elements"] as? JsonArray)?.isNotEmpty() == true }
-        val target = chain.firstOrNull { "elements" in it }
-        if ((legacy == null || target == null) && !complete) return textures(project, modelId, modId)
-        val maps = chain.mapNotNull { it["textures"] as? JsonObject }
-        val result = linkedSetOf<String>()
-        for (geometry in listOfNotNull(legacy, target).distinct()) {
-            val elements = geometry["elements"] as? JsonArray ?: return textures(project, modelId, modId)
-            for (element in elements) {
-                val faces = (element as? JsonObject)?.get("faces") as? JsonObject ?: continue
-                for (face in faces.values) {
-                    val reference = ((face as? JsonObject)?.get("texture") as? JsonPrimitive)?.content ?: return textures(project, modelId, modId)
-                    // An unresolvable slot is the opaque missing sprite on both sides, unless a parent outside this project defines it.
-                    result += slot(maps, reference.removePrefix("#"), modId) ?: if (complete) continue else return textures(project, modelId, modId)
-                }
-            }
-        }
-        return result
+        if (chain.isEmpty()) return vanillaDrawnTextures(modelId)
+        return drawnTexturesFromChain(chain, current == null, modId) { textures(project, modelId, modId) }
     }
 
     /**
@@ -476,9 +594,25 @@ class Neo2612BlockLayers {
             field = value
         }
 
+    /** True when the pipeline wires Neo2612CutoutAtlas so project partial-alpha cutout PNGs can be auto-binarized. */
+    var allowNativeCutoutBinarization = false
+        set(value) {
+            if (value != field) analysis = null
+            field = value
+        }
+    private var autoNativeCutoutSprites = false
+    val usesNativeCutoutSprites: Boolean get() = copyNativeCutoutSprites || autoNativeCutoutSprites
+
+    private fun canAttachCutoutAtlas(project: Path): Boolean {
+        val main = project.resolve("src/main/resources")
+        val shipped = roots(project).distinct().map { it.resolve(Neo2612CutoutAtlas.ATLAS) }.filter { it.isRegularFile() }
+        return shipped.isEmpty() || (shipped.size == 1 && shipped.single().toAbsolutePath().normalize() == main.resolve(Neo2612CutoutAtlas.ATLAS).toAbsolutePath().normalize())
+    }
+
     /** 1.21.1 cutout discarded alpha < 0.1 (byte < 26) and 26.1.2 CUTOUT discards alpha < 0.5 (byte < 128): they differ only on 26..127. */
     private fun cutoutErrors(project: Path, modId: String): List<String> {
         val models = blockModels(project, modId)
+        val canBinarize = allowNativeCutoutBinarization && canAttachCutoutAtlas(project)
         // A model's own render_type decides its layer; a model without one draws in the block's ItemBlockRenderTypes layer
         // (a constant cutout registration of a named block, or of an unknown block, which may be any of them).
         val targets = cutoutTargets.filterNotNull().map { "$modId:$it" }.toSet()
@@ -511,7 +645,13 @@ class Neo2612BlockLayers {
                         val alpha = image.getRGB(x, y) ushr 24
                         if (alpha in 26..127) alphas += alpha
                     }
-                    if (alphas.isNotEmpty()) errors += "Cutout block $block texture $texture has alpha in 26..127 (${alphas.take(8).joinToString()}${if (alphas.size > 8) ", ..." else ""}); 1.21.1 cutout keeps it and 26.1.2 CUTOUT discards it"
+                    if (alphas.isNotEmpty()) {
+                        if (canBinarize && asset(project, model, "models", "json")?.let(::json) != null) {
+                            autoNativeCutoutSprites = true
+                        } else {
+                            errors += "Cutout block $block texture $texture has alpha in 26..127 (${alphas.take(8).joinToString()}${if (alphas.size > 8) ", ..." else ""}); 1.21.1 cutout keeps it and 26.1.2 CUTOUT discards it"
+                        }
+                    }
                 }
             }
         }
@@ -545,6 +685,7 @@ class Neo2612BlockLayers {
 
     private fun analyse(project: Path): Pair<Map<String, String>, List<String>> {
         analysis?.let { return it }
+        autoNativeCutoutSprites = false
         val modId = Neo2612ModMetadata.modIdOrNull(project)
         val errors = mutableListOf<String>()
         val layers: Map<String, String> = if (modId == null) emptyMap() else modelLayers(project, modId, errors)
@@ -613,12 +754,17 @@ class Neo2612BlockLayers {
         if (owner != null) return mapOf(project.resolve("src/${owner.sourceSet}/java/${pkg.replace('.', '/')}/LegacyBlockLayers.java") to ownedFluidSource(pkg, modId))
         val text = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyBlockLayers.java.template")).bufferedReader().use { it.readText() }
             .replace("@PACKAGE@", pkg).replace("@MODID@", modId)
-            .replace("@COPY_NATIVE_CUTOUT@", if (copyNativeCutoutSprites) "\n                if (layer == Layer.CUTOUT) quad = " +
+            .replace("@COPY_NATIVE_CUTOUT@", if (usesNativeCutoutSprites) "\n                if (layer == Layer.CUTOUT) quad = " +
                 "com.modporter.generated.$modId.v2612.client.model.LegacyCutoutSprites.binarized(quad);" else "")
             .replace("@MODEL_LAYERS@", layers.entries.joinToString(",\n        ") { (block, layer) -> "Map.entry(\"$block\", Layer.$layer)" })
             .replace("@PER_QUAD_MODELS@", perQuadModels.joinToString(", ") { "\"$it\"" })
             .replace("@VARIANT_LAYERS@", variantLayers.entries.joinToString(",\n        ") { (block, variants) ->
                 "Map.entry(\"$block\", Map.ofEntries(" + variants.entries.joinToString(", ") { (key, layer) -> "Map.entry(\"${key.replace("\\", "\\\\").replace("\"", "\\\"")}\", \"$layer\")" } + "))"
+            })
+            .replace("@MULTIPART_LAYERS@", multipartLayers.entries.joinToString(",\n        ") { (block, selectors) ->
+                "Map.entry(\"$block\", List.of(" + selectors.joinToString(", ") { sel ->
+                    "new MultipartSelector(\"${sel.whenJson.replace("\\", "\\\\").replace("\"", "\\\"")}\", \"${sel.layer}\")"
+                } + "))"
             })
             .replace("@ENTITY_BLOCK_ANIMATED@", animated.joinToString(", ") { "\"$it\"" })
             .replace("@STATE_RENDER_SHAPES@", stateShapes.entries.joinToString(",\n        ") { (binary, canonical) ->
@@ -640,7 +786,7 @@ class Neo2612BlockLayers {
                 "        }")
             .replace("@PER_QUAD_LAYERS@", if (perQuadModels.isEmpty()) "" else "\n        if (PER_QUAD_MODELS.contains(id)) {\n" +
                 "            Set<? extends Enum<?>> layers = linkedLayers(block, id);\n" +
-                "            if (layers == null || layers.size() != Layer.values().length || BLOCKS.containsKey(block) || MODEL_LAYERS.containsKey(id) || VARIANT_LAYERS.containsKey(id)) {\n" +
+                "            if (layers == null || layers.size() != Layer.values().length || BLOCKS.containsKey(block) || MODEL_LAYERS.containsKey(id) || VARIANT_LAYERS.containsKey(id) || MULTIPART_LAYERS.containsKey(id)) {\n" +
                 "                throw new IllegalStateException(\"Unexpected 1.21.1 model layer registration for \" + id + \": \" + layers);\n" +
                 "            }\n" +
                 "            Set<Layer> result = java.util.EnumSet.noneOf(Layer.class);\n" +

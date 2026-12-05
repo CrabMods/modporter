@@ -28,7 +28,8 @@ import kotlin.io.path.isRegularFile
  */
 internal class Neo2612RecipeJsonFields(private val project: Path) {
     data class Contract(val single: List<String>, val list: List<String>, val legacyIngredients: Boolean = false,
-                        val stacks: List<String> = emptyList(), val stackLists: List<String> = emptyList())
+                        val stacks: List<String> = emptyList(), val stackLists: List<String> = emptyList(),
+                        val map: List<String> = emptyList())
 
     /** Recipe type id -> ingredient keys. */
     val contracts = linkedMapOf<String, Contract>()
@@ -37,6 +38,7 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
 
     private val units: List<CompilationUnit>
     private val types: Map<String, ClassOrInterfaceDeclaration>
+    private val nestedTypes: Map<String, ClassOrInterfaceDeclaration>
     /** Only the exact generated bridge is equivalent for nonempty ingredient JSON; a similarly named codec is not. */
     private val emptyBridge by lazy {
         val mod = Neo2612ModMetadata.modIdOrNull(project)
@@ -73,9 +75,45 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
         units = Neo2612SourceSets.conventionalJavaRoots(project).take(1).flatMap { Neo2612SourceSets.javaFiles(it) }
             .mapNotNull { file -> parser.parse(file.readText()).result.orElse(null) }
-        types = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.groupBy { it.nameAsString }
+        val allDecls = units.flatMap { u -> u.findAll(ClassOrInterfaceDeclaration::class.java).map { u to it } }
+        types = allDecls.map { it.second }.groupBy { it.nameAsString }
             .filterValues { it.size == 1 }.mapValues { it.value.single() }
+        val byQualified = mutableMapOf<String, MutableList<ClassOrInterfaceDeclaration>>()
+        for ((unit, decl) in allDecls) {
+            val chain = generateSequence(decl) { it.parentNode.orElse(null) as? ClassOrInterfaceDeclaration }
+                .toList().asReversed().joinToString(".") { it.nameAsString }
+            byQualified.getOrPut(chain) { mutableListOf() } += decl
+            unit.packageDeclaration.ifPresent { pkg ->
+                byQualified.getOrPut("${pkg.nameAsString}.$chain") { mutableListOf() } += decl
+            }
+        }
+        nestedTypes = byQualified.filterValues { it.size == 1 }.mapValues { it.value.single() }
         bind()
+    }
+
+    private fun resolveType(unit: CompilationUnit, context: com.github.javaparser.ast.Node, raw: String): ClassOrInterfaceDeclaration? {
+        val clean = raw.substringBefore('<').trim()
+        val outer = clean.substringBefore('.')
+        val pkgPrefix = unit.packageDeclaration.orElse(null)?.nameAsString?.let { "$it." } ?: ""
+        var encl = context.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+        while (encl != null) {
+            val enclChain = generateSequence(encl) { it.parentNode.orElse(null) as? ClassOrInterfaceDeclaration }
+                .toList().asReversed().joinToString(".") { it.nameAsString }
+            nestedTypes["$pkgPrefix$enclChain.$clean"]?.let { return it }
+            nestedTypes["$enclChain.$clean"]?.let { return it }
+            encl = encl.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+        }
+        val fromExplicitImport = unit.imports.firstNotNullOfOrNull { imp ->
+            if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString.endsWith(".$outer")) {
+                nestedTypes["${imp.nameAsString.substringBeforeLast('.')}.$clean"]
+            } else null
+        }
+        if (fromExplicitImport != null) return fromExplicitImport
+        val fromWildcard = unit.imports.firstNotNullOfOrNull { imp ->
+            if (!imp.isStatic && imp.isAsterisk) nestedTypes["${imp.nameAsString}.$clean"] else null
+        }
+        if (fromWildcard != null) return fromWildcard
+        return nestedTypes["$pkgPrefix$clean"] ?: nestedTypes[clean] ?: types[clean]
     }
 
     private fun imports(node: com.github.javaparser.ast.Node, qualified: String): Boolean {
@@ -120,18 +158,116 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
             val namespace = call.scope.orElse(null)?.toString()?.let { registers[it] } ?: continue
             val name = constant(call.getArgument(0)) ?: continue
             val id = "$namespace:$name"
-            val supplied = ((call.getArgument(1) as? LambdaExpr)?.takeIf { it.parameters.isEmpty() }?.body
+            val factoryArg = call.getArgument(1)
+            val supplied = ((factoryArg as? LambdaExpr)?.takeIf { it.parameters.isEmpty() }?.body
                 as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression
             // Neo2612SerializerContracts adapts `new Serializer(...)` to its native record through `.modporterNativeSerializer()`.
             val creation = (supplied as? MethodCallExpr)?.takeIf { it.arguments.isEmpty() && it.nameAsString.matches(Regex("modporterNativeSerializer\\d*")) }
                 ?.scope?.orElse(null) as? ObjectCreationExpr ?: supplied as? ObjectCreationExpr
             val recipe = (creation?.arguments?.singleOrNull() as? ClassExpr)?.type as? ClassOrInterfaceType
-            if (creation == null || recipe == null) { unbound[id] = "serializer is not constructed from one recipe class literal"; continue }
-            val serializer = types[creation.type.nameAsString] ?: run { unbound[id] = "serializer class is not a source type"; null } ?: continue
-            val recipeType = types[recipe.nameAsString] ?: run { unbound[id] = "recipe class is not a source type"; null } ?: continue
-            val reason = contract(serializer, recipeType)
-            if (reason is String) unbound[id] = reason else contracts[id] = reason as Contract
+            if (creation != null && recipe != null) {
+                val serializer = resolveType(unit, call, creation.type.nameWithScope) ?: run { unbound[id] = "serializer class is not a source type"; null } ?: continue
+                val recipeType = resolveType(unit, call, recipe.nameWithScope) ?: run { unbound[id] = "recipe class is not a source type"; null } ?: continue
+                val reason = contract(serializer, recipeType)
+                if (reason is String) unbound[id] = reason else contracts[id] = reason as Contract
+                continue
+            }
+            val codecSerializerName = when {
+                factoryArg is MethodReferenceExpr && factoryArg.identifier == "new" -> factoryArg.scope.toString()
+                creation != null && creation.arguments.isEmpty() -> creation.type.nameWithScope
+                else -> null
+            }
+            val codecSerializer = codecSerializerName?.let { resolveType(unit, call, it) }
+            if (codecSerializer != null) {
+                val reason = codecContract(codecSerializer)
+                if (reason is String) unbound[id] = reason else contracts[id] = reason as Contract
+                continue
+            }
+            unbound[id] = "serializer is not constructed from one recipe class literal"
         }
+    }
+
+    /** Codec contract of a 0-arg `RecipeSerializer` using `RecordCodecBuilder.mapCodec(...)`, or failure reason. */
+    private fun codecContract(serializer: ClassOrInterfaceDeclaration): Any {
+        val chain = mutableListOf<ClassOrInterfaceDeclaration>()
+        val seen = mutableSetOf<ClassOrInterfaceDeclaration>()
+        var current: ClassOrInterfaceDeclaration? = serializer
+        while (current != null && seen.add(current)) {
+            chain += current
+            val unit = current.findCompilationUnit().orElse(null)
+            val nextName = current.extendedTypes.firstOrNull()?.nameWithScope
+            current = if (unit != null && nextName != null) resolveType(unit, current, nextName) else null
+        }
+        val mapCodecs = chain.flatMap { decl ->
+            decl.findAll(MethodCallExpr::class.java).filter { call ->
+                call.nameAsString == "mapCodec" && call.arguments.size == 1 &&
+                    call.scope.map { it.toString().substringAfterLast('.') == "RecordCodecBuilder" }.orElse(false)
+            }
+        }
+        val groups = mapCodecs.flatMap { mc ->
+            mc.findAll(MethodCallExpr::class.java).filter { g ->
+                g.nameAsString == "group" && (g.parentNode.orElse(null) as? MethodCallExpr)?.nameAsString == "apply"
+            }
+        }
+        if (groups.isEmpty()) return "serializer has neither a recipe class literal nor a RecordCodecBuilder.mapCodec group"
+        val singles = mutableListOf<String>()
+        val lists = mutableListOf<String>()
+        val stacks = mutableListOf<String>()
+        val stackLists = mutableListOf<String>()
+        val maps = mutableListOf<String>()
+        var legacyIngredients = false
+        val singleIngredientBases = setOf(
+            "Ingredient.CODEC", "Ingredient.CODEC_NONEMPTY",
+            "$INGREDIENT.CODEC", "$INGREDIENT.CODEC_NONEMPTY"
+        )
+        val emptyIngredientBases = emptyBridge?.let { setOf("$it.CODEC", "$it.CODEC_NONEMPTY") }.orEmpty()
+        val bareIngredientWord = Regex("""\b(?:Ingredient|LegacyEmptyIngredient)\b""")
+        val standaloneIngredientCodec = Regex("""\bIngredient\.CODEC(?:_NONEMPTY)?\b""")
+        for (group in groups) for (entry in group.arguments) {
+            val codecExpr = (entry as? MethodCallExpr)?.takeIf { it.nameAsString == "forGetter" && it.arguments.size == 1 }
+                ?.scope?.orElse(null) ?: entry
+            if (codecExpr.toString() in setOf("ShapedRecipePattern.MAP_CODEC", "net.minecraft.world.item.crafting.ShapedRecipePattern.MAP_CODEC")) {
+                maps += "key"
+                continue
+            }
+            if (codecExpr is MethodCallExpr && codecExpr.nameAsString in setOf("fieldOf", "optionalFieldOf") && codecExpr.arguments.isNotEmpty()) {
+                val key = (codecExpr.getArgument(0) as? StringLiteralExpr)?.asString()
+                    ?: return "non-literal codec field in $codecExpr"
+                val scopeExpr = codecExpr.scope.orElse(null)
+                val base = scopeExpr?.toString().orEmpty()
+                val unbounded = (scopeExpr as? MethodCallExpr)?.takeIf {
+                    it.nameAsString == "unboundedMap" && it.arguments.size == 2 &&
+                        it.scope.map { s -> s.toString() in setOf("Codec", "com.mojang.serialization.Codec") }.orElse(false) &&
+                        it.getArgument(0).toString().trim() in setOf("Codec.STRING", "com.mojang.serialization.Codec.STRING")
+                }
+                val mapValue = unbounded?.getArgument(1)?.toString()?.trim()
+                when {
+                    base in singleIngredientBases -> singles += key
+                    base in emptyIngredientBases -> {
+                        singles += key
+                        legacyIngredients = true
+                    }
+                    mapValue != null && mapValue in singleIngredientBases -> maps += key
+                    mapValue != null && mapValue in emptyIngredientBases -> {
+                        maps += key
+                        legacyIngredients = true
+                    }
+                    (base.endsWith(".listOf()") || base.startsWith("NonNullList.codecOf(") || base.startsWith("net.minecraft.core.NonNullList.codecOf(")) &&
+                        emptyBridge != null && base.contains("$emptyBridge.CODEC") -> {
+                        lists += key
+                        legacyIngredients = true
+                    }
+                    (base.endsWith(".listOf()") || base.startsWith("NonNullList.codecOf(") || base.startsWith("net.minecraft.core.NonNullList.codecOf(")) &&
+                        standaloneIngredientCodec.containsMatchIn(base) -> lists += key
+                    bareIngredientWord.containsMatchIn(codecExpr.toString()) -> return "unrecognized Ingredient codec in $codecExpr"
+                    codecExpr.toString().contains("ItemStack") || (stackBridge != null && codecExpr.toString().contains("$stackBridge.CODEC")) ->
+                        if (base.contains("listOf") || base.contains("codecOf")) stackLists += key else stacks += key
+                }
+            } else if (bareIngredientWord.containsMatchIn(codecExpr.toString())) {
+                return "unrecognized Ingredient codec entry $codecExpr"
+            }
+        }
+        return Contract(singles, lists, legacyIngredients, stacks, stackLists, maps)
     }
 
     /** The Gson contract of [serializer] for [recipe], or the reason it does not bind. */

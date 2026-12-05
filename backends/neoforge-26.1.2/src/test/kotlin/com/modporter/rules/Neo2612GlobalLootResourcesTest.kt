@@ -82,4 +82,115 @@ class Neo2612GlobalLootResourcesTest {
         val before = tree(root)
         assertTrue(pass().apply(root).errors.any { "datagen priority transport" in it }); assertEquals(before, tree(root))
     }
+
+    @Test fun `generated global list paired with GlobalLootModifierProvider transports per-id priorities across passes`() {
+        val root = temp.resolve("glm-datagen").createDirectories()
+        put(root, "gradle.properties", "mod_id=example\n")
+        put(root, "src/generated/resources/$list", """{"replace":false,"entries":["example:first","example:second"]}""")
+        put(root, "src/generated/resources/data/example/loot_modifiers/first.json", """{"type":"example:mod_first","conditions":[]}""")
+        put(root, "src/generated/resources/data/example/loot_modifiers/second.json", """{"type":"example:mod_second","conditions":[]}""")
+        val api = temp.resolve("glm-api").createDirectories()
+        mapOf(
+            "net/minecraft/data/PackOutput.java" to "package net.minecraft.data; public class PackOutput {}",
+            "net/minecraft/core/HolderLookup.java" to "package net.minecraft.core; public interface HolderLookup { interface Provider {} }",
+            "net/minecraft/world/level/storage/loot/predicates/LootItemCondition.java" to "package net.minecraft.world.level.storage.loot.predicates; public interface LootItemCondition {}",
+            "net/neoforged/neoforge/common/loot/IGlobalLootModifier.java" to "package net.neoforged.neoforge.common.loot; public interface IGlobalLootModifier { int DEFAULT_PRIORITY = 1000; }",
+            "net/neoforged/neoforge/common/loot/LootModifier.java" to "package net.neoforged.neoforge.common.loot; public abstract class LootModifier implements IGlobalLootModifier { protected LootModifier(net.minecraft.world.level.storage.loot.predicates.LootItemCondition[] conditions) {} }",
+            "net/neoforged/neoforge/common/data/GlobalLootModifierProvider.java" to "package net.neoforged.neoforge.common.data; public abstract class GlobalLootModifierProvider { public GlobalLootModifierProvider(net.minecraft.data.PackOutput out, java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> reg, String modid) {} public <T extends net.neoforged.neoforge.common.loot.IGlobalLootModifier> void add(String name, T inst) {} protected abstract void start(); }"
+        ).forEach { (k, v) -> put(api, k, v) }
+        val modFile = put(root, "src/main/java/example/ModLootModifier.java", """
+            package example;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import net.neoforged.neoforge.common.loot.LootModifier;
+            public class ModLootModifier extends LootModifier {
+                public ModLootModifier(LootItemCondition[] conditions) { super(conditions); }
+            }
+        """.trimIndent())
+        val provFile = put(root, "src/main/java/example/Provider.java", """
+            package example;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import net.neoforged.neoforge.common.data.GlobalLootModifierProvider;
+            import java.util.concurrent.CompletableFuture;
+            public class Provider extends GlobalLootModifierProvider {
+                public Provider(PackOutput o, CompletableFuture<HolderLookup.Provider> r) { super(o, r, "example"); }
+                @Override protected void start() {
+                    add("first", new ModLootModifier(new LootItemCondition[0]));
+                    add("second", new ModLootModifier(new LootItemCondition[0]));
+                }
+            }
+        """.trimIndent())
+        val solver = com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver()
+        val config = com.github.javaparser.ParserConfiguration().setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(com.github.javaparser.symbolsolver.JavaSymbolSolver(solver))
+        solver.add(com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver(api, config))
+        solver.add(com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver(root.resolve("src/main/java"), config))
+        solver.add(com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val apiResult = com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass(context, { config }, { solver }).apply(root)
+        assertTrue(apiResult.errors.isEmpty(), apiResult.errors.joinToString())
+        val provText = provFile.readText()
+        assertTrue(provText.contains("""add("first", new ModLootModifier(new LootItemCondition[0], 1001));"""), provText)
+        assertTrue(provText.contains("""add("second", new ModLootModifier(new LootItemCondition[0], 1000));"""), provText)
+        assertTrue(modFile.readText().contains("int modporterPriority"), modFile.readText())
+        val resResult = pass().apply(root)
+        assertTrue(resResult.errors.isEmpty(), resResult.errors.joinToString())
+        assertTrue(root.resolve("src/main/resources/$archive/legacy-global-loot-modifiers.json").isRegularFile())
+        assertFalse(root.resolve("src/generated/resources/$list").exists())
+        assertEquals(1001, Json.parseToJsonElement(root.resolve("src/generated/resources/data/example/loot_modifiers/first.json").readText()).jsonObject["priority"]?.jsonPrimitive?.int)
+        assertEquals(1000, Json.parseToJsonElement(root.resolve("src/generated/resources/data/example/loot_modifiers/second.json").readText()).jsonObject["priority"]?.jsonPrimitive?.int)
+    }
+
+    @Test fun `RecordCodecBuilder serializer method references bind Ingredient and ShapedRecipePattern map fields`() {
+        val root = temp.resolve("codec-recipe").createDirectories()
+        put(root, "gradle.properties", "mod_id=example\n")
+        put(root, "src/main/java/example/Recipes.java", """
+            package example;
+            import com.mojang.serialization.Codec;
+            import com.mojang.serialization.MapCodec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            import net.minecraft.world.item.crafting.ShapedRecipePattern;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class Recipes {
+                public static final DeferredRegister<RecipeSerializer<?>> SERIALIZERS = DeferredRegister.create(Registries.RECIPE_SERIALIZER, "example");
+                static {
+                    SERIALIZERS.register("uncrafting", Uncrafting.Serializer::new);
+                    SERIALIZERS.register("crumble", Crumble.Serializer::new);
+                }
+                public static class Uncrafting {
+                    public static class Serializer {
+                        public static final MapCodec<Uncrafting> CODEC = RecordCodecBuilder.mapCodec(i -> i.group(
+                            Codec.INT.optionalFieldOf("cost", -1).forGetter(r -> 0),
+                            Ingredient.CODEC.fieldOf("input").forGetter(r -> null),
+                            ShapedRecipePattern.MAP_CODEC.forGetter(r -> null)
+                        ).apply(i, null));
+                    }
+                }
+                public static class Crumble {
+                    public static class Serializer {
+                        public static final MapCodec<Crumble> CODEC = RecordCodecBuilder.mapCodec(i -> i.group(
+                            Codec.STRING.fieldOf("from").forGetter(r -> ""),
+                            Codec.STRING.fieldOf("to").forGetter(r -> "")
+                        ).apply(i, null));
+                    }
+                }
+            }
+        """.trimIndent())
+        val uncraftingJson = put(root, "src/generated/resources/data/example/recipe/u.json", """
+            {"type":"example:uncrafting","cost":4,"input":{"item":"minecraft:tipped_arrow"},"key":{"A":{"item":"minecraft:arrow"}},"pattern":["AAA"]}
+        """.trimIndent())
+        val crumbleJson = put(root, "src/generated/resources/data/example/recipe/c.json", """
+            {"type":"example:crumble","from":"minecraft:stone","to":"minecraft:cobblestone"}
+        """.trimIndent())
+        val result = pass().apply(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val migrated = Json.parseToJsonElement(uncraftingJson.readText()).jsonObject
+        assertEquals(JsonPrimitive("minecraft:tipped_arrow"), migrated["input"])
+        assertEquals(JsonPrimitive("minecraft:arrow"), migrated["key"]?.jsonObject?.get("A"))
+        assertEquals(JsonPrimitive("minecraft:stone"), Json.parseToJsonElement(crumbleJson.readText()).jsonObject["from"])
+    }
 }

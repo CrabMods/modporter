@@ -131,6 +131,485 @@ def verify_gametest_report(directory, run):
 
 
 LOG_TIMESTAMP = re.compile(r"^\[[^\[\]]*\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?\] ")
+EXTERNAL_MIXIN_REFMAP_RULE = "modporter.external-dependency-dev-mixin-refmap.v1"
+EMPTY_TAG_RECIPE_RULE = "modporter.unpopulated-optional-tag-recipe-placement.v1"
+MISSING_MODEL_TEXTURE_RULE = "modporter.inherited-1211-missing-model-texture.v1"
+EXTRA_FACE_DATA_MODEL_RULE = "modporter.neo2612-extra-face-data-model.v1"
+FML_DEV_START = re.compile(r"\[net\.neoforged\.fml\.loading\.FMLLoader/[^\]]*\]: Starting FancyModLoader version \S+ \([A-Z_]+ in DEV\)$")
+
+
+def _verify_archive_has_missing_refmap(archive_bytes, dep_mod_id, config_name, refmap_name, lane):
+    import io
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        names = set(archive.namelist())
+        require("META-INF/neoforge.mods.toml" in names and config_name in names,
+                f"External dependency {dep_mod_id} lacks {config_name}: {lane}")
+        require(refmap_name not in names,
+                f"External dependency {dep_mod_id} unexpectedly contains {refmap_name}: {lane}")
+        doc = tomllib.loads(archive.read("META-INF/neoforge.mods.toml").decode("utf-8"))
+        require(any(isinstance(m, dict) and m.get("modId") == dep_mod_id for m in doc.get("mods", [])),
+                f"External dependency JAR does not declare mod {dep_mod_id}: {lane}")
+        require(any(isinstance(m, dict) and m.get("config") == config_name for m in doc.get("mixins", [])),
+                f"External dependency JAR does not declare mixin config {config_name}: {lane}")
+        mixin_doc = json.loads(archive.read(config_name).decode("utf-8-sig"))
+        require(isinstance(mixin_doc, dict) and mixin_doc.get("refmap") == refmap_name,
+                f"External dependency mixin config {config_name} does not reference {refmap_name}: {lane}")
+
+
+def verify_external_mixin_refmap_conditions(audit, run, harness, lane, jar_sha, mod_id):
+    """Re-verify DEV-only external dependency missing-refmap log entries against candidate & dependency archives."""
+    for allowed in audit.get("allowedConditions", []):
+        ev = allowed.get("evidence") if isinstance(allowed, dict) else None
+        if not isinstance(ev, dict) or ev.get("kind") != "external-dependency-dev-mixin-refmap":
+            continue
+        require(ev.get("rule") == EXTERNAL_MIXIN_REFMAP_RULE, f"Unsupported external mixin refmap rule: {lane}")
+        require(ev.get("targetJarSha256") == jar_sha and ev.get("targetModId") == mod_id,
+                f"External mixin refmap evidence names another target JAR or mod: {lane}")
+        dep_mod_id = ev.get("depModId")
+        config_name = ev.get("mixinConfig")
+        refmap_name = ev.get("refmap")
+        origin = ev.get("origin")
+        require(dep_mod_id and dep_mod_id != mod_id and config_name and refmap_name,
+                f"Incomplete external mixin refmap evidence: {lane}")
+        game_log = audit.get("gameLog")
+        require(game_log is not None and ev.get("gameLogLines"),
+                f"External mixin refmap evidence lacks gameLogLines: {lane}")
+        game_lines = Path(game_log["path"]).read_text(encoding="utf-8").splitlines()
+        require(sum(1 for ln in game_lines if FML_DEV_START.search(ln)) == 1,
+                f"External mixin refmap evidence is not from a FML DEV run: {lane}")
+        header_re = re.compile(r"^\[([^\]/]+)/([A-Z]+)\] \[([^\]]+)\]: (.*)$")
+        expected_msg = f"Reference map '{refmap_name}' for {config_name} could not be read. If this is a development environment you can ignore this message"
+        c_match = header_re.fullmatch(LOG_TIMESTAMP.sub("", allowed["text"]))
+        require(c_match is not None and c_match.group(1) == "main" and c_match.group(2) == "WARN"
+                and c_match.group(3) in ("mixin/", "mixin") and c_match.group(4) == expected_msg,
+                f"Malformed console external mixin refmap line: {lane}")
+        for n in ev["gameLogLines"]:
+            g_match = header_re.fullmatch(LOG_TIMESTAMP.sub("", game_lines[n - 1]))
+            require(g_match is not None and g_match.group(1) == "main" and g_match.group(2) == "WARN"
+                    and g_match.group(3) in ("mixin/", "mixin") and g_match.group(4) == expected_msg,
+                    f"Game log does not reproduce external mixin refmap line: {lane}")
+
+        cand_jar = None
+        if harness and harness.get("target") and harness["target"].get("loadedJarPath"):
+            p = Path(harness["target"]["loadedJarPath"])
+            if p.is_file() and sha(p) == jar_sha:
+                cand_jar = p
+        require(cand_jar is not None, f"Primary JAR unavailable for external mixin refmap check: {lane}")
+        with zipfile.ZipFile(cand_jar) as cand_zip:
+            top_names = [n for n in cand_zip.namelist() if not n.startswith("META-INF/jarjar/")]
+            require(config_name not in top_names, f"Candidate JAR ships external mixin config {config_name}: {lane}")
+            if "META-INF/neoforge.mods.toml" in top_names:
+                c_doc = tomllib.loads(cand_zip.read("META-INF/neoforge.mods.toml").decode("utf-8"))
+                require(not any(isinstance(m, dict) and m.get("config") == config_name for m in c_doc.get("mixins", [])),
+                        f"Candidate JAR declares external mixin config {config_name}: {lane}")
+            if origin == "targetJarJar":
+                nested_entry = ev.get("nestedEntry", "")
+                require(nested_entry.startswith("META-INF/jarjar/") and nested_entry in cand_zip.namelist(),
+                        f"Nested dependency JAR {nested_entry} missing from candidate: {lane}")
+                nested_bytes = cand_zip.read(nested_entry)
+                require(sha_bytes(nested_bytes) == ev.get("nestedSha256"),
+                        f"Nested dependency JAR hash changed: {lane}")
+                _verify_archive_has_missing_refmap(nested_bytes, dep_mod_id, config_name, refmap_name, lane)
+            elif origin == "runtimeModJarInventory":
+                dep_sha = ev.get("depJarSha256")
+                inventory = harness["target"].get("runtimeModJarInventory", [])
+                matches = [entry for entry in inventory if entry.get("modId") == dep_mod_id and entry.get("regularJar") is True]
+                require(len(matches) == 1 and matches[0].get("sha256") == dep_sha,
+                        f"External dependency {dep_mod_id} not uniquely bound in ModList: {lane}")
+                pinned = [p for p, s in (pinned_runtime_dependencies(run) if run else []) if s == dep_sha]
+                dep_path = next((p for p in pinned if p.is_file() and sha(p) == dep_sha), None)
+                if dep_path is None:
+                    inv_p = Path(matches[0].get("path", ""))
+                    if inv_p.is_file() and sha(inv_p) == dep_sha:
+                        dep_path = inv_p
+                require(dep_path is not None, f"External dependency JAR {dep_mod_id} unavailable for readback: {lane}")
+                _verify_archive_has_missing_refmap(dep_path.read_bytes(), dep_mod_id, config_name, refmap_name, lane)
+            else:
+                raise ValueError(f"Unsupported external mixin refmap origin {origin!r}: {lane}")
+
+
+def _collect_ingredient_tags(node, out):
+    if isinstance(node, str):
+        if node.startswith("#"):
+            out.add(node[1:])
+    elif isinstance(node, dict):
+        for val in node.values():
+            _collect_ingredient_tags(val, out)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_ingredient_tags(item, out)
+
+
+def verify_empty_tag_recipe_placement_conditions(audit, run, harness, lane, jar_sha, mod_id):
+    """Re-verify unpopulated optional item tag recipe warnings against bound JARs and game logs."""
+    allowed_threads = re.compile(r"^(?:main|Server thread|Render thread|Worker-Main-\d+)$")
+    header_re = re.compile(r"^\[([^\]/]+)/([A-Z]+)\] \[([^\]]+)\]: (.*)$")
+    id_re = re.compile(r"^([a-z0-9_.-]+):([a-z0-9_./-]+)$")
+    for allowed in audit.get("allowedConditions", []):
+        ev = allowed.get("evidence") if isinstance(allowed, dict) else None
+        if not isinstance(ev, dict) or ev.get("kind") != "unpopulated-optional-tag-recipe-placement":
+            continue
+        require(ev.get("rule") == EMPTY_TAG_RECIPE_RULE, f"Unsupported empty-tag recipe rule: {lane}")
+        require(ev.get("targetJarSha256") == jar_sha and ev.get("targetModId") == mod_id,
+                f"Empty-tag recipe evidence names another target JAR or mod: {lane}")
+        recipe_id = ev.get("recipeId", "")
+        r_match = id_re.fullmatch(recipe_id)
+        require(r_match is not None, f"Invalid empty-tag recipeId {recipe_id!r}: {lane}")
+        r_ns, r_path = r_match.groups()
+        require(ev.get("recipeEntry") == f"data/{r_ns}/recipe/{r_path}.json",
+                f"Unexpected recipeEntry for {recipe_id}: {lane}")
+        tag_id = ev.get("emptyTagId", "")
+        t_match = id_re.fullmatch(tag_id)
+        require(t_match is not None and t_match.group(1) != "minecraft",
+                f"Invalid emptyTagId {tag_id!r}: {lane}")
+        t_ns, t_path = t_match.groups()
+        tag_entry = f"data/{t_ns}/tags/item/{t_path}.json"
+        require(ev.get("emptyTagEntry") == tag_entry, f"Unexpected emptyTagEntry for {tag_id}: {lane}")
+
+        game_log = audit.get("gameLog")
+        require(game_log is not None and ev.get("gameLogLines"),
+                f"Empty-tag recipe evidence lacks gameLogLines: {lane}")
+        game_lines = Path(game_log["path"]).read_text(encoding="utf-8").splitlines()
+        expected_msg = f"Recipe {recipe_id} can't be placed due to empty ingredients and will be ignored"
+        c_match = header_re.fullmatch(LOG_TIMESTAMP.sub("", allowed["text"]))
+        require(c_match is not None and allowed_threads.fullmatch(c_match.group(1))
+                and c_match.group(2) == "WARN" and c_match.group(3) == "minecraft/RecipeManager"
+                and c_match.group(4) == expected_msg,
+                f"Malformed console empty-tag recipe line: {lane}")
+        for n in ev["gameLogLines"]:
+            g_match = header_re.fullmatch(LOG_TIMESTAMP.sub("", game_lines[n - 1]))
+            g_logger = g_match.group(3).rstrip("/") if g_match else ""
+            require(g_match is not None and allowed_threads.fullmatch(g_match.group(1))
+                    and g_match.group(2) == "WARN"
+                    and (g_match.group(3) == "minecraft/RecipeManager" or g_logger.endswith(".RecipeManager"))
+                    and g_match.group(4) == expected_msg,
+                    f"Game log does not reproduce empty-tag recipe line: {lane}")
+
+        origin = ev.get("origin")
+        owner_mod = ev.get("ownerModId")
+        owner_sha = ev.get("ownerJarSha256")
+        inventory = (harness.get("target") or {}).get("runtimeModJarInventory", [])
+        cand_jar = None
+        if harness and harness.get("target") and harness["target"].get("loadedJarPath"):
+            p = Path(harness["target"]["loadedJarPath"])
+            if p.is_file() and sha(p) == jar_sha:
+                cand_jar = p
+        if origin == "target":
+            require(cand_jar is not None and owner_mod == mod_id and owner_sha == jar_sha,
+                    f"Empty-tag recipe primary JAR unavailable or mismatched: {lane}")
+            owner_jar = cand_jar
+        elif origin == "runtimeModJarInventory":
+            matches = [entry for entry in inventory if entry.get("modId") == owner_mod and entry.get("regularJar") is True]
+            require(len(matches) == 1 and matches[0].get("sha256") == owner_sha,
+                    f"Empty-tag recipe dependency {owner_mod} not uniquely bound in ModList: {lane}")
+            inv_p = Path(matches[0].get("path", ""))
+            require(inv_p.is_file() and sha(inv_p) == owner_sha,
+                    f"Empty-tag recipe dependency JAR {owner_mod} unavailable for readback: {lane}")
+            owner_jar = inv_p
+        else:
+            raise ValueError(f"Unsupported empty-tag recipe origin {origin!r}: {lane}")
+
+        with zipfile.ZipFile(owner_jar) as owner_zip:
+            r_bytes = owner_zip.read(ev["recipeEntry"])
+            t_bytes = owner_zip.read(tag_entry)
+            require(sha_bytes(r_bytes) == ev.get("recipeSha256"),
+                    f"Empty-tag recipe JSON hash changed: {lane}")
+            require(sha_bytes(t_bytes) == ev.get("emptyTagSha256"),
+                    f"Empty-tag fallback JSON hash changed: {lane}")
+            recipe_doc = json.loads(r_bytes.decode("utf-8"))
+            tag_doc = json.loads(t_bytes.decode("utf-8"))
+            refs = set()
+            for field in ("key", "ingredients", "ingredient", "base", "template", "addition"):
+                if field in recipe_doc:
+                    _collect_ingredient_tags(recipe_doc[field], refs)
+            require(tag_id in refs, f"Recipe {recipe_id} no longer references #{tag_id}: {lane}")
+            require(tag_doc.get("replace") is False and tag_doc.get("values") == [],
+                    f"Tag fallback {tag_entry} is not empty replace=false: {lane}")
+
+        for other in inventory:
+            if other.get("regularJar") is not True:
+                continue
+            other_p = Path(other["path"])
+            if other_p.resolve() == owner_jar.resolve():
+                continue
+            require(other_p.is_file() and sha(other_p) == other["sha256"],
+                    f"Other loaded JAR changed during empty-tag recipe readback: {lane}")
+            with zipfile.ZipFile(other_p) as other_zip:
+                if tag_entry in other_zip.namelist():
+                    other_tag = json.loads(other_zip.read(tag_entry).decode("utf-8"))
+                    require(other_tag.get("values") == [],
+                            f"Other loaded JAR {other.get('modId')} populates {tag_entry}: {lane}")
+
+
+def _parse_variant_props(text):
+    props = {}
+    for part in str(text or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        k, sep, v = part.partition("=")
+        if sep:
+            props[k.strip()] = v.strip()
+    return props
+
+
+def _variant_key_covers(variant_key, state_props):
+    v_props = _parse_variant_props(variant_key)
+    return all(state_props.get(k) == v for k, v in v_props.items())
+
+
+def _collect_blockstate_model_refs(node, out):
+    if isinstance(node, dict):
+        m = node.get("model")
+        if isinstance(m, str):
+            out.add(m if ":" in m else f"minecraft:{m}")
+    elif isinstance(node, list):
+        for item in node:
+            _collect_blockstate_model_refs(item, out)
+
+
+def _migrate_1211_face_data(data):
+    if not isinstance(data, dict):
+        return None
+    if not set(data.keys()).issubset({"color", "block_light", "sky_light", "ambient_occlusion"}):
+        return None
+    block = data.get("block_light", 0)
+    sky = data.get("sky_light", 0)
+    if (not isinstance(block, int) or isinstance(block, bool)
+            or not isinstance(sky, int) or isinstance(sky, bool)
+            or block != sky or block not in (0, 15)):
+        return None
+    out = {}
+    if "color" in data:
+        out["color"] = data["color"]
+    if block != 0:
+        out["light_emission"] = block
+    if "ambient_occlusion" in data:
+        out["ambient_occlusion"] = data["ambient_occlusion"]
+    return out
+
+
+def _migrate_1211_model_faces(model):
+    if not isinstance(model, dict):
+        return None
+    result = dict(model)
+    elements = model.get("elements")
+    if isinstance(elements, list):
+        new_elements = []
+        for el in elements:
+            if not isinstance(el, dict):
+                new_elements.append(el)
+                continue
+            m_el = dict(el)
+            if "neoforge_data" in el:
+                conv = _migrate_1211_face_data(el["neoforge_data"])
+                if conv is None:
+                    return None
+                m_el["neoforge_data"] = conv
+            faces = el.get("faces")
+            if isinstance(faces, dict):
+                m_faces = {}
+                for side, face in faces.items():
+                    if isinstance(face, dict) and "neoforge_data" in face:
+                        f_conv = _migrate_1211_face_data(face["neoforge_data"])
+                        if f_conv is None:
+                            return None
+                        m_face = dict(face)
+                        m_face["neoforge_data"] = f_conv
+                        m_faces[side] = m_face
+                    else:
+                        m_faces[side] = face
+                m_el["faces"] = m_faces
+            new_elements.append(m_el)
+        result["elements"] = new_elements
+    for nested_key in ("children", "perspectives"):
+        nested = model.get(nested_key)
+        if isinstance(nested, dict):
+            m_nested = {}
+            for nk, child in nested.items():
+                if isinstance(child, dict):
+                    m_child = _migrate_1211_model_faces(child)
+                    if m_child is None:
+                        return None
+                    m_nested[nk] = m_child
+                else:
+                    m_nested[nk] = child
+            result[nested_key] = m_nested
+    base = model.get("base")
+    if isinstance(base, dict):
+        m_base = _migrate_1211_model_faces(base)
+        if m_base is None:
+            return None
+        result["base"] = m_base
+    return result
+
+
+def verify_missing_model_texture_conditions(audit, harness, lane, jar_sha, mod_id):
+    """Re-verify dynamic inherited 1.21.1 ModelManager missing-texture pairs against JARs and logs."""
+    header_re = re.compile(r"^\[([^\]/]+)/([A-Z]+)\] \[([^\]]+)\]: (.*)$")
+    id_re = re.compile(r"^([a-z0-9_.-]+):([a-z0-9_./-]+)$")
+    for allowed in audit.get("allowedConditions", []):
+        ev = allowed.get("evidence") if isinstance(allowed, dict) else None
+        if not isinstance(ev, dict) or ev.get("kind") != "inherited-1211-missing-model-texture":
+            continue
+        require(lane == "client", f"Missing-texture evidence is only valid on client lane: {lane}")
+        require(ev.get("rule") == MISSING_MODEL_TEXTURE_RULE, f"Unsupported missing-model-texture rule: {lane}")
+        require(ev.get("targetJarSha256") == jar_sha and ev.get("targetModId") == mod_id,
+                f"Missing-model-texture evidence names another target JAR or mod: {lane}")
+        model_id = ev.get("model", "")
+        tex_id = ev.get("texture", "")
+        m_match = id_re.fullmatch(model_id)
+        t_match = id_re.fullmatch(tex_id)
+        require(m_match is not None and m_match.group(1) == mod_id and t_match is not None,
+                f"Invalid model or texture identifier in missing-model-texture evidence: {lane}")
+        m_ns, m_path = m_match.groups()
+        t_ns, t_path = t_match.groups()
+        tex_entry = f"assets/{t_ns}/textures/{t_path}.png"
+        require(ev.get("absentEntries") == [tex_entry], f"Unexpected absentEntries in missing-model-texture evidence: {lane}")
+
+        loaded_jar = ev.get("loadedJar") or {}
+        jar_path = Path(loaded_jar.get("path", ""))
+        require(jar_path.is_file() and sha(jar_path) == jar_sha == loaded_jar.get("sha256"),
+                f"Primary JAR readback differs for missing-model-texture evidence: {lane}")
+
+        baseline_ref = ev.get("baselineLog") or {}
+        baseline_path = Path(baseline_ref.get("path", ""))
+        require(baseline_path.is_file() and sha(baseline_path) == baseline_ref.get("sha256"),
+                f"Missing or changed 1.21.1 baseline log in missing-model-texture evidence: {lane}")
+        log_path = audit.get("logPath")
+        game_log = audit.get("gameLog")
+        require(log_path and Path(log_path).is_file() and game_log and Path(game_log["path"]).is_file(),
+                f"Missing console or game log for missing-model-texture evidence: {lane}")
+        console_lines = Path(log_path).read_text(encoding="utf-8").splitlines()
+        game_lines = Path(game_log["path"]).read_text(encoding="utf-8").splitlines()
+        baseline_lines = baseline_path.read_text(encoding="utf-8").splitlines()
+
+        ch_n, ct_n = int(ev["consoleHeaderLine"]), int(ev["consoleTextureLine"])
+        gh_n, gt_n = int(ev["gameLogHeaderLine"]), int(ev["gameLogTextureLine"])
+        bh_n, bt_n = int(ev["baselineHeaderLine"]), int(ev["baselineTextureLine"])
+        c_match = header_re.fullmatch(LOG_TIMESTAMP.sub("", console_lines[ch_n - 1]))
+        g_match = header_re.fullmatch(LOG_TIMESTAMP.sub("", game_lines[gh_n - 1]))
+        b_match = header_re.fullmatch(LOG_TIMESTAMP.sub("", baseline_lines[bh_n - 1]))
+        require(c_match is not None and c_match.group(2) == "WARN" and c_match.group(3) == "minecraft/ModelManager"
+                and c_match.group(4) == f"Missing textures in model {model_id}:",
+                f"Console header mismatch for missing-model-texture evidence: {lane}")
+        require(ct_n > ch_n and console_lines[ct_n - 1].startswith("    ") and console_lines[ct_n - 1].strip() == tex_id,
+                f"Console texture line mismatch for missing-model-texture evidence: {lane}")
+        require(g_match is not None and g_match.group(1) == c_match.group(1) and g_match.group(2) == "WARN"
+                and (g_match.group(3) == "net.minecraft.client.resources.model.ModelManager/" or g_match.group(3).rstrip("/").endswith(".ModelManager"))
+                and g_match.group(4) == f"Missing textures in model {model_id}:",
+                f"Game log header mismatch for missing-model-texture evidence: {lane}")
+        require(gt_n > gh_n and game_lines[gt_n - 1].startswith("    ") and game_lines[gt_n - 1].strip() == tex_id,
+                f"Game log texture line mismatch for missing-model-texture evidence: {lane}")
+
+        b_model = ev.get("baselineModel", "")
+        b_atlas_tex = ev.get("baselineAtlasTexture", "")
+        require(b_match is not None and b_match.group(2) == "WARN"
+                and (b_match.group(3) == "minecraft/ModelManager" or b_match.group(3).rstrip("/").endswith(".ModelManager"))
+                and b_match.group(4) == f"Missing textures in model {b_model}:",
+                f"Baseline header mismatch for missing-model-texture evidence: {lane}")
+        require(bt_n > bh_n and baseline_lines[bt_n - 1].startswith("    ")
+                and baseline_lines[bt_n - 1].strip() == b_atlas_tex
+                and b_atlas_tex.endswith(f":{tex_id}") and id_re.fullmatch(b_atlas_tex.split(":", 2)[0] + ":" + b_atlas_tex.split(":", 2)[1]) is not None,
+                f"Baseline texture line mismatch for missing-model-texture evidence: {lane}")
+
+        resources = ev.get("resources") or []
+        require(len(resources) > 0, f"Missing resources proof for missing-model-texture evidence: {lane}")
+        resource_bytes = {}
+        with zipfile.ZipFile(jar_path) as archive:
+            names = set(archive.namelist())
+            require(tex_entry not in names, f"Target JAR defines missing texture {tex_entry}: {lane}")
+            for r in resources:
+                raw = archive.read(r["entry"])
+                in_path = Path(r["input"]["path"])
+                in_raw = in_path.read_bytes()
+                migrated_rule = r.get("migratedRule")
+                if migrated_rule is None:
+                    require(sha_bytes(raw) == r["sha256"] == sha_bytes(in_raw) == r["input"]["sha256"],
+                            f"Resource {r['entry']} changed or differs from 1.21.1 input: {lane}")
+                else:
+                    require(migrated_rule == EXTRA_FACE_DATA_MODEL_RULE
+                            and r["entry"].startswith(f"assets/{m_ns}/models/") and r["entry"].endswith(".json"),
+                            f"Unsupported resource migration rule {migrated_rule!r} for {r['entry']}: {lane}")
+                    require(sha_bytes(raw) == r["sha256"] and sha_bytes(in_raw) == r["input"]["sha256"]
+                            and r["sha256"] != r["input"]["sha256"],
+                            f"Migrated model resource hashes invalid for {r['entry']}: {lane}")
+                    jar_doc = json.loads(raw.decode("utf-8"))
+                    in_doc = json.loads(in_raw.decode("utf-8"))
+                    migrated_in = _migrate_1211_model_faces(in_doc)
+                    require(migrated_in is not None and migrated_in != in_doc and migrated_in == jar_doc,
+                            f"Model {r['entry']} differs beyond ExtraFaceData migration: {lane}")
+                resource_bytes[r["entry"]] = raw
+
+            model_entry = f"assets/{m_ns}/models/{m_path}.json"
+            require(model_entry in resource_bytes, f"Model {model_entry} missing from checked resources: {lane}")
+            cur_entry = model_entry
+            seen_models = set()
+            found_tex = False
+            while cur_entry and cur_entry not in seen_models:
+                seen_models.add(cur_entry)
+                require(cur_entry in resource_bytes, f"Parent model {cur_entry} missing from checked resources: {lane}")
+                m_doc = json.loads(resource_bytes[cur_entry].decode("utf-8"))
+                textures = m_doc.get("textures") or {}
+                if isinstance(textures, dict):
+                    for tv in textures.values():
+                        if isinstance(tv, str) and not tv.startswith("#"):
+                            norm = tv if ":" in tv else f"minecraft:{tv}"
+                            if norm == tex_id:
+                                found_tex = True
+                                break
+                if found_tex:
+                    break
+                parent = m_doc.get("parent")
+                if isinstance(parent, str):
+                    p_norm = parent if ":" in parent else f"minecraft:{parent}"
+                    p_ns, p_path = p_norm.split(":", 1)
+                    cur_entry = f"assets/{p_ns}/models/{p_path}.json" if p_ns == m_ns else None
+                else:
+                    cur_entry = None
+            require(found_tex, f"Model {model_entry} does not reference {tex_id}: {lane}")
+
+            if b_model != model_id:
+                bm_match = re.fullmatch(rf"{re.escape(m_ns)}:([a-z0-9_./-]+)#([a-z0-9_=,]*)", b_model)
+                require(bm_match is not None, f"Baseline model {b_model} cannot link to {model_id}: {lane}")
+                b_block, b_props = bm_match.groups()
+                bs_entry = f"assets/{m_ns}/blockstates/{b_block}.json"
+                require(bs_entry in resource_bytes, f"Blockstate {bs_entry} missing from checked resources: {lane}")
+                bs_doc = json.loads(resource_bytes[bs_entry].decode("utf-8"))
+                state_props = _parse_variant_props(b_props)
+                links = False
+                variants = bs_doc.get("variants")
+                if isinstance(variants, dict):
+                    for vk, vv in variants.items():
+                        if _variant_key_covers(vk, state_props):
+                            refs = set()
+                            _collect_blockstate_model_refs(vv, refs)
+                            if model_id in refs:
+                                links = True
+                                break
+                multipart = bs_doc.get("multipart")
+                if not links and isinstance(multipart, list):
+                    for case in multipart:
+                        if isinstance(case, dict) and "apply" in case:
+                            refs = set()
+                            _collect_blockstate_model_refs(case["apply"], refs)
+                            if model_id in refs:
+                                links = True
+                                break
+                require(links, f"Blockstate {bs_entry} variant {b_props!r} does not reference {model_id}: {lane}")
+
+        inventory = (harness.get("target") or {}).get("runtimeModJarInventory", [])
+        for other in inventory:
+            if other.get("regularJar") is not True:
+                continue
+            other_p = Path(other["path"])
+            if other_p.resolve() == jar_path.resolve():
+                continue
+            require(other_p.is_file() and sha(other_p) == other["sha256"],
+                    f"Other loaded JAR changed during missing-model-texture check: {lane}")
+            with zipfile.ZipFile(other_p) as other_zip:
+                require(tex_entry not in other_zip.namelist(),
+                        f"Other loaded JAR {other.get('modId')} defines {tex_entry}: {lane}")
 
 
 def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
@@ -179,13 +658,18 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
                             f"Inherited absent entry is provided by another loaded JAR: {lane}")
         else:
             absent_entries = evidence.get("absentEntries") or []
+            resources_list = evidence.get("resources") or []
             loaded_jar = evidence.get("loadedJar") or {}
-            if absent_entries and loaded_jar.get("path"):
+            if loaded_jar.get("path"):
                 jar_path = Path(loaded_jar["path"])
                 require(sha(jar_path) == jar_sha == loaded_jar.get("sha256"),
-                        f"Primary JAR readback differs for absent-entry evidence: {lane}")
+                        f"Primary JAR readback differs for inherited resource evidence: {lane}")
                 with zipfile.ZipFile(jar_path) as archive:
                     names = set(archive.namelist())
+                    for resource in resources_list:
+                        require(sha_bytes(archive.read(resource["entry"])) == resource["sha256"]
+                                == sha(resource["input"]["path"]),
+                                f"Primary inherited resource {resource['entry']} changed or differs from 1.21.1 input: {lane}")
                     for entry in absent_entries:
                         require(entry.startswith("assets/") and entry not in names,
                                 f"Candidate JAR defines absent entry {entry}: {lane}")
@@ -200,16 +684,65 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
         baseline = Path(evidence["baselineLog"]["path"]).read_text(encoding="utf-8").splitlines()
         rename = evidence.get("platformThreadRename")
         event_rename = evidence.get("platformEventRename")
+        id_re = re.compile(r"^([a-z0-9_.-]+):([a-z0-9_./-]+)$")
         if event_rename is not None:
-            require(isinstance(event_rename, dict)
-                    and event_rename.get("rule") == "vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager",
-                    f"Unsupported platformEventRename rule: {lane}")
-            item_match = re.fullmatch(r"([a-z0-9_.-]+):([a-z0-9_./-]+)", str(event_rename.get("item", "")))
-            require(item_match is not None, f"Invalid platformEventRename item: {lane}")
-            ev_ns, ev_path = item_match.groups()
-            require(f"assets/{ev_ns}/items/{ev_path}.json" in absent_entries
-                    and f"assets/{ev_ns}/models/item/{ev_path}.json" in absent_entries,
-                    f"Missing absentEntries proof for ModelBakery item rename: {lane}")
+            require(isinstance(event_rename, dict), f"Malformed platformEventRename: {lane}")
+            ev_rule = event_rename.get("rule")
+            if ev_rule == "vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager":
+                item_match = id_re.fullmatch(str(event_rename.get("item", "")))
+                require(item_match is not None, f"Invalid platformEventRename item: {lane}")
+                ev_ns, ev_path = item_match.groups()
+                require(f"assets/{ev_ns}/items/{ev_path}.json" in absent_entries
+                        and f"assets/{ev_ns}/models/item/{ev_path}.json" in absent_entries,
+                        f"Missing absentEntries proof for ModelBakery item rename: {lane}")
+            elif ev_rule == "vanilla-1211-blockstatemodelloader-missing-variant-to-2612-modelmanager":
+                blk_match = id_re.fullmatch(str(event_rename.get("block", "")))
+                require(blk_match is not None and blk_match.group(1) == evidence.get("targetModId"),
+                        f"Invalid platformEventRename block: {lane}")
+                b_ns, b_path = blk_match.groups()
+                v_props = str(event_rename.get("variant", ""))
+                bs_entry = f"assets/{b_ns}/blockstates/{b_path}.json"
+                require(any(r.get("entry") == bs_entry for r in resources)
+                        and (evidence.get("loadedJar") or {}).get("path"),
+                        f"Missing checked blockstate resource {bs_entry}: {lane}")
+                with zipfile.ZipFile(Path(evidence["loadedJar"]["path"])) as archive:
+                    bs_doc = json.loads(archive.read(bs_entry).decode("utf-8"))
+                require(isinstance(bs_doc, dict) and "multipart" not in bs_doc
+                        and isinstance(bs_doc.get("variants"), dict),
+                        f"Blockstate {bs_entry} is not a pure variants JSON: {lane}")
+                s_props = _parse_variant_props(v_props)
+                require(not any(_variant_key_covers(vk, s_props) for vk in bs_doc["variants"]),
+                        f"Blockstate {bs_entry} already covers variant {v_props!r}: {lane}")
+            elif ev_rule == "vanilla-1211-spriteloader-texture-mip-limit-to-2612-atlas-drop":
+                import struct
+                atlas_match = id_re.fullmatch(str(event_rename.get("atlas", "")))
+                tex_match = id_re.fullmatch(str(event_rename.get("texture", "")))
+                require(atlas_match is not None and tex_match is not None
+                        and tex_match.group(1) == evidence.get("targetModId"),
+                        f"Invalid platformEventRename atlas/texture: {lane}")
+                t_ns, t_path = tex_match.groups()
+                clean_path = t_path[:-4] if t_path.lower().endswith(".png") else t_path
+                tex_entry = f"assets/{t_ns}/textures/{clean_path}.png"
+                exp_w = int(event_rename["width"])
+                exp_h = int(event_rename["height"])
+                b_from = int(event_rename["baselineFromMip"])
+                from_mip = int(event_rename["fromMip"])
+                to_mip = int(event_rename["toMip"])
+                min_pot = int(event_rename["minPowerOfTwo"])
+                require(0 <= to_mip < b_from <= from_mip and (1 << to_mip) == min_pot,
+                        f"Invalid miplevel math in platformEventRename: {lane}")
+                require(any(r.get("entry") == tex_entry for r in resources)
+                        and (evidence.get("loadedJar") or {}).get("path"),
+                        f"Missing checked texture resource {tex_entry}: {lane}")
+                with zipfile.ZipFile(Path(evidence["loadedJar"]["path"])) as archive:
+                    png = archive.read(tex_entry)
+                require(len(png) >= 24 and png[:8] == b"\x89PNG\r\n\x1a\n" and png[12:16] == b"IHDR",
+                        f"Invalid PNG header for {tex_entry}: {lane}")
+                w, h = struct.unpack(">II", png[16:24])
+                require(w == exp_w and h == exp_h and min(w & -w, h & -h) == min_pot,
+                        f"PNG dimensions {w}x{h} do not match SpriteLoader evidence: {lane}")
+            else:
+                raise ValueError(f"Unsupported platformEventRename rule {ev_rule!r}: {lane}")
 
         def baseline_text(line):
             # A pinned platform thread rename (a vanilla 26.1.2 thread name for the same code) applies to the thread only.
@@ -217,17 +750,43 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
             if rename and text.startswith(f"[{rename['from']}/"):
                 text = f"[{rename['to']}/" + text[len(rename["from"]) + 2:]
             if event_rename is not None:
-                ev_ns, ev_path = str(event_rename["item"]).split(":", 1)
-                old_console = (f" [minecraft/ModelBakery]: Unable to load model: '{ev_ns}:item/{ev_path}' "
-                               f"referenced from: {ev_ns}:item/{ev_path}: java.io.FileNotFoundException: "
-                               f"{ev_ns}:models/item/{ev_path}.json")
-                old_game = (f" [net.minecraft.client.resources.model.ModelBakery/]: Unable to load model: '{ev_ns}:item/{ev_path}' "
-                            f"referenced from: {ev_ns}:item/{ev_path}: java.io.FileNotFoundException: "
-                            f"{ev_ns}:models/item/{ev_path}.json")
-                if text.endswith(old_console):
-                    text = text[:-len(old_console)] + f" [minecraft/ModelManager]: Missing item model for location {ev_ns}:{ev_path}"
-                elif text.endswith(old_game):
-                    text = text[:-len(old_game)] + f" [net.minecraft.client.resources.model.ModelManager/]: Missing item model for location {ev_ns}:{ev_path}"
+                ev_rule = event_rename.get("rule")
+                if ev_rule == "vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager":
+                    ev_ns, ev_path = str(event_rename["item"]).split(":", 1)
+                    old_console = (f" [minecraft/ModelBakery]: Unable to load model: '{ev_ns}:item/{ev_path}' "
+                                   f"referenced from: {ev_ns}:item/{ev_path}: java.io.FileNotFoundException: "
+                                   f"{ev_ns}:models/item/{ev_path}.json")
+                    old_game = (f" [net.minecraft.client.resources.model.ModelBakery/]: Unable to load model: '{ev_ns}:item/{ev_path}' "
+                                f"referenced from: {ev_ns}:item/{ev_path}: java.io.FileNotFoundException: "
+                                f"{ev_ns}:models/item/{ev_path}.json")
+                    if text.endswith(old_console):
+                        text = text[:-len(old_console)] + f" [minecraft/ModelManager]: Missing item model for location {ev_ns}:{ev_path}"
+                    elif text.endswith(old_game):
+                        text = text[:-len(old_game)] + f" [net.minecraft.client.resources.model.ModelManager/]: Missing item model for location {ev_ns}:{ev_path}"
+                elif ev_rule == "vanilla-1211-blockstatemodelloader-missing-variant-to-2612-modelmanager":
+                    b_ns, b_path = str(event_rename["block"]).split(":", 1)
+                    v_props = str(event_rename.get("variant", ""))
+                    old_console = (f" [minecraft/BlockStateModelLoader]: Exception loading blockstate definition: "
+                                   f"'{b_ns}:blockstates/{b_path}.json' missing model for variant: '{b_ns}:{b_path}#{v_props}'")
+                    old_game = (f" [net.minecraft.client.resources.model.BlockStateModelLoader/]: Exception loading blockstate definition: "
+                                f"'{b_ns}:blockstates/{b_path}.json' missing model for variant: '{b_ns}:{b_path}#{v_props}'")
+                    bracket = f"[{v_props}]" if v_props else ""
+                    if text.endswith(old_console):
+                        text = text[:-len(old_console)] + f" [minecraft/ModelManager]: Missing model for variant: 'Block{{{b_ns}:{b_path}}}{bracket}'"
+                    elif text.endswith(old_game):
+                        text = text[:-len(old_game)] + f" [net.minecraft.client.resources.model.ModelManager/]: Missing model for variant: 'Block{{{b_ns}:{b_path}}}{bracket}'"
+                elif ev_rule == "vanilla-1211-spriteloader-texture-mip-limit-to-2612-atlas-drop":
+                    t_id = str(event_rename["texture"])
+                    w, h = int(event_rename["width"]), int(event_rename["height"])
+                    b_from, from_mip = int(event_rename["baselineFromMip"]), int(event_rename["fromMip"])
+                    to_mip, min_pot = int(event_rename["toMip"]), int(event_rename["minPowerOfTwo"])
+                    atlas = str(event_rename["atlas"])
+                    old_console = f" [minecraft/SpriteLoader]: Texture {t_id} with size {w}x{h} limits mip level from {b_from} to {to_mip}"
+                    old_game = f" [net.minecraft.client.renderer.texture.SpriteLoader/]: Texture {t_id} with size {w}x{h} limits mip level from {b_from} to {to_mip}"
+                    if text.endswith(old_console):
+                        text = text[:-len(old_console)] + f" [minecraft/SpriteLoader]: {atlas}: dropping miplevel from {from_mip} to {to_mip}, because of minimum power of two: {min_pot}"
+                    elif text.endswith(old_game):
+                        text = text[:-len(old_game)] + f" [net.minecraft.client.renderer.texture.SpriteLoader/]: {atlas}: dropping miplevel from {from_mip} to {to_mip}, because of minimum power of two: {min_pot}"
             return text
         if evidence.get("baselineFormat") == "console":
             log_path = audit.get("logPath")
@@ -310,6 +869,9 @@ def verify_lane(directory, lane, jar_sha, mod_id):
     verify_records(harness)
     verify_records(audit)
     verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness)
+    verify_missing_model_texture_conditions(audit, harness, lane, jar_sha, mod_id)
+    verify_external_mixin_refmap_conditions(audit, run, harness, lane, jar_sha, mod_id)
+    verify_empty_tag_recipe_placement_conditions(audit, run, harness, lane, jar_sha, mod_id)
     snapshot = read(directory / "harness-source-manifest.json")
     require(run["harnessSource"]["unchanged"] is True
             and run["harnessSource"]["beforeRootSha256"] == run["harnessSource"]["afterRootSha256"]
@@ -484,7 +1046,7 @@ def verify_datagen_equivalence(report_path, module, input_root, datagen):
                 comparedCount=derived["comparedCount"], rules=derived["rules"], supportContracts=derived["supportContracts"], dependency=artifact(DATAGEN_EQUIVALENCE))
 
 
-def verify_datagen_log_audit(datagen, project, source_module, jars):
+def verify_datagen_log_audit(datagen, project, source_module, jars, input_root=None):
     """The data run's log audit (modporter.datagen-log-audit.v1) re-derives unchanged from the run's log, the candidate and
     the pinned known log conditions, and no built JAR provides, requires or ships a development dependency whose WARN
     line it allowed (or holds that line's evidence strings). A control data run (modporter.datagen-control-run.v1) the
@@ -497,7 +1059,8 @@ def verify_datagen_log_audit(datagen, project, source_module, jars):
     if control is not None:
         require(sha(control["path"]) == control["sha256"], "Datagen control run record changed")
     derived = json.loads(json.dumps(log_audit.audit(project, source_module or "", datagen["runtimeLog"],
-                                                    control_run=None if control is None else control["path"])))
+                                                    control_run=None if control is None else control["path"],
+                                                    input_root=input_root)))
     require(derived["passed"] is True and derived["findingCount"] == 0, "Datagen log audit has findings")
     record = datagen.get("logAudit")
     if record is None:
@@ -1464,7 +2027,8 @@ def main():
             # A declared data run proven inapplicable: re-derived from the candidate, the input and the run's log.
             not_applicable = verify_datagen_not_applicable(datagen, project, args.input.resolve(strict=True),
                                                            args.source_module, args.input_archive, jar)
-            log_audit = verify_datagen_log_audit(datagen, project, args.source_module, [jar])
+            log_audit = verify_datagen_log_audit(datagen, project, args.source_module, [jar],
+                                                 input_root=args.input.resolve(strict=True))
         # No data run (or one proven inapplicable): bound to the exact build script.
         require(datagen["passed"] is True and datagen["generatedJsonCount"] == 0
                 and sha(datagen["buildFile"]["path"]) == datagen["buildFile"]["sha256"]
@@ -1479,7 +2043,8 @@ def main():
             excluded_generated = verify_generated_resources(module, input_module, datagen, export, archive)
             verify_carried(module, provenance, datagen, archive)
         require(read(datagen["receipt"])["passed"] is True, "Datagen command failed")
-        log_audit = verify_datagen_log_audit(datagen, project, args.source_module, [jar])
+        log_audit = verify_datagen_log_audit(datagen, project, args.source_module, [jar],
+                                             input_root=args.input.resolve(strict=True))
     replicas = datagen_replicas(module)
     equivalence = None
     if args.datagen_equivalence is not None:

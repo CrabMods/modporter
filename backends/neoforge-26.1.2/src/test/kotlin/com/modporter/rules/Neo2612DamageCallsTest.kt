@@ -126,6 +126,95 @@ class Neo2612DamageCallsTest {
         }
     }
 
+    @Test fun `goal subclasses, super doHurtTarget, and delegating receivers preserve server level routing`() {
+        val goalSource = """
+            package example;
+            import net.minecraft.world.entity.*;
+            class AttackGoal extends net.minecraft.world.entity.ai.goal.Goal {
+                Mob mob;
+                public void tick(Entity target) {
+                    if (mob.level() instanceof net.minecraft.server.level.ServerLevel && target != null) {
+                        mob.doHurtTarget(target);
+                    }
+                }
+            }
+        """
+        val subSource = """
+            package example;
+            import net.minecraft.world.entity.*;
+            class SubMob extends Mob {
+                Mob delegate;
+                SubMob(net.minecraft.world.level.Level l) { super(l); }
+                @Override public boolean doHurtTarget(Entity target) {
+                    return delegate != null ? delegate.doHurtTarget(target) : super.doHurtTarget(target);
+                }
+            }
+        """
+        val bound = bind("goal-super", mapOf("example/AttackGoal.java" to goalSource, "example/SubMob.java" to subSource))
+        val defaults = Neo2612EntityHurtDefaults(bound.units)
+        val overrides = Neo2612DamageOverrides(bound.units, bound.solver)
+        val calls = Neo2612DamageCalls(bound.units, bound.solver, overrides)
+        for (unit in bound.units) (defaults.plan(unit) + overrides.plan(unit) + calls.plan(unit)).forEach { it() }
+        val printed = bound.units.associate { it.storage.orElseThrow().path.fileName.toString() to LexicalPreservingPrinter.print(it) }
+        val goalText = printed.getValue("AttackGoal.java")
+        val subText = printed.getValue("SubMob.java")
+        assertTrue(goalText.contains("doHurtTarget((net.minecraft.server.level.ServerLevel) mob.level(), target)"), goalText)
+        assertTrue(subText.contains("doHurtTarget(net.minecraft.server.level.ServerLevel modporterLevel, net.minecraft.world.entity.Entity modporterTarget)"), subText)
+        assertTrue(subText.contains("super.doHurtTarget(modporterSl, target)"), subText)
+        assertTrue(subText.contains("delegate.doHurtTarget(modporterSl, target)"), subText)
+    }
+
+    @Test fun `living entity helper super hurt bridges to hurtServer and hurtClient and preserves evaluation order`() {
+        val partBossSource = """
+            package example;
+            import net.minecraft.world.entity.*;
+            import net.minecraft.world.damagesource.DamageSource;
+            public class PartBoss extends Mob {
+                public PartBoss(net.minecraft.world.level.Level l) { super(l); }
+                @Override public boolean hurt(DamageSource s, float n) { probe.Trace.add("override"); return false; }
+                public boolean hurtFromPart(DamageSource s, float n) { return super.hurt(s, n); }
+            }
+        """
+        val bound = bind("super-hurt-living", mapOf("example/PartBoss.java" to partBossSource))
+        val defaults = Neo2612EntityHurtDefaults(bound.units)
+        val overrides = Neo2612DamageOverrides(bound.units, bound.solver)
+        val calls = Neo2612DamageCalls(bound.units, bound.solver, overrides)
+        for (unit in bound.units) (defaults.plan(unit) + overrides.plan(unit) + calls.plan(unit)).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(bound.units.single())
+        assertTrue(printed.contains("this.modporterSuperHurt(s, n)") || printed.contains("this.modporterSuperHurt(s,n)"), printed)
+        assertTrue(printed.contains("private boolean modporterSuperHurt("), printed)
+        val root = temp.resolve("super-hurt-living-run").createDirectories()
+        val inputs = files(true).filterKeys { it != "probe/Driver.java" } + mapOf(
+            "example/PartBoss.java" to printed,
+            "probe/Driver.java" to """
+                package probe;
+                import net.minecraft.server.level.ServerLevel;
+                import net.minecraft.world.level.Level;
+                import net.minecraft.world.damagesource.DamageSource;
+                public class Driver {
+                    public static String run() {
+                        Trace.entries.clear();
+                        var serverBoss = new example.PartBoss(new ServerLevel());
+                        var clientBoss = new example.PartBoss(new Level(true));
+                        Trace.add("direct:" + serverBoss.hurtOrSimulate(new DamageSource(), 5.0F));
+                        Trace.add("serverPart:" + serverBoss.hurtFromPart(new DamageSource(), 7.0F));
+                        Trace.add("clientPart:" + clientBoss.hurtFromPart(new DamageSource(), 9.0F));
+                        return String.join(",", Trace.entries);
+                    }
+                }
+            """
+        )
+        val paths = inputs.map { (p, text) -> put(root, p, text).toString() }
+        val classes = root.resolve("classes").createDirectories()
+        val errors = java.io.ByteArrayOutputStream()
+        assertEquals(0, assertNotNull(ToolProvider.getSystemJavaCompiler()).run(null, errors, errors,
+            *(listOf("-proc:none", "-d", classes.toString()) + paths).toTypedArray()), errors.toString())
+        val trace = URLClassLoader(arrayOf(classes.toUri().toURL()), null).use {
+            it.loadClass("probe.Driver").getMethod("run").invoke(null) as String
+        }
+        assertEquals("override,direct:false,living:7.0,serverPart:true,clientPart:false", trace)
+    }
+
     private fun execute(target: Boolean, sources: Map<String, String>): String {
         val root = temp.resolve(if (target) "target-run" else "source-run").createDirectories()
         val inputs = files(target) + sources
@@ -139,6 +228,7 @@ class Neo2612DamageCallsTest {
         put("net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public class Level {public final boolean isClientSide;public Level(boolean client){isClientSide=client;}}")
         put("net/minecraft/server/level/ServerLevel.java", "package net.minecraft.server.level; public class ServerLevel extends net.minecraft.world.level.Level {public ServerLevel(){super(false);}}")
         put("net/minecraft/world/damagesource/DamageSource.java", "package net.minecraft.world.damagesource; public class DamageSource {}")
+        put("net/minecraft/world/entity/ai/goal/Goal.java", "package net.minecraft.world.entity.ai.goal; public class Goal {}")
         val entity = if (target) """
             public final void hurt(DamageSource s,float n){if(level instanceof net.minecraft.server.level.ServerLevel server)hurtServer(server,s,n);}
             public final boolean hurtOrSimulate(DamageSource s,float n){return level instanceof net.minecraft.server.level.ServerLevel server?hurtServer(server,s,n):hurtClient(s);}

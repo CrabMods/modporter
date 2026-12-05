@@ -103,8 +103,9 @@ mandatory=true
         result, _ = self.required(toml.replace('modId="mmlib"', 'modId="${dependency}"').replace('modId="${dependency}"\ntype', 'type'))
         self.assertNotEqual(result.returncode, 0)
 
-    def resolve_dependencies(self, root, required, dependency_catalog='', port_catalog=''):
-        command = (f". '{SUPPORT}'; function Get-Sha256([string]$p) {{ (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() }}; "
+    def resolve_dependencies(self, root, required, dependency_catalog='', port_catalog='', strict=False):
+        prefix = 'Set-StrictMode -Version Latest; ' if strict else ''
+        command = (f"{prefix}. '{SUPPORT}'; function Get-Sha256([string]$p) {{ (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() }}; "
                    f"Resolve-RouteRuntimeDependencies -Python '{sys.executable}' -CatalogScript '{ROOT / 'scripts' / 'port_catalog.py'}' "
                    f"-RequiredMods @({', '.join(repr(m) for m in required) or ''}) -CandidateJar '{root / 'dependent.jar'}' "
                    f"-DependencyCatalog '{dependency_catalog}' -PortCatalog '{port_catalog}' -EvidencePrefix '{root / 'evidence' / 'deps'}' "
@@ -168,6 +169,14 @@ mandatory=true
             result, _ = self.resolve_dependencies(root, ['othermod'], port_catalog=str(catalog))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('othermod has no pinned 26.1.2 coordinate or port catalog candidate', result.stderr)
+            ext = root / 'ext.json'
+            ext.write_text(json.dumps({'mods': {'extmod': {'coordinate': 'maven.example:extmod:2.0.0'}}}))
+            result, resolved = self.resolve_dependencies(root, ['extmod'], dependency_catalog=str(ext), port_catalog=str(catalog), strict=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(resolved['runtimeDependencies'], ['maven.example:extmod:2.0.0'])
+            result, resolved = self.resolve_dependencies(root, ['libmod'], dependency_catalog=str(ext), port_catalog=str(catalog), strict=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(resolved['runtimeDependencies'], [f'file:{published.resolve().as_posix()}#sha256={sha}'])
             result, resolved = self.resolve_dependencies(root, ['bundled'])
             self.assertEqual((result.returncode, resolved['runtimeDependencies']), (0, []))
 

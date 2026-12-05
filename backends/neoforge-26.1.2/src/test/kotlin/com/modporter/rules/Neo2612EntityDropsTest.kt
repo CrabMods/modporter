@@ -69,6 +69,36 @@ class Neo2612EntityDropsTest {
             assertEquals(before,file.readText());assertFalse(root.resolve("src/main/java/com/modporter/generated").exists())
         }
     }
+    @Test fun `hanging entity subclasses route to LegacyHangingEntityDrops`() {
+        val root=temp.resolve("hanging").createDirectories();put(root,"gradle.properties","mod_id=example\n")
+        val api=temp.resolve("hanging-api");files(false).forEach{(n,t)->put(api,n,t)}
+        put(api,"net/minecraft/core/Direction.java","""
+            package net.minecraft.core;
+            public enum Direction { NORTH(0,-1); final int x,z; Direction(int x,int z){this.x=x;this.z=z;} public int getStepX(){return x;} public int getStepZ(){return z;} }
+        """)
+        put(api,"net/minecraft/world/entity/decoration/HangingEntity.java","""
+            package net.minecraft.world.entity.decoration;
+            public abstract class HangingEntity extends net.minecraft.world.entity.Entity {
+                public net.minecraft.core.Direction getDirection(){return net.minecraft.core.Direction.NORTH;}
+                @Override public net.minecraft.world.entity.item.ItemEntity spawnAtLocation(net.minecraft.world.item.ItemStack stack, float offset){return null;}
+            }
+        """)
+        val file=put(root,"src/main/java/example/CustomPainting.java","""
+            package example;
+            import net.minecraft.world.entity.decoration.HangingEntity;
+            import net.minecraft.world.entity.item.ItemEntity;
+            import net.minecraft.world.item.ItemStack;
+            public class CustomPainting extends HangingEntity {
+                public ItemEntity dropOne(ItemStack stack) { return this.spawnAtLocation(stack); }
+                public ItemEntity dropOffset(ItemStack stack) { return spawnAtLocation(stack, 0.25F); }
+            }
+        """)
+        val result=migrate(root,api);assertTrue(result.errors.isEmpty(),result.errors.joinToString())
+        val text=file.readText()
+        assertTrue(text.contains("LegacyHangingEntityDrops.spawnAtLocation(this, stack)"),text)
+        assertTrue(text.contains("LegacyHangingEntityDrops.spawnAtLocation(this, stack, 0.25F)"),text)
+        assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/entities/LegacyHangingEntityDrops.java").isRegularFile())
+    }
     private fun compile(target:Boolean,sources:List<String>):String {
         val root=temp.resolve(if(target)"target" else "reference").createDirectories();val files=files(target).map{(n,t)->put(root,n,t).toString()}.toMutableList()
         for(text in sources) {

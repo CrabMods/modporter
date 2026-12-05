@@ -134,13 +134,26 @@ class Neo2612BlockEntityRendererContractsTest {
             "net/minecraft/client/Minecraft.java" to """
                 package net.minecraft.client;
                 public class Minecraft {
+                    public net.minecraft.client.renderer.GameRenderer gameRenderer;
                     public static Minecraft getInstance() { return null; }
                     public net.minecraft.client.renderer.entity.ItemRenderer getItemRenderer() { return null; }
                 }
             """,
+            "net/minecraft/client/Camera.java" to "package net.minecraft.client; public class Camera {}",
+            "net/minecraft/client/renderer/GameRenderer.java" to "package net.minecraft.client.renderer; public class GameRenderer { public net.minecraft.client.Camera getMainCamera() { return null; } }",
+            "net/minecraft/client/renderer/blockentity/BlockEntityRenderDispatcher.java" to """
+                package net.minecraft.client.renderer.blockentity;
+                public class BlockEntityRenderDispatcher {
+                    public net.minecraft.client.Camera camera;
+                    public <E extends net.minecraft.world.level.block.entity.BlockEntity> boolean renderItem(E blockEntity, com.mojang.blaze3d.vertex.PoseStack pose,
+                        net.minecraft.client.renderer.MultiBufferSource buffers, int light, int overlay) { return false; }
+                }
+            """,
             "net/minecraft/client/renderer/blockentity/BlockEntityRendererProvider.java" to """
                 package net.minecraft.client.renderer.blockentity;
-                public interface BlockEntityRendererProvider<T extends net.minecraft.world.level.block.entity.BlockEntity> { class Context {} }
+                public interface BlockEntityRendererProvider<T extends net.minecraft.world.level.block.entity.BlockEntity> {
+                    class Context { public BlockEntityRenderDispatcher getBlockEntityRenderDispatcher() { return null; } }
+                }
             """,
             "net/minecraft/client/renderer/blockentity/BlockEntityRenderer.java" to """
                 package net.minecraft.client.renderer.blockentity;
@@ -221,7 +234,12 @@ class Neo2612BlockEntityRendererContractsTest {
     private fun itemApi(api: Path) = mapOf(
         "net/minecraft/world/item/Item.java" to """
             package net.minecraft.world.item;
-            public class Item { public void initializeClient(java.util.function.Consumer<net.neoforged.neoforge.client.extensions.common.IClientItemExtensions> consumer) {} }
+            public class Item {
+                public Item() {}
+                public Item(Properties properties) {}
+                public void initializeClient(java.util.function.Consumer<net.neoforged.neoforge.client.extensions.common.IClientItemExtensions> consumer) {}
+                public static class Properties {}
+            }
         """,
         "net/neoforged/neoforge/client/extensions/common/IClientItemExtensions.java" to """
             package net.neoforged.neoforge.client.extensions.common;
@@ -404,5 +422,167 @@ class Neo2612BlockEntityRendererContractsTest {
         val refused = run(refusedRoot, refusedApi)
         // The refusal is the reason of its own file: the other units keep their own reasons.
         assertTrue(refused.errors.any { "RendererBuilder.java" in it && "BlockEntityRenderer member called on a renderer value" in it }, refused.errors.joinToString())
+    }
+
+    @Test fun `BER context dispatcher getter and camera field rewrite to 26_1_2`() {
+        val customRenderer = renderer.replace(
+            "public BoardRenderer(BlockEntityRendererProvider.Context context) {}",
+            "net.minecraft.client.Camera cam;\n    public BoardRenderer(BlockEntityRendererProvider.Context context) { cam = context.getBlockEntityRenderDispatcher().camera; }"
+        )
+        val (root, api) = fixture("dispatcher-camera", customRenderer)
+        val helper = put(root, "src/main/java/example/Helper.java", """
+            package example;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+            class Helper {
+                Object dispatcher(BlockEntityRendererProvider.Context ctx) { return ctx.getBlockEntityRenderDispatcher(); }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/BoardRenderer.java").readText()
+        assertTrue(output.contains("net.minecraft.client.Minecraft.getInstance().gameRenderer.getMainCamera()"), output)
+        assertTrue(helper.readText().contains("ctx.blockEntityRenderDispatcher()"), helper.readText())
+    }
+
+    @Test fun `BlockEntityRenderer render called on a renderer value rewrites to LegacyBlockEntityRenderer`() {
+        val (root, api) = fixture("renderer-value-render")
+        put(root, "src/main/java/example/RendererBuilder.java", builder(
+            "void draw(BlockEntityRendererProvider.Context context, T entity, float pt, com.mojang.blaze3d.vertex.PoseStack pose, " +
+                "net.minecraft.client.renderer.MultiBufferSource buffers, int light, int overlay) { " +
+                "BlockEntityRenderer<? super T> r = renderer.get().apply(context); if (r != null) r.render(entity, pt, pose, buffers, light, overlay); }"))
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/RendererBuilder.java").readText()
+        assertTrue(output.contains("com.modporter.generated.example.v2612.client.render.LegacyBlockEntityRenderer.render(r, entity, pt, pose, buffers, light, overlay)"), output)
+        val helper = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/render/LegacyBlockEntityRenderer.java").readText()
+        assertTrue(helper.contains("static void render(BlockEntityRenderer renderer, @Nullable BlockEntity blockEntity,"), helper)
+        assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity/LegacySubmissions.java").exists())
+    }
+
+    @Test fun `transitive project builtin_entity parent strips template parent and binds item definition`() {
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val root = temp.resolve("transitive-builtin").createDirectories()
+        put(root, "gradle.properties", "mod_id=example\n")
+        val template = put(root, "src/main/resources/assets/example/models/item/template_trophy.json", """{"parent": "builtin/entity"}""")
+        put(root, "src/main/resources/assets/example/models/item/alpha_trophy.json", """{"parent": "example:item/template_trophy", "display": {}}""")
+        put(root, "src/main/resources/assets/example/models/item/beta_trophy.json", """{"parent": "example:item/template_trophy", "display": {}}""")
+        val models = com.modporter.rules.neoforge1211to2612.Neo2612LegacyItemModels().also { it.type = "example:modporter_legacy_item_renderer" }
+        val result = com.modporter.rules.neoforge1211to2612.Neo2612ResourcesPass(context, null, legacyItemModels = models).apply(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertFalse(kotlinx.serialization.json.Json.parseToJsonElement(template.readText()).toString().contains("builtin/entity"), template.readText())
+        for (name in listOf("alpha_trophy", "beta_trophy")) {
+            val definition = legacyItemDefinitionPayload(root.resolve("src/main/resources/assets/example/items/$name.json").readText(), "example:$name")
+            assertEquals("""{"model":{"type":"example:modporter_legacy_item_renderer","base":"example:item/$name"}}""", definition)
+        }
+    }
+
+    @Test fun `anonymous Item initializeClient dispatches reflectively and populates customRendererItemNames via DeferredRegister`() {
+        val (root, api) = fixture("anon-init-client")
+        itemApi(api)
+        put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
+            package net.neoforged.neoforge.registries;
+            import java.util.function.Supplier;
+            public class DeferredRegister<T> {
+                public <I extends T> Object register(String name, Supplier<? extends I> sup) { return null; }
+                public static class Items extends DeferredRegister<net.minecraft.world.item.Item> {
+                    public <I extends net.minecraft.world.item.Item> Object registerItem(String name, Supplier<I> sup) { return null; }
+                }
+            }
+        """)
+        val regFile = put(root, "src/main/java/example/RegistryItems.java", """
+            package example;
+            import java.util.function.Consumer;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemDisplayContext;
+            import net.minecraft.world.item.ItemStack;
+            import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class RegistryItems {
+                public static final DeferredRegister.Items ITEMS = new DeferredRegister.Items();
+                public static final Object DIRECT = ITEMS.register("canopy_chest", () -> new Item(new Item.Properties()) {
+                    @Override
+                    public void initializeClient(Consumer<IClientItemExtensions> consumer) {
+                        super.initializeClient(consumer);
+                        consumer.accept(new IClientItemExtensions() {
+                            @Override
+                            public BlockEntityWithoutLevelRenderer getCustomRenderer() {
+                                return new BlockEntityWithoutLevelRenderer(Minecraft.getInstance().getBlockEntityRenderDispatcher(), Minecraft.getInstance().getEntityModels()) {
+                                    @Override
+                                    public void renderByItem(ItemStack stack, ItemDisplayContext context, PoseStack pose, MultiBufferSource buffer, int light, int overlay) {}
+                                };
+                            }
+                        });
+                    }
+                });
+                public static final Object HELPER = regChest("helper_chest");
+                private static Object regChest(String name) {
+                    return ITEMS.register(name, () -> new Item(new Item.Properties()) {
+                        @Override
+                        public void initializeClient(Consumer<IClientItemExtensions> consumer) {
+                            consumer.accept(new IClientItemExtensions() {
+                                @Override
+                                public BlockEntityWithoutLevelRenderer getCustomRenderer() {
+                                    return new BlockEntityWithoutLevelRenderer(Minecraft.getInstance().getBlockEntityRenderDispatcher(), Minecraft.getInstance().getEntityModels()) {
+                                        @Override
+                                        public void renderByItem(ItemStack stack, ItemDisplayContext context, PoseStack pose, MultiBufferSource buffer, int light, int overlay) {}
+                                    };
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+        """)
+        val legacyItemModels = com.modporter.rules.neoforge1211to2612.Neo2612LegacyItemModels()
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(root.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }, legacyItemModels = legacyItemModels).apply(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val rewritten = regFile.readText()
+        assertFalse(rewritten.contains("super.initializeClient("), rewritten)
+        val model = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/render/LegacyItemRendererModel.java").readText()
+        assertTrue(model.contains("\"example.RegistryItems\""), model)
+        assertTrue(model.contains("getDeclaredMethod(\"initializeClient\", Consumer.class)"), model)
+        assertTrue("canopy_chest" in legacyItemModels.customRendererItems, legacyItemModels.customRendererItems.toString())
+        assertTrue("helper_chest" in legacyItemModels.customRendererItems, legacyItemModels.customRendererItems.toString())
+    }
+
+    @Test fun `builtin_entity item model with predicate overrides wraps base and targets inside overrides`() {
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val root = temp.resolve("builtin-overrides").createDirectories()
+        put(root, "gradle.properties", "mod_id=example\n")
+        val shield = put(root, "src/main/resources/assets/example/models/item/shield.json", """
+            {
+              "parent": "builtin/entity",
+              "display": {},
+              "overrides": [{"predicate": {"blocking": 1}, "model": "example:item/shield_blocking"}]
+            }
+        """)
+        val blocking = put(root, "src/main/resources/assets/example/models/item/shield_blocking.json", """
+            {
+              "parent": "builtin/entity",
+              "display": {}
+            }
+        """)
+        val models = com.modporter.rules.neoforge1211to2612.Neo2612LegacyItemModels().also { it.type = "example:modporter_legacy_item_renderer" }
+        val visuals = com.modporter.rules.neoforge1211to2612.Neo2612ItemVisuals()
+        val result = com.modporter.rules.neoforge1211to2612.Neo2612ResourcesPass(context, visuals, legacyItemModels = models).apply(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        for (modelFile in listOf(shield, blocking)) {
+            val parsed = kotlinx.serialization.json.Json.parseToJsonElement(modelFile.readText()).toString()
+            assertFalse(parsed.contains("builtin/entity"), parsed)
+            assertFalse(parsed.contains("overrides"), parsed)
+        }
+        val def = kotlinx.serialization.json.Json.parseToJsonElement(root.resolve("src/main/resources/assets/example/items/shield.json").readText()).toString()
+        assertTrue(def.contains("\"type\":\"example:modporter_legacy_overrides\""), def)
+        assertTrue(def.contains("\"id\":\"minecraft:blocking\""), def)
+        assertTrue(def.contains("\"base\":\"example:item/shield_blocking\",\"custom_renderer_required\":true"), def)
+        assertTrue(def.contains("\"fallback\":{\"type\":\"example:modporter_legacy_item_renderer\",\"base\":\"example:item/shield\"}"), def)
     }
 }

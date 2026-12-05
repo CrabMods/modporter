@@ -129,8 +129,10 @@ class Neo2612ClientFluidsTest {
                 public class FastColor { public static class ARGB32 { public static int red(int c) { return 0; }
                     public static int colorFromFloat(float a, float r, float g, float b) { return 0; } } }
             """,
+            "net/minecraft/world/level/block/entity/BlockEntity.java" to "package net.minecraft.world.level.block.entity; public class BlockEntity {}",
             "net/minecraft/client/renderer/Sheets.java" to "package net.minecraft.client.renderer; public class Sheets { public static net.minecraft.client.resources.model.Material chest() { return null; }\n" +
-                "    public static final net.minecraft.resources.ResourceLocation CHEST_SHEET = null; }",
+                "    public static net.minecraft.client.resources.model.Material chooseMaterial(net.minecraft.world.level.block.entity.BlockEntity be, net.minecraft.world.level.block.state.properties.ChestType type, boolean holiday) { return null; }\n" +
+                "    public static final net.minecraft.resources.ResourceLocation CHEST_SHEET = null, SHIELD_SHEET = null, BANNER_SHEET = null, BED_SHEET = null, SHULKER_SHEET = null, SIGN_SHEET = null, DECORATED_POT_SHEET = null; }",
             "net/minecraft/world/level/block/state/properties/ChestType.java" to "package net.minecraft.world.level.block.state.properties; public enum ChestType { SINGLE, LEFT, RIGHT }",
             "net/minecraft/client/renderer/blockentity/ChestRenderer.java" to """
                 package net.minecraft.client.renderer.blockentity;
@@ -261,6 +263,7 @@ class Neo2612ClientFluidsTest {
         assertFalse(type.contains("import net.minecraft.world.level.BlockAndTintGetter;"), type)
         val models = root.resolve("$render/LegacyFluidModels.java").readText()
         assertTrue(models.contains("if (type instanceof LegacyFluidType source) {"), models)
+        assertTrue(models.contains("presentOverlay(legacy.getOverlayTexture())"), models)
         assertTrue(models.contains("LegacyClientFluidTypeExtensions.tint(legacy), LegacyClientFluidTypeExtensions.renderer(legacy)), fluid);"), models)
         assertFalse(models.contains("@DISPATCH@") || models.contains("@LINKED_EXTENSIONS@"), models)
         assertTrue(root.resolve("$render/LegacyFluidType.java").readText().contains("public abstract class LegacyFluidType extends FluidType {"))
@@ -342,6 +345,27 @@ class Neo2612ClientFluidsTest {
         listed.resolve("src/main/resources/assets/example/textures/entity/tiles/chest/sub/oak.png").writeBytes(byteArrayOf(0))
         assertTrue(run(listed).errors.isEmpty())
         assertTrue(listed.resolve("$render/LegacyMaterials.java").readText().contains("Set.of(\"example:entity/tiles/chest/sub/oak\")"))
+    }
+
+    @Test fun `Sheets chooseMaterial migrates to LegacyMaterials chooseChestMaterial and supports chest sprites`() {
+        val root = project("choose-chest", mapOf("ChestUse.java" to """
+            package example;
+            import net.minecraft.client.renderer.Sheets;
+            import net.minecraft.client.resources.model.Material;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.properties.ChestType;
+            public class ChestUse {
+                Material pick(BlockEntity entity, ChestType type, boolean holiday) {
+                    return Sheets.chooseMaterial(entity, type, holiday);
+                }
+            }
+        """))
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = root.resolve("src/main/java/example/ChestUse.java").readText()
+        assertTrue(out.contains("LegacyMaterials.chooseChestMaterial(entity, type, holiday)"), out)
+        val materials = root.resolve("$render/LegacyMaterials.java").readText()
+        assertTrue(materials.contains("VANILLA_CHEST_SPRITES") && materials.contains("Sheets.chooseSprite("), materials)
     }
 
     @Test fun `1_21_1 LightTexture packed light statics keep their values`() {
@@ -541,5 +565,28 @@ class Neo2612ClientFluidsTest {
         fails(sheets, "returns a client Material, which 26.1.2 replaced by SpriteId")
         val glint = project("glint", mapOf("Renderer.java" to renderer.replace("RenderType::entityCutout)", "RenderType::entityCutout, true)")))
         fails(glint, "has no LegacyMaterials counterpart")
+    }
+
+    @Test fun `standard non-block Sheets materials read stitched sprites from their atlas definitions`() {
+        val shield = """
+            package example;
+            import net.minecraft.client.renderer.Sheets;
+            import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+            import net.minecraft.client.resources.model.Material;
+            import net.minecraft.resources.ResourceLocation;
+            public class ShieldUse {
+                TextureAtlasSprite icon() {
+                    return new Material(Sheets.SHIELD_SHEET, ResourceLocation.fromNamespaceAndPath("example", "model/custom_shield")).sprite();
+                }
+            }
+        """
+        fails(project("unproven-shield", mapOf("ShieldUse.java" to shield)), "stitches no sprite of its own")
+        val proven = project("proven-shield", mapOf("ShieldUse.java" to shield))
+        put(proven, "src/generated/resources/assets/minecraft/atlases/shield_patterns.json", """{"sources":[{"type":"minecraft:single","resource":"example:model/custom_shield"}]}""")
+        val result = run(proven)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val materials = proven.resolve("$render/LegacyMaterials.java").readText()
+        assertTrue(materials.contains("textures/atlas/shield_patterns.png") && materials.contains("\"example:model/custom_shield\""), materials)
+        assertTrue(materials.contains("SHEET_SPRITES.get(this.atlasLocation)"), materials)
     }
 }

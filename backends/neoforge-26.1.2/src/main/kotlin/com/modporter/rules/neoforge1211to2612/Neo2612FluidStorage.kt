@@ -36,31 +36,219 @@ internal class Neo2612FluidStorage {
         types.solveType(name).allAncestors.any { it.qualifiedName == storage }
     }.getOrDefault(false)
 
+    private fun pureSuperGuardFillOrDrain(member: MethodDeclaration): Boolean {
+        val name = member.nameAsString
+        if (name !in setOf("fill", "drain") || member.parameters.size != 2) return false
+        val body = member.body.orElse(null) ?: return false
+        val p0 = member.getParameter(0).nameAsString
+        val p1 = member.getParameter(1).nameAsString
+        fun isSuperDelegate(expr: Expression?): Boolean {
+            val call = expr as? MethodCallExpr ?: return false
+            return call.scope.orElse(null) is SuperExpr && call.nameAsString == name &&
+                call.arguments.size == 2 &&
+                (call.getArgument(0) as? NameExpr)?.nameAsString == p0 &&
+                (call.getArgument(1) as? NameExpr)?.nameAsString == p1
+        }
+        fun isZeroReturn(expr: Expression?): Boolean = when {
+            name == "fill" -> (expr as? IntegerLiteralExpr)?.asNumber()?.toInt() == 0
+            name == "drain" -> (expr as? FieldAccessExpr)?.let {
+                it.nameAsString == "EMPTY" && (it.scope as? NameExpr)?.nameAsString in setOf("FluidStack", "net.neoforged.neoforge.fluids.FluidStack")
+            } == true || expr?.toString() == "net.neoforged.neoforge.fluids.FluidStack.EMPTY"
+            else -> false
+        }
+        fun isPureCond(cond: Expression): Boolean {
+            if (cond.findAll(AssignExpr::class.java).isNotEmpty()) return false
+            if (cond.findAll(UnaryExpr::class.java).any {
+                    it.operator in setOf(UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_INCREMENT, UnaryExpr.Operator.PREFIX_DECREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT)
+                }) return false
+            if (cond.findAll(NameExpr::class.java).any { it.nameAsString in setOf("fluid", "capacity", "validator") }) return false
+            if (cond.findAll(MethodCallExpr::class.java).any { it.nameAsString in setOf("getAmount", "setFluid", "fill", "drain") }) return false
+            return true
+        }
+        val stmts = body.statements
+        if (stmts.size == 1) {
+            val expr = (stmts[0] as? ReturnStmt)?.expression?.orElse(null) ?: return false
+            if (isSuperDelegate(expr)) return true
+            val ret = expr as? ConditionalExpr ?: return false
+            return isPureCond(ret.condition) &&
+                ((isSuperDelegate(ret.thenExpr) && isZeroReturn(ret.elseExpr)) || (isZeroReturn(ret.thenExpr) && isSuperDelegate(ret.elseExpr)))
+        }
+        if (stmts.size == 2) {
+            val ifs = stmts[0] as? com.github.javaparser.ast.stmt.IfStmt ?: return false
+            if (ifs.elseStmt.isPresent) return false
+            val thenRet = ((ifs.thenStmt as? ReturnStmt)
+                ?: (ifs.thenStmt as? com.github.javaparser.ast.stmt.BlockStmt)?.statements?.singleOrNull() as? ReturnStmt)
+                ?.expression?.orElse(null) ?: return false
+            val tailRet = (stmts[1] as? ReturnStmt)?.expression?.orElse(null) ?: return false
+            return isPureCond(ifs.condition) &&
+                ((isZeroReturn(thenRet) && isSuperDelegate(tailRet)) || (isSuperDelegate(thenRet) && isZeroReturn(tailRet)))
+        }
+        return false
+    }
+
     private fun predicate(parameter: Parameter, body: Node, types: TypeSolver) {
         val allowed = mapOf(
-            stack to setOf("getFluid", "getFluidType", "getComponents", "getComponentsPatch", "get", "getOrDefault", "has", "is", "isSameFluid", "isSameFluidSameComponents"),
+            stack to setOf("isEmpty", "getFluid", "getFluidType", "getComponents", "getComponentsPatch", "get", "getOrDefault", "has", "is", "isSameFluid", "isSameFluidSameComponents"),
             "net.neoforged.neoforge.fluids.FluidType" to setOf("isLighterThanAir"),
             "net.minecraft.world.level.material.Fluid" to setOf("isSame", "getFluidType"),
             "net.minecraft.core.component.DataComponentHolder" to setOf("get", "getOrDefault", "has"),
-            "net.minecraft.core.component.DataComponentMap" to setOf("get", "getOrDefault", "has")
+            "net.minecraft.core.component.DataComponentMap" to setOf("get", "getOrDefault", "has"),
+            "java.util.Optional" to setOf("isPresent", "isEmpty", "get", "orElse", "filter", "map", "flatMap", "equals")
         )
+        val helperCalls = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodCallExpr, Boolean>())
+        val verifiedHelpers = mutableSetOf<String>()
         require(body.findAll(AssignExpr::class.java).isEmpty() && body.findAll(ObjectCreationExpr::class.java).isEmpty() &&
             body.findAll(UnaryExpr::class.java).none { it.operator in setOf(UnaryExpr.Operator.PREFIX_INCREMENT,UnaryExpr.Operator.POSTFIX_INCREMENT,UnaryExpr.Operator.PREFIX_DECREMENT,UnaryExpr.Operator.POSTFIX_DECREMENT) }) {
             "Fluid filter needs a pure quantity-independent resource predicate: $body"
         }
+        val pureHolderCalls = mapOf(
+            "java.util.function.Supplier" to setOf("get"),
+            "net.neoforged.neoforge.registries.DeferredHolder" to setOf("get", "value", "getKey", "getId", "is"),
+            "net.minecraft.core.Holder" to setOf("value", "is", "unwrapKey"),
+            "net.minecraft.util.Tuple" to setOf("getA", "getB"),
+            "oshi.util.tuples.Pair" to setOf("getA", "getB"),
+            "com.mojang.datafixers.util.Pair" to setOf("getFirst", "getSecond"),
+            "org.apache.commons.lang3.tuple.Pair" to setOf("getLeft", "getRight", "getKey", "getValue")
+        )
         for (call in body.findAll(MethodCallExpr::class.java)) {
             val method = Neo2612Resolution.method(call, types)
-            require(call.nameAsString in allowed[method.declaringType().qualifiedName].orEmpty()) {
-                "Fluid filter inspects an amount or calls a query without a proven resource-only contract: $call"
+            val owner = method.declaringType().qualifiedName
+            if (call.nameAsString in allowed[owner].orEmpty()) continue
+            val mentionsParam = call.findAll(NameExpr::class.java).any { it.nameAsString == parameter.nameAsString }
+            if (!mentionsParam && (call.nameAsString in pureHolderCalls[owner].orEmpty() ||
+                    method.declaringType().allAncestors.any { anc -> call.nameAsString in pureHolderCalls[anc.qualifiedName].orEmpty() })) {
+                continue
             }
+            if (isResourceOnlyHelper(method, allowed, verifiedHelpers, mutableSetOf(), 0)) {
+                helperCalls += call
+                continue
+            }
+            throw IllegalArgumentException("Fluid filter inspects an amount or calls a query without a proven resource-only contract: $call")
         }
         for (name in body.findAll(NameExpr::class.java).filter { it.nameAsString == parameter.nameAsString }) {
             val parent = name.parentNode.orElse(null) as? MethodCallExpr
             val receiver = parent?.scope?.orElse(null) === name
             val sameFluidArgument = parent != null && parent.nameAsString in setOf("isSameFluid", "isSameFluidSameComponents") &&
                 Neo2612Resolution.method(parent, types).declaringType().qualifiedName == stack
-            require(receiver || sameFluidArgument) { "Fluid filter lets its stack escape the resource-only queries: $name" }
+            val helperArgument = parent != null && parent in helperCalls
+            require(receiver || sameFluidArgument || helperArgument) { "Fluid filter lets its stack escape the resource-only queries: $name" }
         }
+    }
+
+    private fun extractCtMethod(method: com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration): javassist.CtMethod? {
+        var cls: Class<*>? = method.javaClass
+        while (cls != null) {
+            for (field in cls.declaredFields) {
+                if (javassist.CtMethod::class.java.isAssignableFrom(field.type)) {
+                    field.isAccessible = true
+                    return field.get(method) as? javassist.CtMethod
+                }
+            }
+            cls = cls.superclass
+        }
+        return null
+    }
+
+    private fun safeExternalResourceCall(owner: String, name: String): Boolean = when {
+        owner == stack -> name in setOf("isEmpty", "getFluid", "getFluidType", "getFluidHolder", "getComponents", "getComponentsPatch", "get", "getOrDefault", "has", "is", "isSameFluid", "isSameFluidSameComponents")
+        owner == "net.neoforged.neoforge.fluids.FluidType" -> name == "isLighterThanAir"
+        owner == "net.minecraft.world.level.material.Fluid" -> name in setOf("isSame", "getFluidType", "builtInRegistryHolder", "defaultFluidState")
+        owner == "net.minecraft.world.level.material.FluidState" -> name in setOf("getType", "isEmpty", "is")
+        owner in setOf("net.minecraft.core.component.DataComponentHolder", "net.minecraft.core.component.DataComponentMap", "net.minecraft.core.component.PatchedDataComponentMap") ->
+            name in setOf("get", "getOrDefault", "has")
+        owner.startsWith("net.minecraft.core.Holder") -> name in setOf("value", "is", "unwrapKey", "getKey")
+        owner.startsWith("net.minecraft.core.Registry") || owner == "net.minecraft.core.MappedRegistry" ->
+            name in setOf("get", "getOptional", "getValue", "getKey", "containsKey", "getResourceKey")
+        owner in setOf("net.minecraft.resources.ResourceLocation", "net.minecraft.resources.Identifier", "net.minecraft.resources.ResourceKey") -> true
+        owner == "net.minecraft.world.item.component.CustomData" -> name in setOf("copyTag", "isEmpty", "contains")
+        owner == "net.minecraft.nbt.CompoundTag" -> name in setOf("contains", "getCompound", "getCompoundOrEmpty", "getString", "getStringOr", "getBoolean", "getBooleanOr", "getInt", "getIntOr", "isEmpty", "get", "size", "keySet")
+        owner in setOf("net.neoforged.neoforge.registries.DeferredHolder", "net.neoforged.neoforge.registries.RegistryObject", "java.util.function.Supplier") ->
+            name in setOf("get", "getId", "getKey")
+        owner == "java.util.Optional" || owner == "java.util.Objects" || owner.startsWith("java.lang.") ->
+            !name.startsWith("set") && name != "exit" && name != "halt"
+        owner == "java.util.Map" || owner == "java.util.concurrent.ConcurrentHashMap" || owner == "java.util.HashMap" ->
+            name in setOf("get", "containsKey", "isEmpty", "size")
+        else -> false
+    }
+
+    private fun isResourceOnlyHelper(
+        method: com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration,
+        allowed: Map<String, Set<String>>,
+        verified: MutableSet<String>,
+        visiting: MutableSet<String>,
+        depth: Int
+    ): Boolean {
+        if (depth > 12) return false
+        val owner = runCatching { method.declaringType().qualifiedName }.getOrNull() ?: return false
+        if (owner.startsWith("net.minecraft.") || owner.startsWith("net.neoforged.")) return false
+        val key = runCatching { method.qualifiedSignature }.getOrNull() ?: return false
+        if (key in verified) return true
+        if (!visiting.add(key)) return false
+        try {
+            val ast = runCatching { method.toAst().orElse(null) }.getOrNull() as? MethodDeclaration
+            if (ast != null) {
+                val body = ast.body.orElse(null) ?: return false
+                if (body.findAll(AssignExpr::class.java).isNotEmpty()) return false
+                if (body.findAll(ObjectCreationExpr::class.java).isNotEmpty()) return false
+                if (body.findAll(UnaryExpr::class.java).any {
+                        it.operator in setOf(UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_INCREMENT, UnaryExpr.Operator.PREFIX_DECREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT)
+                    }) return false
+                for (call in body.findAll(MethodCallExpr::class.java)) {
+                    val callee = runCatching { call.resolve() }.getOrNull() ?: return false
+                    val calleeOwner = callee.declaringType().qualifiedName
+                    if (callee.name in allowed[calleeOwner].orEmpty() || safeExternalResourceCall(calleeOwner, callee.name)) continue
+                    if (!isResourceOnlyHelper(callee, allowed, verified, visiting, depth + 1)) return false
+                }
+                verified += key
+                return true
+            }
+            val ctMethod = extractCtMethod(method) ?: return false
+            val verifiedCt = verifyCtMethodResourceOnly(ctMethod, verified, visiting, depth)
+            if (verifiedCt) verified += key
+            return verifiedCt
+        } finally {
+            visiting.remove(key)
+        }
+    }
+
+    private fun verifyCtMethodResourceOnly(
+        ctMethod: javassist.CtMethod,
+        verified: MutableSet<String>,
+        visiting: MutableSet<String>,
+        depth: Int
+    ): Boolean {
+        if (depth > 12) return false
+        val code = ctMethod.methodInfo.codeAttribute ?: return false
+        val cp = code.constPool
+        val iter = code.iterator()
+        while (iter.hasNext()) {
+            val pos = iter.next()
+            when (val op = iter.byteAt(pos)) {
+                javassist.bytecode.Opcode.PUTSTATIC, javassist.bytecode.Opcode.PUTFIELD -> return false
+                javassist.bytecode.Opcode.INVOKEVIRTUAL, javassist.bytecode.Opcode.INVOKESPECIAL,
+                javassist.bytecode.Opcode.INVOKESTATIC, javassist.bytecode.Opcode.INVOKEINTERFACE -> {
+                    val idx = iter.u16bitAt(pos + 1)
+                    val owner = (if (op == javassist.bytecode.Opcode.INVOKEINTERFACE) cp.getInterfaceMethodrefClassName(idx) else cp.getMethodrefClassName(idx))
+                        ?.replace('/', '.') ?: return false
+                    val name = (if (op == javassist.bytecode.Opcode.INVOKEINTERFACE) cp.getInterfaceMethodrefName(idx) else cp.getMethodrefName(idx))
+                        ?: return false
+                    val desc = (if (op == javassist.bytecode.Opcode.INVOKEINTERFACE) cp.getInterfaceMethodrefType(idx) else cp.getMethodrefType(idx))
+                        ?: return false
+                    if (safeExternalResourceCall(owner, name)) continue
+                    if (op != javassist.bytecode.Opcode.INVOKESTATIC && op != javassist.bytecode.Opcode.INVOKESPECIAL) return false
+                    val pool = ctMethod.declaringClass.classPool
+                    val targetClass = runCatching { pool.getOrNull(owner) }.getOrNull() ?: return false
+                    val target = targetClass.declaredMethods.firstOrNull { it.name == name && it.signature == desc } ?: return false
+                    val subKey = "$owner.$name$desc"
+                    if (subKey in verified) continue
+                    if (!visiting.add(subKey)) return false
+                    val ok = try { verifyCtMethodResourceOnly(target, verified, visiting, depth + 1) } finally { visiting.remove(subKey) }
+                    if (!ok) return false
+                    verified += subKey
+                }
+            }
+        }
+        return true
     }
     private fun filter(expression: Expression, types: TypeSolver) {
         if (expression.isNullLiteralExpr) return
@@ -107,7 +295,22 @@ internal class Neo2612FluidStorage {
             val owner = (node as? ClassOrInterfaceDeclaration) ?: node.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
             return owner?.fullyQualifiedName?.orElse(null) in index.types
         }
+        val compositeFluidHandlers = mutableSetOf<String>()
+        val compositeBridge = "${pkg(project)}.LegacyFluidHandler"
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val callbacks = Neo2612ItemComponentHandlers.matchCompositeBlockEntityHandler(
+                type, "net.neoforged.neoforge.fluids.capability.IFluidHandler", storage, types
+            ) ?: continue
+            val qname = type.fullyQualifiedName.orElse(null) ?: continue
+            compositeFluidHandlers += qname
+            actions += { type.addImplementedType(compositeBridge) }
+            for (cb in callbacks) {
+                actions += { check(cb.replace(StaticJavaParser.parseExpression<MethodCallExpr>("$compositeBridge.afterCommit(() -> $cb)"))) }
+            }
+            used = true
+        }
         val ownershipFailures = mutableListOf<String>()
+        val visitedOwnedMethods = mutableSetOf<String>()
         fun owned(value: Expression): Boolean {
             fun deny(reason: String): Boolean { ownershipFailures += "$value: $reason";return false }
             if (value.isNullLiteralExpr) return true
@@ -118,7 +321,45 @@ internal class Neo2612FluidStorage {
             if (type.qualifiedName == openEndTank && createSnapshot.matches(project)) {
                 return deny("the open pipe's private source tank is used by the direct legacy pipe network")
             }
-            if (!storageOwner(type.qualifiedName, types)) return deny("${type.describe()} is not a FluidTank")
+            if (type.qualifiedName == "net.neoforged.neoforge.fluids.capability.IFluidHandler" && value is MethodCallExpr) {
+                val resolvedMethod = runCatching { Neo2612Resolution.method(value, types) }.getOrNull()
+                val methodDecl = resolvedMethod?.toAst()?.orElse(null) as? MethodDeclaration
+                val methodSig = runCatching { resolvedMethod?.qualifiedSignature }.getOrNull()
+                if (resolvedMethod != null && methodDecl != null && projectNode(methodDecl) &&
+                    !methodDecl.isAbstract && !methodDecl.isNative && methodDecl.body.isPresent &&
+                    methodSig != null && visitedOwnedMethods.add(methodSig)
+                ) {
+                    try {
+                        val ownerDecl = methodDecl.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        val overridable = !methodDecl.isFinal && !methodDecl.isPrivate && !methodDecl.isStatic &&
+                            ownerDecl?.isFinal != true
+                        val hasOverride = if (overridable) {
+                            val ownerFqn = runCatching { resolvedMethod.declaringType().qualifiedName }.getOrNull()
+                            projectUnits.flatMap { it.findAll(MethodDeclaration::class.java) }.any { other ->
+                                other !== methodDecl && !other.isStatic && !other.isPrivate &&
+                                    other.nameAsString == methodDecl.nameAsString &&
+                                    other.parameters.size == methodDecl.parameters.size &&
+                                    runCatching {
+                                        val otherOwner = other.resolve().declaringType()
+                                        ownerFqn != null && otherOwner.allAncestors.any { it.qualifiedName == ownerFqn }
+                                    }.getOrDefault(false)
+                            }
+                        } else false
+                        if (!hasOverride && (!overridable || !ClientContracts.isLibrary(project))) {
+                            val methodReturns = methodDecl.body.get().findAll(ReturnStmt::class.java).filter { ret ->
+                                generateSequence(ret.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                                    .firstOrNull { it is LambdaExpr || it is CallableDeclaration<*> } === methodDecl
+                            }.mapNotNull { it.expression.orElse(null) }
+                            if (methodReturns.isNotEmpty() && methodReturns.all(::owned)) {
+                                return true
+                            }
+                        }
+                    } finally {
+                        visitedOwnedMethods.remove(methodSig)
+                    }
+                }
+            }
+            if (type.qualifiedName !in compositeFluidHandlers && !storageOwner(type.qualifiedName, types)) return deny("${type.describe()} is not a FluidTank")
             if (type.qualifiedName != storage && !projectNode(type.typeDeclaration.orElse(null)?.toAst()?.orElse(null))) return deny("storage subclass ${type.qualifiedName} is external")
             val declaration = when (value) {
                 is ObjectCreationExpr -> true
@@ -204,6 +445,7 @@ internal class Neo2612FluidStorage {
                             }
                         }
                         creative && member.nameAsString in setOf("getFluidAmount", "fill", "drain") -> Unit
+                        pureSuperGuardFillOrDrain(member) -> Unit
                         member.nameAsString == "setFluid" && member.parameters.size == 1 && member.getParameter(0).type.resolve().describe() == stack && member.type.isVoidType -> {
                             val statements = member.body.orElseThrow().statements
                             val calls = statements.mapNotNull { (it as? ExpressionStmt)?.expression as? MethodCallExpr }
@@ -309,6 +551,30 @@ internal class Neo2612FluidStorage {
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString == "getCapability" && call.scope.orElse(null) is FieldAccessExpr && call.arguments.isNotEmpty()) {
+                val capExpr = call.scope.get().asFieldAccessExpr()
+                val capField = runCatching { Neo2612Resolution.field(capExpr, types) }.getOrNull()
+                if (capField != null && capField.isField && capField.asField().declaringType().qualifiedName == capability) {
+                    val capOwner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
+                    if (capOwner in setOf(
+                            "net.neoforged.neoforge.capabilities.BlockCapability",
+                            "net.neoforged.neoforge.capabilities.EntityCapability",
+                            "net.neoforged.neoforge.capabilities.ItemCapability"
+                        )
+                    ) {
+                        val fieldName = capField.name
+                        actions += {
+                            val raw = call.clone()
+                            raw.scope.orElseThrow().asFieldAccessExpr().setScope(StaticJavaParser.parseExpression("net.neoforged.neoforge.capabilities.Capabilities.Fluid"))
+                            val replacement = MethodCallExpr(StaticJavaParser.parseExpression(bridge), "wrap")
+                            check(call.replace(replacement))
+                            replacement.addArgument(raw)
+                        }
+                        used = true
+                        continue
+                    }
+                }
+            }
             if (call.nameAsString !in setOf("getCapability", "registerBlockEntity", "registerEntity", "registerItem") || call.arguments.isEmpty()) continue
             val cap = call.getArgument(0)
             val field = when(cap) { is FieldAccessExpr -> Neo2612Resolution.field(cap, types); is NameExpr -> runCatching { cap.resolve() }.getOrNull(); else -> null } ?: continue

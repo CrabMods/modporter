@@ -35,10 +35,75 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
                 ".adultSounds().ambientSound()",
                 "minecraft:entity.cat.ambient"
             ),
+            "CAT_STRAY_AMBIENT" to Variant(
+                "net.minecraft.sounds.SoundEvents.CAT_SOUNDS.get(net.minecraft.world.entity.animal.feline.CatSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().strayAmbientSound()",
+                "minecraft:entity.cat.stray_ambient"
+            ),
+            "CAT_HISS" to Variant(
+                "net.minecraft.sounds.SoundEvents.CAT_SOUNDS.get(net.minecraft.world.entity.animal.feline.CatSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().hissSound()",
+                "minecraft:entity.cat.hiss"
+            ),
+            "CAT_HURT" to Variant(
+                "net.minecraft.sounds.SoundEvents.CAT_SOUNDS.get(net.minecraft.world.entity.animal.feline.CatSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().hurtSound()",
+                "minecraft:entity.cat.hurt"
+            ),
+            "CAT_DEATH" to Variant(
+                "net.minecraft.sounds.SoundEvents.CAT_SOUNDS.get(net.minecraft.world.entity.animal.feline.CatSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().deathSound()",
+                "minecraft:entity.cat.death"
+            ),
+            "CAT_EAT" to Variant(
+                "net.minecraft.sounds.SoundEvents.CAT_SOUNDS.get(net.minecraft.world.entity.animal.feline.CatSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().eatSound()",
+                "minecraft:entity.cat.eat"
+            ),
+            "CAT_BEG_FOR_FOOD" to Variant(
+                "net.minecraft.sounds.SoundEvents.CAT_SOUNDS.get(net.minecraft.world.entity.animal.feline.CatSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().begForFoodSound()",
+                "minecraft:entity.cat.beg_for_food"
+            ),
+            "CAT_PURR" to Variant(
+                "net.minecraft.sounds.SoundEvents.CAT_SOUNDS.get(net.minecraft.world.entity.animal.feline.CatSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().purrSound()",
+                "minecraft:entity.cat.purr"
+            ),
+            "CAT_PURREOW" to Variant(
+                "net.minecraft.sounds.SoundEvents.CAT_SOUNDS.get(net.minecraft.world.entity.animal.feline.CatSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().purreowSound()",
+                "minecraft:entity.cat.purreow"
+            ),
             "WOLF_AMBIENT" to Variant(
                 "net.minecraft.sounds.SoundEvents.WOLF_SOUNDS.get(net.minecraft.world.entity.animal.wolf.WolfSoundVariants.SoundSet.CLASSIC)",
                 ".adultSounds().ambientSound()",
                 "minecraft:entity.wolf.ambient"
+            ),
+            "WOLF_DEATH" to Variant(
+                "net.minecraft.sounds.SoundEvents.WOLF_SOUNDS.get(net.minecraft.world.entity.animal.wolf.WolfSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().deathSound()",
+                "minecraft:entity.wolf.death"
+            ),
+            "WOLF_GROWL" to Variant(
+                "net.minecraft.sounds.SoundEvents.WOLF_SOUNDS.get(net.minecraft.world.entity.animal.wolf.WolfSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().growlSound()",
+                "minecraft:entity.wolf.growl"
+            ),
+            "WOLF_HURT" to Variant(
+                "net.minecraft.sounds.SoundEvents.WOLF_SOUNDS.get(net.minecraft.world.entity.animal.wolf.WolfSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().hurtSound()",
+                "minecraft:entity.wolf.hurt"
+            ),
+            "WOLF_PANT" to Variant(
+                "net.minecraft.sounds.SoundEvents.WOLF_SOUNDS.get(net.minecraft.world.entity.animal.wolf.WolfSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().pantSound()",
+                "minecraft:entity.wolf.pant"
+            ),
+            "WOLF_WHINE" to Variant(
+                "net.minecraft.sounds.SoundEvents.WOLF_SOUNDS.get(net.minecraft.world.entity.animal.wolf.WolfSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().whineSound()",
+                "minecraft:entity.wolf.whine"
             ),
             "CHICKEN_AMBIENT" to Variant(
                 "net.minecraft.sounds.SoundEvents.CHICKEN_SOUNDS.get(net.minecraft.world.entity.animal.chicken.ChickenSoundVariants.SoundSet.CLASSIC)",
@@ -54,11 +119,67 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
                 "net.minecraft.sounds.SoundEvents.CHICKEN_SOUNDS.get(net.minecraft.world.entity.animal.chicken.ChickenSoundVariants.SoundSet.CLASSIC)",
                 ".adultSounds().deathSound()",
                 "minecraft:entity.chicken.death"
+            ),
+            "PIG_AMBIENT" to Variant(
+                "net.minecraft.sounds.SoundEvents.PIG_SOUNDS.get(net.minecraft.world.entity.animal.pig.PigSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().ambientSound()",
+                "minecraft:entity.pig.ambient"
+            ),
+            "PIG_HURT" to Variant(
+                "net.minecraft.sounds.SoundEvents.PIG_SOUNDS.get(net.minecraft.world.entity.animal.pig.PigSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().hurtSound()",
+                "minecraft:entity.pig.hurt"
+            ),
+            "PIG_DEATH" to Variant(
+                "net.minecraft.sounds.SoundEvents.PIG_SOUNDS.get(net.minecraft.world.entity.animal.pig.PigSoundVariants.SoundSet.CLASSIC)",
+                ".adultSounds().deathSound()",
+                "minecraft:entity.pig.death"
+            ),
+            "COW_AMBIENT" to Variant(
+                "net.minecraft.sounds.SoundEvents.COW_SOUNDS.get(net.minecraft.world.entity.animal.cow.CowSoundVariants.SoundSet.CLASSIC)",
+                ".ambientSound()",
+                "minecraft:entity.cow.ambient"
+            ),
+            "COW_HURT" to Variant(
+                "net.minecraft.sounds.SoundEvents.COW_SOUNDS.get(net.minecraft.world.entity.animal.cow.CowSoundVariants.SoundSet.CLASSIC)",
+                ".hurtSound()",
+                "minecraft:entity.cow.hurt"
+            ),
+            "COW_DEATH" to Variant(
+                "net.minecraft.sounds.SoundEvents.COW_SOUNDS.get(net.minecraft.world.entity.animal.cow.CowSoundVariants.SoundSet.CLASSIC)",
+                ".deathSound()",
+                "minecraft:entity.cow.death"
+            ),
+            "COW_STEP" to Variant(
+                "net.minecraft.sounds.SoundEvents.COW_SOUNDS.get(net.minecraft.world.entity.animal.cow.CowSoundVariants.SoundSet.CLASSIC)",
+                ".stepSound()",
+                "minecraft:entity.cow.step"
             )
         )
         private val holders = mapOf(
             "GENERIC_EAT" to "minecraft:entity.generic.eat",
-            "ITEM_BREAK" to "minecraft:entity.item.break"
+            "ITEM_BREAK" to "minecraft:entity.item.break",
+            "CHICKEN_STEP" to "minecraft:entity.chicken.step",
+            "PIG_STEP" to "minecraft:entity.pig.step",
+            "PIG_SADDLE" to "minecraft:entity.pig.saddle",
+            "WOLF_STEP" to "minecraft:entity.wolf.step",
+            "WOLF_ARMOR_BREAK" to "minecraft:item.wolf_armor.break",
+            "SHIELD_BLOCK" to "minecraft:item.shield.block",
+            "SHIELD_BREAK" to "minecraft:item.shield.break",
+            "GENERIC_EXPLODE" to "minecraft:entity.generic.explode",
+            "HONEY_DRINK" to "minecraft:item.honey_bottle.drink",
+            "OMINOUS_BOTTLE_DISPOSE" to "minecraft:item.ominous_bottle.dispose",
+            "HORSE_ARMOR" to "minecraft:entity.horse.armor",
+            "HORSE_SADDLE" to "minecraft:entity.horse.saddle",
+            "STRIDER_SADDLE" to "minecraft:entity.strider.saddle",
+            "CAMEL_SADDLE" to "minecraft:entity.camel.saddle",
+            "LLAMA_SWAG" to "minecraft:entity.llama.swag",
+            "SOUL_ESCAPE" to "minecraft:particle.soul_escape",
+            "UI_BUTTON_CLICK" to "minecraft:ui.button.click",
+            "WIND_CHARGE_BURST" to "minecraft:entity.wind_charge.wind_burst",
+            "BREEZE_WIND_CHARGE_BURST" to "minecraft:entity.breeze.wind_burst",
+            "RAID_HORN" to "minecraft:event.raid.horn",
+            "RESPAWN_ANCHOR_DEPLETE" to "minecraft:block.respawn_anchor.deplete"
         )
 
         /** Exact source field names used by the pass's textual prefilter. */
@@ -71,16 +192,20 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
     private val failures = IdentityHashMap<CompilationUnit, String>()
     private val report = mutableListOf<ReportNote>()
     private var generated = false
+    private val usedVariants = linkedSetOf<String>()
 
     init {
         for (unit in units) {
             val reportSize = report.size
             val generatedBefore = generated
+            val variantsBefore = usedVariants.toSet()
             try {
                 bind(unit)
             } catch (failure: RuntimeException) {
                 while (report.size > reportSize) report.removeAt(report.lastIndex)
                 generated = generatedBefore
+                usedVariants.clear()
+                usedVariants.addAll(variantsBefore)
                 failures[unit] = failure.message ?: failure.toString()
             }
         }
@@ -93,11 +218,12 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
 
     fun generated(): Map<Path, String> {
         if (!generated) return emptyMap()
+        val emittedVariants = variants.entries.filter { it.key in usedVariants }
         val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacySoundEvents.java.template")) {
             "no template LegacySoundEvents"
         }.bufferedReader().use { it.readText() }
             .replace("@PACKAGE@", helperPackage)
-            .replace("@FIELDS@", variants.entries.joinToString("\n\n") { (name, value) ->
+            .replace("@FIELDS@", emittedVariants.joinToString("\n\n") { (name, value) ->
                 "    /** 1.21.1 ${value.id}; accepted only from the canonical 26.1.2 adult CLASSIC registry holder. */\n" +
                     "    public static final SoundEvent $name = requireCanonical(\"$name\", \"${value.id}\", " +
                     "requireClassicEntry(\"$name\", ${value.classicEntry})${value.holderPath});"
@@ -166,6 +292,7 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
                            field: ResolvedFieldDeclaration) {
         if (field.name in variants) {
             generated = true
+            usedVariants.add(field.name)
             note(unit, access, field.name, variants.getValue(field.name).id, "canonical cached adult CLASSIC sound")
             val scopeComment = access.scope.comment.map { it.clone() }.orElse(null)
             unitActions += {
@@ -183,6 +310,7 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
                          field: ResolvedFieldDeclaration, rewrittenImports: MutableSet<ImportDeclaration>) {
         if (field.name in variants) {
             generated = true
+            usedVariants.add(field.name)
             val imported = unit.imports.firstOrNull { it.isStatic && !it.isAsterisk && it.nameAsString == "$SOUND_EVENTS.${field.name}" }
             if (imported != null) {
                 if (rewrittenImports.add(imported)) unitActions += { imported.setName("$helper.${field.name}") }

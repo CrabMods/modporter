@@ -12,9 +12,11 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.rules.neoforge1211to2612.Neo2612ClientDamageAmount
 import com.modporter.rules.neoforge1211to2612.Neo2612DamageOverrides
 import com.modporter.rules.neoforge1211to2612.Neo2612EntityKill
 import com.modporter.rules.neoforge1211to2612.Neo2612EntityHurtDefaults
+import com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins
 import com.modporter.rules.neoforge1211to2612.Neo2612PrintedSource
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -296,6 +298,61 @@ class Neo2612DamageOverridesTest {
         assertTrue(client.annotations.single { it.nameAsString == "Override" }.isMarkerAnnotationExpr, printed)
     }
 
+    @Test fun `invulnerable plus negated client guarded hurt splits into identical hurtServer and hurtClient hooks`() {
+        val source = mapOf("fixture/GuardedBoat.java" to """
+            package fixture;
+            import net.minecraft.world.damagesource.DamageSource;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.Level;
+            public class GuardedBoat extends Entity {
+                private final boolean removed;
+                public GuardedBoat(Level level, boolean removed) {
+                    super(level);
+                    this.removed = removed;
+                }
+                public boolean isRemoved() { return removed; }
+                @Override public boolean hurt(DamageSource source, float amount) {
+                    if (this.isInvulnerableTo(source)) {
+                        return false;
+                    } else if (!this.level().isClientSide && !this.isRemoved()) {
+                        Trace.add("boat:" + amount);
+                        return true;
+                    } else {
+                        return true;
+                    }
+                }
+            }
+        """)
+        val oldProject = project("guarded-boat-old", oldApi(), source)
+        val rule = Neo2612DamageOverrides(oldProject.units, oldProject.solver)
+        oldProject.units.flatMap(rule::plan).forEach { it() }
+        val printed = print(oldProject)
+        val boatPrinted = printed.getValue("fixture/GuardedBoat.java")
+        assertContains(boatPrinted, "isInvulnerableToBase(source)")
+        assertContains(boatPrinted, "public boolean hurtServer(net.minecraft.server.level.ServerLevel serverLevel, DamageSource source, float amount)")
+        assertContains(boatPrinted, "public boolean hurtClient(DamageSource source)")
+
+        val targetHarness = mapOf("fixture/Trace.java" to trace(), "fixture/Harness.java" to """
+            package fixture;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.damagesource.DamageSource;
+            import net.minecraft.world.level.Level;
+            public class Harness {
+                public static String run() {
+                    var sl = new ServerLevel();
+                    var cl = new Level(true);
+                    var src = new DamageSource(null);
+                    boolean s1 = new GuardedBoat(sl, false).hurtServer(sl, src, 3.0F);
+                    boolean s2 = new GuardedBoat(sl, true).hurtServer(sl, src, 5.0F);
+                    boolean c1 = new GuardedBoat(cl, false).hurtClient(src);
+                    return Trace.value() + ";" + s1 + "," + s2 + "," + c1;
+                }
+            }
+        """)
+        assertEquals("boat:3.0;true,true,true",
+            compileAndRun("guarded-boat-run", printed + targetApi() + targetHarness, "fixture.Harness"))
+    }
+
     @Test fun `client amount effects and existing split hooks refuse atomically`() {
         val effectful = mapOf("fixture/Bad.java" to """
             package fixture;
@@ -312,9 +369,15 @@ class Neo2612DamageOverridesTest {
             }
         """)
         val bad = project("bad-client", oldApi(), effectful)
+        put(bad.root, "gradle.properties", "mod_id=example\n")
         val before = print(bad)
         val error = assertFailsWith<IllegalArgumentException> { Neo2612DamageOverrides(bad.units, bad.solver) }
         assertContains(error.message.orEmpty(), "client branch")
+        assertEquals(before, print(bad))
+        val clientBad = assertFailsWith<IllegalArgumentException> {
+            Neo2612DamageOverrides(bad.units, bad.solver, clientAmount = Neo2612ClientDamageAmount(bad.root, Neo2612GeneratedMixins()))
+        }
+        assertContains(clientBad.message.orEmpty(), "client branch")
         assertEquals(before, print(bad))
 
         val collision = mapOf("fixture/BadHook.java" to """
@@ -333,6 +396,47 @@ class Neo2612DamageOverridesTest {
         val hookBefore = print(hooked)
         assertFailsWith<IllegalArgumentException> { Neo2612DamageOverrides(hooked.units, hooked.solver) }
         assertEquals(hookBefore, print(hooked))
+    }
+
+    @Test fun `client-amount Entity hurt overrides use DualSideBridge cleanly`() {
+        val crystal = mapOf("fixture/Crystal.java" to """
+            package fixture;
+            import net.minecraft.world.damagesource.DamageSource;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.Level;
+            public class Crystal extends Entity {
+                public Crystal(Level level) { super(level); }
+                @Override public boolean hurt(DamageSource source, float amount) {
+                    if (source.getEntity() instanceof net.minecraft.world.entity.LivingEntity attacker) {
+                        Trace.add("attacker:" + attacker);
+                    }
+                    if (!this.level().isClientSide) {
+                        Trace.add("crystal:" + amount);
+                    }
+                    return !this.isInvulnerableTo(source) && super.hurt(source, amount);
+                }
+            }
+        """)
+        val proj = project("dual-side", oldApi(), crystal)
+        put(proj.root, "gradle.properties", "mod_id=example\n")
+        val mixins = Neo2612GeneratedMixins()
+        val clientAmt = Neo2612ClientDamageAmount(proj.root, mixins)
+        val defaults = Neo2612EntityHurtDefaults(proj.units)
+        val overrides = Neo2612DamageOverrides(proj.units, proj.solver, clientAmount = clientAmt)
+        proj.units.forEach { u -> (defaults.plan(u) + overrides.plan(u) + clientAmt.lateActions(u)).forEach { it() } }
+        val printed = proj.units.associate { unit ->
+            val relative = proj.root.resolve("src/main/java").relativize(unit.storage.orElseThrow().path).toString().replace('\\', '/')
+            val text = clientAmt.printed(unit, LexicalPreservingPrinter.print(unit))
+            relative to text
+        }
+        val code = printed.getValue("fixture/Crystal.java")
+        assertContains(code, "LegacyClientDamageAmount")
+        assertContains(code, clientAmt.bridge)
+        assertContains(code, "public boolean hurtServer(net.minecraft.server.level.ServerLevel")
+        assertContains(code, "public boolean hurtClient(DamageSource source)")
+        assertContains(code, "this.${clientAmt.bridge}(source, 0.0F)")
+        assertContains(code, "super.hurtClient(source)")
+        assertContains(code, "this.isInvulnerableToBase(source)")
     }
 
     @Test fun `passive mixin entities are excluded and explicit mixin hurt overrides fail closed`() {

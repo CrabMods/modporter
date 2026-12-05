@@ -17,9 +17,10 @@ import java.util.IdentityHashMap
 
 /** Compare executable structure and comment contents independently of parser attachment. */
 internal object Neo2612PrintedSource {
+    private fun java25Parser() = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25))
+
     fun reparseMethod(method: MethodDeclaration): MethodDeclaration {
-        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
-        val parsed = parser.parseMethodDeclaration(method.toString())
+        val parsed = java25Parser().parseMethodDeclaration(method.toString())
         check(parsed.isSuccessful) { "Cannot reprint ${method.nameAsString}: ${parsed.problems}" }
         return parsed.result.orElseThrow()
     }
@@ -125,8 +126,9 @@ internal object Neo2612PrintedSource {
         val open = text.indexOf('(')
         if (open < 0 || !anonymousHeader.matches(text.substring(0, open))) return null
         val planned = "new " + creation.type.toString() + text.substring(open)
-        val parsed = com.github.javaparser.StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>(planned)
-        return com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(parsed)
+        val parsed = java25Parser().parseExpression<com.github.javaparser.ast.expr.Expression>(planned)
+        if (!parsed.isSuccessful || !parsed.result.isPresent) return null
+        return com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(parsed.result.orElseThrow())
     }
     private val anonymousHeader = Regex("""new\s+[\p{L}\p{N}_$.<>?,\s\[\]]+""")
 

@@ -317,4 +317,19 @@ class Neo2612BuildLogicTest {
         val second = logic.modDevTestClasspath(root, texts + first.texts)
         assertEquals(emptyMap(), second.texts)
     }
+
+    @Test fun `migrated build scripts drop -Werror while preserving Xlint flags`() {
+        val pass = Neo2612BuildPass(context(), sourceLoaderVersion = { "21.1.230" })
+        val chainedGroovy = """compileJava.options.compilerArgs << "-Xlint:all,-classfile,-processing,-deprecation" << "-Werror""""
+        assertEquals(
+            """compileJava.options.compilerArgs << "-Xlint:all,-classfile,-processing,-deprecation"""",
+            pass.relaxMigratedCompilerWarnings(chainedGroovy)
+        )
+        val listed = """options.compilerArgs.addAll(listOf("-Xlint:all", "-Werror"))"""
+        assertEquals("""options.compilerArgs.addAll(listOf("-Xlint:all"))""", pass.relaxMigratedCompilerWarnings(listed))
+        val standaloneAdd = "options.compilerArgs.add(\"-Xlint:all\")\noptions.compilerArgs.add(\"-Werror\")\n"
+        assertEquals("options.compilerArgs.add(\"-Xlint:all\")\n", pass.relaxMigratedCompilerWarnings(standaloneAdd))
+        val standaloneAppend = "compileJava.options.compilerArgs << '-Werror'\ncompileJava.options.encoding = 'UTF-8'\n"
+        assertEquals("compileJava.options.encoding = 'UTF-8'\n", pass.relaxMigratedCompilerWarnings(standaloneAppend))
+    }
 }

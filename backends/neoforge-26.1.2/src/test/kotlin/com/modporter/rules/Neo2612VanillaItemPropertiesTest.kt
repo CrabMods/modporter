@@ -82,8 +82,9 @@ class Neo2612VanillaItemPropertiesTest {
             "net/minecraft/world/level/ItemLike.java" to "package net.minecraft.world.level; public interface ItemLike { net.minecraft.world.item.Item asItem(); }",
             "net/minecraft/world/item/Item.java" to "package net.minecraft.world.item; public class Item implements net.minecraft.world.level.ItemLike { public Item asItem() { return this; } }",
             "net/minecraft/world/item/Items.java" to "package net.minecraft.world.item; public class Items { public static final Item SHIELD = new Item(), OTHER = new Item(), AIR = new Item(); }",
-            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public record ItemStack(Item getItem) {}",
+            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public record ItemStack(Item getItem) { public ItemStack copy() { return new ItemStack(getItem); } }",
             "net/minecraft/world/entity/ItemOwner.java" to "package net.minecraft.world.entity; public interface ItemOwner {}",
+            "net/minecraft/world/entity/decoration/ItemFrame.java" to "package net.minecraft.world.entity.decoration; public class ItemFrame implements net.minecraft.world.entity.ItemOwner {}",
             "net/minecraft/world/entity/LivingEntity.java" to """
                 package net.minecraft.world.entity;
                 public class LivingEntity implements ItemOwner {
@@ -132,6 +133,14 @@ class Neo2612VanillaItemPropertiesTest {
                         equal(Float.NEGATIVE_INFINITY,new LegacyItemVisuals.Numeric(Identifier.parse("minecraft:unknown")).get(shield,null,null,0));
                         LegacyItemVisuals.registerProperty(Items.OTHER,key,(s,l,e,seed)->0.75F);
                         equal(0.75F,property.get(other,null,null,0));
+                        var tint=new LegacyItemVisuals.Tint(0);
+                        if (tint.calculate(other,null,null)!=-1) throw new AssertionError("expected -1 for unregistered item tint");
+                        LegacyItemVisuals.registerColor((s,l)->0x609860,Items.SHIELD);
+                        if (tint.calculate(shield,null,null)!=0xFF609860) throw new AssertionError("expected 24-bit rgb tint promoted to opaque ARGB");
+                        LegacyItemVisuals.registerColor((s,l)->{ if (s == shield) throw new AssertionError("expected copied stack in tint callback"); return 0x609860; }, Items.SHIELD);
+                        if (tint.calculate(shield,null,null)!=0xFF609860) throw new AssertionError("expected copied stack tint promoted to opaque ARGB");
+                        LegacyItemVisuals.registerColor((s,l)->0x80112233,Items.OTHER);
+                        if (tint.calculate(other,null,null)!=0x80112233) throw new AssertionError("expected explicit alpha preserved");
                     }
                 }
             """)

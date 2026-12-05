@@ -28,8 +28,15 @@ class Neo2612PlayerInputContractsTest {
             "com/mojang/blaze3d/platform/Window.java" to "package com.mojang.blaze3d.platform; public class Window { public long getWindow() { return 0; } }",
             "com/mojang/blaze3d/platform/InputConstants.java" to "package com.mojang.blaze3d.platform; public class InputConstants { public static boolean isKeyDown(long handle, int key) { return false; } public static Object getKey(int key, int scan) { return null; } }",
             "net/minecraft/core/Direction.java" to "package net.minecraft.core; public class Direction { public Object getNormal() { return null; } }",
+            "net/minecraft/world/level/Level.java" to "package net.minecraft.world.level; public class Level {}",
+            "net/minecraft/core/BlockPos.java" to "package net.minecraft.core; public class BlockPos { public static final BlockPos ZERO = new BlockPos(); }",
+            "com/mojang/authlib/GameProfile.java" to "package com.mojang.authlib; public class GameProfile {}",
+            "net/minecraft/world/phys/Vec3.java" to "package net.minecraft.world.phys; public class Vec3 { public static final Vec3 ZERO = new Vec3(); public static Vec3 atBottomCenterOf(net.minecraft.core.BlockPos pos) { return null; } }",
+            "net/minecraft/world/InteractionHand.java" to "package net.minecraft.world; public enum InteractionHand { MAIN_HAND }",
+            "net/minecraft/world/InteractionResult.java" to "package net.minecraft.world; public enum InteractionResult { PASS, SUCCESS }",
+            "net/minecraft/world/entity/Entity.java" to "package net.minecraft.world.entity; import net.minecraft.world.*; import net.minecraft.world.entity.player.Player; import net.minecraft.world.phys.Vec3; public class Entity { public InteractionResult interact(Player p, InteractionHand h) { return InteractionResult.PASS; } public InteractionResult interactAt(Player p, Vec3 vec, InteractionHand h) { return InteractionResult.PASS; } }",
             "net/minecraft/world/entity/player/Inventory.java" to "package net.minecraft.world.entity.player; public class Inventory { public java.util.List<Object> offhand; }",
-            "net/minecraft/world/entity/player/Player.java" to "package net.minecraft.world.entity.player; public class Player { public void displayClientMessage(String text, boolean overlay) {} }",
+            "net/minecraft/world/entity/player/Player.java" to "package net.minecraft.world.entity.player; public class Player { public Player(net.minecraft.world.level.Level l, net.minecraft.core.BlockPos p, float y, com.mojang.authlib.GameProfile g) {} public boolean isSpectator() { return false; } public boolean isCreative() { return false; } public void displayClientMessage(String text, boolean overlay) {} }",
             "net/minecraft/client/player/LocalPlayer.java" to "package net.minecraft.client.player; public class LocalPlayer extends net.minecraft.world.entity.player.Player { @Override public void displayClientMessage(String text, boolean overlay) {} }",
             "net/neoforged/neoforge/event/level/BlockEvent.java" to "package net.neoforged.neoforge.event.level; public class BlockEvent { public static class BreakEvent {} }"
         ).forEach { (path, value) -> put(api, path, value) }
@@ -207,5 +214,49 @@ class Neo2612PlayerInputContractsTest {
         val result = pass(source, api)
         assertTrue(result.errors.any { "list identity has no 26.1.2 counterpart" in it }, result.errors.joinToString())
         assertEquals(before, file.readText())
+    }
+
+    @Test fun `anonymous Player uses 2-arg constructor and Entity interact and interactAt combine cleanly`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/InteractEntity.java", """
+            package example;
+            import com.mojang.authlib.GameProfile;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.world.InteractionResult;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.phys.Vec3;
+            class InteractEntity extends Entity {
+                Player make(Level level, BlockPos pos, float yaw, GameProfile profile) {
+                    return new Player(level, pos, yaw, profile) {
+                        @Override public boolean isSpectator() { return false; }
+                        @Override public boolean isCreative() { return true; }
+                    };
+                }
+                @Override public InteractionResult interact(Player player, InteractionHand hand) {
+                    return super.interact(player, hand);
+                }
+                @Override public InteractionResult interactAt(Player player, Vec3 vec, InteractionHand hand) {
+                    return super.interactAt(player, vec, hand);
+                }
+                void callOther(InteractEntity other, Player player, InteractionHand hand) {
+                    other.interact(player, hand);
+                    other.interactAt(player, Vec3.ZERO, hand);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue(output.contains("new Player(level, profile)"), output)
+        assertTrue(output.contains("this.setPos(net.minecraft.world.phys.Vec3.atBottomCenterOf(pos));"), output)
+        assertTrue(output.contains("public net.minecraft.world.level.GameType gameMode()"), output)
+        assertTrue(output.contains("public net.minecraft.world.InteractionResult interact(net.minecraft.world.entity.player.Player modporterPlayer, net.minecraft.world.InteractionHand modporterHand, net.minecraft.world.phys.Vec3 modporterLocation)"), output)
+        assertTrue(output.contains("this.modporter\$interactAt(modporterPlayer, modporterLocation, modporterHand)"), output)
+        assertTrue(output.contains("this.modporter\$interact(modporterPlayer, modporterHand, modporterLocation)"), output)
+        assertTrue(output.contains("other.interact(player, hand, net.minecraft.world.phys.Vec3.ZERO);"), output)
+        assertTrue(output.contains("other.interact(player, hand, Vec3.ZERO);"), output)
     }
 }

@@ -63,6 +63,7 @@ class Neo2612ItemVisuals {
         hasColors = true
     }
     private var modId: String? = null
+    private var cachedNonAir: Pair<List<CompilationUnit>, Neo2612NonAirItems>? = null
     private val helpers get() = "com.modporter.generated.${requireNotNull(modId)}.v2612.client.LegacyItemVisuals"
     val propertyType get() = "${requireNotNull(modId)}:modporter_legacy_property"
     val tintType get() = "${requireNotNull(modId)}:modporter_legacy_tint"
@@ -92,13 +93,17 @@ class Neo2612ItemVisuals {
         val actions = mutableListOf<() -> Unit>()
         val imports = unit.imports.map { it.nameAsString }
         if (imports.none { it.contains("ItemProperties") || it.contains("RegisterColorHandlersEvent") }) return actions
-        val nonAir by lazy { Neo2612NonAirItems(projectUnits) }
+        val nonAir by lazy {
+            cachedNonAir?.takeIf { it.first === projectUnits }?.second
+                ?: Neo2612NonAirItems(projectUnits).also { cachedNonAir = projectUnits to it }
+        }
         // Only an actual item property or item colour registration needs the owning namespace: a
         // block colour handler in the same file (Registrate's BlockBuilder) is not this contract.
         val id by lazy { owner(project) }
         val calls = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "register" }
         val rewritten = linkedSetOf<MethodCallExpr>()
         val boundEvents = mutableListOf<com.github.javaparser.ast.type.Type>()
+        val seenColorMethods = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodDeclaration, Boolean>())
         val owners = setOf("net.minecraft.client.renderer.item.ItemProperties", "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Item")
         for (call in calls) {
             // A method reference argument can leave an unrelated receiver's overloads ambiguous to
@@ -122,7 +127,48 @@ class Neo2612ItemVisuals {
                 }
                 properties += property
                 rewritten += call
-                actions += { call.setScope(StaticJavaParser.parseExpression(helpers)); call.setName("registerProperty") }
+                val fn = call.getArgument(2) as? ObjectCreationExpr
+                val fnTypeName = fn?.type?.nameAsString
+                val fnResolvedFqn = fn?.let { runCatching { it.type.resolve().asReferenceType().qualifiedName }.getOrNull() }
+                val isLegacyPropFn = fn != null && fn.anonymousClassBody.isPresent && fnResolvedFqn in setOf(
+                    "net.minecraft.client.renderer.item.ClampedItemPropertyFunction",
+                    "net.minecraft.client.renderer.item.ItemPropertyFunction"
+                )
+                val isClamped = fnResolvedFqn == "net.minecraft.client.renderer.item.ClampedItemPropertyFunction"
+                actions += {
+                    call.setScope(StaticJavaParser.parseExpression(helpers))
+                    call.setName("registerProperty")
+                    if (isLegacyPropFn && fn != null) {
+                        fn.setType(StaticJavaParser.parseClassOrInterfaceType("$helpers.PropertyFunction"))
+                        for (m in fn.anonymousClassBody.orElseThrow().filterIsInstance<MethodDeclaration>()) {
+                            if (m.nameAsString == "unclampedCall" && m.parameters.size == 4) {
+                                m.setName("call")
+                                if (isClamped) {
+                                    for (ret in m.findAll(ReturnStmt::class.java)) {
+                                        val retExpr = ret.expression.orElse(null) ?: continue
+                                        ret.setExpression(
+                                            MethodCallExpr(
+                                                StaticJavaParser.parseExpression("net.minecraft.util.Mth"),
+                                                "clamp",
+                                                com.github.javaparser.ast.NodeList(
+                                                    retExpr.clone(),
+                                                    StaticJavaParser.parseExpression("0.0F"),
+                                                    StaticJavaParser.parseExpression("1.0F")
+                                                )
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (fnTypeName != null && unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).none { it.nameAsString == fnTypeName }) {
+                            unit.imports.removeIf { !it.isStatic && it.nameAsString in setOf(
+                                "net.minecraft.client.renderer.item.ClampedItemPropertyFunction",
+                                "net.minecraft.client.renderer.item.ItemPropertyFunction"
+                            ) }
+                        }
+                    }
+                }
             } else if (owner == "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Item") {
                 // A library's item colour listeners are its own contract (Neo2612LibraryClientContracts).
                 if (Neo2612LibraryClientContracts.isLibrary(project)) continue
@@ -132,53 +178,107 @@ class Neo2612ItemVisuals {
                     val type = it.type.resolve()
                     type.isReferenceType && type.asReferenceType().qualifiedName == owner
                 } ?: throw IllegalArgumentException("Color event must have one source-bound parameter: $method")
-                val uses = method.findAll(NameExpr::class.java).filter { it.nameAsString == parameter.nameAsString }
-                // 1.21.1 RegisterColorHandlersEvent.Item.getBlockColors() was Minecraft's BlockColors; its
-                // getColor(state, null, null, i) is the block's colour without a level, which 26.1.2
-                // BlockTintSource.color(state) gives for the generated block colour layers.
-                fun isNull(expression: Expression): Boolean = when (expression) {
-                    is NullLiteralExpr -> true
-                    is CastExpr -> isNull(expression.expression)
-                    is EnclosedExpr -> isNull(expression.inner)
-                    else -> false
-                }
-                val blockReads = uses.mapNotNull { use ->
-                    val colors = (use.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === use && it.nameAsString == "getBlockColors" && it.arguments.isEmpty() }
-                        ?: return@mapNotNull null
-                    val read = (colors.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === colors && it.nameAsString == "getColor" && it.arguments.size == 4 &&
-                        isNull(it.getArgument(1)) && isNull(it.getArgument(2)) }
-                        ?: throw IllegalArgumentException("Item colour reads 1.21.1 block colours other than getColor(state, null, null, tint): $method")
-                    use to read
-                }
-                require(uses.all { use ->
-                    val parent = use.parentNode.orElse(null)
-                    blockReads.any { it.first === use } || (parent is MethodCallExpr && parent.scope.orElse(null) === use && parent.nameAsString == "register")
-                }) { "Color event has non-registration behavior requiring an explicit lifecycle rule: $method" }
-                // The generated table never holds AIR (LegacyItemVisuals#registerColor rejects it), so its colours run only for
-                // non-empty stacks; a registration that may resolve to AIR had a 1.21.1 empty-stack colour and fails closed here.
-                val air = call.arguments.drop(1).mapNotNull { nonAir.reason(it) }
-                require(air.isEmpty()) {
-                    "1.21.1 item colour registration may resolve to minecraft:air (ItemColors#register stored asItem(), AIR for a block " +
-                        "without a registered BlockItem, and getColor ran that colour for empty stacks): ${air.joinToString("; ")}"
-                }
-                for ((_, read) in blockReads) {
-                    needsBlockTints = true
-                    val tints = "com.modporter.generated.$id.v2612.client.LegacyBlockTints"
-                    actions += { read.replace(MethodCallExpr(StaticJavaParser.parseExpression(tints), "color",
-                        com.github.javaparser.ast.NodeList(read.getArgument(0).clone(), read.getArgument(3).clone()))) }
-                }
-                hasColors = true
-                rewritten += call
-                boundEvents += parameter.type
                 val isMixinInject = method.annotations.any { it.nameAsString.substringAfterLast('.') == "Inject" }
                 val targetEventType = if (isMixinInject) {
                     "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.ItemTintSources"
                 } else {
                     "net.neoforged.fml.event.lifecycle.FMLClientSetupEvent"
                 }
+                if (seenColorMethods.add(method)) {
+                    val uses = method.findAll(NameExpr::class.java).filter { it.nameAsString == parameter.nameAsString }
+                    // 1.21.1 RegisterColorHandlersEvent.Item.getBlockColors() was Minecraft's BlockColors; its
+                    // getColor(state, null, null, i) is the block's colour without a level, which 26.1.2
+                    // BlockTintSource.color(state) gives for the generated block colour layers.
+                    fun isNull(expression: Expression): Boolean = when (expression) {
+                        is NullLiteralExpr -> true
+                        is CastExpr -> isNull(expression.expression)
+                        is EnclosedExpr -> isNull(expression.inner)
+                        else -> false
+                    }
+                    fun isStatelessGetColor(readCall: MethodCallExpr?): Boolean =
+                        readCall != null && readCall.nameAsString == "getColor" && readCall.arguments.size == 4 &&
+                            isNull(readCall.getArgument(1)) && isNull(readCall.getArgument(2))
+                    val inlineReads = mutableListOf<Pair<NameExpr, MethodCallExpr>>()
+                    val colorLocals = mutableListOf<Pair<NameExpr, com.github.javaparser.ast.body.VariableDeclarator>>()
+                    val localReads = mutableListOf<MethodCallExpr>()
+                    for (use in uses) {
+                        val colors = (use.parentNode.orElse(null) as? MethodCallExpr)?.takeIf {
+                            it.scope.orElse(null) === use && it.nameAsString == "getBlockColors" && it.arguments.isEmpty()
+                        } ?: continue
+                        val directRead = (colors.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === colors }
+                        if (directRead != null) {
+                            require(isStatelessGetColor(directRead)) {
+                                "Item colour reads 1.21.1 block colours other than getColor(state, null, null, tint): $method"
+                            }
+                            inlineReads += use to directRead
+                            continue
+                        }
+                        val declarator = colors.parentNode.orElse(null) as? com.github.javaparser.ast.body.VariableDeclarator
+                        val declExpr = declarator?.parentNode?.orElse(null) as? com.github.javaparser.ast.expr.VariableDeclarationExpr
+                        val statement = declExpr?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt
+                        require(declarator != null && declarator.initializer.orElse(null) === colors &&
+                            declExpr?.variables?.size == 1 && statement?.parentNode?.orElse(null) === method.body.orElse(null) &&
+                            method.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).none {
+                                (it.target as? NameExpr)?.nameAsString == declarator.nameAsString
+                            }) {
+                            "Item colour reads 1.21.1 block colours other than getColor(state, null, null, tint): $method"
+                        }
+                        colorLocals += use to declarator
+                        for (read in method.findAll(NameExpr::class.java).filter {
+                            it.nameAsString == declarator.nameAsString && it.parentNode.orElse(null) !== declarator
+                        }) {
+                            val readCall = (read.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === read }
+                            require(isStatelessGetColor(readCall)) {
+                                "Item colour reads 1.21.1 block colours other than getColor(state, null, null, tint): $method"
+                            }
+                            localReads += readCall!!
+                        }
+                    }
+                    require(uses.all { use ->
+                        val parent = use.parentNode.orElse(null)
+                        inlineReads.any { it.first === use } || colorLocals.any { it.first === use } ||
+                            (parent is MethodCallExpr && parent.scope.orElse(null) === use && parent.nameAsString == "register")
+                    }) { "Color event has non-registration behavior requiring an explicit lifecycle rule: $method" }
+                    val allReads = inlineReads.map { it.second } + localReads
+                    if (allReads.isNotEmpty() || colorLocals.isNotEmpty()) {
+                        val tints = "com.modporter.generated.$id.v2612.client.LegacyBlockTints"
+                        if (allReads.isNotEmpty()) needsBlockTints = true
+                        actions += {
+                            for (read in allReads) {
+                                read.replace(MethodCallExpr(StaticJavaParser.parseExpression(tints), "color",
+                                    com.github.javaparser.ast.NodeList(read.getArgument(0).clone(), read.getArgument(3).clone())))
+                            }
+                            for ((_, declarator) in colorLocals) {
+                                declarator.findAncestor(com.github.javaparser.ast.stmt.ExpressionStmt::class.java).ifPresent { it.remove() }
+                            }
+                            if (unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).none {
+                                    it.nameAsString == "BlockAndTintGetter" && !it.scope.isPresent
+                                } && unit.findAll(NameExpr::class.java).none { it.nameAsString == "BlockAndTintGetter" }) {
+                                unit.imports.removeIf {
+                                    !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.world.level.BlockAndTintGetter"
+                                }
+                            }
+                        }
+                    }
+                    boundEvents += parameter.type
+                    actions += { parameter.setType(targetEventType) }
+                }
+                // The generated table never holds AIR, so its colours run only for non-empty stacks. If a block without a
+                // registered BlockItem (asItem() == AIR) is passed together with an AIR-inert callback, skipping AIR preserves
+                // the 1.21.1 behaviour; otherwise any AIR registration still fails closed.
+                val inert = isAirInertItemColor(call.getArgument(0), projectUnits)
+                val air = call.arguments.drop(1).filter { nonAir.reason(it) != null }
+                val blocked = if (inert) air.filter { !nonAir.isBlockHolderWithoutItem(it) } else air
+                require(blocked.isEmpty()) {
+                    "1.21.1 item colour registration may resolve to minecraft:air (ItemColors#register stored asItem(), AIR for a block " +
+                        "without a registered BlockItem, and getColor ran that colour for empty stacks): ${blocked.joinToString("; ") { nonAir.reason(it) ?: it.toString() }}"
+                }
+                val skipAir = inert && air.isNotEmpty()
+                hasColors = true
+                rewritten += call
                 actions += {
-                    parameter.setType(targetEventType)
-                    call.setScope(StaticJavaParser.parseExpression(helpers)); call.setName("registerColor")
+                    call.setScope(StaticJavaParser.parseExpression(helpers))
+                    call.setName(if (skipAir) "registerColorSkippingAir" else "registerColor")
                 }
             }
         }
@@ -197,6 +297,15 @@ class Neo2612ItemVisuals {
                 .any { it.parentNode.orElse(null) !in rewritten }
             if (!remaining) unit.imports.filter { it.nameAsString == "net.minecraft.client.renderer.item.ItemProperties" }
                 .forEach { imported -> actions += { imported.remove() } }
+            actions += {
+                for (simple in listOf("ClampedItemPropertyFunction", "ItemPropertyFunction")) {
+                    if (unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).none { it.nameAsString == simple } &&
+                        unit.findAll(NameExpr::class.java).none { it.nameAsString == simple }
+                    ) {
+                        unit.imports.removeIf { !it.isStatic && it.nameAsString == "net.minecraft.client.renderer.item.$simple" }
+                    }
+                }
+            }
         }
         return actions
     }
@@ -360,5 +469,148 @@ class Neo2612ItemVisuals {
             string(expression.scope.get(), arguments).lowercase(java.util.Locale.ROOT)
         }
         else -> throw IllegalArgumentException("Identifier is not source-constant: $expression")
+    }
+
+    private fun unwrapParens(expression: Expression): Expression = when (expression) {
+        is EnclosedExpr -> unwrapParens(expression.inner)
+        else -> expression
+    }
+
+    /** True when [expression] is an ItemColor callback proven to return opaque white / untinted (-1 or 0xFFFFFF) for AIR stacks. */
+    private fun isAirInertItemColor(
+        expression: Expression,
+        units: List<CompilationUnit>,
+        seen: MutableSet<MethodDeclaration> = hashSetOf()
+    ): Boolean = when (val expr = unwrapParens(expression)) {
+        is LambdaExpr -> {
+            if (expr.parameters.size != 2) false
+            else isAirInertBody(expr.body, expr.parameters[0].nameAsString)
+        }
+        is MethodReferenceExpr -> {
+            val resolved = runCatching { expr.resolve() }.getOrNull()
+            val decl = resolved?.let {
+                runCatching { (it as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserMethodDeclaration)?.wrappedNode }.getOrNull()
+            } ?: units.flatMap { it.findAll(MethodDeclaration::class.java) }.firstOrNull { m ->
+                m.nameAsString == expr.identifier && m.parameters.size == 2 &&
+                    expr.scope.toString().substringAfterLast('.') == m.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
+                        .map { it.nameAsString }.orElse("")
+            }
+            if (decl == null || decl.parameters.size != 2 || !seen.add(decl)) false
+            else decl.body.map { isAirInertBody(it, decl.parameters[0].nameAsString) }.orElse(false)
+        }
+        else -> false
+    }
+
+    private fun isAirInertBody(body: com.github.javaparser.ast.stmt.Statement, stackParam: String): Boolean {
+        if (body is com.github.javaparser.ast.stmt.ExpressionStmt) {
+            val cond = unwrapParens(body.expression) as? ConditionalExpr ?: return false
+            return (isNonAirItemGuard(cond.condition, stackParam, emptySet()) && isOpaqueWhiteDefault(cond.elseExpr)) ||
+                (isNegatedNonAirGuard(cond.condition, stackParam, emptySet()) && isOpaqueWhiteDefault(cond.thenExpr))
+        }
+        val block = body as? com.github.javaparser.ast.stmt.BlockStmt ?: return false
+        val itemAliases = mutableSetOf<String>()
+        val stmts = block.statements
+        var index = 0
+        while (index < stmts.size) {
+            val stmt = stmts[index]
+            if (stmt is com.github.javaparser.ast.stmt.ExpressionStmt && stmt.expression is VariableDeclarationExpr) {
+                val vde = stmt.expression as VariableDeclarationExpr
+                val allAlias = vde.variables.all { v ->
+                    val init = v.initializer.orElse(null)
+                    if (init != null && isStackGetItem(init, stackParam, itemAliases)) {
+                        itemAliases += v.nameAsString
+                        true
+                    } else false
+                }
+                if (allAlias) {
+                    index++
+                    continue
+                }
+            }
+            break
+        }
+        if (index == stmts.size - 1 && stmts[index] is ReturnStmt) {
+            val ret = unwrapParens((stmts[index] as ReturnStmt).expression.orElse(null) ?: return false)
+            if (ret is ConditionalExpr) {
+                return (isNonAirItemGuard(ret.condition, stackParam, itemAliases) && isOpaqueWhiteDefault(ret.elseExpr)) ||
+                    (isNegatedNonAirGuard(ret.condition, stackParam, itemAliases) && isOpaqueWhiteDefault(ret.thenExpr))
+            }
+            return false
+        }
+        val first = stmts.getOrNull(index) as? com.github.javaparser.ast.stmt.IfStmt ?: return false
+        if (isNegatedNonAirGuard(first.condition, stackParam, itemAliases) && returnsOpaqueWhite(first.thenStmt)) {
+            return true
+        }
+        if (!isNonAirItemGuard(first.condition, stackParam, itemAliases)) return false
+        val elseStmt = first.elseStmt.orElse(null)
+        if (elseStmt != null) return returnsOpaqueWhite(elseStmt)
+        val next = stmts.getOrNull(index + 1) ?: return false
+        return index + 2 == stmts.size && returnsOpaqueWhite(next)
+    }
+
+    private fun returnsOpaqueWhite(stmt: com.github.javaparser.ast.stmt.Statement): Boolean = when (stmt) {
+        is ReturnStmt -> stmt.expression.map { isOpaqueWhiteDefault(it) }.orElse(false)
+        is com.github.javaparser.ast.stmt.BlockStmt -> stmt.statements.singleOrNull()?.let { returnsOpaqueWhite(it) } == true
+        else -> false
+    }
+
+    private fun isOpaqueWhiteDefault(expression: Expression): Boolean = when (val expr = unwrapParens(expression)) {
+        is UnaryExpr -> expr.operator == UnaryExpr.Operator.MINUS &&
+            (unwrapParens(expr.expression) as? IntegerLiteralExpr)?.asNumber()?.toLong() == 1L
+        is IntegerLiteralExpr -> expr.asNumber().toLong().toInt().let { it == -1 || it == 0xFFFFFF }
+        is MethodCallExpr -> expr.nameAsString == "opaque" && expr.arguments.size == 1 && isOpaqueWhiteDefault(expr.getArgument(0))
+        else -> false
+    }
+
+    private fun isStackGetItem(expr: Expression, stackParam: String, itemAliases: Set<String>): Boolean = when (val e = unwrapParens(expr)) {
+        is NameExpr -> e.nameAsString in itemAliases
+        is MethodCallExpr -> e.nameAsString == "getItem" && e.arguments.isEmpty() &&
+            (e.scope.map { unwrapParens(it) }.orElse(null) as? NameExpr)?.nameAsString == stackParam
+        else -> false
+    }
+
+    private fun isItemsAir(expr: Expression): Boolean {
+        val fa = unwrapParens(expr) as? FieldAccessExpr ?: return false
+        if (fa.nameAsString != "AIR") return false
+        val resolved = runCatching { fa.resolve() }.getOrNull()
+        return if (resolved != null && resolved.isField) {
+            resolved.asField().declaringType().qualifiedName == "net.minecraft.world.item.Items"
+        } else {
+            fa.scope.toString().substringAfterLast('.') == "Items"
+        }
+    }
+
+    private fun isBlockItemType(type: com.github.javaparser.ast.type.Type): Boolean {
+        val cit = type as? com.github.javaparser.ast.type.ClassOrInterfaceType ?: return false
+        val resolved = runCatching { cit.resolve().asReferenceType() }.getOrNull()
+        if (resolved != null) {
+            if (resolved.qualifiedName == "net.minecraft.world.item.BlockItem") return true
+            return runCatching { resolved.allAncestors.any { it.qualifiedName == "net.minecraft.world.item.BlockItem" } }.getOrDefault(false)
+        }
+        return cit.nameAsString == "BlockItem" && cit.findCompilationUnit().map { cu ->
+            cu.imports.any { !it.isStatic && (it.nameAsString == "net.minecraft.world.item.BlockItem" || (it.isAsterisk && it.nameAsString == "net.minecraft.world.item")) }
+        }.orElse(false)
+    }
+
+    private fun isNonAirItemGuard(cond: Expression, stackParam: String, itemAliases: Set<String>): Boolean = when (val c = unwrapParens(cond)) {
+        is BinaryExpr -> when (c.operator) {
+            BinaryExpr.Operator.AND -> isNonAirItemGuard(c.left, stackParam, itemAliases) || isNonAirItemGuard(c.right, stackParam, itemAliases)
+            BinaryExpr.Operator.NOT_EQUALS -> (isStackGetItem(c.left, stackParam, itemAliases) && isItemsAir(c.right)) ||
+                (isStackGetItem(c.right, stackParam, itemAliases) && isItemsAir(c.left))
+            else -> false
+        }
+        is InstanceOfExpr -> isStackGetItem(c.expression, stackParam, itemAliases) && isBlockItemType(c.type)
+        is UnaryExpr -> c.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT && isNegatedNonAirGuard(c.expression, stackParam, itemAliases)
+        else -> false
+    }
+
+    private fun isNegatedNonAirGuard(cond: Expression, stackParam: String, itemAliases: Set<String>): Boolean = when (val c = unwrapParens(cond)) {
+        is UnaryExpr -> c.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT && isNonAirItemGuard(c.expression, stackParam, itemAliases)
+        is MethodCallExpr -> c.nameAsString == "isEmpty" && c.arguments.isEmpty() &&
+            (c.scope.map { unwrapParens(it) }.orElse(null) as? NameExpr)?.nameAsString == stackParam
+        is BinaryExpr -> c.operator == BinaryExpr.Operator.EQUALS &&
+            ((isStackGetItem(c.left, stackParam, itemAliases) && isItemsAir(c.right)) ||
+                (isStackGetItem(c.right, stackParam, itemAliases) && isItemsAir(c.left)))
+        else -> false
     }
 }

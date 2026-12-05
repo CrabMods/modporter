@@ -140,7 +140,9 @@ class Neo2612BuildPass(
                                 val slimArchive = retireCreateSlimRefmap(dir, devRuns)
                                 wireCreateCatnip(dir, slimArchive, dependencyPlan.finalProperties["ponder_version"])
                             } else build
-                            wireNeoGradleRuntime(dir, Neo2612Packaging.migrate(nativeBuild, kotlinDsl), kotlinDsl)
+                            relaxMigratedCompilerWarnings(
+                                wireNeoGradleRuntime(dir, Neo2612Packaging.migrate(nativeBuild, kotlinDsl), kotlinDsl)
+                            )
                         }
                     }
                 }
@@ -508,6 +510,17 @@ class Neo2612BuildPass(
             if (scopes.none { match.range.first in it }) continue
             result = result.replaceRange(requireNotNull(match.groups[1]).range, context.target.javaRelease.toString())
         }
+        return result
+    }
+
+    internal fun relaxMigratedCompilerWarnings(script: String): String {
+        if ("-Werror" !in script) return script
+        var result = script
+        result = result.replace(Regex("""(?m)^[ \t]*(?:[A-Za-z0-9_.]+\.)?compilerArgs\s*<<\s*["']-Werror["']\s*;?\r?\n?"""), "")
+        result = result.replace(Regex("""(?m)^[^\r\n]*compilerArgs\s*\.\s*add\(\s*["']-Werror["']\s*\)\s*;?\r?\n?"""), "")
+        result = result.replace(Regex("""\s*<<\s*["']-Werror["']"""), "")
+        result = result.replace(Regex("""["']-Werror["']\s*,\s*"""), "")
+        result = result.replace(Regex("""\s*,\s*["']-Werror["']"""), "")
         return result
     }
 

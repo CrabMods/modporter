@@ -8,6 +8,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
@@ -75,6 +76,7 @@ internal class Neo2612EntityPhysicalContracts(
         planExperienceSignatures()
         planCollisionSignatures()
         planNoPhysicsEmptyChecks()
+        planInsideBlockEffects()
         planSyncField()
         planArrowState()
     }
@@ -109,9 +111,13 @@ internal class Neo2612EntityPhysicalContracts(
         for (unit in units) {
             for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == OLD_FLUID && it.arguments.isEmpty() }) {
                 val resolved = resolve(call, "fluid hook call")
-                if (parameters(resolved).isEmpty() &&
+                if (parameters(resolved).isEmpty() && resolved.returnType.describe() == "boolean" &&
                     (resolved.declaringType().qualifiedName == ENTITY || resolved.qualifiedSignature in migrated)) {
-                    throw IllegalArgumentException("A source call to migrated 1.21.1 Entity#$OLD_FLUID has no proven 26.1.2 call-site contract: $call")
+                    require(!Neo2612EntityRendering.isMixinUnit(unit)) {
+                        "Mixin $OLD_FLUID call cannot be rewritten automatically: $call"
+                    }
+                    add(unit) { call.setName(NEW_FLUID) }
+                    used += "Renamed source Entity#$OLD_FLUID() call to 26.1.2 `$NEW_FLUID()`."
                 }
             }
             for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == OLD_FLUID }) {
@@ -158,10 +164,19 @@ internal class Neo2612EntityPhysicalContracts(
                     IllegalArgumentException("A 1.21.1 $EXPERIENCE call outside a method has no captured 26.1.2 ServerLevel: $call")
                 }
                 val plan = byMethod[owner]
-                require(plan != null && owned(call, owner) && call.scope.orElse(null) is SuperExpr) {
-                    "A zero-argument 1.21.1 $EXPERIENCE call can only be threaded from super inside its migrated override: $call"
+                if (plan != null && owned(call, owner) && call.scope.orElse(null) is SuperExpr) {
+                    plan.superCalls += call
+                    continue
                 }
-                plan.superCalls += call
+                val levelArg = if (owned(call, owner)) provenExperienceLevelArg(call, owner) else null
+                if (levelArg != null) {
+                    add(unit) { call.addArgument(levelArg) }
+                    used += "Threaded proven enclosing ServerLevel into source `$EXPERIENCE()` call."
+                    continue
+                }
+                throw IllegalArgumentException(
+                    "A zero-argument 1.21.1 $EXPERIENCE call can only be threaded from super inside its migrated override: $call"
+                )
             }
             for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == EXPERIENCE }) {
                 if (legacyExperience(resolve(reference, "experience method reference"))) {
@@ -177,6 +192,58 @@ internal class Neo2612EntityPhysicalContracts(
             }
             used += "Added the collision-safe fully-qualified 26.1.2 ServerLevel parameter to source `$EXPERIENCE` overrides and threaded exact super calls through the retained call nodes."
         }
+    }
+
+    private fun provenExperienceLevelArg(call: MethodCallExpr, owner: MethodDeclaration): Expression? {
+        val scope = call.scope.orElse(null)
+        if (scope != null && scope !is ThisExpr && scope !is NameExpr) return null
+        fun matchesReceiverLevel(expr: Expression): Boolean {
+            if (expr !is MethodCallExpr || expr.nameAsString != "level" || expr.arguments.isNotEmpty()) return false
+            val levelScope = expr.scope.orElse(null)
+            return when (scope) {
+                null, is ThisExpr -> levelScope == null || levelScope is ThisExpr
+                is NameExpr -> (levelScope as? NameExpr)?.nameAsString == scope.nameAsString
+                else -> false
+            }
+        }
+        fun conjuncts(expr: Expression): List<Expression> = when {
+            expr is EnclosedExpr -> conjuncts(expr.inner)
+            expr is BinaryExpr && expr.operator == BinaryExpr.Operator.AND -> conjuncts(expr.left) + conjuncts(expr.right)
+            else -> listOf(expr)
+        }
+        fun extractServerLevel(cond: Expression): Expression? {
+            for (c in conjuncts(cond)) {
+                val check = (c as? EnclosedExpr)?.inner ?: c
+                if (check !is com.github.javaparser.ast.expr.InstanceOfExpr) continue
+                val resolvedType = runCatching { check.type.resolve().describe() }.getOrNull() ?: continue
+                if (resolvedType != SERVER_LEVEL) continue
+                if (!matchesReceiverLevel(check.expression)) continue
+                val pattern = check.pattern.orElse(null) as? com.github.javaparser.ast.expr.TypePatternExpr
+                if (pattern != null) return NameExpr(pattern.nameAsString)
+                return com.github.javaparser.ast.expr.CastExpr(StaticJavaParser.parseType(SERVER_LEVEL), check.expression.clone())
+            }
+            return null
+        }
+        var current: Node? = call
+        while (current != null && current !== owner) {
+            val parent = current.parentNode.orElse(null) ?: break
+            if (parent is com.github.javaparser.ast.stmt.IfStmt && parent.thenStmt === current) {
+                extractServerLevel(parent.condition)?.let { return it }
+            }
+            if (parent is BinaryExpr && parent.operator == BinaryExpr.Operator.AND && parent.right === current) {
+                extractServerLevel(parent.left)?.let { return it }
+            }
+            current = parent
+        }
+        if (scope == null || scope is ThisExpr) {
+            val params = owner.parameters.filter { runCatching { it.type.resolve().describe() }.getOrNull() == SERVER_LEVEL }
+            if (params.size == 1) {
+                val pName = params.single().nameAsString
+                val assigned = owner.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == pName }
+                if (!assigned) return NameExpr(pName)
+            }
+        }
+        return null
     }
 
     private fun planCollisionSignatures() {
@@ -205,7 +272,13 @@ internal class Neo2612EntityPhysicalContracts(
                 val target = resolve(call, "collision call")
                 if (parameters(target).isEmpty() &&
                     (target.declaringType().qualifiedName == ENTITY || target.qualifiedSignature in migrated)) {
-                    throw IllegalArgumentException("A zero-argument migrated 1.21.1 Entity#$COLLISION call has no proven 26.1.2 other entity: $call")
+                    val otherParam = vehicleCollisionOtherEntity(call)
+                    if (otherParam != null) {
+                        add(unit) { call.addArgument(NameExpr(otherParam)) }
+                        used += "Passed the colliding vehicle `Entity` parameter to proven two-entity `$COLLISION(...)` vehicle-collision helper call sites."
+                    } else {
+                        throw IllegalArgumentException("A zero-argument migrated 1.21.1 Entity#$COLLISION call has no proven 26.1.2 other entity: $call")
+                    }
                 }
             }
             for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == COLLISION }) {
@@ -225,6 +298,39 @@ internal class Neo2612EntityPhysicalContracts(
         }
     }
 
+    /**
+     * Mojang's `canVehicleCollide(Entity vehicle, Entity entity)` pattern checks
+     * `(entity.canBeCollidedWith() || entity.isPushable()) && !vehicle.isPassengerOfSameVehicle(entity)`.
+     * In 26.1.2 `Entity#canBeCollidedWith(@Nullable Entity)` receives the other colliding vehicle/entity.
+     */
+    private fun vehicleCollisionOtherEntity(call: MethodCallExpr): String? {
+        val receiverName = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: return null
+        val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        if (!owned(call, enclosing) || enclosing.parameters.size != 2) return null
+        val entityParams = enclosing.parameters.all { param ->
+            runCatching {
+                val resolved = param.type.resolve()
+                resolved.isReferenceType && isA(resolved.asReferenceType().typeDeclaration.orElse(null), ENTITY)
+            }.getOrDefault(false)
+        }
+        if (!entityParams) return null
+        val names = enclosing.parameters.map { it.nameAsString }
+        val receiverIdx = names.indexOf(receiverName).takeIf { it >= 0 } ?: return null
+        val otherParam = names[1 - receiverIdx]
+        if (otherParam == receiverName) return null
+        if (enclosing.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).any { it.nameAsString in names }) return null
+        if (enclosing.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString in names }) return null
+        val sameVehicleCheck = enclosing.findAll(MethodCallExpr::class.java).any { check ->
+            check.nameAsString == "isPassengerOfSameVehicle" && check.arguments.size == 1 &&
+                run {
+                    val sName = (check.scope.orElse(null) as? NameExpr)?.nameAsString
+                    val aName = (check.getArgument(0) as? NameExpr)?.nameAsString
+                    (sName == receiverName && aName == otherParam) || (sName == otherParam && aName == receiverName)
+                }
+        }
+        return if (sameVehicleCheck) otherParam else null
+    }
+
     private fun planNoPhysicsEmptyChecks() {
         val candidates = mutableListOf<Pair<MethodDeclaration, ClassOrInterfaceDeclaration>>()
         for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
@@ -238,7 +344,8 @@ internal class Neo2612EntityPhysicalContracts(
                 it.declaringType().qualifiedName == ENTITY
             }) { "Cannot prove ${resolved.qualifiedSignature} overrides 1.21.1 Entity#$INSIDE_BLOCKS" }
             val body = method.body.orElseThrow { IllegalArgumentException("$INSIDE_BLOCKS override has no source body: ${method.declarationAsString}") }
-            require(body.statements.isEmpty() && method.allContainedComments.isEmpty() && !method.comment.isPresent) {
+            if (body.statements.isNotEmpty()) continue
+            require(method.allContainedComments.isEmpty() && !method.comment.isPresent) {
                 "$INSIDE_BLOCKS removal is limited to a comment-free empty source override: ${method.declarationAsString}"
             }
             val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
@@ -249,12 +356,20 @@ internal class Neo2612EntityPhysicalContracts(
         }
         if (candidates.isEmpty()) return
         val migrated = candidates.map { (method, _) -> resolve(method, "inside-block declaration").qualifiedSignature }.toSet()
+        val candidateTypes = candidates.map { (_, owner) -> owner.resolve() }
 
         for (unit in units) {
             for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == INSIDE_BLOCKS && it.arguments.isEmpty() }) {
                 val target = resolve(call, "inside-block call")
-                if (parameters(target).isEmpty() &&
-                    (target.declaringType().qualifiedName == ENTITY || target.qualifiedSignature in migrated)) {
+                if (parameters(target).isNotEmpty()) continue
+                val receiverType = call.scope.orElse(null)
+                    ?.let { runCatching { it.calculateResolvedType() }.getOrNull()?.takeIf { t -> t.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null) }
+                    ?: call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.let { runCatching { it.resolve() }.getOrNull() }
+                val touchesMigrated = target.qualifiedSignature in migrated ||
+                    target.declaringType().qualifiedName == ENTITY && (receiverType == null || candidateTypes.any { cand ->
+                        cand.qualifiedName == receiverType.qualifiedName || isA(cand, receiverType.qualifiedName) || isA(receiverType, cand.qualifiedName)
+                    })
+                if (touchesMigrated) {
                     throw IllegalArgumentException("A source call to removed 1.21.1 Entity#$INSIDE_BLOCKS prevents narrow noPhysics transport: $call")
                 }
             }
@@ -334,6 +449,62 @@ internal class Neo2612EntityPhysicalContracts(
             used += "Removed an empty 1.21.1 `$INSIDE_BLOCKS()` override only after every constructor established `noPhysics=true`, all writes and calls were covered, and no project, target-native, or unproven dependency superclass changed the 26.1.2 block gate. " +
                 "Source `$TARGET_ENTITY_SOURCE` sha256 `$SOURCE_ENTITY_SHA256` has no target gate; target sha256 `$TARGET_ENTITY_SHA256` applies both block-effect paths through `isAffectedByBlocks() = !isRemoved() && !noPhysics`. " +
                 "Pinned `$TARGET_ENTITY_SOURCES_JAR` sha256 `$TARGET_ENTITY_SOURCES_JAR_SHA256` declares that hook under `net/minecraft/world/entity` only in Entity, `$TARGET_VEX_SOURCE` sha256 `$TARGET_VEX_SHA256`, and `$TARGET_SHULKER_BULLET_SOURCE` sha256 `$TARGET_SHULKER_BULLET_SHA256`; the two overrides return `!isRemoved()` and ignore noPhysics."
+        }
+    }
+
+    private fun planInsideBlockEffects() {
+        val nonEmptyDeclarations = mutableListOf<MethodDeclaration>()
+        for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
+            if (method.nameAsString != INSIDE_BLOCKS || method.parameters.isNotEmpty() || method.isStatic) continue
+            val body = method.body.orElse(null) ?: continue
+            if (body.statements.isEmpty()) continue
+            val resolved = resolve(method, "inside-block declaration")
+            if (resolved.returnType.describe() != "void" || !isA(resolved.declaringType(), ENTITY)) continue
+            require(!Neo2612EntityRendering.isMixinUnit(unit)) {
+                "Mixin $INSIDE_BLOCKS declarations cannot be renamed as project entity overrides: ${method.declarationAsString}"
+            }
+            require(inheritedMethods(resolved.declaringType(), INSIDE_BLOCKS, emptyList(), "void").any {
+                it.declaringType().qualifiedName == ENTITY
+            }) { "Cannot prove ${resolved.qualifiedSignature} overrides 1.21.1 Entity#$INSIDE_BLOCKS" }
+            val collision = sourceMethods(resolved.declaringType(), APPLY_BLOCK_EFFECTS, emptyList()) +
+                projectHierarchyMethods(resolved.declaringType(), APPLY_BLOCK_EFFECTS, emptyList())
+            require(collision.isEmpty()) {
+                "${resolved.declaringType().qualifiedName} hierarchy already has project $APPLY_BLOCK_EFFECTS(); renaming $INSIDE_BLOCKS would collide: " +
+                    collision.joinToString { it.qualifiedSignature }
+            }
+            if (isA(resolved.declaringType(), ABSTRACT_MINECART_1211) || isA(resolved.declaringType(), ABSTRACT_MINECART_2612)) {
+                require(method.isPublic) {
+                    "AbstractMinecart#$APPLY_BLOCK_EFFECTS is public in 26.1.2; overriding $INSIDE_BLOCKS must be public: ${method.declarationAsString}"
+                }
+            }
+            nonEmptyDeclarations += method
+        }
+        val nonEmptySignatures = nonEmptyDeclarations.map { resolve(it, "inside-block declaration").qualifiedSignature }.toSet()
+
+        for (unit in units) {
+            for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == INSIDE_BLOCKS && it.arguments.isEmpty() }) {
+                val target = resolve(call, "inside-block call")
+                if (parameters(target).isEmpty() && target.returnType.describe() == "void" &&
+                    (target.declaringType().qualifiedName == ENTITY || target.qualifiedSignature in nonEmptySignatures)) {
+                    require(!Neo2612EntityRendering.isMixinUnit(unit)) {
+                        "Mixin $INSIDE_BLOCKS call cannot be rewritten automatically: $call"
+                    }
+                    add(unit) { call.setName(APPLY_BLOCK_EFFECTS) }
+                    used += "Renamed source Entity#$INSIDE_BLOCKS() call to 26.1.2 `$APPLY_BLOCK_EFFECTS()`."
+                }
+            }
+            for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == INSIDE_BLOCKS }) {
+                val target = resolve(reference, "inside-block method reference")
+                if (parameters(target).isEmpty() && target.returnType.describe() == "void" &&
+                    (target.declaringType().qualifiedName == ENTITY || target.qualifiedSignature in nonEmptySignatures)) {
+                    throw IllegalArgumentException("A source reference to 1.21.1 Entity#$INSIDE_BLOCKS has no proven 26.1.2 target: $reference")
+                }
+            }
+        }
+
+        for (method in nonEmptyDeclarations) {
+            add(method.findCompilationUnit().orElseThrow()) { method.setName(APPLY_BLOCK_EFFECTS) }
+            used += "Renamed non-empty 1.21.1 Entity#$INSIDE_BLOCKS() override to 26.1.2 `$APPLY_BLOCK_EFFECTS()`."
         }
     }
 
@@ -636,6 +807,9 @@ internal class Neo2612EntityPhysicalContracts(
         const val EXPERIENCE = "getBaseExperienceReward"
         const val COLLISION = "canBeCollidedWith"
         const val INSIDE_BLOCKS = "checkInsideBlocks"
+        const val APPLY_BLOCK_EFFECTS = "applyEffectsFromBlocks"
+        const val ABSTRACT_MINECART_1211 = "net.minecraft.world.entity.vehicle.AbstractMinecart"
+        const val ABSTRACT_MINECART_2612 = "net.minecraft.world.entity.vehicle.minecart.AbstractMinecart"
         const val AFFECTED_BY_BLOCKS = "isAffectedByBlocks"
         const val NO_PHYSICS = "noPhysics"
         // Native NeoForge root below Entity; neither pinned SDK version declares the block-effect gate.

@@ -5,13 +5,17 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
@@ -44,8 +48,14 @@ internal class Neo2612EntityAiContracts(
     private val mixins: Neo2612GeneratedMixins
 ) {
     private data class PredicateArgument(val unit: CompilationUnit, val owner: Node, val index: Int, val expression: Expression)
+    private data class TargetConditionsAssignment(val unit: CompilationUnit, val assign: AssignExpr, val rootCall: MethodCallExpr)
     private data class ReceiverCall(val unit: CompilationUnit, val call: MethodCallExpr)
-    private data class LocalControlOverride(val unit: CompilationUnit, val type: ClassOrInterfaceDeclaration, val method: MethodDeclaration)
+    private data class LocalControlOverride(
+        val unit: CompilationUnit,
+        val type: ClassOrInterfaceDeclaration,
+        val method: MethodDeclaration,
+        val guard: Expression? = null
+    )
 
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private val late = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
@@ -61,16 +71,15 @@ internal class Neo2612EntityAiContracts(
 
     init {
         val predicates = mutableListOf<PredicateArgument>()
+        val targetAssignments = mutableListOf<TargetConditionsAssignment>()
         val navigation = mutableListOf<ReceiverCall>()
         val authority = mutableListOf<ReceiverCall>()
 
         validateDeclarations()
         validateMethodReferences()
-        scanPredicateConstructors(predicates)
+        scanPredicateConstructors(predicates, targetAssignments)
         scanCalls(predicates, navigation, authority)
-        require(authority.isEmpty() || localControlOverrides.isEmpty()) {
-            "Legacy base-typed entity authority calls and project control overrides need a common virtual dispatch bridge"
-        }
+        val needsAuthorityBridge = authority.isNotEmpty() || localControlOverrides.any { it.guard != null }
 
         if (predicates.isNotEmpty()) {
             requireLegacyType(TARGETING_CONDITIONS, "predicate-selector owner")
@@ -85,7 +94,7 @@ internal class Neo2612EntityAiContracts(
             template("LegacyFlyingNavigation")
             template("LegacyPathNavigationNodeEvaluatorAccessor")
         }
-        if (authority.isNotEmpty()) {
+        if (needsAuthorityBridge) {
             requireLegacyType(ENTITY, "entity-authority owner")
             requireLegacyType(PLAYER, "entity-authority player owner")
             requireGeneratedName(authorityHelper, "entity-authority helper")
@@ -102,7 +111,7 @@ internal class Neo2612EntityAiContracts(
             targetSourceSha256 = TARGET_PATH_NAVIGATION_SHA256,
             family = FAMILY_NAVIGATION
         ))
-        if (authority.isNotEmpty()) {
+        if (needsAuthorityBridge) {
             val entityMixin = template("LegacyEntityAuthorityEntityMixin").replace("@AUTHORITY@", authorityHelper)
             val playerMixin = template("LegacyEntityAuthorityPlayerMixin").replace("@AUTHORITY@", authorityHelper)
             mixins.register(project, Neo2612GeneratedMixins.Mixin(
@@ -126,6 +135,14 @@ internal class Neo2612EntityAiContracts(
         predicates.forEach { candidate ->
             add(candidate.unit) { wrapPredicate(candidate.owner, candidate.index, candidate.expression) }
         }
+        targetAssignments.forEach { candidate ->
+            add(candidate.unit) {
+                candidate.rootCall.replace(StaticJavaParser.parseExpression("this.targetConditions"))
+                val mutatedChain = candidate.assign.value
+                mutatedChain.setParentNode(null)
+                candidate.assign.replace(mutatedChain)
+            }
+        }
         navigation.forEach { candidate ->
             add(candidate.unit) { redirect(candidate.call, navigationHelper, "setCanPassDoors") }
         }
@@ -133,14 +150,14 @@ internal class Neo2612EntityAiContracts(
             add(candidate.unit) { redirect(candidate.call, authorityHelper, "isControlledByLocalInstance") }
         }
         localControlOverrides.forEach { candidate ->
-            add(candidate.unit) { transportLocalControlOverride(candidate) }
+            add(candidate.unit) { transportLocalControlOverride(candidate, needsAuthorityBridge) }
         }
         if (predicates.isNotEmpty()) used += FAMILY_PREDICATE
         if (navigation.isNotEmpty()) {
             checkNotNull(accessor)
             used += FAMILY_NAVIGATION
         }
-        if (authority.isNotEmpty()) used += FAMILY_AUTHORITY
+        if (needsAuthorityBridge) used += FAMILY_AUTHORITY
     }
 
     fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()
@@ -160,10 +177,22 @@ internal class Neo2612EntityAiContracts(
                     .replace("@ACCESSOR@", accessor)
             )
         }
-        if (FAMILY_AUTHORITY in used) put(
-            sourcePath(authorityHelper),
-            template("LegacyEntityAuthority").replace("@PACKAGE@", authorityHelper.substringBeforeLast('.'))
-        )
+        if (FAMILY_AUTHORITY in used) {
+            val hasGuardedOverride = localControlOverrides.any { it.guard != null }
+            val overrideInterface = if (hasGuardedOverride) {
+                "\n    public interface Override {\n        boolean modporter\$isControlledByLocalInstance();\n    }\n"
+            } else ""
+            val overrideBranch = if (hasGuardedOverride) {
+                "\n        if (entity instanceof Override custom) {\n            return custom.modporter\$isControlledByLocalInstance();\n        }"
+            } else ""
+            put(
+                sourcePath(authorityHelper),
+                template("LegacyEntityAuthority")
+                    .replace("@PACKAGE@", authorityHelper.substringBeforeLast('.'))
+                    .replace("@OVERRIDE_INTERFACE@", overrideInterface)
+                    .replace("@OVERRIDE_BRANCH@", overrideBranch)
+            )
+        }
     }
 
     fun notes(): List<ReportNote> = buildList {
@@ -203,10 +232,12 @@ internal class Neo2612EntityAiContracts(
                     inherits(resolvedOwner, FLYING_NAVIGATION) && method.parameters.single().type.resolve().describe() == "boolean" ->
                     refuse("Project FlyingPathNavigation#setCanPassDoors overrides need a separate target hook", method)
                 method.nameAsString == "isControlledByLocalInstance" && method.parameters.isEmpty() && inherits(resolvedOwner, ENTITY) -> {
-                    require(supportsAlwaysLocalControl(owner, method, resolvedOwner)) {
-                        "Project Entity#isControlledByLocalInstance override needs a separate target authority bridge: ${resolvedOwner.qualifiedName}"
+                    val guard = when {
+                        supportsAlwaysLocalControl(owner, method, resolvedOwner) -> null
+                        else -> guardedSuperLocalControl(owner, method, resolvedOwner)
+                            ?: throw IllegalArgumentException("Project Entity#isControlledByLocalInstance override needs a separate target authority bridge: ${resolvedOwner.qualifiedName}")
                     }
-                    localControlOverrides += LocalControlOverride(unit, owner, method)
+                    localControlOverrides += LocalControlOverride(unit, owner, method, guard)
                 }
                 method.nameAsString == "selector" && method.parameters.size == 1 &&
                     inherits(resolvedOwner, TARGETING_CONDITIONS) && isPredicate(method.parameters.single().type.resolve()) ->
@@ -237,15 +268,75 @@ internal class Neo2612EntityAiContracts(
         } }
     }
 
-    private fun transportLocalControlOverride(candidate: LocalControlOverride) {
+    private fun guardedSuperLocalControl(
+        owner: ClassOrInterfaceDeclaration,
+        method: MethodDeclaration,
+        resolvedOwner: ResolvedReferenceTypeDeclaration
+    ): Expression? {
+        if (!method.isPublic || method.isStatic || !method.type.isPrimitiveType || method.type.asString() != "boolean") return null
+        val ret = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return null
+        val bin = ret.expression.orElse(null) as? com.github.javaparser.ast.expr.BinaryExpr ?: return null
+        if (bin.operator != com.github.javaparser.ast.expr.BinaryExpr.Operator.AND) return null
+        fun isSuperControl(e: Expression): Boolean {
+            val call = e as? MethodCallExpr ?: return false
+            return call.scope.orElse(null) is SuperExpr && call.nameAsString == "isControlledByLocalInstance" && call.arguments.isEmpty()
+        }
+        val guard = when {
+            isSuperControl(bin.left) -> bin.right
+            isSuperControl(bin.right) -> bin.left
+            else -> return null
+        }
+        val hooks = setOf("getControllingPassenger", "isEffectiveAi", "isClientAuthoritative", "isLocalClientAuthoritative",
+            "isLocalInstanceAuthoritative", "canSimulateMovement", "isControlledByLocalInstance")
+        if (guard.findAll(SuperExpr::class.java).isNotEmpty()) return null
+        if (guard.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).isNotEmpty()) return null
+        if (guard.findAll(MethodCallExpr::class.java).any { it.nameAsString in hooks }) return null
+        if (owner.methods.any { it !== method && it.nameAsString in hooks && it.parameters.isEmpty() }) return null
+        val nativeHierarchy = types.solveType(ENTITY).allAncestors.map { it.qualifiedName }.toSet() + ENTITY
+        val intermediates = resolvedOwner.allAncestors.map { it.typeDeclaration.orElse(null) ?: return null }
+            .filter { !it.isInterface && it.qualifiedName !in nativeHierarchy }
+        if (intermediates.any { ancestor ->
+                !ancestor.qualifiedName.startsWith("net.minecraft.") &&
+                    (ancestor.qualifiedName !in sourceTypes || ancestor.declaredMethods.any { it.name in hooks && it.numberOfParams == 0 })
+            }) return null
+        val noSubclasses = units.none { u ->
+            u.findAll(ClassOrInterfaceDeclaration::class.java).any { decl ->
+                decl !== owner && decl.extendedTypes.isNotEmpty() &&
+                    runCatching { inherits(decl.resolve(), resolvedOwner.qualifiedName) }
+                        .getOrElse { decl.extendedTypes.any { it.nameAsString == owner.nameAsString } }
+            }
+        }
+        return if (noSubclasses) guard else null
+    }
+
+    private fun transportLocalControlOverride(candidate: LocalControlOverride, needsAuthorityBridge: Boolean) {
         val method = candidate.method
         method.annotations.filter { it.nameAsString in setOf("Override", "java.lang.Override") }.toList().forEach { it.remove() }
-        // ClientPacketListener and LocalPlayer use isLocalInstanceAuthoritative in 26.1.2 where they asked the
-        // source isControlledByLocalInstance. Entity.java:3506-3526 splits that check across client and server.
-        candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
-            "@Override protected boolean isLocalClientAuthoritative() { return this.isControlledByLocalInstance(); }"))
-        candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
-            "@Override public boolean isEffectiveAi() { return !this.level().isClientSide(); }"))
+        if (needsAuthorityBridge) {
+            candidate.type.addImplementedType("$authorityHelper.Override")
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override public boolean modporter\$isControlledByLocalInstance() { return this.isControlledByLocalInstance(); }"))
+        }
+        if (candidate.guard == null) {
+            // ClientPacketListener and LocalPlayer use isLocalInstanceAuthoritative in 26.1.2 where they asked the
+            // source isControlledByLocalInstance. Entity.java:3506-3526 splits that check across client and server.
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override protected boolean isLocalClientAuthoritative() { return this.isControlledByLocalInstance(); }"))
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override public boolean isEffectiveAi() { return !this.level().isClientSide(); }"))
+        } else {
+            method.findAll(MethodCallExpr::class.java)
+                .filter { it.scope.orElse(null) is SuperExpr && it.nameAsString == "isControlledByLocalInstance" && it.arguments.isEmpty() }
+                .forEach { call ->
+                    call.replace(StaticJavaParser.parseExpression(
+                        "(this.level().isClientSide() ? super.isLocalClientAuthoritative() : !super.isClientAuthoritative())"))
+                }
+            val guardText = candidate.guard.clone().toString()
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override protected boolean isLocalClientAuthoritative() { return super.isLocalClientAuthoritative() && ($guardText); }"))
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override public boolean isClientAuthoritative() { return super.isClientAuthoritative() || !($guardText); }"))
+        }
     }
 
     private fun validateMethodReferences() {
@@ -270,7 +361,32 @@ internal class Neo2612EntityAiContracts(
         }
     }
 
-    private fun scanPredicateConstructors(out: MutableList<PredicateArgument>) {
+    private fun isNeutralMobAngryAtRef(expression: Expression): Boolean {
+        val mref = expression as? MethodReferenceExpr ?: return false
+        if (mref.identifier != "isAngryAt") return false
+        val declaring = runCatching { mref.resolve().declaringType() }.getOrNull()
+        return declaring == null || inherits(declaring, "net.minecraft.world.entity.NeutralMob")
+    }
+
+    private fun findForCombatRoot(expression: Expression): MethodCallExpr? {
+        var current: Expression? = expression
+        while (current is MethodCallExpr) {
+            val call = current
+            if (call.nameAsString == "forCombat" && call.arguments.isEmpty()) {
+                val scope = call.scope.orElse(null)
+                val ownerOk = runCatching { call.resolve().declaringType().qualifiedName == TARGETING_CONDITIONS }.getOrNull()
+                    ?: (scope?.toString() in setOf("TargetingConditions", TARGETING_CONDITIONS))
+                if (ownerOk) return call
+            }
+            current = call.scope.orElse(null)
+        }
+        return null
+    }
+
+    private fun scanPredicateConstructors(
+        out: MutableList<PredicateArgument>,
+        targetAssignments: MutableList<TargetConditionsAssignment>
+    ) {
         for (unit in units) for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
             val ownerResolution = runCatching { creation.type.resolve().asReferenceType().qualifiedName }
             if (ownerResolution.isFailure) {
@@ -296,7 +412,41 @@ internal class Neo2612EntityAiContracts(
                 refuse("Unknown NearestAttackableTargetGoal legacy selector descriptor ${last.describe()}", creation)
             }
             val index = count - 1
-            out += PredicateArgument(unit, creation, index, creation.arguments[index])
+            if (!isNeutralMobAngryAtRef(creation.arguments[index])) {
+                out += PredicateArgument(unit, creation, index, creation.arguments[index])
+            }
+        }
+        for (unit in units) for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.isInterface) continue
+            val clsResolved = runCatching { cls.resolve() }.getOrNull() ?: continue
+            if (!inherits(clsResolved, NEAREST_TARGET_GOAL)) continue
+            for (ctor in cls.constructors) {
+                for (inv in ctor.findAll(ExplicitConstructorInvocationStmt::class.java)) {
+                    if (inv.isThis) continue
+                    val resolved = runCatching { inv.resolve() }.getOrNull() ?: continue
+                    val count = resolved.numberOfParams
+                    if (count !in setOf(4, 6)) continue
+                    val last = resolved.getParam(count - 1).type
+                    if (isSelector(last)) continue
+                    if (!isPredicate(last)) {
+                        if (count == 4 && last.describe() == "boolean") continue
+                        refuse("Unknown NearestAttackableTargetGoal legacy super selector descriptor ${last.describe()}", inv)
+                    }
+                    val index = count - 1
+                    if (!isNeutralMobAngryAtRef(inv.arguments[index])) {
+                        out += PredicateArgument(unit, inv, index, inv.arguments[index])
+                    }
+                }
+                for (assign in ctor.findAll(AssignExpr::class.java)) {
+                    if (assign.operator != AssignExpr.Operator.ASSIGN) continue
+                    val target = assign.target
+                    val isTargetConditions = (target is FieldAccessExpr && target.scope is ThisExpr && target.nameAsString == "targetConditions") ||
+                        (target is NameExpr && target.nameAsString == "targetConditions")
+                    if (!isTargetConditions) continue
+                    val rootCall = findForCombatRoot(assign.value) ?: continue
+                    targetAssignments += TargetConditionsAssignment(unit, assign, rootCall)
+                }
+            }
         }
     }
 
@@ -320,7 +470,9 @@ internal class Neo2612EntityAiContracts(
             when {
                 name == "selector" && legacyMethod(name, resolved) -> {
                     require(call.arguments.size == 1) { "Legacy TargetingConditions#selector needs one argument: $call" }
-                    predicates += PredicateArgument(unit, call, 0, call.arguments[0])
+                    if (!isNeutralMobAngryAtRef(call.arguments[0])) {
+                        predicates += PredicateArgument(unit, call, 0, call.arguments[0])
+                    }
                 }
                 name == "setCanPassDoors" && legacyMethod(name, resolved) -> {
                     require(call.arguments.size == 1 && resolved.getParam(0).type.describe() == "boolean") {
@@ -330,6 +482,11 @@ internal class Neo2612EntityAiContracts(
                 }
                 name == "isControlledByLocalInstance" && legacyMethod(name, resolved) -> {
                     require(call.arguments.isEmpty()) { "Legacy Entity#isControlledByLocalInstance needs no arguments: $call" }
+                    if (call.scope.orElse(null) is SuperExpr &&
+                        localControlOverrides.any { it.guard != null && it.method.isAncestorOf(call) }
+                    ) {
+                        continue
+                    }
                     require(call.scope.orElse(null) !is SuperExpr) {
                         "super.isControlledByLocalInstance() has special dispatch and cannot use the virtual helper: $call"
                     }
@@ -365,6 +522,7 @@ internal class Neo2612EntityAiContracts(
         val arguments = when (owner) {
             is ObjectCreationExpr -> owner.arguments
             is MethodCallExpr -> owner.arguments
+            is ExplicitConstructorInvocationStmt -> owner.arguments
             else -> error("Unsupported predicate owner ${owner.javaClass.name}")
         }
         require(arguments[index] === original) { "Legacy predicate argument was replaced before entity AI transport: $owner" }

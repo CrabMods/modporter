@@ -15,6 +15,9 @@ internal class Neo2612ClientDamageAmount(private val project: Path, private val 
     val bridge get() = "modporter\$${ownerId.replace(Regex("[^A-Za-z0-9_]"), "_")}\$hurtClientWithAmount"
     private val owners = IdentityHashMap<CompilationUnit, MutableList<ClassOrInterfaceDeclaration>>()
 
+    fun supports(unit: CompilationUnit): Boolean =
+        !ClientContracts.isLibrary(project) && unit.storage.map { it.path.startsWith(project.resolve("src/main/java")) }.orElse(false)
+
     fun add(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, resolved: ResolvedReferenceTypeDeclaration) {
         require(!ClientContracts.isLibrary(project) && unit.storage.orElseThrow().path.startsWith(project.resolve("src/main/java"))) {
             "Client damage amount transport requires a main-source-set mod: ${resolved.qualifiedName}"

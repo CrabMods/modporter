@@ -5,8 +5,10 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -63,6 +65,8 @@ internal class Neo2612CreateScreenInput(private val enabled: Boolean) {
         val handlers = IdentityHashMap<MethodDeclaration, Handler>()
         val calls = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
         val characterModifiers = Collections.newSetFromMap(IdentityHashMap<NameExpr, Boolean>())
+        val zeroModifierLocals = Collections.newSetFromMap(IdentityHashMap<MethodDeclaration, Boolean>())
+        val charCastUses = IdentityHashMap<Handler, List<NameExpr>>()
         val actions = mutableListOf<() -> Unit>()
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             val input = CALLBACKS[method.nameAsString] ?: continue
@@ -88,8 +92,15 @@ internal class Neo2612CreateScreenInput(private val enabled: Boolean) {
             if (input == Input.CHARACTER) {
                 val modifier = call.getArgument(1)
                 if (forwards) characterModifiers += modifier.asNameExpr()
-                else require(modifier is IntegerLiteralExpr && modifier.value == "0") {
-                    "Create character input has no native event or a neutral modifier: $call"
+                else {
+                    require(modifier is IntegerLiteralExpr || modifier is NameExpr ||
+                        modifier is com.github.javaparser.ast.expr.FieldAccessExpr) {
+                        "Create character input has a modifier expression with potential side effects: $call"
+                    }
+                    if (modifier is NameExpr && handler?.input == Input.CHARACTER &&
+                        modifier.nameAsString == handler.parameters[1].nameAsString) {
+                        characterModifiers += modifier
+                    }
                 }
             }
             calls += call
@@ -109,11 +120,28 @@ internal class Neo2612CreateScreenInput(private val enabled: Boolean) {
             val method = handler.method
             if (handler.input == Input.CHARACTER) {
                 val modifierName = handler.parameters[1].nameAsString
-                require(method.findAll(NameExpr::class.java).none { it.nameAsString == modifierName && it !in characterModifiers }) {
-                    "Create character handler reads a legacy modifier outside native forwarding: ${method.declarationAsString}"
+                val extraUses = method.findAll(NameExpr::class.java)
+                    .filter { it.nameAsString == modifierName && it !in characterModifiers }
+                if (extraUses.isNotEmpty()) {
+                    require(extraUses.all { use ->
+                        val call = use.parentNode.orElse(null) as? MethodCallExpr
+                        call != null && call.nameAsString == "charTyped" && call.arguments.any { it === use }
+                    }) {
+                        "Create character handler reads a legacy modifier outside native forwarding: ${method.declarationAsString}"
+                    }
+                    zeroModifierLocals += method
+                }
+                if (handler.parameters[0].typeAsString == "char") {
+                    val codePointName = handler.parameters[0].nameAsString
+                    val castCandidates = method.findAll(NameExpr::class.java).filter { use ->
+                        use.nameAsString == codePointName && needsCharCast(use, calls, types)
+                    }
+                    if (castCandidates.isNotEmpty()) {
+                        charCastUses[handler] = castCandidates
+                    }
                 }
             }
-            actions += { adaptHandler(handler) }
+            actions += { adaptHandler(handler, method in zeroModifierLocals, charCastUses[handler].orEmpty()) }
         }
         if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) == Neo2612CreateClipboard.OWNER) {
             actions += bindClipboardEditing(unit, handlers)
@@ -159,14 +187,56 @@ internal class Neo2612CreateScreenInput(private val enabled: Boolean) {
         }
     }
 
-    private fun adaptHandler(handler: Handler) {
+    private fun needsCharCast(
+        use: NameExpr,
+        convertedCalls: Set<MethodCallExpr>,
+        types: TypeSolver
+    ): Boolean {
+        return when (val parent = use.parentNode.orElse(null)) {
+            is MethodCallExpr -> {
+                if (parent in convertedCalls) return false
+                val idx = parent.arguments.indexOfFirst { it === use }
+                if (idx < 0) return false
+                val resolved = runCatching { Neo2612Resolution.method(parent, types) }.getOrNull()
+                if (resolved != null) {
+                    val owner = resolved.declaringType().qualifiedName
+                    if (owner == "java.lang.Character" && resolved.name in CHAR_OR_CODEPOINT_METHODS) return false
+                    resolved.getParam(idx).type.describe() == "char"
+                } else {
+                    parent.nameAsString == "charTyped" && parent.arguments.size == 2 && idx == 0
+                }
+            }
+            is AssignExpr -> {
+                parent.value === use &&
+                    runCatching { Neo2612Resolution.type(parent.target, types).describe() }.getOrNull() == "char"
+            }
+            is VariableDeclarator -> {
+                parent.initializer.orElse(null) === use && parent.typeAsString == "char"
+            }
+            else -> false
+        }
+    }
+
+    private fun adaptHandler(
+        handler: Handler,
+        declareZeroModifier: Boolean = false,
+        charCasts: List<NameExpr> = emptyList()
+    ) {
         val input = handler.input
         val method = handler.method
+        for (use in charCasts) {
+            if (use.findAncestor(MethodDeclaration::class.java).orElse(null) === method) {
+                use.replace(CastExpr(com.github.javaparser.ast.type.PrimitiveType.charType(), use.clone()))
+            }
+        }
         val parameters = NodeList(StaticJavaParser.parseParameter("${input.eventType} ${handler.eventName}"))
         if (input == Input.CLICK) parameters.add(StaticJavaParser.parseParameter("boolean ${handler.doubleClickName}"))
         if (input == Input.DRAG) handler.parameters.drop(3).forEach { parameters.add(it.clone()) }
         method.setParameters(parameters)
         val body = method.body.orElseThrow()
+        if (input == Input.CHARACTER && declareZeroModifier) {
+            body.addStatement(0, StaticJavaParser.parseStatement("int ${handler.parameters[1].nameAsString} = 0;"))
+        }
         for ((index, accessor) in input.accessors.withIndex().reversed()) {
             val old = handler.parameters[index]
             val type = if (input == Input.CHARACTER) "int" else old.typeAsString
@@ -201,6 +271,10 @@ internal class Neo2612CreateScreenInput(private val enabled: Boolean) {
 
     private companion object {
         const val LISTENER = "net.minecraft.client.gui.components.events.GuiEventListener"
+        private val CHAR_OR_CODEPOINT_METHODS = setOf(
+            "toString", "isDigit", "isLetter", "isLetterOrDigit", "isWhitespace", "isSpaceChar",
+            "isUpperCase", "isLowerCase", "toLowerCase", "toUpperCase", "isAlphabetic", "isIdeographic", "getType"
+        )
         val MOUSE = listOf("double", "double", "int")
         val MOUSE_ACCESSORS = listOf("x", "y", "button")
         val KEY = listOf("int", "int", "int")

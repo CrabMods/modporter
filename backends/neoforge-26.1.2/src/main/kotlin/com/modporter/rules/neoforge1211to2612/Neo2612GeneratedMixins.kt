@@ -1,7 +1,9 @@
 package com.modporter.rules.neoforge1211to2612
 
 import com.modporter.core.pipeline.ReportNote
+import kotlinx.serialization.json.*
 import java.nio.file.Path
+import kotlin.io.path.*
 
 /**
  * Generated mixins of a migrated project, shared by every family that needs an exact 26.1.2 hook no API provides.
@@ -81,11 +83,7 @@ class Neo2612GeneratedMixins {
      */
     fun isLibrary(project: Path) = ClientContracts.isLibrary(project)
 
-    fun configName(project: Path): String {
-        if (isLibrary(project)) return LibraryMixins.configuration(requireNotNull(Neo2612ModMetadata.supportOwner(project)))
-        val mod = requireNotNull(Neo2612ModMetadata.modIdOrNull(project)) { "Generated mixins need a literal mod id to name their configuration" }
-        return "$mod.modporter.mixins.json"
-    }
+    fun configName(project: Path): String = configName(project, null)
 
     /**
      * The library manifest of a library port with generated mixins of its main source set: its name, the literal version
@@ -101,7 +99,25 @@ class Neo2612GeneratedMixins {
         return project.resolve("src/main/resources/${LibraryMixins.manifest(library)}") to LibraryMixins.manifestText(library, version)
     }
 
-    private fun configName(project: Path, owner: Owner?) = if (owner == null) configName(project) else "${owner.modId}.modporter.mixins.json"
+    private fun configName(project: Path, owner: Owner?): String {
+        if (owner == null && isLibrary(project)) {
+            return LibraryMixins.configuration(requireNotNull(Neo2612ModMetadata.supportOwner(project)))
+        }
+        val mod = owner?.modId ?: requireNotNull(Neo2612ModMetadata.modIdOrNull(project)) {
+            "Generated mixins need a literal mod id to name their configuration"
+        }
+        val defaultName = "$mod.modporter.mixins.json"
+        val existing = project.resolve("src/${owner?.sourceSet ?: "main"}/resources/$defaultName")
+        if (existing.isRegularFile()) {
+            val existingPkg = runCatching {
+                (Json.parseToJsonElement(existing.readText()).jsonObject["package"] as? JsonPrimitive)?.contentOrNull
+            }.getOrNull()
+            if (!existingPkg.isNullOrBlank() && existingPkg != packageName(project, owner) && "modporter" in existingPkg) {
+                return "$mod.v2612.modporter.mixins.json"
+            }
+        }
+        return defaultName
+    }
 
     /** The generated mixin classes, written by the API pass with the other generated Java. */
     fun javaSources(project: Path): Map<Path, String> = registered(project).associate { mixin ->

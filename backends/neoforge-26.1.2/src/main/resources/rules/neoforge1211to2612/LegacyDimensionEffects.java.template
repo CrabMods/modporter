@@ -5,7 +5,7 @@ import java.util.Map;
 import net.minecraft.client.Camera;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.Holder;
-import net.minecraft.world.clock.WorldClock;
+import net.minecraft.world.clock.WorldClock;@IMPORTS@
 
 /**
  * What 1.21.1 read from a client level's dimension effects and dimension type that 26.1.2 removed (round 12 lead decision 4).
@@ -24,6 +24,8 @@ public final class LegacyDimensionEffects {
     private static final Map<String, Long> MODPORTER_FIXED_TIME = Map.ofEntries(@FIXED@);
     /** 1.21.1 DimensionSpecialEffects#skyType of their effects (OverworldEffects NORMAL, NetherEffects NONE, EndEffects END). */
     private static final Map<String, String> MODPORTER_SKY_TYPE = Map.ofEntries(@SKY_TYPES@);
+    /** Proven top-level skyFogSetup run counts of ported renderSky overrides (-1 when no renderSky override). */
+    private static final Map<String, Integer> MODPORTER_SKY_RUNS = Map.ofEntries(@SKY_RUNS@);
 
     private LegacyDimensionEffects() {
     }
@@ -38,7 +40,7 @@ public final class LegacyDimensionEffects {
         if (foggy != null) {
             return foggy;
         }
-@LINKED_FOGGY@        throw modporter$unknown(type, "DimensionSpecialEffects#isFoggyAt(" + x + ", " + y + ")");
+@CUSTOM_FOGGY@@LINKED_FOGGY@        throw modporter$unknown(type, "DimensionSpecialEffects#isFoggyAt(" + x + ", " + y + ")");
     }
 
     /**
@@ -48,7 +50,7 @@ public final class LegacyDimensionEffects {
      */
     public static float timeOfDay(ClientLevel level, float partialTick) {
         String type = modporter$type(level);
-        if (MODPORTER_FOGGY.containsKey(type)) {
+        if (MODPORTER_SKY_TYPE.containsKey(type)) {
             Long fixed = MODPORTER_FIXED_TIME.get(type);
             if (fixed != null) {
                 return modporter$timeOfDay(fixed);
@@ -66,10 +68,11 @@ public final class LegacyDimensionEffects {
      */
     public static int skyFogRuns(ClientLevel level, Camera camera, float partialTick, boolean foggy) {
         String type = modporter$type(level);
-        if (MODPORTER_FOGGY.containsKey(type)) {
-            return -1;
+        Integer runs = MODPORTER_SKY_RUNS.get(type);
+        if (runs != null) {
+            return runs;
         }
-@LINKED_RUNS@        throw modporter$unknown(type, "DimensionSpecialEffects#renderSky");
+@CUSTOM_SKY_RUNS@@LINKED_RUNS@        throw modporter$unknown(type, "DimensionSpecialEffects#renderSky");
     }
 
     /** 1.21.1 {@code level.effects().skyType()} as its name: "NONE", "NORMAL" or "END" (LevelRenderer.java:1598 tested it). */
@@ -98,5 +101,5 @@ public final class LegacyDimensionEffects {
         return new IllegalStateException("Dimension type " + type + " has no known 1.21.1 dimension effects: it is not a vanilla type, not "
             + "declared by @MODID@ and not covered by the dimensionEffects entry of a linked ModPorter library manifest, so its 1.21.1 "
             + read + " cannot be reproduced");
-    }
+    }@CUSTOM_FOGGY_HELPERS@@CUSTOM_SKY_HELPERS@
 }

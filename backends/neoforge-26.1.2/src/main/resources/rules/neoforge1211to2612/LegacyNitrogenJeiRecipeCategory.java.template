@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.integration.jei.categories.AbstractRecipeCategory (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import mezz.jei.api.gui.drawable.IDrawable;
+import mezz.jei.api.gui.widgets.IRecipeExtrasBuilder;
+import mezz.jei.api.recipe.IFocusGroup;
+import mezz.jei.api.recipe.RecipeType;
+import mezz.jei.api.recipe.category.IRecipeCategory;
+import net.minecraft.resources.Identifier;
+
+public abstract class @CLASS@<T> implements IRecipeCategory<T> {
+    protected final String id;
+    protected final Identifier uid;
+    protected final IDrawable background;
+    protected final IDrawable icon;
+    protected final RecipeType<T> recipeType;
+
+    public @CLASS@(String id, Identifier uid, IDrawable background, IDrawable icon, RecipeType<T> recipeType) {
+        this.id = id;
+        this.uid = uid;
+        this.background = background;
+        this.icon = icon;
+        this.recipeType = recipeType;
+    }
+
+    public IDrawable getBackground() {
+        return this.background;
+    }
+
+    @Override
+    public int getWidth() {
+        return this.background.getWidth();
+    }
+
+    @Override
+    public int getHeight() {
+        return this.background.getHeight();
+    }
+
+    @Override
+    public IDrawable getIcon() {
+        return this.icon;
+    }
+
+    public Identifier getUid() {
+        return this.uid;
+    }
+
+    @Override
+    public RecipeType<T> getRecipeType() {
+        return this.recipeType;
+    }
+
+    @Override
+    public void createRecipeExtras(IRecipeExtrasBuilder widgets, T recipe, IFocusGroup focuses) {
+        if (this.background != null) {
+            widgets.addDrawable(this.background, 0, 0);
+        }
+    }
+}

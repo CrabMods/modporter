@@ -67,7 +67,10 @@ internal class Neo2612ItemInterfaces(
         private const val GENERATED_PRIORITY = 900
         private val LEGACY_ACTION_SETS = setOf(
             "DEFAULT_AXE_ACTIONS", "DEFAULT_HOE_ACTIONS", "DEFAULT_SHOVEL_ACTIONS",
-            "DEFAULT_PICKAXE_ACTIONS", "DEFAULT_SWORD_ACTIONS"
+            "DEFAULT_PICKAXE_ACTIONS", "DEFAULT_SWORD_ACTIONS", "DEFAULT_SHIELD_ACTIONS"
+        )
+        private val LEGACY_ABILITIES = setOf(
+            "SHIELD_BLOCK", "HOE_DIG", "SHOVEL_DIG", "PICKAXE_DIG", "SWORD_DIG"
         )
     }
 
@@ -315,7 +318,7 @@ internal class Neo2612ItemInterfaces(
             if (signature.second != listOf(ITEM_STACK, ITEM_ABILITY) || signature.first != "boolean") continue
             val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
             require(ITEM in ancestry(owner)) { "canPerformAction source callback is not owned by an Item: $method" }
-            val replacements = abilitySets(method)
+            val replacements = abilitySets(method) + abilityConstants(method)
             val sourceUnit = unit(method)
             helpers += "LegacyItemAbilities"
             abilityUsed = true
@@ -326,16 +329,43 @@ internal class Neo2612ItemInterfaces(
                 )
             }
         }
+        // Standalone non-callback references to removed ItemAbilities.DEFAULT_SHIELD_ACTIONS / SHIELD_BLOCK / *_DIG (except AXE_DIG handled by Neo2612ItemRecipeContracts)
+        for (sourceUnit in units) {
+            val standalones = abilityConstants(sourceUnit) + abilitySets(sourceUnit)
+            for ((reference, field) in standalones) {
+                val enclosingCanPerform = reference.findAncestor(MethodDeclaration::class.java).orElse(null)?.let {
+                    it.nameAsString == "canPerformAction" && it.parameters.size == 2
+                } ?: false
+                if (enclosingCanPerform) continue
+                helpers += "LegacyItemAbilities"
+                abilityUsed = true
+                add(sourceUnit) {
+                    reference.replace(StaticJavaParser.parseExpression<Expression>("$helperPackage.LegacyItemAbilities.$field"))
+                }
+            }
+        }
     }
 
-    private fun abilitySets(method: MethodDeclaration): List<Pair<Expression, String>> {
+    private fun abilitySets(scope: com.github.javaparser.ast.Node): List<Pair<Expression, String>> {
         val found = mutableListOf<Pair<Expression, String>>()
-        for (field in method.findAll(FieldAccessExpr::class.java).filter { it.nameAsString in LEGACY_ACTION_SETS }) {
-            val owner = runCatching { field.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName }.getOrNull()
-            require(owner == ITEM_ABILITIES) { "Legacy action-set name is not NeoForge ItemAbilities: $field" }
-            found += field to field.nameAsString
+        for (field in scope.findAll(FieldAccessExpr::class.java).filter { it.nameAsString in LEGACY_ACTION_SETS }) {
+            val owner = runCatching { field.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName }.getOrNull() ?: continue
+            if (owner == ITEM_ABILITIES) found += field to field.nameAsString
         }
-        for (name in method.findAll(NameExpr::class.java).filter { it.nameAsString in LEGACY_ACTION_SETS }) {
+        for (name in scope.findAll(NameExpr::class.java).filter { it.nameAsString in LEGACY_ACTION_SETS }) {
+            val owner = runCatching { name.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName }.getOrNull()
+            if (owner == ITEM_ABILITIES) found += name to name.nameAsString
+        }
+        return found
+    }
+
+    private fun abilityConstants(scope: com.github.javaparser.ast.Node): List<Pair<Expression, String>> {
+        val found = mutableListOf<Pair<Expression, String>>()
+        for (field in scope.findAll(FieldAccessExpr::class.java).filter { it.nameAsString in LEGACY_ABILITIES }) {
+            val owner = runCatching { field.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName }.getOrNull() ?: continue
+            if (owner == ITEM_ABILITIES) found += field to field.nameAsString
+        }
+        for (name in scope.findAll(NameExpr::class.java).filter { it.nameAsString in LEGACY_ABILITIES }) {
             val owner = runCatching { name.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName }.getOrNull()
             if (owner == ITEM_ABILITIES) found += name to name.nameAsString
         }

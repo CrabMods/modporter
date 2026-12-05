@@ -197,4 +197,105 @@ class Neo2612BuiltinModelLoadersTest {
         val fluid = assertFailsWith<IllegalArgumentException> { migrate(project("fluid", mapOf("item/bucket" to """{"loader": "neoforge:fluid_container", "fluid": "minecraft:water"}"""))) }
         assertTrue(fluid.message!!.contains("names the 1.21.1 loader neoforge:fluid_container"), fluid.message)
     }
+
+    @Test fun `separate transforms accepts any unchanged vanilla model chain such as cobblestone and stone pickaxe`() {
+        val root = project("vanilla-chains", mapOf(
+            "item/giant_cobblestone" to """
+                {"parent": "minecraft:block/cobblestone", "loader": "neoforge:separate_transforms",
+                 "base": {"parent": "minecraft:block/cube", "textures": {"all": "minecraft:block/cobblestone"}},
+                 "perspectives": {"gui": {"parent": "minecraft:item/generated", "textures": {"layer0": "minecraft:block/cobblestone"}}}}
+            """,
+            "item/giant_pickaxe" to """
+                {"parent": "minecraft:item/stone_pickaxe", "loader": "neoforge:separate_transforms",
+                 "base": {"parent": "minecraft:item/generated", "textures": {"layer0": "minecraft:item/stone_pickaxe"}},
+                 "perspectives": {"gui": {"elements": [{"from":[0,0,0],"to":[16,16,0],"faces":{"south":{"texture":"#all"}}}], "textures": {"all": "minecraft:item/stone_pickaxe"}}}}
+            """
+        ))
+        val geometry = Neo2612LegacyGeometryResources()
+        val roots = listOf(root.resolve("src/main/resources"))
+        val cobbleDef = requireNotNull(geometry.itemModel(root, roots, "example:item/giant_cobblestone"))
+        val pickaxeDef = requireNotNull(geometry.itemModel(root, roots, "example:item/giant_pickaxe"))
+        assertEquals(JsonPrimitive("minecraft:display_context"), cobbleDef["property"])
+        assertEquals(JsonPrimitive("minecraft:display_context"), pickaxeDef["property"])
+        val updates = linkedMapOf<Path, String>()
+        geometry.migrateBlockStates(root, roots, { updates[it] ?: it.readText() }) { path, text -> updates[path] = text }
+        val result = Result(updates, geometry.notes(root).map { it.text })
+        val pickaxeGui = model(root, result, "item/giant_pickaxe_modporter_gui")
+        assertEquals(JsonPrimitive("front"), pickaxeGui["gui_light"])
+    }
+
+    @Test fun `partial and unequal face lights transport via modporter keys when face light mixins are registered`() {
+        val root = project("face-light-mixins", mapOf(
+            "block/lamp" to """
+                {"parent": "minecraft:block/block",
+                 "elements": [
+                   {"from": [0, 0, 0], "to": [16, 16, 16], "faces": {"north": {"texture": "#all", "neoforge_data": {"block_light": 15, "sky_light": 15}}}},
+                   {"from": [0, 0, 0], "to": [16, 16, 16], "faces": {"south": {"texture": "#all", "neoforge_data": {"block_light": 10, "sky_light": 10}}}},
+                   {"from": [0, 0, 0], "to": [16, 16, 16], "faces": {"up": {"texture": "#all", "neoforge_data": {"block_light": 15, "sky_light": 0}}}}
+                 ],
+                 "textures": {"all": "example:block/lamp"}}
+            """.trimIndent()
+        ))
+        val mixins = com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins()
+        val datagen = com.modporter.rules.neoforge1211to2612.Neo2612Datagen()
+        com.modporter.rules.neoforge1211to2612.Neo2612FaceLightMixins.registerIfNeeded(root, mixins, datagen)
+        assertEquals(
+            setOf("LegacyCuboidFaceLightMixin", "LegacyElementFaceLightMixin", "LegacyItemLayerFaceLightMixin", "LegacyQuadLightMixin"),
+            mixins.registered(root).map { it.name }.toSet()
+        )
+        val geometry = Neo2612LegacyGeometryResources()
+        val roots = listOf(root.resolve("src/main/resources"))
+        val updates = linkedMapOf<Path, String>()
+        geometry.migrateBlockStates(root, roots, { updates[it] ?: it.readText() }, mixins) { path, text -> updates[path] = text }
+        val migrated = model(root, Result(updates, emptyList()), "block/lamp")
+        val elements = migrated["elements"]!!.jsonArray
+        assertEquals(
+            buildJsonObject { put("light_emission", 15) },
+            elements[0].jsonObject["faces"]!!.jsonObject["north"]!!.jsonObject["neoforge_data"]!!.jsonObject
+        )
+        assertEquals(
+            buildJsonObject { put("modporter_block_light", 10); put("modporter_sky_light", 10) },
+            elements[1].jsonObject["faces"]!!.jsonObject["south"]!!.jsonObject["neoforge_data"]!!.jsonObject
+        )
+        assertEquals(
+            buildJsonObject { put("modporter_block_light", 15); put("modporter_sky_light", 0) },
+            elements[2].jsonObject["faces"]!!.jsonObject["up"]!!.jsonObject["neoforge_data"]!!.jsonObject
+        )
+        // Idempotent when re-migrated with the same mixins registered.
+        val second = linkedMapOf<Path, String>()
+        geometry.migrateBlockStates(root, roots, { updates[it] ?: it.readText() }, mixins) { path, text -> second[path] = text }
+        assertTrue(second.isEmpty(), "Expected idempotent model light migration, got updates: ${second.keys}")
+    }
+
+    @Test fun `item_layers translucent layer on binary alpha sprite uses force_translucent and generated mixin`() {
+        val root = project("item-layer-force-translucent", mapOf(
+            "item/glow" to """
+                {"parent": "minecraft:item/generated", "loader": "neoforge:item_layers",
+                 "render_types": {"minecraft:translucent": [0]},
+                 "textures": {"layer0": "example:item/glow"}}
+            """.trimIndent()
+        ))
+        texture(root, "item/glow", translucent = false)
+        val mixins = com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins()
+        val datagen = com.modporter.rules.neoforge1211to2612.Neo2612Datagen()
+        com.modporter.rules.neoforge1211to2612.Neo2612FaceLightMixins.registerIfNeeded(root, mixins, datagen)
+        assertTrue(datagen.itemLayerTranslucentMixin)
+        assertTrue(mixins.registered(root).any { it.name == "LegacyItemLayerForceTranslucentMixin" })
+
+        val geometry = Neo2612LegacyGeometryResources()
+        val roots = listOf(root.resolve("src/main/resources"))
+        val updates = linkedMapOf<Path, String>()
+        geometry.migrateBlockStates(root, roots, { updates[it] ?: it.readText() }, mixins) { path, text -> updates[path] = text }
+        val migrated = model(root, Result(updates, emptyList()), "item/glow")
+        assertFalse("loader" in migrated)
+        assertEquals(
+            buildJsonObject { put("sprite", "example:item/glow"); put("force_translucent", true) },
+            migrated["textures"]!!.jsonObject["layer0"]!!.jsonObject
+        )
+
+        // Idempotent when re-migrated.
+        val second = linkedMapOf<Path, String>()
+        geometry.migrateBlockStates(root, roots, { updates[it] ?: it.readText() }, mixins) { path, text -> second[path] = text }
+        assertTrue(second.isEmpty(), "Expected idempotent force_translucent migration, got: ${second.keys}")
+    }
 }

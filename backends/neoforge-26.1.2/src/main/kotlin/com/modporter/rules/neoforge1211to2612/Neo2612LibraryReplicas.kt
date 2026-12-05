@@ -86,7 +86,7 @@ class Neo2612LibraryReplicas(private val modules: () -> List<ResolvedSourceModul
             library.classes.filter { it.replica != null }.map { entry ->
                 var text = template(entry.template!!)
                 check(sha256(text.toByteArray()) == entry.templateSha256) { "Replica template ${entry.template} does not match its contract sha256" }
-                text = text.replace("@PACKAGE@", packageOf(entry)).replace("@CLASS@", entry.replica!!)
+                text = text.replace("@PACKAGE@", packageOf(entry)).replace("@CLASS@", entry.replica!!).replace("@MODID@", owner)
                 for ((key, replica) in library.placeholders) text = text.replace(key, qualified(library, replica))
                 check(!Regex("@[A-Z_]+@").containsMatchIn(text)) { "Unrendered placeholder in replica ${entry.replica}" }
                 project.resolve("src/main/java/${packageOf(entry).replace('.', '/')}/${entry.replica}.java") to text
@@ -263,6 +263,8 @@ class Neo2612LibraryReplicas(private val modules: () -> List<ResolvedSourceModul
                     holderOf(creation)?.let { holders += it } ?: run { bound = false }
                 }
                 for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == "new" }) {
+                    val parentCall = reference.parentNode.orElse(null) as? MethodCallExpr
+                    if (parentCall != null && parentCall.nameAsString == "simpleCodec" && parentCall.arguments.singleOrNull() === reference) continue
                     val type = ((reference.scope as? TypeExpr)?.type as? ClassOrInterfaceType) ?: continue
                     if (resolvedName(type) in classes) holderOf(reference)?.let { holders += it } ?: run { bound = false }
                 }

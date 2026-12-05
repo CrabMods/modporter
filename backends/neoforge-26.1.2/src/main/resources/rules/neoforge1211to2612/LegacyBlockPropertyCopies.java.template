@@ -1,17 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import java.lang.reflect.Field;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 
 /** Source-version defaults of copied vanilla properties; explicit setters after the copy still take precedence. */
 public final class LegacyBlockPropertyCopies {
+    private static final Field DROPS_FIELD = findPropertiesField("drops");
+    private static final Field DESCRIPTION_ID_FIELD = findPropertiesField("descriptionId");
+
     private LegacyBlockPropertyCopies() {}
+
+    private static Field findPropertiesField(String name) {
+        try {
+            Field field = BlockBehaviour.Properties.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field;
+        } catch (NoSuchFieldException ignored) {
+            return null;
+        }
+    }
+
+    private static void restoreSourceFullCopyIdentity(BlockBehaviour.Properties properties, BlockBehaviour block) {
+        if (DROPS_FIELD == null && DESCRIPTION_ID_FIELD == null) {
+            return;
+        }
+        BlockBehaviour.Properties fresh = BlockBehaviour.Properties.of();
+        try {
+            if (DROPS_FIELD != null && block.getLootTable().isPresent()) {
+                DROPS_FIELD.set(properties, DROPS_FIELD.get(fresh));
+            }
+            if (DESCRIPTION_ID_FIELD != null) {
+                DESCRIPTION_ID_FIELD.set(properties, DESCRIPTION_ID_FIELD.get(fresh));
+            }
+        } catch (IllegalAccessException exception) {
+            throw new IllegalStateException("Failed to restore source block property copy identity", exception);
+        }
+    }
+
     private static BlockBehaviour.Properties sourceDefaults(BlockBehaviour.Properties properties,BlockBehaviour block) {
         @DEFAULTS@
         return properties;
     }
     public static BlockBehaviour.Properties ofFullCopy(BlockBehaviour block) {
-        return sourceDefaults(BlockBehaviour.Properties.ofFullCopy(block),block);
+        BlockBehaviour.Properties properties = BlockBehaviour.Properties.ofFullCopy(block);
+        restoreSourceFullCopyIdentity(properties, block);
+        return sourceDefaults(properties, block);
     }
     public static BlockBehaviour.Properties ofLegacyCopy(BlockBehaviour block) {
         return sourceDefaults(BlockBehaviour.Properties.ofLegacyCopy(block),block);

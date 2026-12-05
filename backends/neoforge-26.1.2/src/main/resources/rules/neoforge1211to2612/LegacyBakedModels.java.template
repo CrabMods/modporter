@@ -98,6 +98,12 @@ public final class LegacyBakedModels {
     /** NeoForge 21.1 NamedRenderTypeManager names of the vanilla chunk render types. */
     private static final Map<String, String> NAMED = Map.of("minecraft:solid", "SOLID", "minecraft:cutout_mipped", "CUTOUT_MIPPED",
         "minecraft:cutout_mipped_all", "CUTOUT_MIPPED_ALL", "minecraft:cutout", "CUTOUT", "minecraft:translucent", "TRANSLUCENT", "minecraft:tripwire", "TRIPWIRE");
+    /** NeoForge 26.1.2 built-in model loaders whose ResolvedModel#bakeTopGeometry bakes directly into a single quad collection. */
+    private static final Set<String> NATIVE_LOADERS = Set.of("neoforge:obj", "neoforge:empty", "neoforge:composite");
+
+    private static String normalizeLoaderId(String raw) {
+        return raw.contains(":") ? raw : "minecraft:" + raw;
+    }
 
     private LegacyBakedModels() {}
 
@@ -112,6 +118,10 @@ public final class LegacyBakedModels {
         ITEM_KEYS.clear();
         for (Map.Entry<String, String> entry : ITEM_MODELS.entrySet()) {
             Identifier model = Identifier.parse(entry.getKey());
+            if (model.getPath().startsWith("item/")) {
+                Identifier item = Identifier.fromNamespaceAndPath(model.getNamespace(), model.getPath().substring("item/".length()));
+                if (!BuiltInRegistries.ITEM.containsKey(item)) continue;
+            }
             boolean overrides = entry.getValue().endsWith(";overrides");
             String value = overrides ? entry.getValue().substring(0, entry.getValue().length() - ";overrides".length()) : entry.getValue();
             String hint = value.isEmpty() ? null : value;
@@ -136,7 +146,7 @@ public final class LegacyBakedModels {
         StandaloneModelKey<LegacyBakedModel> key = STANDALONE.computeIfAbsent(model, ignored -> new StandaloneModelKey<>(() -> "modporter legacy standalone model " + model));
         event.register(key, new SimpleUnbakedStandaloneModel<>(id, (resolved, baker, name) -> {
             Json json = json(id);
-            if (json.loader() != null) {
+            if (json.loader() != null && !NATIVE_LOADERS.contains(normalizeLoaderId(json.loader()))) {
                 return new Unavailable(model, "its JSON names the geometry loader " + json.loader() + ", which a 1.21.1 standalone model baked as custom geometry");
             }
             String hint = json.renderType() == null ? null : NAMED.get(json.renderType().contains(":") ? json.renderType() : "minecraft:" + json.renderType());
@@ -223,7 +233,7 @@ public final class LegacyBakedModels {
             throw new IllegalStateException("1.21.1 custom geometry baked model " + id + ", which names a parent, without a resolveParents of its own reaching it; "
                 + "whether 1.21.1 had linked its parents is not proven, and 26.1.2 bakes the whole parent chain");
         }
-        if (json.loader() != null) {
+        if (json.loader() != null && !NATIVE_LOADERS.contains(normalizeLoaderId(json.loader()))) {
             throw new IllegalStateException("1.21.1 custom geometry baked model " + id + ", whose JSON names the geometry loader " + json.loader() + "; a nested custom geometry bake has no transport");
         }
         String hint = json.renderType() == null ? null : NAMED.get(json.renderType().contains(":") ? json.renderType() : "minecraft:" + json.renderType());
@@ -701,7 +711,9 @@ public final class LegacyBakedModels {
                     Identifier id = BuiltInRegistries.BLOCK.getKey(block);
                     for (BlockState state : block.getStateDefinition().getPossibleStates()) keys.add(LegacyModelResourceLocation.stateToModelLocation(id, state));
                 }
-                for (Identifier item : this.result.itemStackModels().keySet()) keys.add(LegacyModelResourceLocation.inventory(item));
+                for (Identifier item : this.result.itemStackModels().keySet()) {
+                    if (BuiltInRegistries.ITEM.containsKey(item)) keys.add(LegacyModelResourceLocation.inventory(item));
+                }
                 this.keys = keys;
             }
             return keys;
@@ -724,7 +736,7 @@ public final class LegacyBakedModels {
             if (cached != null) return cached;
             LegacyBakedModel view;
             if (key.isInventory()) {
-                if (!this.result.itemStackModels().containsKey(key.id())) return null;
+                if (!BuiltInRegistries.ITEM.containsKey(key.id()) || !this.result.itemStackModels().containsKey(key.id())) return null;
                 if (this.result.itemStackModels().get(key.id()) instanceof LegacyItemModelBridge bridge) {
                     view = bridge.legacy();
                 } else {

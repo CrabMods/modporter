@@ -411,6 +411,20 @@ internal class Neo2612LegacyLevelData(private val units: List<CompilationUnit>) 
 
     // ---- transport ----
 
+    /** Read-only admission for weather setter calls owned by [plan], shared with [Neo2612WeatherData]. */
+    fun ownsWeatherSetterCall(call: MethodCallExpr, types: TypeSolver): Boolean {
+        if (failure() != null) return false
+        val shapes = proven()
+        if (call.nameAsString !in WEATHER_SETTERS || call.arguments.size != 1) return false
+        val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return false
+        val owner = resolved.declaringType()
+        val dataOwner = owner.qualifiedName in DATA_TYPES || shapes.any { it.name == owner.qualifiedName }
+        if (!dataOwner) return false
+        val scope = call.scope.orElse(null) ?: return false
+        if (scope is SuperExpr || levelDataRead(scope)) return false
+        return serverData(scope, types, shapes)
+    }
+
     /**
      * The weather setter calls on server level data receivers, the proven data classes' removed members and wrapper class, and
      * the generated rules mixin of [unit]. [helper] names `LegacyServerApis`.

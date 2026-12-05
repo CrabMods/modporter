@@ -169,7 +169,28 @@ internal object Neo2612Resolution {
             val receiver = call.scope.orElseThrow()
             val scope = typeOf(receiver, types)?.takeIf { it.isReferenceType }
                 ?: lambdaReceiver(receiver, types)?.takeIf { it.isReferenceType }
-                ?: return@runCatching false
+                ?: run {
+                    if (receiver is MethodCallExpr && receiver.nameAsString == "getIngredients" &&
+                        receiver.arguments.isEmpty() && receiver.scope.isPresent
+                    ) {
+                        val rScope = unwrapReferenceDecl(receiver.scope.get(), types)
+                        if (rScope != null && (rScope.qualifiedName == "net.minecraft.world.item.crafting.Recipe" ||
+                                rScope.allAncestors.any { it.qualifiedName == "net.minecraft.world.item.crafting.Recipe" })) {
+                            return@runCatching owners.none {
+                                it in setOf(
+                                    "net.minecraft.core.NonNullList",
+                                    "java.util.AbstractList",
+                                    "java.util.AbstractCollection",
+                                    "java.util.List",
+                                    "java.util.Collection",
+                                    "java.lang.Iterable",
+                                    "java.lang.Object"
+                                )
+                            }
+                        }
+                    }
+                    return@runCatching false
+                }
             val declaration = scope.asReferenceType().typeDeclaration.orElse(null) ?: return@runCatching false
             return@runCatching !reaches(declaration)
         }
@@ -192,6 +213,47 @@ internal object Neo2612Resolution {
         }
         enclosing
     }.getOrDefault(false)
+
+    /** Unwraps wildcard / type-variable bounds (including record component accessors on generic wildcards). */
+    internal fun unwrapReferenceDecl(
+        expression: Expression,
+        types: TypeSolver,
+        depth: Int = 0
+    ): com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration? {
+        if (depth > 6) return null
+        fun refDecl(t: ResolvedType?): com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration? = when {
+            t == null -> null
+            t.isReferenceType -> t.asReferenceType().typeDeclaration.orElse(null)
+            t.isWildcard && t.asWildcard().isBounded -> refDecl(t.asWildcard().boundedType)
+            t.isTypeVariable -> t.asTypeParameter().bounds.firstOrNull { it.isExtends }?.let { refDecl(it.type) }
+            else -> null
+        }
+        val directType = typeOf(expression, types)
+            ?: lambdaReceiver(expression, types)
+            ?: runCatching { expression.calculateResolvedType() }.getOrNull()
+        refDecl(directType)?.let { return it }
+        if (expression is MethodCallExpr && expression.scope.isPresent) {
+            val baseDecl = unwrapReferenceDecl(expression.scope.get(), types, depth + 1) ?: return null
+            val candidates = (sequenceOf(baseDecl) + runCatching {
+                baseDecl.allAncestors.asSequence().mapNotNull { it.typeDeclaration.orElse(null) }
+            }.getOrDefault(emptySequence()))
+                .flatMap { decl -> runCatching { decl.declaredMethods.asSequence() }.getOrDefault(emptySequence()) }
+                .filter { it.name == expression.nameAsString && it.numberOfParams == expression.arguments.size }
+                .mapNotNull { m -> runCatching { refDecl(m.returnType) }.getOrNull() }
+                .distinctBy { it.qualifiedName }
+                .toList()
+            if (candidates.size == 1) return candidates.single()
+            val recordAst = (baseDecl as? com.github.javaparser.resolution.declarations.AssociableToAST)
+                ?.toAst()?.orElse(null) as? com.github.javaparser.ast.body.RecordDeclaration
+            if (recordAst != null && expression.arguments.isEmpty()) {
+                val comp = recordAst.parameters.singleOrNull { it.nameAsString == expression.nameAsString }
+                if (comp != null) {
+                    runCatching { refDecl(comp.type.resolve()) }.getOrNull()?.let { return it }
+                }
+            }
+        }
+        return null
+    }
 
     /** An unresolved method reference is outside these owners when its qualifier has disjoint ancestry. */
     fun cannotBeOwnedBy(reference: MethodReferenceExpr, owners: Set<String>, types: TypeSolver): Boolean = runCatching {
@@ -665,16 +727,33 @@ internal object Neo2612Resolution {
     private fun argumentLambdaParameter(call: MethodCallExpr, lambda: LambdaExpr, index: Int, types: TypeSolver): ResolvedType? {
         val value = enclosingPolyExpression(lambda)
         val position = call.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return null
-        val receiver = (if (call.scope.isPresent) typeOf(call.scope.get(), types) else null)?.takeIf { it.isReferenceType } ?: return null
+        val receiver = (if (call.scope.isPresent) typeOf(call.scope.get(), types) else enclosingOwner(call))
+            ?.takeIf { it.isReferenceType } ?: return null
         val methods = receiver.asReferenceType().typeDeclaration.orElse(null)?.getAllMethods()
-            ?.map { it.declaration }?.filter { it.name == call.nameAsString && it.numberOfParams == call.arguments.size }.orEmpty()
-        if (methods.isEmpty() || methods.any { it.hasVariadicParameter() }) return null
-        val candidates = methods.map { method ->
-            val parameter = nonWildcard(receiver.asReferenceType().useThisTypeParametersOnTheGivenType(method.getParam(position).type))
-            if (!parameter.isReferenceType) return null
-            val functional = FunctionalInterfaceLogic.getFunctionalMethod(parameter).orElse(null) ?: return null
-            if (functional.noParams != lambda.parameters.size) return null
-            val result = parameter.asReferenceType().useThisTypeParametersOnTheGivenType(functional.getParamType(index))
+            ?.map { it.declaration }?.filter {
+                it.name == call.nameAsString &&
+                    (if (it.hasVariadicParameter()) call.arguments.size >= it.numberOfParams - 1 else it.numberOfParams == call.arguments.size)
+            }.orEmpty()
+        if (methods.isEmpty()) return null
+        val candidates = methods.mapNotNull { method ->
+            var parameter = nonWildcard(receiver.asReferenceType().useThisTypeParametersOnTheGivenType(parameterAt(method, position)))
+            if (parameter.isTypeVariable) {
+                val bindings = inferMethodTypeVariablesFromReturn(method, receiver.asReferenceType(), call, types)
+                if (bindings.isNotEmpty()) {
+                    parameter = substituteMethodTypeVariables(parameter, bindings)
+                }
+            }
+            if (parameter.isTypeVariable) return null
+            if (!parameter.isReferenceType) return@mapNotNull null
+            val functional = FunctionalInterfaceLogic.getFunctionalMethod(parameter).orElse(null) ?: return@mapNotNull null
+            if (functional.noParams != lambda.parameters.size) return@mapNotNull null
+            var result = parameter.asReferenceType().useThisTypeParametersOnTheGivenType(functional.getParamType(index))
+            if (mentionsTypeVariable(result)) {
+                val bindings = inferMethodTypeVariablesFromReturn(method, receiver.asReferenceType(), call, types)
+                if (bindings.isNotEmpty()) {
+                    result = substituteMethodTypeVariables(result, bindings)
+                }
+            }
             val fromLiteral = classLiteralParameter(result, method, call, receiver)
             if (mentionsTypeVariable(fromLiteral)) {
                 inferMethodTypeVariables(method, receiver, call, fromLiteral, types, ignoredArgument = position) ?: fromLiteral
@@ -683,6 +762,100 @@ internal object Neo2612Resolution {
         val type = candidates.distinctBy { it.describe() }.singleOrNull() ?: return null
         return type.takeUnless { mentionsTypeVariable(it) }
     }
+
+    private fun inferMethodTypeVariablesFromReturn(method: ResolvedMethodDeclaration,
+                                                   receiver: com.github.javaparser.resolution.types.ResolvedReferenceType,
+                                                   call: MethodCallExpr,
+                                                   types: TypeSolver): Map<ResolvedTypeParameterDeclaration, ResolvedType> {
+        if (method.typeParameters.isEmpty()) return emptyMap()
+        val expected = expectedExpressionType(call, types) ?: return emptyMap()
+        val returnType = nonWildcard(receiver.useThisTypeParametersOnTheGivenType(method.returnType))
+        val variables = method.typeParameters.toList()
+        val bindings = mutableMapOf<ResolvedTypeParameterDeclaration, ResolvedType>()
+        fun sameVar(a: ResolvedTypeParameterDeclaration, b: ResolvedTypeParameterDeclaration) =
+            a.name == b.name && a.containerId == b.containerId
+        fun unify(formal: ResolvedType, actual: ResolvedType): Boolean {
+            if (formal.isTypeVariable) {
+                val tp = formal.asTypeParameter()
+                val match = variables.firstOrNull { sameVar(it, tp) } ?: return true
+                val existing = bindings[match]
+                if (existing == null) {
+                    if (!mentionsTypeVariable(actual)) bindings[match] = actual
+                    return true
+                }
+                return existing.describe() == actual.describe()
+            }
+            if (formal.isWildcard && formal.asWildcard().isBounded) {
+                return unify(formal.asWildcard().boundedType, nonWildcard(actual))
+            }
+            if (formal.isReferenceType && actual.isReferenceType) {
+                val formalRef = formal.asReferenceType()
+                val actualRef = actual.asReferenceType()
+                val aligned = (listOf(actualRef) + actualRef.allAncestors).firstOrNull { it.qualifiedName == formalRef.qualifiedName }
+                    ?: return true
+                val fArgs = formalRef.typeParametersValues()
+                val aArgs = aligned.typeParametersValues()
+                return fArgs.size == aArgs.size && fArgs.zip(aArgs).all { (f, a) -> unify(f, a) }
+            }
+            return true
+        }
+        return if (unify(returnType, expected)) bindings else emptyMap()
+    }
+
+    private fun substituteMethodTypeVariables(type: ResolvedType,
+                                              bindings: Map<ResolvedTypeParameterDeclaration, ResolvedType>): ResolvedType {
+        var current = type
+        for ((variable, bound) in bindings) {
+            current = current.replaceTypeVariables(variable, bound)
+        }
+        return nonWildcard(current)
+    }
+
+    private fun expectedExpressionType(expression: Expression, types: TypeSolver): ResolvedType? = runCatching {
+        val value = generateSequence<Expression>(expression) { expr ->
+            (expr.parentNode.orElse(null) as? EnclosedExpr)?.takeIf { it.inner === expr }
+        }.last()
+        val parent = value.parentNode.orElse(null) ?: return@runCatching null
+        when (parent) {
+            is VariableDeclarator -> if (parent.initializer.orElse(null) === value) {
+                nonWildcard(JavaParserFacade.get(types).convertToUsage(parent.type))
+            } else null
+            is com.github.javaparser.ast.body.EnumConstantDeclaration -> {
+                val pos = parent.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return@runCatching null
+                val enumAst = parent.findAncestor(com.github.javaparser.ast.body.EnumDeclaration::class.java).orElse(null)
+                    ?: return@runCatching null
+                val astCtors = enumAst.constructors.filter { it.parameters.none { p -> p.isVarArgs } && it.parameters.size == parent.arguments.size }
+                val candidates = if (astCtors.isNotEmpty()) {
+                    astCtors.map { nonWildcard(JavaParserFacade.get(types).convertToUsage(it.getParameter(pos).type)) }
+                } else {
+                    val decl = enumAst.resolve()
+                    decl.constructors.filter { !it.hasVariadicParameter() && it.numberOfParams == parent.arguments.size }
+                        .map { nonWildcard(it.getParam(pos).type) }
+                }
+                candidates.distinctBy { it.describe() }.singleOrNull()?.takeUnless { mentionsTypeVariable(it) }
+            }
+            is ObjectCreationExpr -> {
+                if (parent.scope.isPresent) return@runCatching null
+                val pos = parent.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return@runCatching null
+                val target = parent.type.resolve().asReferenceType()
+                val decl = target.typeDeclaration.orElse(null)?.takeUnless { it.isInterface } ?: return@runCatching null
+                val ctors = decl.constructors.filter { !it.hasVariadicParameter() && it.numberOfParams == parent.arguments.size }
+                val candidates = ctors.map { nonWildcard(target.useThisTypeParametersOnTheGivenType(it.getParam(pos).type)) }
+                candidates.distinctBy { it.describe() }.singleOrNull()?.takeUnless { mentionsTypeVariable(it) }
+            }
+            is MethodCallExpr -> {
+                val pos = parent.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return@runCatching null
+                val recv = (if (parent.scope.isPresent) typeOf(parent.scope.get(), types) else enclosingOwner(parent))
+                    ?.takeIf { it.isReferenceType }?.asReferenceType() ?: return@runCatching null
+                val methods = recv.typeDeclaration.orElse(null)?.getAllMethods().orEmpty().map { it.declaration }
+                    .filter { it.name == parent.nameAsString && it.numberOfParams == parent.arguments.size }
+                if (methods.isEmpty() || methods.any { it.hasVariadicParameter() }) return@runCatching null
+                val candidates = methods.map { nonWildcard(recv.useThisTypeParametersOnTheGivenType(it.getParam(pos).type)) }
+                candidates.distinctBy { it.describe() }.singleOrNull()?.takeUnless { mentionsTypeVariable(it) }
+            }
+            else -> null
+        }
+    }.getOrNull()
 
     /** An invariant Class<T> parameter and a class literal give the invoked method's T one exact type. */
     private fun classLiteralParameter(result: ResolvedType, method: ResolvedMethodDeclaration, call: MethodCallExpr,
@@ -738,61 +911,102 @@ internal object Neo2612Resolution {
      * the same class or interface once the receiver's and the interface's type arguments are applied. A parameter that
      * is a type variable there, or overloads that disagree, leave it unknown.
      */
-    fun lambdaParameterErasure(lambda: LambdaExpr, index: Int, types: TypeSolver): ResolvedType? = runCatching {
-        if (lambda.getParameter(index).type !is UnknownType) return@runCatching null
+    fun lambdaParameterErasure(lambda: LambdaExpr, index: Int, types: TypeSolver): ResolvedType? =
+        lambdaParamErasure(lambda, index, types, 0)
+
+    private fun lambdaParamErasure(lambda: LambdaExpr, index: Int, types: TypeSolver, depth: Int): ResolvedType? = runCatching {
+        if (depth > 8 || lambda.getParameter(index).type !is UnknownType) return@runCatching null
         val value = enclosingPolyExpression(lambda)
+        val directCall = value.parentNode.orElse(null) as? MethodCallExpr
+        val directReceiver = directCall?.let { if (it.scope.isPresent) erased(it.scope.get(), types) else enclosingOwner(it) }
+        val targets = lambdaTargetErasures(lambda, types, depth)
+        val names = mutableListOf<ResolvedType>()
+        for (parameter in targets) {
+            val functional = FunctionalInterfaceLogic.getFunctionalMethod(parameter).orElse(null) ?: continue
+            if (functional.noParams != lambda.parameters.size) continue
+            var type = parameter.asReferenceType().useThisTypeParametersOnTheGivenType(functional.getParamType(index))
+            if (type.isWildcard) type = if (type.asWildcard().isBounded) type.asWildcard().boundedType else return@runCatching null
+            if (type.isTypeVariable && directCall != null && directReceiver != null) {
+                val methods = directReceiver.typeDeclaration.orElse(null)?.allMethods.orEmpty().map { it.declaration }
+                    .filter { it.name == directCall.nameAsString && it.numberOfParams == directCall.arguments.size }
+                val bound = methods.mapNotNull { m -> lexicalClassTokenBound(type, m, directCall, directReceiver) }
+                    .distinctBy { it.describe() }.singleOrNull()
+                if (bound != null) type = bound
+            }
+            if (type.isTypeVariable || leaksInference(type) && !type.isReferenceType) return@runCatching null
+            names += type
+        }
+        val distinct = names.map { if (it.isReferenceType) it.asReferenceType().qualifiedName else it.describe() }.toSet()
+        if (distinct.size == 1) names.first() else null
+    }.getOrNull()
+
+    private fun lambdaTargetErasures(lambda: LambdaExpr, types: TypeSolver, depth: Int): List<ResolvedType> {
+        if (depth > 8) return emptyList()
+        val value = enclosingPolyExpression(lambda)
+        enclosingReturnLambda(value)?.let { outer ->
+            val outerTargets = lambdaTargetErasures(outer, types, depth + 1)
+            return outerTargets.mapNotNull { outerType ->
+                if (!outerType.isReferenceType) return@mapNotNull null
+                val sam = FunctionalInterfaceLogic.getFunctionalMethod(outerType).orElse(null) ?: return@mapNotNull null
+                if (sam.noParams != outer.parameters.size) return@mapNotNull null
+                var returned = nonWildcard(outerType.asReferenceType().useThisTypeParametersOnTheGivenType(sam.returnType()))
+                if (returned.isWildcard && returned.asWildcard().isExtends) returned = returned.asWildcard().boundedType
+                returned.takeIf { it.isReferenceType && !leaksInference(it) }
+            }
+        }
         val call = value.parentNode.orElse(null) as? NodeWithArguments<*>
-            ?: return@runCatching declaredLambdaParameter(lambda, value, index, types)
-                ?.let { if (it.isReferenceType) it else declaredTypeParameterErasure(it) }
-        val position = call.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return@runCatching null
+            ?: return listOfNotNull(declaredTargetType(value, types)?.let { if (it.isReferenceType) it else declaredTypeParameterErasure(it) })
+        val position = call.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return emptyList()
         val (receiver, candidates) = when (call) {
             is MethodCallExpr -> {
                 val target = if (call.scope.isPresent) erased(call.scope.get(), types) else enclosingOwner(call)
-                target ?: return@runCatching null
+                target ?: return emptyList()
                 val methods = target.typeDeclaration.orElse(null)?.allMethods.orEmpty().map { it.declaration }
                     .filter { it.name == call.nameAsString }
                 target to methods
             }
             is ObjectCreationExpr -> {
-                if (call.scope.isPresent || call.anonymousClassBody.isPresent) return@runCatching null
-                val target = call.type.resolve().asReferenceType()
-                target to target.typeDeclaration.orElse(null)?.constructors.orEmpty()
+                if (call.scope.isPresent) return emptyList()
+                val target = runCatching { call.type.resolve().asReferenceType() }.getOrNull() ?: return emptyList()
+                val declaration = target.typeDeclaration.orElse(null)
+                if (declaration == null || declaration.isInterface) target to emptyList()
+                else target to declaration.constructors.orEmpty()
+            }
+            is com.github.javaparser.ast.body.EnumConstantDeclaration -> {
+                val owner = call.findAncestor(com.github.javaparser.ast.body.EnumDeclaration::class.java).orElse(null)
+                    ?: return emptyList()
+                val declaration = runCatching { owner.resolve() }.getOrNull() ?: return emptyList()
+                ReferenceTypeImpl(declaration) to declaration.constructors.orEmpty()
             }
             is com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt -> {
-                if (call.isThis || call.expression.isPresent) return@runCatching null
+                if (call.isThis || call.expression.isPresent) return emptyList()
                 val constructor = call.findAncestor(com.github.javaparser.ast.body.ConstructorDeclaration::class.java).orElse(null)
-                    ?: return@runCatching null
+                    ?: return emptyList()
                 val owner = constructor.parentNode.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
-                    ?: return@runCatching null
-                val target = owner.extendedTypes.singleOrNull()?.resolve()?.asReferenceType() ?: return@runCatching null
+                    ?: return emptyList()
+                val target = owner.extendedTypes.singleOrNull()?.resolve()?.asReferenceType() ?: return emptyList()
                 target to target.typeDeclaration.orElse(null)?.constructors.orEmpty()
             }
-            else -> return@runCatching null
+            else -> return emptyList()
         }
-        if (candidates.any { it.hasVariadicParameter() && call.arguments.size >= it.numberOfParams - 1 }) return@runCatching null
+        if (candidates.any { it.hasVariadicParameter() && call.arguments.size >= it.numberOfParams - 1 }) return emptyList()
         val methods = candidates.filter { it.numberOfParams == call.arguments.size }
-        if (methods.isEmpty()) return@runCatching null
-        val erasures = mutableListOf<ResolvedType>()
+        if (methods.isEmpty()) return emptyList()
+        val resolved = mutableListOf<ResolvedType>()
         for (method in methods) {
-            val parameter = nonWildcard(receiver.useThisTypeParametersOnTheGivenType(method.getParam(position).type))
+            var parameter = nonWildcard(receiver.useThisTypeParametersOnTheGivenType(method.getParam(position).type))
             if (!parameter.isReferenceType) {
-                if (parameter.isTypeVariable) return@runCatching null
+                if (parameter.isTypeVariable) return emptyList()
                 continue
             }
-            val functional = FunctionalInterfaceLogic.getFunctionalMethod(parameter).orElse(null) ?: continue
-            if (functional.noParams != lambda.parameters.size) continue
-            var type = parameter.asReferenceType().useThisTypeParametersOnTheGivenType(functional.getParamType(index))
-            if (type.isWildcard) type = if (type.asWildcard().isBounded) type.asWildcard().boundedType else return@runCatching null
-            if (type.isTypeVariable && call is MethodCallExpr && method is ResolvedMethodDeclaration) {
-                type = inferMethodTypeVariables(method, receiver, call, type, types, ignoredArgument = position)
-                    ?: lexicalClassTokenBound(type, method, call, receiver) ?: return@runCatching null
+            if (call is MethodCallExpr && method is ResolvedMethodDeclaration && mentionsTypeVariable(parameter)) {
+                parameter = inferMethodTypeVariables(method, receiver, call, parameter, types, ignoredArgument = position)
+                    ?: lexicalClassTokenBound(parameter, method, call, receiver) ?: parameter
             }
-            if (type.isTypeVariable || leaksInference(type) && !type.isReferenceType) return@runCatching null
-            erasures += type
+            resolved += parameter
         }
-        val names = erasures.map { if (it.isReferenceType) it.asReferenceType().qualifiedName else it.describe() }.toSet()
-        if (names.size == 1) erasures.first() else null
-    }.getOrNull()
+        return resolved
+    }
 
     /**
      * An invariant Class<R> argument can bind a callback's type variable to a variable of the enclosing method.
@@ -800,6 +1014,7 @@ internal object Neo2612Resolution {
      */
     private fun lexicalClassTokenBound(type: ResolvedType, method: ResolvedMethodDeclaration,
                                        call: MethodCallExpr, receiver: ResolvedReferenceType): ResolvedType? {
+        if (!type.isTypeVariable) return null
         val formal = type.asTypeParameter()
         fun same(first: ResolvedTypeParameterDeclaration, second: ResolvedTypeParameterDeclaration): Boolean =
             first.name == second.name && first.containerId == second.containerId
@@ -988,15 +1203,17 @@ internal object Neo2612Resolution {
 
     /** The enclosing lambda declaring [name] as an implicitly typed parameter, with its index. */
     private fun enclosingLambdaParameter(use: Node, name: String): Pair<LambdaExpr, Int>? {
+        var child: Node = use
         var node = use.parentNode.orElse(null)
         while (node != null) {
             if (node is CallableDeclaration<*> || node is TypeDeclaration<*> ||
-                node is ObjectCreationExpr && node.anonymousClassBody.isPresent ||
-                node is EnumConstantDeclaration && node.classBody.isNotEmpty()) return null
+                node is ObjectCreationExpr && node.anonymousClassBody.orElse(null)?.any { it === child || it.isAncestorOf(child) } == true ||
+                node is EnumConstantDeclaration && node.classBody.any { it === child || it.isAncestorOf(child) }) return null
             if (node is LambdaExpr) {
                 val index = node.parameters.indexOfFirst { it.nameAsString == name }
                 if (index >= 0) return if (node.getParameter(index).type is UnknownType) node to index else null
             }
+            child = node
             node = node.parentNode.orElse(null)
         }
         return null
@@ -1065,33 +1282,58 @@ internal object Neo2612Resolution {
                     if (node.body.findFirst(VariableDeclarator::class.java) { it.nameAsString == name.nameAsString }.isPresent) return null
                     if (node.getParameter(index).type !is UnknownType) return JavaParserFacade.get(types).convertToUsage(node.getParameter(index).type)
                     val lambda: LambdaExpr = node
-                    val value = enclosingPolyExpression(lambda)
-                    val call = value.parentNode.orElse(null) as? MethodCallExpr
-                        ?: return declaredLambdaParameter(lambda, value, index, types)
-                    val position = call.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return null
-                    val receiver = scopedReceiver(call, types, depth) ?: return null
-                    val methods = receiver.typeDeclaration.orElse(null)?.allMethods.orEmpty().map { it.declaration }
-                        .filter { it.name == call.nameAsString && it.numberOfParams == call.arguments.size }
-                    if (methods.isEmpty() || methods.any { it.hasVariadicParameter() }) return null
-                    val candidates = mutableListOf<ResolvedType>()
-                    for (method in methods) {
-                        val parameter = nonWildcard(receiver.useThisTypeParametersOnTheGivenType(method.getParam(position).type))
-                        if (!parameter.isReferenceType) {
-                            if (parameter.isTypeVariable) return null
-                            continue
-                        }
-                        val functional = FunctionalInterfaceLogic.getFunctionalMethod(parameter).orElse(null) ?: continue
-                        if (functional.noParams != lambda.parameters.size) continue
-                        val type = parameter.asReferenceType().useThisTypeParametersOnTheGivenType(functional.getParamType(index))
-                        if (leaksInference(type) || methodVariables(type).isNotEmpty()) return null
-                        candidates += type
-                    }
-                    return candidates.distinctBy { it.describe() }.singleOrNull()
+                    return scopedLambdaParamByIndex(lambda, index, types, depth)
                 }
             }
             node = node.parentNode.orElse(null)
         }
         return null
+    }
+
+    private fun scopedLambdaParamByIndex(lambda: LambdaExpr, index: Int, types: TypeSolver, depth: Int): ResolvedType? {
+        if (depth > 8) return null
+        val targets = scopedLambdaTargets(lambda, types, depth) ?: return null
+        val candidates = mutableListOf<ResolvedType>()
+        for (parameter in targets) {
+            val functional = FunctionalInterfaceLogic.getFunctionalMethod(parameter).orElse(null) ?: continue
+            if (functional.noParams != lambda.parameters.size) continue
+            val type = parameter.asReferenceType().useThisTypeParametersOnTheGivenType(functional.getParamType(index))
+            if (leaksInference(type) || methodVariables(type).isNotEmpty()) return null
+            candidates += type
+        }
+        return candidates.distinctBy { it.describe() }.singleOrNull()
+    }
+
+    private fun scopedLambdaTargets(lambda: LambdaExpr, types: TypeSolver, depth: Int): List<ResolvedType>? {
+        if (depth > 8) return null
+        val value = enclosingPolyExpression(lambda)
+        enclosingReturnLambda(value)?.let { outer ->
+            val outerTargets = scopedLambdaTargets(outer, types, depth + 1) ?: return null
+            return outerTargets.mapNotNull { outerType ->
+                if (!outerType.isReferenceType) return@mapNotNull null
+                val sam = FunctionalInterfaceLogic.getFunctionalMethod(outerType).orElse(null) ?: return@mapNotNull null
+                if (sam.noParams != outer.parameters.size) return@mapNotNull null
+                val returned = nonWildcard(outerType.asReferenceType().useThisTypeParametersOnTheGivenType(sam.returnType()))
+                returned.takeIf { it.isReferenceType && !leaksInference(it) }
+            }
+        }
+        val call = value.parentNode.orElse(null) as? MethodCallExpr
+            ?: return declaredTargetType(value, types)?.let { listOf(it) }
+        val position = call.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return null
+        val receiver = scopedReceiver(call, types, depth) ?: return null
+        val methods = receiver.typeDeclaration.orElse(null)?.allMethods.orEmpty().map { it.declaration }
+            .filter { it.name == call.nameAsString && it.numberOfParams == call.arguments.size }
+        if (methods.isEmpty() || methods.any { it.hasVariadicParameter() }) return null
+        val targets = mutableListOf<ResolvedType>()
+        for (method in methods) {
+            val parameter = nonWildcard(receiver.useThisTypeParametersOnTheGivenType(method.getParam(position).type))
+            if (!parameter.isReferenceType) {
+                if (parameter.isTypeVariable) return null
+                continue
+            }
+            targets += parameter
+        }
+        return targets
     }
 
     private fun scopedCall(call: MethodCallExpr, types: TypeSolver, depth: Int): ResolvedType? {
@@ -1173,12 +1415,123 @@ internal object Neo2612Resolution {
                     if (node.getParameter(index).type !is UnknownType && !node.getParameter(index).type.isVarType)
                         return JavaParserFacade.get(types).convertToUsage(node.getParameter(index).type)
                     val lambda: LambdaExpr = node
-                    val value = enclosingPolyExpression(lambda)
-                    (value.parentNode.orElse(null) as? MethodCallExpr)?.let { call -> return argumentLambdaParameter(call, lambda, index, types) }
-                    return declaredLambdaParameter(lambda, value, index, types)
+                    return strictLambdaParameter(lambda, index, types, 0)
                 }
             }
             node = node.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun strictLambdaParameter(lambda: LambdaExpr, index: Int, types: TypeSolver, depth: Int): ResolvedType? {
+        if (depth > 8) return null
+        val value = enclosingPolyExpression(lambda)
+        enclosingReturnLambda(value)?.let { outer ->
+            val targets = strictLambdaTargets(outer, types, depth + 1) ?: return null
+            val candidates = targets.mapNotNull { outerType ->
+                if (!outerType.isReferenceType) return@mapNotNull null
+                val sam = FunctionalInterfaceLogic.getFunctionalMethod(outerType).orElse(null) ?: return@mapNotNull null
+                if (sam.noParams != outer.parameters.size) return@mapNotNull null
+                val returned = nonWildcard(outerType.asReferenceType().useThisTypeParametersOnTheGivenType(sam.returnType()))
+                if (!returned.isReferenceType) return@mapNotNull null
+                val innerSam = FunctionalInterfaceLogic.getFunctionalMethod(returned).orElse(null) ?: return@mapNotNull null
+                if (innerSam.noParams != lambda.parameters.size) return@mapNotNull null
+                returned.asReferenceType().useThisTypeParametersOnTheGivenType(innerSam.getParamType(index))
+            }
+            val single = candidates.distinctBy { it.describe() }.singleOrNull() ?: return null
+            return single.takeUnless { mentionsTypeVariable(it) }
+        }
+        (value.parentNode.orElse(null) as? MethodCallExpr)?.let { call -> return argumentLambdaParameter(call, lambda, index, types) }
+        (value.parentNode.orElse(null) as? ObjectCreationExpr)?.let { creation ->
+            if (creation.scope.isPresent) return null
+            val position = creation.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return null
+            val target = runCatching { creation.type.resolve().asReferenceType() }.getOrNull() ?: return null
+            val decl = target.typeDeclaration.orElse(null)?.takeUnless { it.isInterface } ?: return null
+            val constructors = decl.constructors.filter { it.numberOfParams == creation.arguments.size }
+            if (constructors.isEmpty() || decl.constructors.any { it.hasVariadicParameter() && creation.arguments.size >= it.numberOfParams - 1 }) return null
+            val candidates = constructors.mapNotNull { ctor ->
+                val parameter = nonWildcard(target.useThisTypeParametersOnTheGivenType(ctor.getParam(position).type))
+                if (!parameter.isReferenceType) return@mapNotNull null
+                val functional = FunctionalInterfaceLogic.getFunctionalMethod(parameter).orElse(null) ?: return@mapNotNull null
+                if (functional.noParams != lambda.parameters.size) return@mapNotNull null
+                parameter.asReferenceType().useThisTypeParametersOnTheGivenType(functional.getParamType(index))
+            }
+            return candidates.distinctBy { it.describe() }.singleOrNull()?.takeUnless { mentionsTypeVariable(it) }
+        }
+        (value.parentNode.orElse(null) as? com.github.javaparser.ast.body.EnumConstantDeclaration)?.let { constant ->
+            val position = constant.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return null
+            val enumAst = constant.findAncestor(com.github.javaparser.ast.body.EnumDeclaration::class.java).orElse(null)
+                ?: return null
+            val astCtors = enumAst.constructors.filter { it.parameters.none { p -> p.isVarArgs } && it.parameters.size == constant.arguments.size }
+            val paramTypes = if (astCtors.isNotEmpty()) {
+                astCtors.map { nonWildcard(JavaParserFacade.get(types).convertToUsage(it.getParameter(position).type)) }
+            } else {
+                val decl = runCatching { enumAst.resolve() }.getOrNull() ?: return null
+                val target = ReferenceTypeImpl(decl)
+                val constructors = decl.constructors.filter { it.numberOfParams == constant.arguments.size }
+                if (constructors.isEmpty() || decl.constructors.any { it.hasVariadicParameter() && constant.arguments.size >= it.numberOfParams - 1 }) return null
+                constructors.map { nonWildcard(target.useThisTypeParametersOnTheGivenType(it.getParam(position).type)) }
+            }
+            val candidates = paramTypes.mapNotNull { parameter ->
+                if (!parameter.isReferenceType) return@mapNotNull null
+                val functional = FunctionalInterfaceLogic.getFunctionalMethod(parameter).orElse(null) ?: return@mapNotNull null
+                if (functional.noParams != lambda.parameters.size) return@mapNotNull null
+                parameter.asReferenceType().useThisTypeParametersOnTheGivenType(functional.getParamType(index))
+            }
+            return candidates.distinctBy { it.describe() }.singleOrNull()?.takeUnless { mentionsTypeVariable(it) }
+        }
+        return declaredLambdaParameter(lambda, value, index, types)
+    }
+
+    private fun strictLambdaTargets(lambda: LambdaExpr, types: TypeSolver, depth: Int): List<ResolvedType>? {
+        if (depth > 8) return null
+        val value = enclosingPolyExpression(lambda)
+        enclosingReturnLambda(value)?.let { outer ->
+            val outerTargets = strictLambdaTargets(outer, types, depth + 1) ?: return null
+            return outerTargets.mapNotNull { outerType ->
+                if (!outerType.isReferenceType) return@mapNotNull null
+                val sam = FunctionalInterfaceLogic.getFunctionalMethod(outerType).orElse(null) ?: return@mapNotNull null
+                if (sam.noParams != outer.parameters.size) return@mapNotNull null
+                nonWildcard(outerType.asReferenceType().useThisTypeParametersOnTheGivenType(sam.returnType()))
+                    .takeIf { it.isReferenceType && !leaksInference(it) }
+            }
+        }
+        val call = value.parentNode.orElse(null) as? MethodCallExpr
+            ?: return declaredTargetType(value, types)?.let { listOf(it) }
+        val position = call.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return null
+        val receiver = (if (call.scope.isPresent) typeOf(call.scope.get(), types) else null)?.takeIf { it.isReferenceType } ?: return null
+        val methods = receiver.asReferenceType().typeDeclaration.orElse(null)?.getAllMethods()
+            ?.map { it.declaration }?.filter { it.name == call.nameAsString && it.numberOfParams == call.arguments.size }.orEmpty()
+        if (methods.isEmpty() || methods.any { it.hasVariadicParameter() }) return null
+        val targets = mutableListOf<ResolvedType>()
+        for (method in methods) {
+            var raw = nonWildcard(receiver.asReferenceType().useThisTypeParametersOnTheGivenType(method.getParam(position).type))
+            if (!raw.isReferenceType) {
+                if (raw.isTypeVariable) return null
+                continue
+            }
+            if (mentionsTypeVariable(raw)) {
+                val fromLit = classLiteralParameter(raw, method, call, receiver)
+                raw = if (mentionsTypeVariable(fromLit)) inferMethodTypeVariables(method, receiver, call, fromLit, types, ignoredArgument = position) ?: fromLit
+                else fromLit
+            }
+            targets += raw
+        }
+        return targets
+    }
+
+    private fun enclosingReturnLambda(value: Expression): LambdaExpr? {
+        val parent = value.parentNode.orElse(null) ?: return null
+        if (parent is com.github.javaparser.ast.stmt.ExpressionStmt && parent.expression === value) {
+            return parent.parentNode.orElse(null) as? LambdaExpr
+        }
+        if (parent is ReturnStmt && parent.expression.orElse(null) === value) {
+            var node = parent.parentNode.orElse(null)
+            while (node != null) {
+                if (node is CallableDeclaration<*> || node is TypeDeclaration<*>) return null
+                if (node is LambdaExpr) return node
+                node = node.parentNode.orElse(null)
+            }
         }
         return null
     }
@@ -1192,7 +1545,7 @@ internal object Neo2612Resolution {
         }
     }.last()
 
-    private fun declaredLambdaParameter(lambda: LambdaExpr, expression: Expression, index: Int, types: TypeSolver): ResolvedType? {
+    private fun declaredTargetType(expression: Expression, types: TypeSolver): ResolvedType? {
         val declaredType = when (val parent = expression.parentNode.orElse(null)) {
             is VariableDeclarator -> parent.type.takeIf { parent.initializer.orElse(null) === expression }
             is ReturnStmt -> {
@@ -1202,8 +1555,11 @@ internal object Neo2612Resolution {
             }
             else -> null
         } ?: return null
-        val declared = nonWildcard(JavaParserFacade.get(types).convertToUsage(declaredType))
-        if (!declared.isReferenceType) return null
+        return nonWildcard(JavaParserFacade.get(types).convertToUsage(declaredType)).takeIf { it.isReferenceType }
+    }
+
+    private fun declaredLambdaParameter(lambda: LambdaExpr, expression: Expression, index: Int, types: TypeSolver): ResolvedType? {
+        val declared = declaredTargetType(expression, types) ?: return null
         val functional = FunctionalInterfaceLogic.getFunctionalMethod(declared).orElse(null) ?: return null
         if (functional.noParams != lambda.parameters.size) return null
         return declared.asReferenceType().useThisTypeParametersOnTheGivenType(functional.getParamType(index))

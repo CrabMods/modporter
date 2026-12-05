@@ -67,7 +67,10 @@ import java.util.IdentityHashMap
  *   the 1.21.1 flag of the vanilla and project-declared types, otherwise the type's `gameplay/nether_portal_spawns_piglin`,
  *   the only attribute 26.1.2 derived from it, which matches `natural` on every vanilla type (round 11 lead decision 2).
  */
-internal class Neo2612LevelInternals(private val units: List<CompilationUnit>) {
+internal class Neo2612LevelInternals(
+    private val units: List<CompilationUnit>,
+    private val widenings: Neo2612AccessWidenings = Neo2612AccessWidenings()
+) {
     private val transported: MutableSet<Node> = Collections.newSetFromMap(IdentityHashMap())
     private var levelProofChecked = false
     private var levelProof: String? = null
@@ -99,17 +102,32 @@ internal class Neo2612LevelInternals(private val units: List<CompilationUnit>) {
     fun plan(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>, helper: () -> String, use: () -> Unit,
              note: (Node, String, String) -> Unit, naturalSync: () -> Unit = {}) {
         val timelines = datagenTimelines()
-        Neo2612DimensionTypes.constructors(unit, actions, { levelProof() }, { naturalSite(it) }, { node, text -> note(node, Neo2612DimensionTypes.SECTION, text) }) {
+        val clocks = project?.let { legacyClock.clocks(it) }.orEmpty()
+        Neo2612DimensionTypes.constructors(unit, actions, { levelProof() }, { naturalSite(it) }, { node, text -> note(node, Neo2612DimensionTypes.SECTION, text) }, customEffects(), clocks.associateBy { it.type }) {
             if (timelineSets) null else "is registered by no data generator RegistrySetBuilder of the project: none adds Registries.DIMENSION_TYPE"
         }
-        // Round 12 lead decision 2: every registry set that builds the project's dimension types also builds their generated timelines.
-        if (timelines.isNotEmpty()) for (call in Neo2612DimensionTypes.dimensionTypeRegistrySets(unit)) {
-            val bootstrap = "${helper().substringBeforeLast('.')}.$FIXED_TIMELINES"
-            timelinesPackage = bootstrap.substringBeforeLast('.')
-            note(call, Neo2612DimensionTypes.SECTION, "also registers the generated timelines of the project's fixed-time dimension types " +
+        // Round 12 lead decision 2 & round 14 design D: every registry set that builds the project's dimension types also builds their generated timelines and clocks.
+        if (timelines.isNotEmpty() || clocks.isNotEmpty()) for (call in Neo2612DimensionTypes.dimensionTypeRegistrySets(unit)) {
+            val serverPkg = helper().substringBeforeLast('.')
+            val clockClass = "$serverPkg.LegacyClocks"
+            val bootstrap = "$serverPkg.$FIXED_TIMELINES"
+            if (timelines.isNotEmpty()) timelinesPackage = serverPkg
+            val timelineExpr = when {
+                timelines.isNotEmpty() && clocks.isNotEmpty() -> "modporterCtx -> { $bootstrap.bootstrap(modporterCtx); $clockClass.bootstrapTimelines(modporterCtx); }"
+                clocks.isNotEmpty() -> "$clockClass::bootstrapTimelines"
+                else -> "$bootstrap::bootstrap"
+            }
+            if (timelines.isNotEmpty()) note(call, Neo2612DimensionTypes.SECTION, "also registers the generated timelines of the project's fixed-time dimension types " +
                 "(${timelines.joinToString { it.id }}) through $FIXED_TIMELINES.bootstrap, which the migrated data generator dimension types reference " +
                 "(round 12 lead decision 2)")
-            actions += call to { Neo2612DimensionTypes.addTimelines(call, bootstrap) }
+            if (clocks.isNotEmpty()) note(call, Neo2612LegacyClock.SECTION, "also registers the dedicated legacy clocks (${clocks.joinToString { it.id }}) and " +
+                "their timelines through LegacyClocks.bootstrapClocks and LegacyClocks.bootstrapTimelines")
+            actions += call to {
+                if (clocks.isNotEmpty()) {
+                    Neo2612DimensionTypes.addRegistryEntries(call, "net.minecraft.core.registries.Registries.WORLD_CLOCK", "$clockClass::bootstrapClocks")
+                }
+                Neo2612DimensionTypes.addRegistryEntries(call, "net.minecraft.core.registries.Registries.TIMELINE", timelineExpr)
+            }
         }
         naturalReads(unit, types, actions, helper, use, naturalSync, note)
         dragonFights(unit, types, actions, helper, use, note)
@@ -160,6 +178,8 @@ internal class Neo2612LevelInternals(private val units: List<CompilationUnit>) {
     private var timelineScan: List<Neo2612DimensionTypes.Companion.FixedTimeline>? = null
     private var timelineSets = false
     private var timelinesPackage: String? = null
+    private val customEffectsScan by lazy { Neo2612DimensionTypes.scanCustomEffects(units) }
+    private fun customEffects() = customEffectsScan
 
     /**
      * The generated timelines of the project's data generator dimension types ([Neo2612DimensionTypes.datagenTimelines]) and whether
@@ -167,7 +187,7 @@ internal class Neo2612LevelInternals(private val units: List<CompilationUnit>) {
      */
     private fun datagenTimelines(): List<Neo2612DimensionTypes.Companion.FixedTimeline> = timelineScan ?: run {
         timelineSets = units.any { Neo2612DimensionTypes.dimensionTypeRegistrySets(it).isNotEmpty() }
-        units.flatMap { Neo2612DimensionTypes.datagenTimelines(it) }.distinctBy { it.id }.sortedBy { it.id }.also { timelineScan = it }
+        units.flatMap { Neo2612DimensionTypes.datagenTimelines(it, customEffects()) }.distinctBy { it.id }.sortedBy { it.id }.also { timelineScan = it }
     }
 
     /** `LegacyFixedTimelines` (relative source path to text) when a registry set registers the generated timelines. */
@@ -508,6 +528,20 @@ internal class Neo2612LevelInternals(private val units: List<CompilationUnit>) {
                 "(ChunkGenerator.java:466) only has inside a createStructures override: $call" }
             actions += call to { call.addArgument(NameExpr(name)) }
         }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "tryGenerateStructure" || call.arguments.size != 9) continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (parameters(resolved) != TRY_GENERATE_STRUCTURE_PARAMETERS || !isA(resolved.declaringType(), CHUNK_GENERATOR)) continue
+            val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+            val name = method?.let { structureOverrides[it] }
+            require(name != null) { "26.1.2 ChunkGenerator#tryGenerateStructure takes the level key (ChunkGenerator.java), which a 1.21.1 call " +
+                "only has inside a createStructures override: $call" }
+            project?.let {
+                widenings.record(it, Neo2612AccessWidenings.Entry(TRY_GENERATE_STRUCTURE_AT,
+                    "ChunkGenerator#tryGenerateStructure gained ResourceKey<Level>"))
+            }
+            actions += call to { call.addArgument(NameExpr(name)) }
+        }
     }
 
     // ---- chunk tickets ----
@@ -786,6 +820,28 @@ internal class Neo2612LevelInternals(private val units: List<CompilationUnit>) {
         private val STRUCTURE_PARAMETERS = listOf("net.minecraft.core.RegistryAccess", "net.minecraft.world.level.chunk.ChunkGeneratorStructureState",
             "net.minecraft.world.level.StructureManager", "net.minecraft.world.level.chunk.ChunkAccess",
             "net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager")
+        private val TRY_GENERATE_STRUCTURE_PARAMETERS = listOf(
+            "net.minecraft.world.level.levelgen.structure.StructureSet.StructureSelectionEntry",
+            "net.minecraft.world.level.StructureManager",
+            "net.minecraft.core.RegistryAccess",
+            "net.minecraft.world.level.levelgen.RandomState",
+            "net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager",
+            "long",
+            "net.minecraft.world.level.chunk.ChunkAccess",
+            "net.minecraft.world.level.ChunkPos",
+            "net.minecraft.core.SectionPos"
+        )
+        private const val TRY_GENERATE_STRUCTURE_AT =
+            "public net.minecraft.world.level.chunk.ChunkGenerator tryGenerateStructure(" +
+                "Lnet/minecraft/world/level/levelgen/structure/StructureSet\$StructureSelectionEntry;" +
+                "Lnet/minecraft/world/level/StructureManager;" +
+                "Lnet/minecraft/core/RegistryAccess;" +
+                "Lnet/minecraft/world/level/levelgen/RandomState;" +
+                "Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;" +
+                "JLnet/minecraft/world/level/chunk/ChunkAccess;" +
+                "Lnet/minecraft/world/level/ChunkPos;" +
+                "Lnet/minecraft/core/SectionPos;" +
+                "Lnet/minecraft/resources/ResourceKey;)Z"
         private val VALUE_TYPES = mapOf("BlockPos" to "net.minecraft.core.BlockPos", "ChunkPos" to "net.minecraft.world.level.ChunkPos")
         private val VALUE_GETTERS = setOf("getX", "getY", "getZ", "x", "z", "immutable")
         /** Immutable platform position values whose getters read a field (1.21.1 Vec3i, BlockPos, ChunkPos, ColumnPos). */
@@ -816,6 +872,6 @@ internal class Neo2612LevelInternals(private val units: List<CompilationUnit>) {
 
         /** Source APIs these contracts migrate, for the per-file symbol gate. */
         val names = listOf(LEVEL, "net.minecraft.world.level.LevelReader", SERVER_LEVEL, DERIVED_LEVEL_DATA, DRAGON_FIGHT, TICKET_TYPE, CHUNK_CACHE, PALETTED_CONTAINER,
-            "net.minecraft.world.level.border.BorderChangeListener", CHUNK_GENERATOR, "net.minecraft.world.level.levelgen.GenerationStep", GENERATION_SETTINGS)
+            "net.minecraft.world.level.border.BorderChangeListener", CHUNK_GENERATOR, "tryGenerateStructure", "net.minecraft.world.level.levelgen.GenerationStep", GENERATION_SETTINGS)
     }
 }

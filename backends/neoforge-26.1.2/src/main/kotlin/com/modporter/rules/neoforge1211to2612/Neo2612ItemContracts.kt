@@ -396,6 +396,15 @@ internal object Neo2612ItemContracts {
                                 }
                                 return
                             }
+                            if (!retained && isArrowNock(expression)) {
+                                val helper = recordable(expression)
+                                actions += {
+                                    val cleared = MethodCallExpr(StaticJavaParser.parseExpression(helper), "cleared")
+                                    expression.replace(cleared)
+                                    cleared.addArgument(expression)
+                                }
+                                return
+                            }
                             val name = expression.nameAsString
                             val arity = if (name == "sidedSuccess") 2 else 1
                             require(target.declaringType().qualifiedName == HOLDER && expression.arguments.size == arity) {
@@ -426,24 +435,41 @@ internal object Neo2612ItemContracts {
                         }
                         is NameExpr -> {
                             require(!retained) { "Indirect retained interaction holder: $expression" }
-                            val (local, initializer) = returnedHolderLocal(expression, method)
-                                ?: throw IllegalArgumentException("Indirect interaction holder return needs source dataflow transport: $expression")
-                            val helper = recordable(expression)
-                            if (savedHolders.add(local)) {
-                                replaced += local.type
-                                replaced += initializer
-                                actions += {
-                                    local.setType(StaticJavaParser.parseClassOrInterfaceType("$helper.Holder"))
-                                    val snapshot = ObjectCreationExpr().setType("$helper.Holder")
-                                    initializer.arguments.forEach { snapshot.addArgument(it.clone()) }
-                                    initializer.comment.ifPresent { snapshot.setComment(it.clone()) }
-                                    check(initializer.replace(snapshot)) { "Saved interaction holder left its initializer: $local" }
+                            val holderLocal = returnedHolderLocal(expression, method)
+                            if (holderLocal != null) {
+                                val (local, initializer) = holderLocal
+                                val helper = recordable(expression)
+                                if (savedHolders.add(local)) {
+                                    replaced += local.type
+                                    replaced += initializer
+                                    actions += {
+                                        local.setType(StaticJavaParser.parseClassOrInterfaceType("$helper.Holder"))
+                                        val snapshot = ObjectCreationExpr().setType("$helper.Holder")
+                                        initializer.arguments.forEach { snapshot.addArgument(it.clone()) }
+                                        initializer.comment.ifPresent { snapshot.setComment(it.clone()) }
+                                        check(initializer.replace(snapshot)) { "Saved interaction holder left its initializer: $local" }
+                                    }
                                 }
-                            }
-                            actions += {
-                                expression.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper), "held")
-                                    .addArgument(MethodCallExpr(expression.clone(), "getResult"))
-                                    .addArgument(MethodCallExpr(expression.clone(), "getObject")))
+                                actions += {
+                                    expression.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper), "held")
+                                        .addArgument(MethodCallExpr(expression.clone(), "getResult"))
+                                        .addArgument(MethodCallExpr(expression.clone(), "getObject")))
+                                }
+                            } else {
+                                val directLocal = returnedDirectResultLocal(expression, method)
+                                    ?: throw IllegalArgumentException("Indirect interaction holder return needs source dataflow transport: $expression")
+                                val helper = recordable(expression)
+                                if (savedHolders.add(directLocal)) {
+                                    replaced += directLocal.type
+                                    actions += {
+                                        directLocal.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.InteractionResult"))
+                                    }
+                                }
+                                actions += {
+                                    val cleared = MethodCallExpr(StaticJavaParser.parseExpression(helper), "cleared")
+                                    check(expression.replace(cleared)) { "Returned arrow-nock result left its return: $expression" }
+                                    cleared.addArgument(expression.clone())
+                                }
                             }
                         }
                         else -> throw IllegalArgumentException("Indirect interaction holder return needs source dataflow transport: $expression")
@@ -592,6 +618,53 @@ internal object Neo2612ItemContracts {
         return if (escapes) null else variable to initializer
     }
 
+    private fun isArrowNock(call: MethodCallExpr): Boolean =
+        call.nameAsString == "onArrowNock" && call.arguments.size == 5 &&
+            runCatching { call.resolve() }.getOrNull()?.let {
+                it.isStatic && it.declaringType().qualifiedName == "net.neoforged.neoforge.event.EventHooks"
+            } == true
+
+    private fun returnedDirectResultLocal(read: NameExpr, method: MethodDeclaration): VariableDeclarator? {
+        val variable = when (val declaration = runCatching { read.resolve().toAst().orElse(null) }.getOrNull()) {
+            is VariableDeclarator -> declaration
+            is VariableDeclarationExpr -> declaration.variables.singleOrNull()
+            else -> null
+        } ?: return null
+        val declaration = variable.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+        if (declaration.variables.size != 1 || declaration.parentNode.orElse(null) !is ExpressionStmt ||
+            variable.findAncestor(MethodDeclaration::class.java).orElse(null) !== method ||
+            runCatching { read.calculateResolvedType().describe() }.getOrNull() != HOLDER_STACK) return null
+        val initializer = variable.initializer.orElse(null) as? MethodCallExpr ?: return null
+        if (!isArrowNock(initializer)) return null
+        val reassigned = method.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any {
+            (it.target as? NameExpr)?.nameAsString == variable.nameAsString
+        } || method.findAll(com.github.javaparser.ast.expr.UnaryExpr::class.java).any {
+            (it.expression as? NameExpr)?.nameAsString == variable.nameAsString
+        }
+        if (reassigned) return null
+        val escapes = method.findAll(NameExpr::class.java).filter { it.nameAsString == variable.nameAsString }.any { use ->
+            if (use.findAncestor(LambdaExpr::class.java).map { method.isAncestorOf(it) }.orElse(false)) return@any true
+            val directParent = use.parentNode.orElse(null)
+            if (directParent is BinaryExpr &&
+                directParent.operator in setOf(BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS) &&
+                ((directParent.left === use && directParent.right is com.github.javaparser.ast.expr.NullLiteralExpr) ||
+                    (directParent.right === use && directParent.left is com.github.javaparser.ast.expr.NullLiteralExpr))) {
+                return@any false
+            }
+            val result = generateSequence<Expression>(use) { value ->
+                when (val parent = value.parentNode.orElse(null)) {
+                    is EnclosedExpr -> parent.takeIf { it.inner === value }
+                    is ConditionalExpr -> parent.takeIf { it.thenExpr === value || it.elseExpr === value }
+                    else -> null
+                }
+            }.last()
+            val ret = result.parentNode.orElse(null) as? ReturnStmt
+            ret == null || ret.expression.orElse(null) !== result ||
+                ret.findAncestor(MethodDeclaration::class.java).orElse(null) !== method
+        }
+        return if (escapes) null else variable
+    }
+
     /**
      * The InteractionResult constant of `new InteractionResultHolder<>(InteractionResult.X, value)` when X is SUCCESS,
      * CONSUME, PASS or FAIL (the four 1.21.1 factories); null for any other shape or constant.
@@ -641,7 +714,17 @@ internal object Neo2612ItemContracts {
         for (call in supers) require(call.arguments.size == 4 && (call.getArgument(2) as? NameExpr)?.nameAsString == outputName) {
             "Tooltip super call does not pass the tooltip output on unchanged: $call"
         }
+        for (mref in method.findAll(MethodReferenceExpr::class.java)) {
+            if (mref.identifier == "add" && (mref.scope as? com.github.javaparser.ast.expr.TypeExpr)?.type?.asString() == outputName) {
+                actions += { mref.replace(NameExpr(outputName)) }
+            }
+        }
         for (use in usages) {
+            val mref = use.parentNode.orElse(null) as? MethodReferenceExpr
+            if (mref != null && mref.scope === use && mref.identifier == "add") {
+                actions += { mref.replace(NameExpr(outputName)) }
+                continue
+            }
             val call = use.parentNode.orElse(null) as? MethodCallExpr
                 ?: throw IllegalArgumentException("Tooltip output is read or escapes its append-only contract: $use")
             if (call.scope.orElse(null) === use && call.nameAsString in setOf("add", "addAll") && call.arguments.size == 1 && call.parentNode.orElse(null) is ExpressionStmt) {

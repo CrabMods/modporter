@@ -45,6 +45,17 @@ class Neo2612BlockEntityContracts {
             convert(method, kind, io, actions)
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString == "setBlockEntityData" && call.arguments.size == 3) {
+                val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+                if (resolved.declaringType().qualifiedName != "net.minecraft.world.item.BlockItem") continue
+                if (call.getArgument(1).toString() == "modporterBlockEntityTypeOf(stack)") continue
+                actions += {
+                    val replacement = MethodCallExpr(StaticJavaParser.parseExpression(io.value), "setBlockEntityData")
+                        .addArgument(call.getArgument(0).clone()).addArgument(call.getArgument(1).clone()).addArgument(call.getArgument(2).clone())
+                    check(call.replace(replacement))
+                }
+                continue
+            }
             if (call.nameAsString !in DATA_METHODS || call.arguments.size != 2) continue
             val resolved = call.resolve()
             if (!legacyDataMethod(resolved)) continue

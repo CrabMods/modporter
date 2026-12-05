@@ -66,6 +66,19 @@ public interface LegacyBlockEntityRenderer<T extends BlockEntity> extends BlockE
         return submissionCamera(buffers).pos;
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static void render(BlockEntityRenderer renderer, @Nullable BlockEntity blockEntity, float partialTick,
+                       PoseStack poseStack, MultiBufferSource buffers, int light, int overlay) {
+        if (renderer instanceof LegacyBlockEntityRenderer legacy) {
+            legacy.render(blockEntity, partialTick, poseStack, buffers, light, overlay);
+            return;
+        }
+        java.util.Objects.requireNonNull(blockEntity, "26.1.2 BlockEntityRenderer requires a non-null BlockEntity");
+        try (LegacyVirtualBlockEntities virtual = LegacyVirtualBlockEntities.open(buffers)) {
+            virtual.render(renderer, blockEntity, partialTick, poseStack, light);
+        }
+    }
+
     private static CameraRenderState submissionCamera(MultiBufferSource buffers) {
         if (!(buffers instanceof Buffers submission) || submission.camera == null) {
             throw new IllegalStateException("Block entity draw needs its submission camera");

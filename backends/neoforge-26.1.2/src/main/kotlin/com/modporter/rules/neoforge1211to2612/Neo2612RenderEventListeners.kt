@@ -3,10 +3,13 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
@@ -38,7 +41,9 @@ import java.util.IdentityHashMap
  * when the body ends; anywhere else it fails closed.
  */
 internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
-    private val nativeFirstPerson: Set<MethodDeclaration> = emptySet(), private val pkg: () -> String) {
+    private val nativeFirstPerson: Set<MethodDeclaration> = emptySet(),
+    private val isShadowHelperCall: (MethodCallExpr, com.github.javaparser.ast.expr.Expression) -> Boolean = { _, _ -> false },
+    private val pkg: () -> String) {
     companion object {
         const val NOTES = "Render event listeners"
         private const val EVENTS = "net.neoforged.neoforge.client.event."
@@ -60,6 +65,15 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
     private val submissionBodies = java.util.Collections.newSetFromMap(IdentityHashMap<MethodDeclaration, Boolean>())
     /** First-person event buffer reads a listener transports. */
     private val firstPersonBuffers = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+    private val claimedNodes = java.util.Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
+    private val visibilityPatterns = java.util.Collections.newSetFromMap(IdentityHashMap<InstanceOfExpr, Boolean>())
+    private val operandRewrites = IdentityHashMap<InstanceOfExpr, String>()
+    private val visibilityUnitSet = java.util.Collections.newSetFromMap(IdentityHashMap<CompilationUnit, Boolean>())
+    val claims: Set<Node> get() = claimedNodes
+    fun patternOperandRewrites(unit: CompilationUnit): Map<InstanceOfExpr, String> =
+        operandRewrites.filterKeys { it.findCompilationUnit().orElse(null) === unit }
+    var visibilityMixins = false
+        private set
     var used = false
         private set
     /** Whether a living (or player) event body opens a legacy submission: it reads the posting submit's camera state. */
@@ -87,6 +101,12 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
 
     /** The units whose listener bodies open a legacy submission. */
     fun submissionUnits(): List<CompilationUnit> = submissionBodies.mapNotNull { it.findCompilationUnit().orElse(null) }.distinct()
+
+    /** The units whose RenderLivingEvent.Pre listeners capture head/hat part visibility for ModelFeatureRenderer. */
+    fun visibilityUnits(): List<CompilationUnit> = visibilityUnitSet.toList()
+
+    /** Whether [test] is a HeadedModel/HumanoidModel pattern test on `event.getRenderer().getModel()` owned here. */
+    fun ownsVisibilityPattern(test: InstanceOfExpr): Boolean = test in visibilityPatterns
 
     fun notes(fileOf: (CompilationUnit) -> String): List<ReportNote> =
         notes.filter { (unit, _) -> unit !in failures }.map { (unit, text) -> ReportNote(NOTES, fileOf(unit) + text) }
@@ -137,6 +157,62 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
             require(owner !in FIRST_PERSON) {
                 "The 1.21.1 ${owner!!.substringAfterLast('.')}#getMultiBufferSource has a 26.1.2 transport only in a one-parameter listener body " +
                     "(26.1.2 hands a submit collector): $call"
+            }
+        }
+        // Inline RenderLivingEvent.Pre / Post posted directly inside a LivingEntityRenderer#render override: 26.1.2 posts
+        // them from LivingEntityRenderer#submit for the extracted render state, so remove the 1.21.1 manual bus post.
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.anonymousClassBody.isPresent || creation.arguments.size != 6) continue
+            val createdFqn = qualified(creation.type) ?: continue
+            if (createdFqn != "${EVENTS}RenderLivingEvent.Pre" && createdFqn != "${EVENTS}RenderLivingEvent.Post") continue
+            val isPre = createdFqn.endsWith(".Pre")
+            val ownerClass = creation.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
+            val ownerMethod = creation.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            if (ownerMethod.isStatic || ownerMethod.nameAsString != "render" || ownerMethod.parameters.size != 6) continue
+            val isLivingRenderer = runCatching {
+                ownerClass.resolve().allAncestors.any { it.qualifiedName == "net.minecraft.client.renderer.entity.LivingEntityRenderer" }
+            }.getOrDefault(false)
+            if (!isLivingRenderer) continue
+            val postCall = (creation.parentNode.orElse(null) as? MethodCallExpr)
+                ?.takeIf { it.nameAsString == "post" && it.arguments.singleOrNull() === creation } ?: continue
+            val postOwner = runCatching { postCall.resolve().declaringType().qualifiedName }.getOrNull()
+                ?: if (postCall.scope.map { it.toString().endsWith("EVENT_BUS") }.orElse(false)) "net.neoforged.bus.api.IEventBus" else null
+            if (postOwner != "net.neoforged.bus.api.IEventBus") continue
+            if (isPre) {
+                val isCanceled = (postCall.parentNode.orElse(null) as? MethodCallExpr)
+                    ?.takeIf { it.scope.orElse(null) === postCall && it.nameAsString == "isCanceled" && it.arguments.isEmpty() } ?: continue
+                val ifStmt = (isCanceled.parentNode.orElse(null) as? IfStmt)
+                    ?.takeIf { it.condition === isCanceled && it.elseStmt.isEmpty } ?: continue
+                creation.findAll(ClassOrInterfaceType::class.java).forEach { instanceTests += it }
+                claimedNodes += creation
+                claimedNodes += postCall
+                claimedNodes += isCanceled
+                actions.getOrPut(unit) { mutableListOf() } += {
+                    ifStmt.remove()
+                    unit.imports.filter { !it.isAsterisk && it.nameAsString in setOf("${EVENTS}RenderLivingEvent", "${EVENTS}RenderLivingEvent.Pre", "net.neoforged.neoforge.common.NeoForge") }
+                        .filter { imp ->
+                            val simple = imp.name.identifier
+                            unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == simple && !it.scope.isPresent } &&
+                                unit.findAll(NameExpr::class.java).none { it.nameAsString == simple } &&
+                                unit.findAll(FieldAccessExpr::class.java).none { it.scope.toString() == simple }
+                        }.toList().forEach { it.remove() }
+                }
+            } else {
+                val stmt = (postCall.parentNode.orElse(null) as? ExpressionStmt)
+                    ?.takeIf { it.expression === postCall } ?: continue
+                creation.findAll(ClassOrInterfaceType::class.java).forEach { instanceTests += it }
+                claimedNodes += creation
+                claimedNodes += postCall
+                actions.getOrPut(unit) { mutableListOf() } += {
+                    stmt.remove()
+                    unit.imports.filter { !it.isAsterisk && it.nameAsString in setOf("${EVENTS}RenderLivingEvent", "${EVENTS}RenderLivingEvent.Post", "net.neoforged.neoforge.common.NeoForge") }
+                        .filter { imp ->
+                            val simple = imp.name.identifier
+                            unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == simple && !it.scope.isPresent } &&
+                                unit.findAll(NameExpr::class.java).none { it.nameAsString == simple } &&
+                                unit.findAll(FieldAccessExpr::class.java).none { it.scope.toString() == simple }
+                        }.toList().forEach { it.remove() }
+                }
             }
         }
         // Any other reference to the 1.21.1 event types (a field, a local, a lambda parameter, a cast) has no transport.
@@ -244,8 +320,10 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
         val entityCalls = mutableListOf<MethodCallExpr>()
         val lightCalls = mutableListOf<MethodCallExpr>()
         val bufferCalls = mutableListOf<MethodCallExpr>()
+        var hasVisibilityReads = false
         val instanceTests = mutableListOf<ClassOrInterfaceType>()
         val eventClass = runCatching { parameter.type.resolve().asReferenceType() }.getOrNull()
+        val isPre = (parameter.type as ClassOrInterfaceType).nameAsString == "Pre" && !player
         for (use in method.findAll(NameExpr::class.java).filter { it.nameAsString == event }) {
             // `event instanceof` its own class or a superclass, without a pattern: always true for the posted (non-null) event, and
             // the same test of the 26.1.2 raw event class.
@@ -269,6 +347,13 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
                 call.nameAsString == "getMultiBufferSource" && call.arguments.isEmpty() -> {
                     requireBodyBound(call, method)
                     bufferCalls += call
+                }
+                call.nameAsString == "getRenderer" && call.arguments.isEmpty() -> {
+                    if (bindShadowHelperRendererRead(unit, method, call)) continue
+                    require(bindVisibilityModelRead(unit, method, call, isPre, event)) {
+                        "The 1.21.1 render event member ${call.nameAsString} of ${method.nameAsString} has no 26.1.2 transport: ${REFUSED.getValue("getRenderer")}: $call"
+                    }
+                    hasVisibilityReads = true
                 }
                 call.nameAsString in KEPT -> Unit
                 call.nameAsString in REFUSED -> throw IllegalArgumentException("The 1.21.1 render event member ${call.nameAsString} of " +
@@ -310,8 +395,102 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
             (if (lightCalls.isNotEmpty()) "; getPackedLight() is the state's light" else "") +
             (if (bufferCalls.isNotEmpty()) "; getMultiBufferSource() is legacy buffers of the event's collector, submitted when the body ends, " +
                 "with a legacy submission of the entity and the camera state of the posting submit" else "") +
+            (if (hasVisibilityReads) "; getRenderer().getModel() for head/hat visibility uses LegacyRenderEvents.modelForVisibility and LegacyModelVisibility" else "") +
             (if (dropped.isNotEmpty()) "; its type parameters ${dropped.joinToString { "`${it.nameAsString}`" }} served only the 1.21.1 event's " +
                 "type arguments and go with them" else "")
         return instanceTests
+    }
+
+    private fun bindShadowHelperRendererRead(unit: CompilationUnit, method: MethodDeclaration, call: MethodCallExpr): Boolean {
+        val declarator = call.parentNode.orElse(null) as? VariableDeclarator ?: return false
+        if (declarator.initializer.orElse(null) !== call) return false
+        val declExpr = declarator.parentNode.orElse(null) as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: return false
+        if (declExpr.variables.size != 1) return false
+        val name = declarator.nameAsString
+        val declarations = method.findAll(Node::class.java).count { node ->
+            (node is Parameter && node.nameAsString == name) || (node is VariableDeclarator && node.nameAsString == name) ||
+                (node is TypePatternExpr && node.nameAsString == name)
+        }
+        if (declarations != 1) return false
+        val uses = method.findAll(NameExpr::class.java).filter { it.nameAsString == name && it.parentNode.orElse(null) !== declarator }
+        if (uses.isEmpty() || !uses.all { use ->
+                val parent = use.parentNode.orElse(null) as? MethodCallExpr ?: return@all false
+                isShadowHelperCall(parent, use)
+            }) return false
+        val oldType = declarator.type as? ClassOrInterfaceType ?: return false
+        claimedNodes += oldType
+        claimedNodes += oldType.findAll(Node::class.java)
+        claimedNodes += call
+        val oldSimple = oldType.nameAsString
+        actions.getOrPut(unit) { mutableListOf() } += {
+            declarator.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.renderer.entity.EntityRenderer<?, ?>"))
+            if (oldSimple != "EntityRenderer") {
+                for (imported in unit.imports.filter { !it.isAsterisk && it.name.identifier == oldSimple }.toList()) {
+                    if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == oldSimple && !it.scope.isPresent } &&
+                        unit.findAll(NameExpr::class.java).none { it.nameAsString == oldSimple } &&
+                        unit.findAll(MethodReferenceExpr::class.java).none { it.scope.toString() == oldSimple }) {
+                        imported.remove()
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Proves `event.getRenderer().getModel()` on a RenderLivingEvent.Pre is used solely as the operand of an
+     * `instanceof HeadedModel h` or `instanceof HumanoidModel<?> h` pattern whose variable only assigns `head`/`hat` `.visible`.
+     */
+    private fun bindVisibilityModelRead(unit: CompilationUnit, method: MethodDeclaration, rendererCall: MethodCallExpr,
+                                        isPre: Boolean, event: String): Boolean {
+        if (!isPre || deferred(rendererCall, method)) return false
+        val modelCall = (rendererCall.parentNode.orElse(null) as? MethodCallExpr)
+            ?.takeIf { it.scope.orElse(null) === rendererCall && it.nameAsString == "getModel" && it.arguments.isEmpty() } ?: return false
+        val test = (modelCall.parentNode.orElse(null) as? InstanceOfExpr)
+            ?.takeIf { it.expression === modelCall && it.pattern.isPresent } ?: return false
+        val patternVar = test.pattern.get() as? TypePatternExpr ?: return false
+        val testedType = qualified(test.type)
+            ?: (test.type as? ClassOrInterfaceType)?.nameAsString?.let { simple ->
+                if (simple == "HeadedModel") "net.minecraft.client.model.HeadedModel"
+                else if (simple == "HumanoidModel") "net.minecraft.client.model.HumanoidModel"
+                else null
+            } ?: return false
+        if (testedType !in setOf("net.minecraft.client.model.HeadedModel", "net.minecraft.client.model.HumanoidModel")) return false
+        val isHumanoid = testedType == "net.minecraft.client.model.HumanoidModel"
+        val varName = patternVar.nameAsString
+        val sameNamedDeclarations = method.findAll(Node::class.java).count { node ->
+            node is Parameter && node.nameAsString == varName ||
+                node is VariableDeclarator && node.nameAsString == varName ||
+                node is TypePatternExpr && node.nameAsString == varName
+        }
+        val uses = method.findAll(NameExpr::class.java).filter { nameExpr ->
+            nameExpr.nameAsString == varName && run {
+                val decl = declarationOf(nameExpr)
+                decl === patternVar || (decl == null && sameNamedDeclarations == 1)
+            }
+        }
+        if (uses.any { deferred(it, method) }) return false
+        val validUses = uses.all { use ->
+            val parent = use.parentNode.orElse(null)
+            val visibleAccess = when {
+                parent is MethodCallExpr && parent.scope.orElse(null) === use && parent.nameAsString == "getHead" && parent.arguments.isEmpty() ->
+                    parent.parentNode.orElse(null) as? FieldAccessExpr
+                isHumanoid && parent is FieldAccessExpr && parent.scope === use && parent.nameAsString in setOf("head", "hat") ->
+                    parent.parentNode.orElse(null) as? FieldAccessExpr
+                else -> null
+            } ?: return@all false
+            if (visibleAccess.nameAsString != "visible") return@all false
+            val assign = visibleAccess.parentNode.orElse(null) as? AssignExpr ?: return@all false
+            assign.target === visibleAccess && assign.operator == AssignExpr.Operator.ASSIGN &&
+                assign.parentNode.orElse(null) is com.github.javaparser.ast.stmt.ExpressionStmt
+        }
+        if (!validUses) return false
+        claimedNodes += rendererCall
+        claimedNodes += modelCall
+        visibilityPatterns += test
+        operandRewrites[test] = "${pkg()}.LegacyRenderEvents.modelForVisibility($event)"
+        visibilityMixins = true
+        visibilityUnitSet += unit
+        return true
     }
 }

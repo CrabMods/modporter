@@ -63,6 +63,14 @@ class Neo2612ClientFluids {
          */
         const val CHEST_SHEET = "net.minecraft.client.renderer.Sheets.CHEST_SHEET"
         const val CHEST_RENDERER = "net.minecraft.client.renderer.blockentity.ChestRenderer"
+        val STANDARD_SHEET_ATLASES = linkedMapOf(
+            "net.minecraft.client.renderer.Sheets.SHIELD_SHEET" to ("shield_patterns.json" to "textures/atlas/shield_patterns.png"),
+            "net.minecraft.client.renderer.Sheets.BANNER_SHEET" to ("banner_patterns.json" to "textures/atlas/banner_patterns.png"),
+            "net.minecraft.client.renderer.Sheets.BED_SHEET" to ("beds.json" to "textures/atlas/beds.png"),
+            "net.minecraft.client.renderer.Sheets.SHULKER_SHEET" to ("shulker_boxes.json" to "textures/atlas/shulker_boxes.png"),
+            "net.minecraft.client.renderer.Sheets.SIGN_SHEET" to ("signs.json" to "textures/atlas/signs.png"),
+            "net.minecraft.client.renderer.Sheets.DECORATED_POT_SHEET" to ("decorated_pot.json" to "textures/atlas/decorated_pot.png")
+        )
         const val CHEST_TYPE = "net.minecraft.world.level.block.state.properties.ChestType"
         const val TARGET_IDENTIFIER = "net.minecraft.resources.Identifier"
         const val SLOT = "net.minecraft.world.inventory.Slot"
@@ -121,6 +129,22 @@ class Neo2612ClientFluids {
     private fun declaringType(call: MethodCallExpr): String? = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
 
     private fun paramTypes(method: MethodDeclaration): List<String>? = runCatching { method.parameters.map { it.type.resolve().describe() } }.getOrNull()
+
+    private fun isBlocksAtlasIdentifierExpr(expr: Expression): Boolean {
+        val call = (expr as? EnclosedExpr)?.inner as? MethodCallExpr ?: expr as? MethodCallExpr ?: return false
+        val owner = call.scope.orElse(null)?.toString()?.substringAfterLast('.')
+        if (owner != null && owner !in setOf("ResourceLocation", "Identifier")) return false
+        return when (call.nameAsString) {
+            "fromNamespaceAndPath" -> call.arguments.size == 2 &&
+                (call.getArgument(0) as? StringLiteralExpr)?.asString() == "minecraft" &&
+                (call.getArgument(1) as? StringLiteralExpr)?.asString() == "textures/atlas/blocks.png"
+            "withDefaultNamespace" -> call.arguments.size == 1 &&
+                (call.getArgument(0) as? StringLiteralExpr)?.asString() == "textures/atlas/blocks.png"
+            "parse", "tryParse" -> call.arguments.size == 1 &&
+                (call.getArgument(0) as? StringLiteralExpr)?.asString() in setOf("minecraft:textures/atlas/blocks.png", "textures/atlas/blocks.png")
+            else -> false
+        }
+    }
 
     /** The field a name or field access reads, as `Owner.NAME`, or null. */
     private fun fieldName(expression: Expression): String? {
@@ -220,7 +244,10 @@ class Neo2612ClientFluids {
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getTextureAtlas" && it.arguments.size == 1 }) {
-            if (declaringType(call) != MINECRAFT || fieldName(call.getArgument(0)) !in BLOCK_ATLAS) continue
+            if (declaringType(call) != MINECRAFT) continue
+            val atlasArg = call.getArgument(0)
+            val isBlocksAtlas = fieldName(atlasArg) in BLOCK_ATLAS || isBlocksAtlasIdentifierExpr(atlasArg)
+            if (!isBlocksAtlas) continue
             val scope = call.scope.orElse(null)
             // The dropped receiver is the client instance: Minecraft.getInstance() or a variable or field holding it.
             require(scope is NameExpr || scope is FieldAccessExpr || scope is MethodCallExpr && scope.nameAsString == "getInstance" &&
@@ -753,7 +780,28 @@ class Neo2612ClientFluids {
         val bakedModelUnit = unit.findAll(ClassOrInterfaceType::class.java).any { type ->
             bakedNames.any { it.substringAfterLast('.') == type.nameAsString } && qualified(type)?.let { it in bakedNames } == true
         }
-        if (bakers || bakedModelUnit) return
+        if (bakers || bakedModelUnit) {
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "getBlockMaterial" || call.arguments.size != 1) continue
+                val resolved = runCatching { call.resolve() }.getOrNull() ?: continue
+                if (resolved.declaringType().qualifiedName != "net.neoforged.neoforge.client.ClientHooks") continue
+                materials = true
+                atlases = true
+                val helper = "${pkg()}.LegacyMaterials"
+                actions += {
+                    val arg = call.getArgument(0).clone()
+                    call.replace(StaticJavaParser.parseExpression(
+                        "new $helper.Material(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS, $arg)"
+                    ))
+                    val hasRemainingClientHooks = unit.findAll(NameExpr::class.java).any { it.nameAsString == "ClientHooks" } ||
+                        unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "ClientHooks" }
+                    if (!hasRemainingClientHooks) {
+                        unit.imports.removeIf { !it.isStatic && it.nameAsString == "net.neoforged.neoforge.client.ClientHooks" }
+                    }
+                }
+            }
+            return
+        }
         materials = true
         atlases = true
         val target = "${pkg()}.LegacyMaterials.Material"
@@ -768,6 +816,17 @@ class Neo2612ClientFluids {
                     "1.21.1 Material of atlas `$atlas`: this project's assets/minecraft/atlases/chests.json stitches no sprite of its own (`minecraft:single`, " +
                         "or `minecraft:directory` over its textures), so no " +
                         "26.1.2 chest SpriteId of it is proven: $creation"
+                }
+                continue
+            }
+            val standardSheet = STANDARD_SHEET_ATLASES[fieldName(atlas)]
+            if (standardSheet != null) {
+                val (atlasFileName, _) = standardSheet
+                val sprites = atlasSprites(project, atlasFileName)
+                require(sprites.isNotEmpty()) {
+                    "1.21.1 Material of atlas `$atlas`: this project's assets/minecraft/atlases/$atlasFileName stitches no sprite of its own (`minecraft:single`, " +
+                        "or `minecraft:directory` over its textures), so no " +
+                        "26.1.2 sprite counterpart of it is proven: $creation"
                 }
                 continue
             }
@@ -829,9 +888,41 @@ class Neo2612ClientFluids {
                     "1.21.1 Material#${call.nameAsString}/${call.arguments.size} has no LegacyMaterials counterpart (26.1.2 glint buffers differ): $call"
                 }
             } else if (returns == MATERIAL) {
-                // A Material of a 1.21.1 API (Sheets, ModelBakery) is a 26.1.2 SpriteId of another atlas set.
-                require(projectType(resolved.declaringType())) {
-                    "1.21.1 API `$call` returns a client Material, which 26.1.2 replaced by SpriteId: no proven transport"
+                val ownerName = resolved.declaringType().qualifiedName
+                val chestParams = call.arguments.size == 3 &&
+                    runCatching { resolved.getParam(0).type.describe() == "net.minecraft.world.level.block.entity.BlockEntity" }.getOrDefault(false) &&
+                    runCatching { resolved.getParam(1).type.describe() == CHEST_TYPE }.getOrDefault(false) &&
+                    runCatching { resolved.getParam(2).type.describe() == "boolean" }.getOrDefault(false)
+                if (ownerName == "net.minecraft.client.renderer.Sheets" && call.nameAsString == "chooseMaterial" && chestParams) {
+                    materials = true
+                    atlases = true
+                    val helper = "${pkg(project)}.LegacyMaterials"
+                    actions += {
+                        call.setScope(StaticJavaParser.parseExpression(helper))
+                        call.setName("chooseChestMaterial")
+                    }
+                } else if (ownerName == "net.neoforged.neoforge.client.ClientHooks" && call.nameAsString == "getBlockMaterial" && call.arguments.size == 1) {
+                    materials = true
+                    atlases = true
+                    val helper = "${pkg(project)}.LegacyMaterials"
+                    actions += {
+                        val arg = call.getArgument(0).clone()
+                        call.replace(StaticJavaParser.parseExpression(
+                            "new $helper.Material(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS, $arg)"
+                        ))
+                        val hasRemainingClientHooks = unit.findAll(com.github.javaparser.ast.expr.NameExpr::class.java)
+                            .any { it.nameAsString == "ClientHooks" } ||
+                            unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
+                                .any { it.nameAsString == "ClientHooks" }
+                        if (!hasRemainingClientHooks) {
+                            unit.imports.removeIf { !it.isStatic && it.nameAsString == "net.neoforged.neoforge.client.ClientHooks" }
+                        }
+                    }
+                } else {
+                    // A Material of a 1.21.1 API (Sheets, ModelBakery) is a 26.1.2 SpriteId of another atlas set.
+                    require(projectType(resolved.declaringType())) {
+                        "1.21.1 API `$call` returns a client Material, which 26.1.2 replaced by SpriteId: no proven transport"
+                    }
                 }
             }
         }
@@ -857,11 +948,13 @@ class Neo2612ClientFluids {
      * source's sprite (else resource), and for a `minecraft:directory` source (DirectoryLister: `source`, `prefix`) each of
      * the project's textures/<source>/<path>.png as <namespace>:<prefix><path>.
      */
-    private fun chestSprites(project: Path): Set<String> {
+    private fun chestSprites(project: Path): Set<String> = atlasSprites(project, "chests.json")
+
+    private fun atlasSprites(project: Path, atlasFileName: String): Set<String> {
         val result = linkedSetOf<String>()
         val roots = listOf("src/main/resources", "src/generated/resources").map { project.resolve(it) }
         for (root in roots) {
-            val file = root.resolve("assets/minecraft/atlases/chests.json").toFile()
+            val file = root.resolve("assets/minecraft/atlases/$atlasFileName").toFile()
             if (!file.isFile) continue
             val json = kotlinx.serialization.json.Json.parseToJsonElement(file.readText()) as kotlinx.serialization.json.JsonObject
             for (source in (json["sources"] as? kotlinx.serialization.json.JsonArray).orEmpty()) {
@@ -972,8 +1065,16 @@ class Neo2612ClientFluids {
         }
         if (atlases) result[folder.resolve("LegacyAtlases.java")] = template("LegacyAtlases")
             .replace("@SOURCE_SHA256@", Neo2612VanillaResources.sourceSha256).replace("@TARGET_SHA256@", Neo2612VanillaResources.targetSha256)
-        if (materials) result[folder.resolve("LegacyMaterials.java")] = template("LegacyMaterials")
-            .replace("@CHEST_SPRITES@", chestSprites.orEmpty().joinToString(", ") { "\"$it\"" })
+        if (materials) {
+            val sheetSpritesEntries = STANDARD_SHEET_ATLASES.values.mapNotNull { (atlasFileName, atlasTexturePath) ->
+                val sprites = atlasSprites(project, atlasFileName)
+                if (sprites.isEmpty()) null else
+                    "Map.entry(Identifier.withDefaultNamespace(\"$atlasTexturePath\"), Set.of(${sprites.joinToString(", ") { "\"$it\"" }}))"
+            }
+            result[folder.resolve("LegacyMaterials.java")] = template("LegacyMaterials")
+                .replace("@CHEST_SPRITES@", chestSprites.orEmpty().joinToString(", ") { "\"$it\"" })
+                .replace("@SHEET_SPRITES@", sheetSpritesEntries.joinToString(",\n        "))
+        }
         return result
     }
 }

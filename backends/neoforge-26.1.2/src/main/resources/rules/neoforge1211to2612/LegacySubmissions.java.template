@@ -65,6 +65,10 @@ public final class LegacySubmissions {
         return active;
     }
 
+    public static @Nullable Active currentOrNull() {
+        return ACTIVE.peek();
+    }
+
     /** The camera of a caller's active entity submission, when the buffers identify that submission. */
     public static @Nullable CameraRenderState cameraFor(MultiBufferSource buffers) {
         Active active = ACTIVE.peek();

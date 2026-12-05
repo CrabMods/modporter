@@ -73,7 +73,7 @@ internal class Neo2612PlainItemHits(
             val resolved = resolve(method)
             if (parameters(resolved) != HIT_PARAMETERS || resolved.returnType.describe() != "boolean") continue
             val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
-            if (directParent(owner) != ITEM) continue // Tool callbacks remain owned by Neo2612ItemRecipeContracts.
+            if (!isPlainItemHierarchy(owner)) continue // Tool callbacks remain owned by Neo2612ItemRecipeContracts.
 
             require(named(owner) && !owner.isInterface && !owner.isAbstract) {
                 "Plain Item hurtEnemy needs a named concrete non-local class owner: ${method.declarationAsString}"
@@ -211,6 +211,22 @@ internal class Neo2612PlainItemHits(
         } catch (failure: Exception) {
             throw IllegalArgumentException("Cannot classify direct parent of possible plain Item hit owner ${owner.nameAsString}", failure)
         }
+    }
+
+    /** True when every ancestor up to vanilla Item is a source-owned class that does not declare its own hit callback. */
+    private fun isPlainItemHierarchy(owner: ClassOrInterfaceDeclaration): Boolean {
+        var current = owner
+        val seen = java.util.Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
+        while (seen.add(current)) {
+            val parent = directParent(current) ?: return false
+            if (parent == ITEM) return true
+            val parentDecl = sourceTypes.singleOrNull { it.fullyQualifiedName.orElse(null) == parent } ?: return false
+            if (parentDecl.methods.any { (it.nameAsString == "hurtEnemy" || it.nameAsString == "postHurtEnemy") && it.parameters.size == 3 && !it.isStatic }) {
+                return false
+            }
+            current = parentDecl
+        }
+        return false
     }
 
     private fun isA(declaration: ClassOrInterfaceDeclaration, qualified: String): Boolean = try {

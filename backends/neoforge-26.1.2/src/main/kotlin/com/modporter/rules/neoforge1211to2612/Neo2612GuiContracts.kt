@@ -15,9 +15,10 @@ import java.nio.file.Path
 class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612GeneratedMixins, targetPonderPinned: Boolean = false,
                           sourceModules: () -> List<ResolvedSourceModule> = { emptyList() },
                           targetFtbTrainMapPinned: Boolean = false,
+                          units: List<CompilationUnit> = emptyList(),
                           fileOf: (CompilationUnit) -> String) {
     private val layers = Neo2612GuiLayers(types, fileOf)
-    private val pose = Neo2612GuiPose(types, fileOf)
+    private val pose = Neo2612GuiPose(project, types, units, fileOf)
     private val blockAnimations = Neo2612GuiBlockAnimations(project, fileOf)
     private val screens = Neo2612GuiScreens(project, types, mixins, fileOf)
     private val simi = Neo2612CreateSimiScreens(project, targetPonderPinned)
@@ -46,7 +47,9 @@ class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612Gener
 
     internal fun ownsFluidBox(call: MethodCallExpr): Boolean = blockAnimations.ownsFluidBox(call)
 
-    fun generated(): Map<Path, String> = screens.generated() + blockAnimations.generated() + simi.generated() +
+    internal fun claimedDispatcherCalls(): Set<MethodCallExpr> = pose.claimedDispatcherCalls
+
+    fun generated(): Map<Path, String> = screens.generated() + blockAnimations.generated() + pose.generated() + simi.generated() +
         tooltips.generated() + trainMap.generated() + wrenchMenu.generated()
 
     fun notes(): List<ReportNote> = layers.notes + pose.notes + screens.notes + blockAnimations.notes

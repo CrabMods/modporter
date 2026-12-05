@@ -52,6 +52,38 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
     private val bridge by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.recipes.LegacySpecialRecipe" }
 
     init {
+        for (unit in units) {
+            val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+            val type = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
+            if (!pkg.startsWith("com.modporter.generated.") || !pkg.endsWith(".compat") || type.nameAsString != "ModRecipeBookCategories") continue
+            val methods = type.methods
+            if (methods.any { it.nameAsString !in setOf("register", "registerRecipeCategories", "fromCraftingCategory") }) continue
+            val listener = methods.singleOrNull {
+                it.nameAsString == "registerRecipeCategories" && it.parameters.size == 1 &&
+                    it.getParameter(0).typeAsString.substringAfterLast('.') == "RegisterRecipeBookCategoriesEvent"
+            } ?: continue
+            val calls = listener.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java)
+            val paramName = listener.getParameter(0).nameAsString
+            val valid = calls.all {
+                it.nameAsString != "registerRecipeCategoryFinder" ||
+                    it.scope.orElse(null)?.toString() == paramName
+            }
+            if (!valid) continue
+            val register = methods.singleOrNull { it.nameAsString == "register" && it.parameters.size == 1 } ?: continue
+            val plan = actions.getOrPut(unit) { mutableListOf() }
+            plan += {
+                register.body.ifPresent { body -> body.statements.clear() }
+                listener.remove()
+                methods.firstOrNull { it.nameAsString == "fromCraftingCategory" }?.remove()
+                unit.imports.removeIf { imp ->
+                    !imp.isAsterisk && imp.nameAsString in setOf(
+                        "net.minecraft.client.RecipeBookCategories",
+                        "net.minecraft.world.item.crafting.CraftingBookCategory",
+                        "net.neoforged.neoforge.client.event.RegisterRecipeBookCategoriesEvent"
+                    )
+                }
+            }
+        }
         fun explicitSpecial(type: ClassOrInterfaceDeclaration): Boolean {
             val method = type.getMethodsByName("isSpecial").singleOrNull { it.parameters.isEmpty() } ?: return false
             val returned = (method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
@@ -119,6 +151,151 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
             val input = source.typeArguments.orElseThrow().single().toString()
             actions.getOrPut(unit) { mutableListOf() } += { type.addImplementedType("$bridge<$input>") }
             used = true
+        }
+
+        // Plain concrete/abstract classes and records directly implementing Recipe<I> (and their subclasses) without explicit isSpecial()
+        val handledDecls = java.util.Collections.newSetFromMap(IdentityHashMap<com.github.javaparser.ast.body.TypeDeclaration<*>, Boolean>())
+        owned.values.forEach { handledDecls.add(it) }
+        val plainRoots = mutableMapOf<String, Pair<CompilationUnit, com.github.javaparser.ast.body.TypeDeclaration<*>>>()
+        val allTypes: List<Pair<CompilationUnit, com.github.javaparser.ast.body.TypeDeclaration<*>>> =
+            units.flatMap { unit ->
+                unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { !it.isInterface && it !in handledDecls }
+                    .map { unit to it as com.github.javaparser.ast.body.TypeDeclaration<*> } +
+                    unit.findAll(com.github.javaparser.ast.body.RecordDeclaration::class.java)
+                        .map { unit to it as com.github.javaparser.ast.body.TypeDeclaration<*> }
+            }
+        for ((unit, type) in allTypes) {
+            val implemented = when (type) {
+                is ClassOrInterfaceDeclaration -> type.implementedTypes
+                is com.github.javaparser.ast.body.RecordDeclaration -> type.implementedTypes
+                else -> continue
+            }
+            val directRecipe = implemented.firstOrNull { cit ->
+                cit.nameAsString == "Recipe" && runCatching { cit.resolve().asReferenceType().qualifiedName }.getOrNull() == sdk
+            } ?: continue
+            if (type is ClassOrInterfaceDeclaration && explicitSpecial(type)) continue
+            if (directRecipe.typeArguments.orElse(null)?.singleOrNull() == null) continue
+            val qn = runCatching { type.resolve().qualifiedName }.getOrNull() ?: continue
+            plainRoots[qn] = unit to type
+        }
+        val plainOwned = plainRoots.toMutableMap()
+        var plainChanged = true
+        while (plainChanged) {
+            plainChanged = false
+            for ((unit, type) in allTypes) {
+                if (type !is ClassOrInterfaceDeclaration) continue
+                val qn = runCatching { type.resolve().qualifiedName }.getOrNull() ?: continue
+                if (qn in plainOwned) continue
+                if (type.extendedTypes.none { ref ->
+                        val rqn = runCatching { ref.resolve().asReferenceType().qualifiedName }.getOrNull()
+                        rqn in plainOwned
+                    }) continue
+                plainOwned[qn] = unit to type
+                plainChanged = true
+            }
+        }
+        for ((qn, pair) in plainOwned) {
+            val (unit, type) = pair
+            val isRoot = qn in plainRoots
+            val implemented = when (type) {
+                is ClassOrInterfaceDeclaration -> type.implementedTypes
+                is com.github.javaparser.ast.body.RecordDeclaration -> type.implementedTypes
+                else -> continue
+            }
+            val resolvedType = runCatching { type.resolve() }.getOrNull() ?: continue
+            val sdkAncestor = runCatching { resolvedType.allAncestors.first { it.qualifiedName == sdk } }.getOrNull() ?: continue
+            val sdkDecl = sdkAncestor.typeDeclaration.orElse(null) ?: continue
+            if (sdkDecl.declaredMethods.none { it.name == "getResultItem" && it.numberOfParams == 1 }) continue
+            val directRecipe = implemented.firstOrNull { cit ->
+                cit.nameAsString == "Recipe" && runCatching { cit.resolve().asReferenceType().qualifiedName }.getOrNull() == sdk
+            }
+            val input = directRecipe?.typeArguments?.orElse(null)?.singleOrNull()?.toString()
+                ?: runCatching { sdkAncestor.typeParametersValues().single().describe() }.getOrNull()
+                ?: continue
+            val inputDesc = runCatching { sdkAncestor.typeParametersValues().single().describe() }.getOrNull() ?: continue
+            val plan = actions.getOrPut(unit) { mutableListOf() }
+            for (method in type.methods) {
+                if (method.nameAsString == "assemble" && method.parameters.size == 2 &&
+                    runCatching { method.getParameter(0).type.resolve().describe() }.getOrNull() == inputDesc &&
+                    runCatching { method.getParameter(1).type.resolve().describe() }.getOrNull() == "net.minecraft.core.HolderLookup.Provider" &&
+                    method.body.isPresent &&
+                    type.getMethodsByName("assemble").none { it.parameters.size == 1 && runCatching { it.getParameter(0).type.resolve().describe() }.getOrNull() == inputDesc }
+                ) {
+                    val registry = method.getParameter(1).nameAsString
+                    val readsRegistry = method.findAll(NameExpr::class.java).any { it.nameAsString == registry }
+                    val argExpr = if (readsRegistry) {
+                        "net.minecraft.core.RegistryAccess.EMPTY"
+                    } else {
+                        "(net.minecraft.core.HolderLookup.Provider) null"
+                    }
+                    val p0Type = method.getParameter(0).typeAsString
+                    val p0 = method.getParameter(0).nameAsString
+                    plan += {
+                        method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") }
+                        type.addMember(
+                            StaticJavaParser.parseMethodDeclaration(
+                                "@Override public net.minecraft.world.item.ItemStack assemble($p0Type $p0) { return this.assemble($p0, $argExpr); }"
+                            )
+                        )
+                    }
+                }
+                if ((method.nameAsString == "canCraftInDimensions" && method.parameters.size == 2) ||
+                    (method.nameAsString == "getResultItem" && method.parameters.size == 1) ||
+                    (method.nameAsString == "getIngredients" && method.parameters.isEmpty()) ||
+                    (method.nameAsString == "isIncomplete" && method.parameters.isEmpty()) ||
+                    (method.nameAsString == "getGroup" && method.parameters.isEmpty())
+                ) {
+                    plan += { method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") } }
+                }
+                if (method.parameters.isEmpty() && method.nameAsString in setOf("getSerializer", "getType")) {
+                    val owner = if (method.nameAsString == "getSerializer") "net.minecraft.world.item.crafting.RecipeSerializer" else "net.minecraft.world.item.crafting.RecipeType"
+                    val retFqn = runCatching { method.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+                    if (retFqn == owner) {
+                        val targetRet = "$owner<? extends $sdk<$input>>"
+                        plan += {
+                            method.setType(targetRet)
+                            if (method.annotations.none { it.nameAsString == "SuppressWarnings" }) {
+                                method.addAnnotation(
+                                    com.github.javaparser.ast.expr.SingleMemberAnnotationExpr(
+                                        com.github.javaparser.ast.expr.Name("SuppressWarnings"),
+                                        com.github.javaparser.ast.expr.StringLiteralExpr("unchecked")
+                                    )
+                                )
+                            }
+                            for (ret in method.findAll(ReturnStmt::class.java)) {
+                                if (ret.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) !== method) continue
+                                val expr = ret.expression.orElse(null) ?: continue
+                                if (expr is com.github.javaparser.ast.expr.NullLiteralExpr) continue
+                                ret.setExpression(
+                                    com.github.javaparser.ast.expr.CastExpr(
+                                        StaticJavaParser.parseType(targetRet),
+                                        com.github.javaparser.ast.expr.EnclosedExpr(expr.clone())
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (isRoot) {
+                plan += {
+                    if (type.methods.none { it.nameAsString == "placementInfo" && it.parameters.isEmpty() }) {
+                        val placement = StaticJavaParser.parseMethodDeclaration(
+                            "@Override public net.minecraft.world.item.crafting.PlacementInfo placementInfo() { " +
+                                "return net.minecraft.world.item.crafting.PlacementInfo.createFromOptionals(" +
+                                "this.getIngredients().stream().map(modporterIng -> modporterIng.isCustom() && modporterIng.isEmpty() " +
+                                "? java.util.Optional.<net.minecraft.world.item.crafting.Ingredient>empty() " +
+                                ": java.util.Optional.of(modporterIng)).toList()); }"
+                        )
+                        type.addMember(placement)
+                    }
+                    when (type) {
+                        is ClassOrInterfaceDeclaration -> type.addImplementedType("$bridge<$input>")
+                        is com.github.javaparser.ast.body.RecordDeclaration -> type.addImplementedType("$bridge<$input>")
+                    }
+                }
+                used = true
+            }
         }
     }
 

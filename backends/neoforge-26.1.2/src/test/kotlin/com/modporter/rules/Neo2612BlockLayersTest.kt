@@ -49,7 +49,7 @@ class Neo2612BlockLayersTest {
                     public static void setRenderLayer(net.minecraft.world.level.material.Fluid fluid, RenderType type) {}
                 }
             """,
-            "example/registry/Holder.java" to "package example.registry; public class Holder<T> { public T get() { return null; } public static <T> Holder<T> register(String name) { return new Holder<>(); } }"
+            "example/registry/Holder.java" to "package example.registry; public class Holder<T> { public T get() { return null; } public static <T> Holder<T> register(String name) { return new Holder<>(); } public static <T> Holder<T> register(String name, java.util.function.Supplier<? extends T> supplier) { return new Holder<>(); } }"
         ).forEach { (path, code) -> put(api, path, code) }
     }
 
@@ -232,6 +232,7 @@ class Neo2612BlockLayersTest {
             put(root, "src/main/resources/assets/example/models/block/grass.json", """{"parent":"block/cross","textures":{"cross":"minecraft:block/black_stained_glass"}}""")
         }
         val disagree = project("disagree", mapOf("Client.java" to client)).also { root ->
+            put(root, "src/main/resources/assets/example/blockstates/glass.json", """{"multipart":[{"apply":[{"model":"example:block/glass"},{"model":"example:block/glass_side"}]}]}""")
             put(root, "src/main/resources/assets/example/models/block/glass_side.json", """{"parent":"block/cube_all","render_type":"cutout_mipped","textures":{"all":"example:block/glass"}}""")
         }
         for ((name, root) in variants + vanillaGlass + vanillaGone + ("disagree" to disagree)) {
@@ -408,5 +409,48 @@ class Neo2612BlockLayersTest {
         assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
         val scenes = withRenderer.resolve("src/main/java/com/modporter/generated/example/v2612/client/render/LegacyEntityBlockModels.java").readText()
         assertTrue(scenes.contains("RegisterBlockModelsEvent event") && scenes.contains("\"example\".equals("), scenes)
+    }
+
+    @Test fun `multipart differing render types, weighted solid defaults, and auto cutout binarization pass`() {
+        val sources = """
+            package example;
+            import example.registry.Holder;
+            import net.minecraft.world.level.block.Block;
+            public class BlocksInit {
+                static final Holder<Block> PLANKS = Holder.register("planks", () -> new Block());
+            }
+        """
+        val root = project("multipart-solid-cutout", mapOf("BlocksInit.java" to sources), grassAlpha = 48).also { dir ->
+            val assets = "src/main/resources/assets/example"
+            // Weighted variants mixing "minecraft:solid" and omitted render_type on a proven non-LeavesBlock agree on SOLID.
+            put(dir, "$assets/blockstates/planks.json", """{"variants":{"":[{"model":"example:block/planks"},{"model":"example:block/planks_flipped"}]}}""")
+            put(dir, "$assets/models/block/planks.json", """{"parent":"block/cube_all","render_type":"minecraft:solid","textures":{"all":"example:block/planks"}}""")
+            put(dir, "$assets/models/block/planks_flipped.json", """{"parent":"block/cube_all","textures":{"all":"example:block/planks"}}""")
+            // Multipart blockstate with translucent base and conditional cutout_mipped overlay.
+            put(dir, "$assets/blockstates/portal.json", """{"multipart":[{"apply":{"model":"example:block/portal_base"}},{"apply":{"model":"example:block/portal_bar"},"when":{"lit":"true"}}]}""")
+            put(dir, "$assets/models/block/portal_base.json", cube(""""0":"example:block/portal"""") .replaceFirst("{", "{\"render_type\":\"minecraft:translucent\","))
+            put(dir, "$assets/models/block/portal_bar.json", cube(""""0":"example:block/portal_bar"""") .replaceFirst("{", "{\"render_type\":\"minecraft:cutout_mipped\","))
+            // Mark grass model itself as cutout (Client.java is omitted here so Holder registrations keep plain Block).
+            put(dir, "$assets/models/block/grass.json", """{"parent":"block/cross","render_type":"minecraft:cutout","textures":{"cross":"example:block/grass"}}""")
+        }
+        val atlas = com.modporter.rules.neoforge1211to2612.Neo2612CutoutAtlas()
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api(), config)); solver.add(JavaParserTypeSolver(root.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val apiResult = Neo2612ApiTypesPass(context, { config }, { solver }, cutoutAtlas = atlas, hasCutoutAtlasConsumer = true).apply(root)
+        assertTrue(apiResult.errors.isEmpty(), apiResult.errors.joinToString())
+        val resResult = com.modporter.rules.neoforge1211to2612.Neo2612ResourcesPass(context, cutoutAtlas = atlas).apply(root)
+        assertTrue(resResult.errors.isEmpty(), resResult.errors.joinToString())
+
+        val generatedLayers = root.resolve(helper).readText()
+        assertTrue(generatedLayers.contains("Map.entry(\"example:planks\", Layer.SOLID)"), generatedLayers)
+        assertTrue(generatedLayers.contains("MULTIPART_LAYERS") && generatedLayers.contains("new MultipartLayered("), generatedLayers)
+        assertTrue(generatedLayers.contains("Map.entry(\"example:portal\", List.of(new MultipartSelector(\"\", \"TRANSLUCENT\"), new MultipartSelector("), generatedLayers)
+        assertTrue(generatedLayers.contains("LegacyCutoutSprites.binarized(quad)"), generatedLayers)
+        val cutout = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/model/LegacyCutoutSprites.java").readText()
+        assertTrue(cutout.contains("LEGACY_COPIES = true;"), cutout)
+        val atlasJson = root.resolve("src/main/resources/assets/minecraft/atlases/blocks.json").readText()
+        assertTrue(atlasJson.contains("\"example:modporter_cutout_copies\""), atlasJson)
     }
 }

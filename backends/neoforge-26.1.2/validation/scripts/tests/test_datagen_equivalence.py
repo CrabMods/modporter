@@ -291,6 +291,27 @@ class DatagenEquivalenceTests(unittest.TestCase):
             _, findings, _ = equivalence.compare_trees({name: recipe}, {name: {}}, trim_patterns=bound)
             self.assertEqual(findings[0]['kind'], 'no-26.1.2-form')
 
+    def test_empty_nested_loot_table_and_embedded_shaped_pattern_keys_normalize(self):
+        loot_name = 'data/testmod/loot_table/entities/empty_ref.json'
+        loot_1211 = {'type': 'minecraft:entity', 'pools': [{'rolls': 1.0, 'entries': [
+            {'type': 'minecraft:loot_table', 'value': 'minecraft:empty'},
+            {'type': 'minecraft:item', 'name': 'minecraft:paper'},
+        ]}]}
+        loot_2612 = {'type': 'minecraft:entity', 'pools': [{'rolls': 1.0, 'entries': [
+            {'type': 'minecraft:empty'},
+            {'type': 'minecraft:item', 'name': 'minecraft:paper'},
+        ]}]}
+        recipe_name = 'data/testmod/recipe/custom_shaped.json'
+        recipe_1211 = {'type': 'testmod:custom_shaped', 'pattern': ['AA', 'AA'], 'key': {'A': {'item': 'minecraft:arrow'}}}
+        recipe_2612 = {'type': 'testmod:custom_shaped', 'pattern': ['AA', 'AA'], 'key': {'A': 'minecraft:arrow'}}
+        compared, findings, applied = equivalence.compare_trees(
+            {loot_name: loot_1211, recipe_name: recipe_1211},
+            {loot_name: loot_2612, recipe_name: recipe_2612})
+        self.assertFalse(findings, findings)
+        self.assertEqual(len(compared), 2)
+        self.assertEqual(applied['loot-empty-nested-table'], 1)
+        self.assertEqual(applied['recipe-ingredient-holder-set'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

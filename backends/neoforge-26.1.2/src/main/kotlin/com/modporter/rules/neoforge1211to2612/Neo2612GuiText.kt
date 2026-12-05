@@ -61,21 +61,23 @@ class Neo2612GuiText {
         else -> false
     }
 
-    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, preserveTintResets: Boolean = false): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         // 1.21.1 shader color was global render state; 26.1.2 has none and draws every GUI
         // element untinted unless the draw carries its own color. Resetting to opaque white
-        // therefore has no target counterpart and no observable effect.
-        for (call in unit.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString !in setOf("setShaderColor", "setColor") || call.arguments.size != 4 || !call.arguments.all(::one)) continue
-            val statement = call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: continue
-            val resolved = runCatching { call.resolve() }.getOrNull() ?: continue
-            val owner = resolved.declaringType().qualifiedName
-            if (!(owner == "com.mojang.blaze3d.systems.RenderSystem" && resolved.isStatic || owner == OWNER)) continue
-            if (owner == OWNER) require(call.scope.map { it is NameExpr || it is ThisExpr || it is FieldAccessExpr && it.scope.isThisExpr }.orElse(false)) {
-                "GUI color reset receiver has evaluation effects that need a separate rule: $call"
+        // therefore has no target counterpart and no observable effect (unless LegacyGuiTint tracks it).
+        if (!preserveTintResets) {
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString !in setOf("setShaderColor", "setColor") || call.arguments.size != 4 || !call.arguments.all(::one)) continue
+                val statement = call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: continue
+                val resolved = runCatching { call.resolve() }.getOrNull() ?: continue
+                val owner = resolved.declaringType().qualifiedName
+                if (!(owner == "com.mojang.blaze3d.systems.RenderSystem" && resolved.isStatic || owner == OWNER)) continue
+                if (owner == OWNER) require(call.scope.map { it is NameExpr || it is ThisExpr || it is FieldAccessExpr && it.scope.isThisExpr }.orElse(false)) {
+                    "GUI color reset receiver has evaluation effects that need a separate rule: $call"
+                }
+                actions += { statement.remove() }
             }
-            actions += { statement.remove() }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val colorIndex = when {

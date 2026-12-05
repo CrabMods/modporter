@@ -158,10 +158,11 @@ public final class LegacyItemRendererModel implements ItemModel {
     }
 
     /** 1.21.1 ClientExtensionsManager: every registered item's initializeClient fed the item's extensions. */
-    @SubscribeEvent
+@ANONYMOUS_OWNERS@    @SubscribeEvent
     static void registerClientExtensions(RegisterClientExtensionsEvent event) {
         for (Item item : BuiltInRegistries.ITEM) {
 @DISPATCH@
+@ANONYMOUS_DISPATCH@
         }
     }
 }

@@ -635,10 +635,12 @@ class Neo2612LibraryClientContracts {
 class Neo2612LinkedClientContracts(private val candidates: PortCandidateCatalog, private val target: PlatformCoordinate,
                                    private val modules: () -> List<ResolvedSourceModule>) {
     private var cache: Pair<Set<String>, List<ClientContractManifest>>? = null
+    private var librariesCache: Pair<Set<String>, List<Pair<List<String>, java.nio.file.Path>>>? = null
     private val createSnapshot = Neo2612CreateSourceSnapshot()
 
     fun manifests(): List<ClientContractManifest> {
         val keys = modules().map { it.key }.toSet()
+        if (keys.isEmpty()) return emptyList()
         cache?.takeIf { it.first == keys }?.let { return it.second }
         val result = candidates.verifyFor(target).filter { it.entry.sourceModule in keys }.mapNotNull { pin ->
             ZipFile(pin.artifact.toFile()).use { jar ->
@@ -675,7 +677,11 @@ class Neo2612LinkedClientContracts(private val candidates: PortCandidateCatalog,
     /** The package prefixes and 26.1.2 jars of the linked ported libraries (pinned port candidates on the source classpath). */
     fun libraries(): List<Pair<List<String>, java.nio.file.Path>> {
         val keys = modules().map { it.key }.toSet()
-        return candidates.verifyFor(target).filter { it.entry.sourceModule in keys }.map { it.entry.packagePrefixes to it.artifact }
+        if (keys.isEmpty()) return emptyList()
+        librariesCache?.takeIf { it.first == keys }?.let { return it.second }
+        val result = candidates.verifyFor(target).filter { it.entry.sourceModule in keys }.map { it.entry.packagePrefixes to it.artifact }
+        librariesCache = keys to result
+        return result
     }
 
     /** Datagen contract entries of the same linked libraries (`META-INF/modporter/datagen-contracts.json`). */

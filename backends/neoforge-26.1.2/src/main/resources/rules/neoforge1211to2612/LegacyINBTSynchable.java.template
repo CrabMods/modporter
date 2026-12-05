@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.attachment.INBTSynchable (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.neoforge.client.network.ClientPacketDistributor;
+import net.neoforged.neoforge.network.PacketDistributor;
+import org.apache.commons.lang3.tuple.Triple;
+import oshi.util.tuples.Quintet;
+
+public interface @CLASS@ {
+    default void setSynched(int id, Direction direction, String key, Object value) {
+        setSynched(id, direction, key, value, null);
+    }
+
+    default void setSynched(int id, Direction direction, String key, Object value, Object extra) {
+        Type type = getSynchableFunctions().get(key).getLeft();
+        switch (direction) {
+            case SERVER -> ClientSender.sendToServer(getSyncPacket(id, key, type, value));
+            case CLIENT -> PacketDistributor.sendToAllPlayers(getSyncPacket(id, key, type, value));
+            case NEAR -> {
+                if (extra instanceof Quintet<?, ?, ?, ?, ?> raw) {
+                    @SuppressWarnings("unchecked")
+                    Quintet<Double, Double, Double, Double, ServerLevel> quintet =
+                            (Quintet<Double, Double, Double, Double, ServerLevel>) raw;
+                    PacketDistributor.sendToPlayersNear(
+                            quintet.getE(),
+                            null,
+                            quintet.getA(),
+                            quintet.getB(),
+                            quintet.getC(),
+                            quintet.getD(),
+                            getSyncPacket(id, key, type, value)
+                    );
+                }
+            }
+            case PLAYER -> {
+                if (extra instanceof ServerPlayer player) {
+                    PacketDistributor.sendToPlayer(player, getSyncPacket(id, key, type, value));
+                }
+            }
+            case DIMENSION -> {
+                if (extra instanceof ServerLevel level) {
+                    PacketDistributor.sendToPlayersInDimension(level, getSyncPacket(id, key, type, value));
+                }
+            }
+        }
+        getSynchableFunctions().get(key).getMiddle().accept(value);
+    }
+
+    default void forceSync(int id, Direction direction) {
+        forceSync(id, direction, null);
+    }
+
+    default void forceSync(int id, Direction direction, Object extra) {
+        for (Map.Entry<String, Triple<Type, Consumer<Object>, Supplier<Object>>> entry : getSynchableFunctions().entrySet()) {
+            setSynched(id, direction, entry.getKey(), entry.getValue().getRight().get(), extra);
+        }
+    }
+
+    Map<String, Triple<Type, Consumer<Object>, Supplier<Object>>> getSynchableFunctions();
+
+    @SYNC_PACKET@ getSyncPacket(int id, String key, Type type, Object value);
+
+    enum Direction {
+        SERVER,
+        CLIENT,
+        NEAR,
+        PLAYER,
+        DIMENSION
+    }
+
+    enum Type {
+        INT,
+        FLOAT,
+        DOUBLE,
+        BOOLEAN,
+        UUID,
+        ITEM_STACK,
+        COMPOUND_TAG
+    }
+
+    final class ClientSender {
+        private ClientSender() {
+        }
+
+        static void sendToServer(CustomPacketPayload payload) {
+            ClientPacketDistributor.sendToServer(payload);
+        }
+    }
+}

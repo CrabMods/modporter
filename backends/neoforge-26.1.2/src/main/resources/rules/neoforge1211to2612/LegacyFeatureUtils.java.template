@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.core.Holder;
+import net.minecraft.core.Vec3i;
+import net.minecraft.data.worldgen.placement.PlacementUtils;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.levelgen.blockpredicates.BlockPredicate;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
+
+public final class LegacyFeatureUtils {
+    private static final Vec3i BELOW = new Vec3i(0, -1, 0);
+
+    private LegacyFeatureUtils() {
+    }
+
+    private static BlockPredicate simplePatchPredicate(List<Block> blocks) {
+        return blocks.isEmpty()
+            ? BlockPredicate.ONLY_IN_AIR_PREDICATE
+            : BlockPredicate.allOf(BlockPredicate.ONLY_IN_AIR_PREDICATE, BlockPredicate.matchesBlocks(BELOW, blocks));
+    }
+
+    public static LegacyRandomPatchConfiguration simpleRandomPatchConfiguration(int tries, Holder<PlacedFeature> feature) {
+        return new LegacyRandomPatchConfiguration(tries, 7, 3, feature);
+    }
+
+    public static <FC extends FeatureConfiguration, F extends Feature<FC>> LegacyRandomPatchConfiguration simplePatchConfiguration(
+        F feature,
+        FC config,
+        List<Block> blocks,
+        int tries
+    ) {
+        return simpleRandomPatchConfiguration(tries, PlacementUtils.filtered(feature, config, simplePatchPredicate(blocks)));
+    }
+
+    public static <FC extends FeatureConfiguration, F extends Feature<FC>> LegacyRandomPatchConfiguration simplePatchConfiguration(
+        F feature,
+        FC config,
+        List<Block> blocks
+    ) {
+        return simplePatchConfiguration(feature, config, blocks, 96);
+    }
+
+    public static <FC extends FeatureConfiguration, F extends Feature<FC>> LegacyRandomPatchConfiguration simplePatchConfiguration(
+        F feature,
+        FC config
+    ) {
+        return simplePatchConfiguration(feature, config, List.of(), 96);
+    }
+}

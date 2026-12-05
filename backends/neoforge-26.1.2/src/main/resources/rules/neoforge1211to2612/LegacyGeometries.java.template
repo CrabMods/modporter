@@ -3,6 +3,7 @@ package @PACKAGE@;
 
 import com.google.gson.JsonDeserializationContext;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.mojang.math.MatrixUtil;
 import com.mojang.math.Transformation;
@@ -16,7 +17,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.SingleVariant;
 import net.minecraft.client.renderer.block.dispatch.Variant;
+import net.minecraft.client.renderer.block.dispatch.WeightedVariants;
 import net.minecraft.client.renderer.item.ItemModel;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureAtlas;
@@ -28,6 +31,7 @@ import net.minecraft.client.resources.model.geometry.UnbakedGeometry;
 import net.minecraft.client.resources.model.sprite.Material;
 import net.minecraft.client.resources.model.sprite.TextureSlots;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.random.Weighted;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -79,6 +83,14 @@ public final class LegacyGeometries {
     );
     /** 1.21.1 ItemModelGenerator.LAYERS (:20). */
     private static final List<String> LAYERS = List.of("layer0", "layer1", "layer2", "layer3", "layer4");
+    /** Vanilla generated item parents whose builtin/generated slot particle -> #layer0 is unresolved without layer0. */
+    private static final Set<Identifier> GENERATED_ITEM_PARENTS = Set.of(
+        Identifier.withDefaultNamespace("builtin/generated"),
+        Identifier.withDefaultNamespace("item/generated"),
+        Identifier.withDefaultNamespace("item/handheld"),
+        Identifier.withDefaultNamespace("item/handheld_rod"),
+        Identifier.withDefaultNamespace("item/handheld_mace")
+    );
 
     private LegacyGeometries() {}
 
@@ -88,9 +100,26 @@ public final class LegacyGeometries {
         return Map.copyOf(result);
     }
 
+    private static JsonObject parametersJson(JsonObject json) {
+        if (!json.has("parent") || !json.get("parent").isJsonPrimitive() || !json.get("parent").getAsJsonPrimitive().isString()) return json;
+        Identifier parent = Identifier.tryParse(json.get("parent").getAsString());
+        if (parent == null || !GENERATED_ITEM_PARENTS.contains(parent)) return json;
+        JsonObject textures = json.has("textures") && json.get("textures").isJsonObject() ? json.getAsJsonObject("textures") : null;
+        if (textures != null && (textures.has("layer0") || textures.has("particle"))) return json;
+        JsonObject copy = new JsonObject();
+        for (Map.Entry<String, JsonElement> entry : json.entrySet()) copy.add(entry.getKey(), entry.getValue());
+        JsonObject texturesCopy = new JsonObject();
+        if (textures != null) {
+            for (Map.Entry<String, JsonElement> entry : textures.entrySet()) texturesCopy.add(entry.getKey(), entry.getValue());
+        }
+        texturesCopy.addProperty("particle", MissingTextureAtlasSprite.getLocation().toString());
+        copy.add("textures", texturesCopy);
+        return copy;
+    }
+
     /** 1.21.1 ModelEvent.RegisterGeometryLoaders#register. */
     public static void register(ModelEvent.RegisterLoaders event, Identifier id, LegacyGeometryLoader<?> loader) {
-        event.register(id, (json, context) -> new Model(id, StandardModelParameters.parse(json, context), loader.read(json, legacy(context))));
+        event.register(id, (json, context) -> new Model(id, StandardModelParameters.parse(parametersJson(json), context), loader.read(json, legacy(context))));
     }
 
     @SubscribeEvent
@@ -472,6 +501,35 @@ public final class LegacyGeometries {
     /** Bake a single block-state variant whose model reaches {@link Model} through {@link LegacyBlockModelBridge}. */
     public static BlockStateModel bakeBlockVariant(Variant variant, BlockState state, net.minecraft.client.resources.model.ModelBaker baker) {
         return new LegacyBlockModelBridge(baker.compute(new BakeKey(variant.modelLocation(), variant.modelState())), state);
+    }
+
+    /**
+     * Bake a weighted block-state variant list when at least one entry uses {@link BlockStateGeometry} or a plain
+     * {@link SingleVariant.Unbaked} reaching {@link Model}, binding each legacy bridge to {@code state}.
+     */
+    public static @Nullable BlockStateModel bakeWeightedVariants(
+            WeightedVariants.Unbaked weighted,
+            BlockState state,
+            net.minecraft.client.resources.model.ModelBaker baker) {
+        boolean anyLegacy = false;
+        for (Weighted<BlockStateModel.Unbaked> entry : weighted.entries().unwrap()) {
+            BlockStateModel.Unbaked unbaked = entry.value();
+            if (unbaked instanceof BlockStateGeometry
+                    || (unbaked instanceof SingleVariant.Unbaked single && reachesOwnGeometry(baker, single.variant().modelLocation()))) {
+                anyLegacy = true;
+                break;
+            }
+        }
+        if (!anyLegacy) return null;
+        return new WeightedVariants(weighted.entries().map(unbaked -> {
+            if (unbaked instanceof BlockStateGeometry geometry) {
+                return new LegacyBlockModelBridge(baker.compute(new BakeKey(geometry.model(), geometry.state())), state);
+            }
+            if (unbaked instanceof SingleVariant.Unbaked single && reachesOwnGeometry(baker, single.variant().modelLocation())) {
+                return bakeBlockVariant(single.variant(), state, baker);
+            }
+            return unbaked.bake(baker);
+        }));
     }
 
     /** Bake an item model whose model reaches {@link Model} through {@link LegacyItemModelBridge}. */

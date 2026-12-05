@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+import org.joml.Matrix3x2fStack;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Direct 2D GUI quad fills/blits and GUI entity submissions on 26.1.2 GuiGraphicsExtractor.
+ */
+public final class LegacyGuiQuads {
+    private LegacyGuiQuads() {}
+
+    public static void fillQuad(GuiGraphicsExtractor graphics, int minX, int minY, int maxX, int maxY, int color) {
+        int left = Math.min(minX, maxX);
+        int top = Math.min(minY, maxY);
+        int right = Math.max(minX, maxX);
+        int bottom = Math.max(minY, maxY);
+        graphics.fill(left, top, right, bottom, color);
+    }
+
+    public static void blitQuad(
+        GuiGraphicsExtractor graphics,
+        Identifier texture,
+        float x1,
+        float x2,
+        float y1,
+        float y2,
+        float minU,
+        float maxU,
+        float minV,
+        float maxV
+    ) {
+        float w = x2 - x1;
+        float h = y2 - y1;
+        if (w == 0.0F || h == 0.0F) {
+            return;
+        }
+        Matrix3x2fStack pose = graphics.pose();
+        pose.pushMatrix();
+        try {
+            pose.translate(x1, y1);
+            pose.scale(w, h);
+            graphics.blit(
+                RenderPipelines.GUI_TEXTURED,
+                texture,
+                0,
+                0,
+                minU * 65536.0F,
+                minV * 65536.0F,
+                1,
+                1,
+                Math.round((maxU - minU) * 65536.0F),
+                Math.round((maxV - minV) * 65536.0F),
+                65536,
+                65536
+            );
+        } finally {
+            pose.popMatrix();
+        }
+    }
+
+    public static void renderEntityInInventory(
+        GuiGraphicsExtractor graphics,
+        float x,
+        float y,
+        float scale,
+        Quaternionf pose,
+        @Nullable Quaternionf cameraOrientation,
+        Entity entity
+    ) {
+        EntityRenderState state = Minecraft.getInstance().getEntityRenderDispatcher().extractEntity(entity, 1.0F);
+        state.lightCoords = 15728880;
+        state.shadowPieces.clear();
+        state.shadowRadius = 0.0F;
+        int cx = Math.round(x);
+        int cy = Math.round(y);
+        int half = Math.max(64, Math.round(scale * 3.0F));
+        graphics.entity(state, scale, new Vector3f(), pose, cameraOrientation, cx - half, cy - half, cx + half, cy + half);
+    }
+}

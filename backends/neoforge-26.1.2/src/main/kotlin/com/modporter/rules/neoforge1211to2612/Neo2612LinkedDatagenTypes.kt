@@ -34,8 +34,12 @@ internal class Neo2612LinkedDatagenTypes(private val libraries: () -> List<Pair<
     /** The linked library whose replicas [unit] inherits or receives through proven data generator callbacks. */
     fun owner(unit: CompilationUnit, createCallbacks: Boolean = false): Owner? {
         if (owners.containsKey(unit)) return owners[unit]
+        if (!usesGenerators(unit)) {
+            owners[unit] = null
+            return null
+        }
         val linked = libraries()
-        val owner = if (linked.isEmpty() || !usesGenerators(unit)) null else {
+        val owner = if (linked.isEmpty()) null else {
             val reached = unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { !it.isInterface }
                 .mapNotNull { chainOwner(linked, it) }.toSet() +
                 if (createCallbacks) createCallbackOwners(unit, linked) else emptyList()

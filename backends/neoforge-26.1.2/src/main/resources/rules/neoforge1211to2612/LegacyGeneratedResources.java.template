@@ -17,6 +17,11 @@ import net.minecraft.server.packs.resources.ResourceManager;
  */
 public final class LegacyGeneratedResources {
     private static final Map<ResourceManager, Set<String>> GENERATED = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final boolean VALIDATE_EXISTING = @VALIDATE_EXISTING@;
+
+    public static boolean isValidationEnabled() {
+        return VALIDATE_EXISTING;
+    }
 
     private LegacyGeneratedResources() {}
 
@@ -36,9 +41,23 @@ public final class LegacyGeneratedResources {
         GENERATED.computeIfAbsent(resources, ignored -> Collections.synchronizedSet(new HashSet<>())).add(key(type, path));
     }
 
-    public static boolean exists(ResourceManager resources, Identifier path) {
+    private static boolean existsInPacks(ResourceManager resources, Identifier path) {
         Set<String> generated = GENERATED.get(resources);
         return generated != null && generated.contains(key(PackType.CLIENT_RESOURCES, path)) || resources.getResource(path).isPresent();
+    }
+
+    public static boolean exists(ResourceManager resources, Identifier path) {
+        if (!VALIDATE_EXISTING) return true;
+        return existsInPacks(resources, path);
+    }
+
+    /** Resolve vanilla 1.20->1.21 texture renames when the legacy path is absent from resource packs. */
+    public static Identifier resolveTexture(ResourceManager resources, Identifier texture) {
+        if (texture != null && texture.getNamespace().equals("minecraft") && texture.getPath().equals("block/grass")
+                && !existsInPacks(resources, texture.withPrefix("textures/").withSuffix(".png"))) {
+            return Identifier.withDefaultNamespace("block/short_grass");
+        }
+        return texture;
     }
 
     /** Source form: {@code helper.trackGenerated(location, packType, suffix, prefix)}. */
@@ -48,6 +67,8 @@ public final class LegacyGeneratedResources {
 
     /** Source form: {@code helper.exists(location, packType, suffix, prefix)}. */
     public static boolean exists(ResourceManager resources, Identifier location, PackType type, String suffix, String prefix) {
+        if (!VALIDATE_EXISTING) return true;
+        if (type == PackType.SERVER_DATA) return existsServerData(resources, location, suffix, prefix);
         Identifier path = path(location, suffix, prefix);
         Set<String> generated = GENERATED.get(resources);
         if (generated != null && generated.contains(key(type, path))) return true;
@@ -108,6 +129,7 @@ public final class LegacyGeneratedResources {
      * packs and mods of the event's resource manager, read as server data) or the vanilla server data pack.
      */
     public static boolean existsServerData(ResourceManager resources, Identifier location, String suffix, String prefix) {
+        if (!VALIDATE_EXISTING) return true;
         Identifier path = path(location, suffix, prefix);
         Set<String> generated = GENERATED.get(resources);
         if (generated != null && generated.contains(key(PackType.SERVER_DATA, path))) return true;

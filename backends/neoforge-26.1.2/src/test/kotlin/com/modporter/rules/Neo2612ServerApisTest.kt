@@ -31,6 +31,7 @@ class Neo2612ServerApisTest {
             "net/minecraft/world/level/Level.java" to """
                 package net.minecraft.world.level;
                 public class Level {
+                    public boolean isClientSide;
                     public net.minecraft.server.MinecraftServer getServer() { return null; }
                     public net.minecraft.core.BlockPos getSharedSpawnPos() { return null; }
                     public long getDayTime() { return 0L; }
@@ -115,6 +116,25 @@ class Neo2612ServerApisTest {
                 package net.minecraft.server.level;
                 public class TicketType<T> {
                     public static <T> TicketType<T> create(String name, java.util.Comparator<T> comparator, int timeout) { return null; }
+                }
+            """.trimIndent(),
+            "net/minecraft/world/item/DyeColor.java" to "package net.minecraft.world.item; public enum DyeColor { WHITE }",
+            "net/minecraft/world/entity/LivingEntity.java" to """
+                package net.minecraft.world.entity;
+                public class LivingEntity extends Entity {
+                    public boolean isDamageSourceBlocked(net.minecraft.world.damagesource.DamageSource source) { return false; }
+                }
+            """.trimIndent(),
+            "net/minecraft/world/entity/animal/Animal.java" to """
+                package net.minecraft.world.entity.animal;
+                public class Animal extends net.minecraft.world.entity.LivingEntity {}
+            """.trimIndent(),
+            "net/minecraft/world/entity/animal/Sheep.java" to """
+                package net.minecraft.world.entity.animal;
+                public class Sheep extends Animal {
+                    protected net.minecraft.world.item.DyeColor getOffspringColor(Animal first, Animal second) {
+                        return net.minecraft.world.item.DyeColor.WHITE;
+                    }
                 }
             """.trimIndent()
         ).forEach { (path, value) -> put(api, path, value) }
@@ -386,5 +406,168 @@ class Neo2612ServerApisTest {
             val result = pass(source, api)
             assertTrue(result.errors.any { case.second in it }, "$name: " + result.errors.joinToString())
         }
+    }
+
+    @Test fun `sheep offspring color and shield block checks rewrite and fail closed on overrides or references`() {
+        val (source, api) = fixture()
+        val herd = put(source, "src/main/java/example/Herd.java", """
+            package example;
+            import net.minecraft.world.damagesource.DamageSource;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.animal.Animal;
+            import net.minecraft.world.entity.animal.Sheep;
+            import net.minecraft.world.item.DyeColor;
+            public class Herd extends Sheep {
+                DyeColor mix(Animal first, Animal second, Sheep other) {
+                    return first != null ? getOffspringColor(first, second) : other.getOffspringColor(first, second);
+                }
+                boolean blocked(LivingEntity target, DamageSource source) {
+                    return target.isDamageSourceBlocked(source);
+                }
+            }
+        """.trimIndent())
+        val shieldBoss = put(source, "src/main/java/example/ShieldBoss.java", """
+            package example;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.damagesource.DamageSource;
+            import net.minecraft.world.entity.LivingEntity;
+            public class ShieldBoss extends LivingEntity {
+                @Override public boolean hurt(DamageSource source, float amount) {
+                    if (this.isDamageSourceBlocked(source)) {
+                        return false;
+                    }
+                    if (!this.level().isClientSide && this.level() instanceof ServerLevel) {
+                        this.markHurt();
+                    }
+                    return super.hurt(source, amount);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val shieldText = shieldBoss.readText()
+        assertFalse(shieldText.contains("isDamageSourceBlocked"), shieldText)
+        assertTrue(shieldText.contains("hurtServer(") && shieldText.contains("hurtClientWithAmount("), shieldText)
+        val rewritten = herd.readText()
+        assertTrue(rewritten.contains("$helper.offspringColor(first, second)"), rewritten)
+        assertTrue(rewritten.contains("$helper.offspringColor(other, first, second)"), rewritten)
+        assertTrue(rewritten.contains("$helper.damageSourceBlocked(target, source)"), rewritten)
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/server/LegacyServerApis.java").readText()
+        assertTrue(generated.contains("public static net.minecraft.world.item.DyeColor offspringColor(") && generated.contains("DyeColor.getMixedColor("), generated)
+        assertTrue(generated.contains("public static boolean damageSourceBlocked(") && generated.contains("BlocksAttacks"), generated)
+        assertTrue(generated.contains("set.contains(source.typeHolder())"), generated)
+
+        val failures = mapOf(
+            "offspringOverride" to """
+                package example;
+                class BadSheep extends net.minecraft.world.entity.animal.Sheep {
+                    @Override protected net.minecraft.world.item.DyeColor getOffspringColor(net.minecraft.world.entity.animal.Animal a, net.minecraft.world.entity.animal.Animal b) { return null; }
+                }
+            """,
+            "blockedOverride" to """
+                package example;
+                class BadLiving extends net.minecraft.world.entity.LivingEntity {
+                    @Override public boolean isDamageSourceBlocked(net.minecraft.world.damagesource.DamageSource s) { return true; }
+                }
+            """,
+            "blockedRef" to """
+                package example;
+                class BadRef {
+                    java.util.function.BiPredicate<net.minecraft.world.entity.LivingEntity, net.minecraft.world.damagesource.DamageSource> fn() {
+                        return net.minecraft.world.entity.LivingEntity::isDamageSourceBlocked;
+                    }
+                }
+            """
+        )
+        for ((name, code) in failures) {
+            val (badSource, badApi) = fixture(temp.resolve(name).createDirectories())
+            put(badSource, "src/main/java/example/Bad.java", code.trimIndent())
+            val bad = pass(badSource, badApi)
+            assertTrue(bad.errors.isNotEmpty(), "$name expected fail-closed error")
+        }
+    }
+
+    @Test fun `FlyingMob ParticleStatus ToastComponent getToasts and critereon migrate cleanly`() {
+        val (source, api) = fixture(temp.resolve("moves").createDirectories())
+        mapOf(
+            "net/minecraft/world/entity/FlyingMob.java" to "package net.minecraft.world.entity; public abstract class FlyingMob {}",
+            "net/minecraft/client/ParticleStatus.java" to "package net.minecraft.client; public enum ParticleStatus { ALL }",
+            "net/minecraft/client/gui/components/toasts/ToastComponent.java" to "package net.minecraft.client.gui.components.toasts; public class ToastComponent {}",
+            "net/minecraft/client/Minecraft.java" to "package net.minecraft.client; public class Minecraft { public net.minecraft.client.gui.components.toasts.ToastComponent getToasts() { return null; } }",
+            "net/minecraft/advancements/critereon/BlockPredicate.java" to "package net.minecraft.advancements.critereon; public class BlockPredicate {}"
+        ).forEach { (name, value) -> put(api, name, value) }
+        val mob = put(source, "src/main/java/example/CustomFlyer.java", """
+            package example;
+            import net.minecraft.advancements.critereon.BlockPredicate;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.ParticleStatus;
+            import net.minecraft.client.gui.components.toasts.ToastComponent;
+            import net.minecraft.world.entity.FlyingMob;
+            public abstract class CustomFlyer extends FlyingMob {
+                ParticleStatus status = ParticleStatus.ALL;
+                ToastComponent toasts(Minecraft mc) { return mc.getToasts(); }
+                BlockPredicate pred;
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val rewritten = mob.readText()
+        assertTrue(rewritten.contains("extends LegacyFlyingMob"), rewritten)
+        assertTrue(rewritten.contains("net.minecraft.server.level.ParticleStatus"), rewritten)
+        assertTrue(rewritten.contains("ToastManager toasts(Minecraft mc) {\n        return mc.getToastManager();") || rewritten.contains("mc.getToastManager()"), rewritten)
+        assertTrue(rewritten.contains("net.minecraft.advancements.criterion.BlockPredicate"), rewritten)
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/entity/LegacyFlyingMob.java").readText()
+        assertTrue(generated.contains("public abstract class LegacyFlyingMob extends Mob"), generated)
+    }
+
+    @Test fun `fromOptions GameProfile and FoliageColor constants migrate cleanly`() {
+        val (source, api) = fixture(temp.resolve("a7-deltas").createDirectories())
+        mapOf(
+            "net/minecraft/core/HolderSet.java" to "package net.minecraft.core; public interface HolderSet<T> { interface Named<T> extends HolderSet<T> {} }",
+            "net/minecraft/world/level/storage/loot/functions/EnchantWithLevelsFunction.java" to """
+                package net.minecraft.world.level.storage.loot.functions;
+                public class EnchantWithLevelsFunction {
+                    public static class Builder {
+                        public Builder fromOptions(net.minecraft.core.HolderSet<?> tag) { return this; }
+                    }
+                }
+            """,
+            "com/mojang/authlib/GameProfile.java" to """
+                package com.mojang.authlib;
+                public class GameProfile {
+                    public java.util.UUID getId() { return null; }
+                    public Object getProperties() { return null; }
+                }
+            """,
+            "net/minecraft/world/level/FoliageColor.java" to """
+                package net.minecraft.world.level;
+                public class FoliageColor {
+                    public static int getDefaultColor() { return 0; }
+                    public static int getEvergreenColor() { return 0; }
+                }
+            """
+        ).forEach { (name, value) -> put(api, name, value) }
+        val user = put(source, "src/main/java/example/Deltas.java", """
+            package example;
+            import com.mojang.authlib.GameProfile;
+            import net.minecraft.core.HolderSet;
+            import net.minecraft.world.level.FoliageColor;
+            import net.minecraft.world.level.storage.loot.functions.EnchantWithLevelsFunction;
+            class Deltas {
+                EnchantWithLevelsFunction.Builder loot(EnchantWithLevelsFunction.Builder b, HolderSet.Named<?> s) {
+                    return b.fromOptions(s);
+                }
+                java.util.UUID id(GameProfile p) { return p.getId(); }
+                Object props(GameProfile p) { return p.getProperties(); }
+                int color() { return FoliageColor.getDefaultColor() + FoliageColor.getEvergreenColor(); }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = user.readText()
+        assertTrue(text.contains("return b.withOptions(s);"), text)
+        assertTrue(text.contains("return p.id();"), text)
+        assertTrue(text.contains("return p.properties();"), text)
+        assertTrue(text.contains("FoliageColor.FOLIAGE_DEFAULT + FoliageColor.FOLIAGE_EVERGREEN"), text)
     }
 }

@@ -173,22 +173,43 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
         else -> false
     }
 
-    /** A local with one binding can retain the narrower receiver type of its initializer. */
+    /** A local or private final field with one binding can retain the narrower receiver type of its initializer. */
     private fun stableReceiverType(scope: Expression?): String? {
-        val name = scope as? NameExpr ?: return null
-        val resolved = runCatching { name.resolve().toAst().orElse(null) }.getOrNull()
-        val local = when (resolved) {
+        val name = when (scope) {
+            is NameExpr -> scope
+            is FieldAccessExpr -> if (scope.scope is ThisExpr) null else null
+            else -> null
+        }
+        val resolved = when (scope) {
+            is NameExpr -> runCatching { scope.resolve().toAst().orElse(null) }.getOrNull()
+            is FieldAccessExpr -> runCatching { scope.resolve().toAst().orElse(null) }.getOrNull()
+            else -> null
+        }
+        val declarator = when (resolved) {
             is VariableDeclarator -> resolved
-            is VariableDeclarationExpr -> resolved.variables.singleOrNull { it.nameAsString == name.nameAsString }
+            is com.github.javaparser.ast.body.FieldDeclaration -> resolved.variables.singleOrNull {
+                val n = when (scope) { is NameExpr -> scope.nameAsString; is FieldAccessExpr -> scope.nameAsString; else -> null }
+                it.nameAsString == n
+            }
+            is VariableDeclarationExpr -> name?.let { n -> resolved.variables.singleOrNull { it.nameAsString == n.nameAsString } }
             else -> null
         } ?: return null
-        val declaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+        val parent = declarator.parentNode.orElse(null)
+        if (parent is com.github.javaparser.ast.body.FieldDeclaration) {
+            if (!parent.isPrivate || !parent.isFinal) return null
+            val init = declarator.initializer.orElse(null) as? ObjectCreationExpr ?: return null
+            if (init.anonymousClassBody.isPresent) return null
+            val qname = runCatching { init.calculateResolvedType() }.getOrNull()
+                ?.takeIf { it.isReferenceType }?.asReferenceType()?.qualifiedName
+            return if (qname == "java.util.HashMap") qname else null
+        }
+        val declaration = parent as? VariableDeclarationExpr ?: return null
         val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return null
         val block = statement.parentNode.orElse(null) as? BlockStmt ?: return null
-        fun mentionsBinding(node: Node) = node.findAll(NameExpr::class.java).any { it.nameAsString == local.nameAsString }
+        fun mentionsBinding(node: Node) = node.findAll(NameExpr::class.java).any { it.nameAsString == declarator.nameAsString }
         if (block.findAll(AssignExpr::class.java).any { mentionsBinding(it.target) } ||
             block.findAll(UnaryExpr::class.java).any { it.operator in INCREMENTS && mentionsBinding(it.expression) }) return null
-        val initializer = local.initializer.orElse(null) ?: return null
+        val initializer = declarator.initializer.orElse(null) ?: return null
         return runCatching { initializer.calculateResolvedType() }.getOrNull()
             ?.takeIf { it.isReferenceType }?.asReferenceType()?.qualifiedName
     }

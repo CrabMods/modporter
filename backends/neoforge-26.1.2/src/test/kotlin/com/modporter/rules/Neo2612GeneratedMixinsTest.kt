@@ -107,4 +107,43 @@ class Neo2612GeneratedMixinsTest {
         assertTrue(mixins.registered(root).isEmpty())
         assertNull(mixins.configuration(root))
     }
+
+    @Test fun `pre-existing hop1 modporter mixin config triggers v2612 generated mixin config name and is idempotent`() {
+        val hop1Config = """
+            {
+              "required": true,
+              "minVersion": "0.8",
+              "package": "example.util.modporter.mixin",
+              "compatibilityLevel": "JAVA_21",
+              "mixins": ["ModPorterLivingEntityInvoker"]
+            }
+        """.trimIndent()
+        val root = project("""
+            modLoader="javafml"
+            loaderVersion="[4,)"
+            license="MIT"
+            [[mods]]
+            modId="example"
+            version="1.0"
+            [[mixins]]
+            config="example.mixins.json"
+            [[mixins]]
+            config="example.modporter.mixins.json"
+        """.trimIndent())
+        root.resolve("src/main/resources/example.modporter.mixins.json").writeText(hop1Config)
+        val mixins = Neo2612GeneratedMixins()
+        assertEquals("example.v2612.modporter.mixins.json", mixins.configName(root))
+        mixins.register(root, mixin("LegacyBlockRemovalMixin"))
+        val first = Neo2612ResourcesPass(context(), mixins = mixins).apply(root)
+        assertTrue(first.errors.isEmpty(), first.errors.joinToString())
+        assertEquals(hop1Config, root.resolve("src/main/resources/example.modporter.mixins.json").readText())
+        assertTrue(root.resolve("src/main/resources/example.v2612.modporter.mixins.json").exists())
+        val toml = root.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+        assertTrue(toml.contains("config=\"example.modporter.mixins.json\""), toml)
+        assertTrue(toml.contains("config = \"example.v2612.modporter.mixins.json\""), toml)
+        // Idempotent second run keeps both configs without error.
+        val second = Neo2612ResourcesPass(context(), mixins = mixins).apply(root)
+        assertTrue(second.errors.isEmpty(), second.errors.joinToString())
+        assertEquals(toml, root.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
+    }
 }

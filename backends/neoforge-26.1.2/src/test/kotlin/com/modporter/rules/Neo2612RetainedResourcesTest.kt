@@ -66,4 +66,34 @@ class Neo2612RetainedResourcesTest {
         assertEquals(replacement, generated.resolve(enchantment).readText())
         assertEquals(input.getValue(enchantment), retained.resolve(enchantment).readText())
     }
+
+    @Test fun `enchantments preserved in main resources still retain generated item tags`() {
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(
+            PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val pass = Neo2612ResourcesPass(context)
+        val build = project.resolve("build.gradle")
+        put(build, "plugins { id 'java' }\nsourceSets.main.resources.srcDir('src/generated/resources')\n")
+        val main = project.resolve("src/main/resources")
+        val generated = project.resolve("src/generated/resources")
+        val retained = project.resolve("src/modporter-retained/resources")
+        val mainEnchantment = """{"supported_items":"#example:enchantable/tool","primary_items":"#example:enchantable/primary_tool"}"""
+        val enchantmentPath = "data/example/enchantment/destruction.json"
+        val supportedTagPath = "data/example/tags/item/enchantable/tool.json"
+        val primaryTagPath = "data/example/tags/item/enchantable/primary_tool.json"
+        val nestedTagPath = "data/example/tags/item/base_tools.json"
+        put(main.resolve(enchantmentPath), mainEnchantment)
+        put(generated.resolve(supportedTagPath), """{"values":["#example:base_tools"]}""")
+        put(generated.resolve(primaryTagPath), """{"values":["minecraft:stick"]}""")
+        put(generated.resolve(nestedTagPath), """{"values":["minecraft:iron_pickaxe"]}""")
+
+        val result = pass.apply(project)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertEquals(mainEnchantment, main.resolve(enchantmentPath).readText())
+        assertFalse(retained.resolve(enchantmentPath).exists())
+        for (path in listOf(supportedTagPath, primaryTagPath, nestedTagPath)) {
+            assertTrue(retained.resolve(path).exists(), "Expected $path in retained resources")
+            assertFalse(generated.resolve(path).exists(), "Expected $path moved out of generated resources")
+        }
+        assertContains(build.readText(), "src/modporter-retained/resources")
+    }
 }

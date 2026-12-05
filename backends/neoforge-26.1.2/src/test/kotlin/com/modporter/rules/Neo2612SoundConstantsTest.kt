@@ -454,17 +454,19 @@ class Neo2612SoundConstantsTest {
         }
 
         val migration = migrate(fixture(project, api, files))
-        assertEquals(
-            listOf(
-                "net.minecraft.sounds.SoundEvents.CAT_AMBIENT",
-                "net.minecraft.sounds.SoundEvents.WOLF_AMBIENT",
-                "net.minecraft.sounds.SoundEvents.CHICKEN_AMBIENT",
-                "net.minecraft.sounds.SoundEvents.CHICKEN_HURT",
-                "net.minecraft.sounds.SoundEvents.CHICKEN_DEATH",
-                "net.minecraft.sounds.SoundEvents.GENERIC_EAT",
-                "net.minecraft.sounds.SoundEvents.ITEM_BREAK"
+        assertTrue(
+            Neo2612SoundConstants.names.containsAll(
+                listOf(
+                    "net.minecraft.sounds.SoundEvents.CAT_AMBIENT",
+                    "net.minecraft.sounds.SoundEvents.WOLF_AMBIENT",
+                    "net.minecraft.sounds.SoundEvents.CHICKEN_AMBIENT",
+                    "net.minecraft.sounds.SoundEvents.CHICKEN_HURT",
+                    "net.minecraft.sounds.SoundEvents.CHICKEN_DEATH",
+                    "net.minecraft.sounds.SoundEvents.GENERIC_EAT",
+                    "net.minecraft.sounds.SoundEvents.ITEM_BREAK"
+                )
             ),
-            Neo2612SoundConstants.names
+            Neo2612SoundConstants.names.toString()
         )
         val sounds = files[0].readText()
         val imported = files[1].readText()

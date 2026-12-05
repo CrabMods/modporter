@@ -613,19 +613,25 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
                 }?.takeIf { it.isReferenceType }?.asReferenceType()
                     ?.let { it.qualifiedName to covered(it) }
             }
+            val holder = holderOf(scope)
             refusal = null
             val createResult = (scope as? NameExpr)?.let { createResultContext(it, call) }
+            val byKeyLevel = if (holder == null && createResult == null && scope is NameExpr) levelFromRegistryAccess(call.getArgument(0)) else null
+            var usedByKeyLevel = false
             val proven = createResult != null ||
                 scope is NameExpr && (createSandpaperConverter(scope, call) || createJeiCookingComparison(scope, call)) ||
                 receiver != null && (receiver.second || scope is NameExpr && (domainReceiver(scope, call) || passedRecipes(scope, 0) != null)) ||
                 // Lead decision 3: a receiver whose every value is proven by its flow (a lambda parameter has no static type).
-                scope is NameExpr && run { refusal = null; flows(Flow.VALUE, scope, Visited(), 0) }
+                scope is NameExpr && run { refusal = null; flows(Flow.VALUE, scope, Visited(), 0) } ||
+                (byKeyLevel != null && scope is NameExpr && run {
+                    refusal = null
+                    flows(Flow.VALUE, scope, Visited(), 0, allowLoadedByKey = true)
+                }.also { if (it) usedByKeyLevel = true })
             require(proven) {
                 "1.21.1 Recipe#getResultItem on ${receiver?.first ?: "an untyped receiver"} has no 26.1.2 result table for the proven receiver: $call" + (refusal?.let { ": $it" } ?: "")
             }
             results.use()
-            val holder = holderOf(scope)
-            val useLevel = holder == null && (createResult == CreateResultContext.LEVEL || createResult == CreateResultContext.BASIN_CLIENT_LEVEL)
+            val useLevel = holder == null && (createResult == CreateResultContext.LEVEL || createResult == CreateResultContext.BASIN_CLIENT_LEVEL || usedByKeyLevel)
             if (useLevel) {
                 used = true
                 results.requireLevelResult()
@@ -633,6 +639,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             actions += {
                 val argument = when {
                     useLevel && createResult == CreateResultContext.BASIN_CLIENT_LEVEL -> basinClientLevel(unit)
+                    useLevel && usedByKeyLevel -> byKeyLevel!!.clone()
                     useLevel -> call.getArgument(0).asMethodCallExpr().scope.orElseThrow()
                     else -> call.getArgument(0)
                 }
@@ -977,24 +984,56 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
      */
     private fun no(reason: String): Boolean { if (refusal == null) refusal = reason; return false }
 
-    private fun domain(expression: Expression): Boolean {
+    private fun levelFromRegistryAccess(argument: Expression): Expression? {
+        val call = argument as? MethodCallExpr ?: return null
+        if (call.nameAsString != "registryAccess" || call.arguments.isNotEmpty() || !call.scope.isPresent) return null
+        val receiver = call.scope.get()
+        val type = runCatching { types?.let { Neo2612Resolution.type(receiver, it) } ?: receiver.calculateResolvedType() }.getOrNull()
+            ?.takeIf { it.isReferenceType }?.asReferenceType() ?: return null
+        return receiver.takeIf { type.qualifiedName == LEVEL || type.allAncestors.any { anc -> anc.qualifiedName == LEVEL } }
+    }
+
+    private fun domain(expression: Expression, allowLoadedByKey: Boolean = false): Boolean {
         val type = runCatching { expression.calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
         if (type != null && covered(type)) return true
         val unwrapped = (expression as? MethodCallExpr)?.takeIf {
             it.nameAsString == "orElse" && it.arguments.singleOrNull() is com.github.javaparser.ast.expr.NullLiteralExpr ||
                 it.nameAsString in setOf("orElseThrow", "get") && it.arguments.isEmpty()
         }?.scope?.orElse(null) as? MethodCallExpr ?: return false
-        val value = unwrapped.takeIf { it.nameAsString == "map" && (it.arguments.singleOrNull() as? MethodReferenceExpr)?.let { reference ->
+        return mapRecipeHolderValueQuery(unwrapped, allowLoadedByKey)
+    }
+
+    private fun mapRecipeHolderValueQuery(call: MethodCallExpr, allowLoadedByKey: Boolean): Boolean {
+        val query = call.takeIf { it.nameAsString == "map" && (it.arguments.singleOrNull() as? MethodReferenceExpr)?.let { reference ->
             reference.identifier == "value" && runCatching { (reference.scope as com.github.javaparser.ast.expr.TypeExpr).type.resolve().asReferenceType().qualifiedName }.getOrNull() == RECIPE_HOLDER } == true }
-            ?.scope?.orElse(null) as? MethodCallExpr ?: return no("`$unwrapped` is not a map(RecipeHolder::value) of a recipe query")
-        if (value.nameAsString != "getRecipeFor" || value.arguments.isEmpty() ||
-            runCatching { value.scope.orElseThrow().calculateResolvedType().asReferenceType().qualifiedName }.getOrNull() != RECIPE_MANAGER) return no("`$value` is not a RecipeManager#getRecipeFor query")
-        val recipeType = runCatching { value.getArgument(0).calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
-            ?: return no("the recipe type `${value.getArgument(0)}` is not typed")
-        if (recipeType.qualifiedName != RECIPE_TYPE) return no("`${value.getArgument(0)}` is a ${recipeType.qualifiedName}, not a RecipeType")
+            ?.scope?.orElse(null) as? MethodCallExpr ?: return no("`$call` is not a map(RecipeHolder::value) of a recipe query")
+        val managerOwner = runCatching { query.scope.orElseThrow().calculateResolvedType().asReferenceType().qualifiedName }.getOrNull()
+        if (managerOwner != RECIPE_MANAGER) return no("`$query` is not a RecipeManager query")
+        if (allowLoadedByKey && query.nameAsString == "byKey" && query.arguments.size == 1) return true
+        if (query.nameAsString != "getRecipeFor" || query.arguments.isEmpty()) return no("`$query` is not a RecipeManager#getRecipeFor query")
+        val recipeType = runCatching { query.getArgument(0).calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
+            ?: return no("the recipe type `${query.getArgument(0)}` is not typed")
+        if (recipeType.qualifiedName != RECIPE_TYPE) return no("`${query.getArgument(0)}` is a ${recipeType.qualifiedName}, not a RecipeType")
         val argument = recipeType.typeParametersValues().singleOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
-            ?: return no("`${value.getArgument(0)}` has no recipe class argument")
-        return covered(argument) || no("`${value.getArgument(0)}` queries ${argument.qualifiedName}")
+            ?: return no("`${query.getArgument(0)}` has no recipe class argument")
+        return covered(argument) || no("`${query.getArgument(0)}` queries ${argument.qualifiedName}")
+    }
+
+    private fun optionalRecipeQuery(expression: Expression, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
+        if (depth > 24) return no("the optional recipe flows through more than 24 steps")
+        return when (expression) {
+            is com.github.javaparser.ast.expr.EnclosedExpr -> optionalRecipeQuery(expression.inner, seen, depth + 1, allowLoadedByKey)
+            is MethodCallExpr -> mapRecipeHolderValueQuery(expression, allowLoadedByKey)
+            is NameExpr -> {
+                val found = local(expression) ?: return no("`$expression` is not a local optional recipe")
+                val declarator = found.first as? VariableDeclarator ?: return no("`$expression` is not a local optional recipe")
+                if (declarator in seen) return true
+                if (!unreassigned(expression.nameAsString, found.second)) return no("`$expression` is reassigned")
+                val init = declarator.initializer.orElse(null) ?: return no("`$expression` has no initializer")
+                optionalRecipeQuery(init, seen + declarator, depth + 1, allowLoadedByKey)
+            }
+            else -> no("`$expression` is not a proven Optional<Recipe<?>> query")
+        }
     }
 
     // ---- Value and element flows of recipe receivers (lead decision 3) ----
@@ -1030,34 +1069,37 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
      * A value revisited on its own path is the flow's induction hypothesis: values only move around a cycle, so the
      * proof needs every other source. The table still throws for a runtime class it does not know.
      */
-    internal fun flows(flow: Flow, expression: Expression, seen: Visited, depth: Int): Boolean {
+    internal fun flows(flow: Flow, expression: Expression, seen: Visited, depth: Int, allowLoadedByKey: Boolean = false): Boolean {
         if (depth > 24) return no("the recipe flows through more than 24 steps")
         when (expression) {
-            is com.github.javaparser.ast.expr.EnclosedExpr -> return flows(flow, expression.inner, seen, depth + 1)
-            is com.github.javaparser.ast.expr.CastExpr -> return flows(flow, expression.expression, seen, depth + 1)
+            is com.github.javaparser.ast.expr.EnclosedExpr -> return flows(flow, expression.inner, seen, depth + 1, allowLoadedByKey)
+            is com.github.javaparser.ast.expr.CastExpr -> return flows(flow, expression.expression, seen, depth + 1, allowLoadedByKey)
             is com.github.javaparser.ast.expr.NullLiteralExpr -> return true
             is com.github.javaparser.ast.expr.ConditionalExpr ->
-                return flows(flow, expression.thenExpr, seen, depth + 1) && flows(flow, expression.elseExpr, seen, depth + 1)
+                return flows(flow, expression.thenExpr, seen, depth + 1, allowLoadedByKey) && flows(flow, expression.elseExpr, seen, depth + 1, allowLoadedByKey)
             is com.github.javaparser.ast.expr.SwitchExpr -> {
                 val branches = switchResults(expression) ?: return no("`$expression` has a switch result that is not an expression")
-                return branches.all { flows(flow, it, seen, depth + 1) }
+                return branches.all { flows(flow, it, seen, depth + 1, allowLoadedByKey) }
             }
             else -> Unit
         }
-        if (flow == Flow.VALUE && domain(expression)) return true
+        if (flow == Flow.VALUE && domain(expression, allowLoadedByKey)) return true
         if (flow == Flow.ELEMENTS && (coveredElements(expression) || freshCollection(expression))) return true
         return when (expression) {
-            is NameExpr -> named(flow, expression, seen, depth)
+            is NameExpr -> named(flow, expression, seen, depth, allowLoadedByKey)
             is com.github.javaparser.ast.expr.FieldAccessExpr -> {
                 val declarator = fieldOf(expression) ?: return no("`$expression` is not a project field")
-                field(flow, declarator, seen, depth)
+                field(flow, declarator, seen, depth, allowLoadedByKey)
             }
             is MethodCallExpr -> when {
-                flow == Flow.VALUE && listGet(expression) -> flows(Flow.ELEMENTS, expression.scope.orElseThrow(), seen, depth + 1)
+                flow == Flow.VALUE && listGet(expression) -> flows(Flow.ELEMENTS, expression.scope.orElseThrow(), seen, depth + 1, allowLoadedByKey)
                 flow == Flow.ELEMENTS && createJeiTypedList(expression) -> true
                 flow == Flow.ELEMENTS && expression.nameAsString == "getValue" && expression.arguments.isEmpty() ->
-                    entryValues(expression, seen, depth)
-                else -> returned(flow, expression, seen, depth)
+                    entryValues(expression, seen, depth, allowLoadedByKey)
+                flow == Flow.VALUE && tupleSlot(expression)?.let { (slot, receiver) ->
+                    tupleFlow(slot, receiver, seen, depth + 1, allowLoadedByKey)
+                } == true -> true
+                else -> returned(flow, expression, seen, depth, allowLoadedByKey)
             }
             else -> no("`$expression` is not a proven recipe ${if (flow == Flow.VALUE) "value" else "collection"}")
         }
@@ -1150,8 +1192,8 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
     }
 
     /** A name: a local, for-each, lambda or callable parameter ([local]), else a project field. */
-    private fun named(flow: Flow, name: NameExpr, seen: Visited, depth: Int): Boolean {
-        val found = local(name) ?: return fieldOf(name)?.let { field(flow, it, seen, depth) } ?: no("`$name` is not a local, parameter or project field")
+    private fun named(flow: Flow, name: NameExpr, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
+        val found = local(name) ?: return fieldOf(name)?.let { field(flow, it, seen, depth, allowLoadedByKey) } ?: no("`$name` is not a local, parameter or project field")
         val declaration = found.first
         if (declaration in seen) return true
         val next = seen + declaration
@@ -1163,22 +1205,23 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
                 val loop = holder.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ForEachStmt
                 if (loop != null && loop.variable === holder) {
                     if (flow != Flow.VALUE) return no("`$name` iterates collections whose elements are not proven")
-                    return flows(Flow.ELEMENTS, loop.iterable, next, depth + 1)
+                    return flows(Flow.ELEMENTS, loop.iterable, next, depth + 1, allowLoadedByKey)
                 }
                 val initializer = declaration.initializer.orElse(null) ?: return no("`$name` has no initializer")
-                flows(flow, initializer, next, depth + 1) &&
+                flows(flow, initializer, next, depth + 1, allowLoadedByKey) &&
                     (flow == Flow.VALUE || noInsert(runCatching { declaration.type.resolve() }.getOrNull()) ||
-                        uses(name.nameAsString, scope).all { aliasUse(it, next, depth) })
+                        uses(name.nameAsString, scope).all { aliasUse(it, next, depth, allowLoadedByKey) })
             }
             is Parameter -> when (val owner = declaration.parentNode.orElse(null)) {
-                is com.github.javaparser.ast.expr.LambdaExpr -> flow == Flow.VALUE && sortedElement(declaration, owner, next, depth)
+                is com.github.javaparser.ast.expr.LambdaExpr -> flow == Flow.VALUE &&
+                    (ifPresentElement(declaration, owner, next, depth, allowLoadedByKey) || sortedElement(declaration, owner, next, depth, allowLoadedByKey))
                 is com.github.javaparser.ast.body.CallableDeclaration<*> -> {
                     if (!unreassigned(declaration.nameAsString, owner)) return no("`$name` is reassigned")
                     if (flow == Flow.VALUE && owner is MethodDeclaration && createFanDisplayParameter(declaration, owner)) return true
                     val values = arguments(declaration, owner) ?: return false
-                    values.all { flows(flow, it, next, depth + 1) } &&
+                    values.all { flows(flow, it, next, depth + 1, allowLoadedByKey) } &&
                         (flow == Flow.VALUE || noInsert(runCatching { declaration.type.resolve() }.getOrNull()) ||
-                            uses(declaration.nameAsString, owner).all { aliasUse(it, next, depth) })
+                            uses(declaration.nameAsString, owner).all { aliasUse(it, next, depth, allowLoadedByKey) })
                 }
                 else -> no("`$name` is a parameter of ${owner?.javaClass?.simpleName}")
             }
@@ -1191,7 +1234,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         scope.findAll(NameExpr::class.java).filter { it.nameAsString == name }
 
     /** A private field: its initializer and every assignment in its top-level class, and its uses if it could take other recipes. */
-    private fun field(flow: Flow, field: VariableDeclarator, seen: Visited, depth: Int): Boolean {
+    private fun field(flow: Flow, field: VariableDeclarator, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
         if (field in seen) return true
         val next = seen + field
         val declaration = field.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration ?: return no("`${field.nameAsString}` is not a field")
@@ -1226,25 +1269,25 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             sources += assignment.value
         }
         if (qualified == null) return no("`${field.nameAsString}` has no qualified owner")
-        if (!sources.all { flows(flow, it, next, depth + 1) }) return false
+        if (!sources.all { flows(flow, it, next, depth + 1, allowLoadedByKey) }) return false
         if (flow == Flow.VALUE || noInsert(type)) return true
         return references.filter { names(it) && (it.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr)?.target !== it }
-            .all { aliasUse(it, next, depth) }
+            .all { aliasUse(it, next, depth, allowLoadedByKey) }
     }
 
     /**
      * A use of a collection alias that could take other recipes: a read or removal, an insertion of proven values, the
      * iterable of a for-each loop, or an escape into a variable, parameter or return type that cannot take new elements.
      */
-    private fun aliasUse(use: Expression, seen: Visited, depth: Int): Boolean {
+    private fun aliasUse(use: Expression, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
         val parent = use.parentNode.orElse(null)
         if (parent is MethodCallExpr && parent.scope.orElse(null) === use) {
             val arguments = parent.arguments
             return when {
                 parent.nameAsString in NO_INSERT -> true
-                parent.nameAsString == "add" && arguments.size in 1..2 -> flows(Flow.VALUE, arguments.last(), seen, depth + 1)
-                parent.nameAsString == "set" && arguments.size == 2 -> flows(Flow.VALUE, arguments.last(), seen, depth + 1)
-                parent.nameAsString == "addAll" && arguments.size in 1..2 -> flows(Flow.ELEMENTS, arguments.last(), seen, depth + 1)
+                parent.nameAsString == "add" && arguments.size in 1..2 -> flows(Flow.VALUE, arguments.last(), seen, depth + 1, allowLoadedByKey)
+                parent.nameAsString == "set" && arguments.size == 2 -> flows(Flow.VALUE, arguments.last(), seen, depth + 1, allowLoadedByKey)
+                parent.nameAsString == "addAll" && arguments.size in 1..2 -> flows(Flow.ELEMENTS, arguments.last(), seen, depth + 1, allowLoadedByKey)
                 else -> no("`$parent` may put other recipes into the collection")
             }
         }
@@ -1270,7 +1313,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
      * iterates `entrySet()`/`values()`; a value alias (the result of computeIfAbsent or get, an entry's getValue, a values
      * loop variable) that could take other recipes is followed by [aliasUse].
      */
-    private fun mapValues(map: NameExpr, seen: Visited, depth: Int): Boolean {
+    private fun mapValues(map: NameExpr, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
         val found = local(map) ?: return no("`$map` is not a local map")
         val declarator = found.first as? VariableDeclarator ?: return no("`$map` is not a local map")
         if (declarator in seen) return true
@@ -1284,7 +1327,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             (if (type.qualifiedName == "java.util.Map") type else type.allAncestors.firstOrNull { it.qualifiedName == "java.util.Map" })?.typeParametersValues()?.getOrNull(1)
         } ?: return no("`$map` has no value type")
         val capable = !noInsert(valueType)
-        fun valueAlias(alias: Expression) = !capable || aliasUse(alias, next, depth)
+        fun valueAlias(alias: Expression) = !capable || aliasUse(alias, next, depth, allowLoadedByKey)
         for (use in uses(map.nameAsString, found.second)) {
             val call = use.parentNode.orElse(null) as? MethodCallExpr
             if (call == null || call.scope.orElse(null) !== use) return no("`$map` escapes as `${use.parentNode.orElse(use)}`")
@@ -1297,7 +1340,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
                     created != null && freshCollection(created)
                 } == true && valueAlias(call)
                 "get" -> call.arguments.size == 1 && valueAlias(call)
-                "put" -> call.arguments.size == 2 && flows(Flow.ELEMENTS, call.getArgument(1), next, depth + 1)
+                "put" -> call.arguments.size == 2 && flows(Flow.ELEMENTS, call.getArgument(1), next, depth + 1, allowLoadedByKey)
                 "entrySet", "values" -> {
                     val loop = (call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ForEachStmt)?.takeIf { it.iterable === call }
                     val variable = loop?.variable?.variables?.singleOrNull()
@@ -1317,7 +1360,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
     }
 
     /** `entry.getValue()` of a for-each variable over a local map's `entrySet()`: a list the map holds ([mapValues]). */
-    private fun entryValues(call: MethodCallExpr, seen: Visited, depth: Int): Boolean {
+    private fun entryValues(call: MethodCallExpr, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
         val entry = call.scope.orElse(null) as? NameExpr ?: return no("`$call` is not an entry's value")
         val declarator = local(entry)?.first as? VariableDeclarator ?: return no("`$entry` is not a loop variable")
         val loop = (declarator.parentNode.orElse(null) as? VariableDeclarationExpr)?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.ForEachStmt
@@ -1326,11 +1369,11 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         val map = entries?.takeIf { it.nameAsString == "entrySet" && it.arguments.isEmpty() }?.scope?.orElse(null) as? NameExpr
             ?: return no("`$entry` does not iterate a local map's entrySet()")
         if (!unreassigned(entry.nameAsString, loop.body)) return no("`$entry` is reassigned")
-        return mapValues(map, seen, depth + 1)
+        return mapValues(map, seen, depth + 1, allowLoadedByKey)
     }
 
     /** A call of a project method nothing overrides (static, private, final, or of a final class): every own return. */
-    private fun returned(flow: Flow, call: MethodCallExpr, seen: Visited, depth: Int): Boolean {
+    private fun returned(flow: Flow, call: MethodCallExpr, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
         val method = (runCatching { call.resolve().toAst().orElse(null) }.getOrNull() as? MethodDeclaration)?.let { own(it) }
             ?: return no("`$call` is not a project method call")
         if (method in seen) return true
@@ -1341,7 +1384,176 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             statement.findAncestor(com.github.javaparser.ast.expr.LambdaExpr::class.java).map { !body.isAncestorOf(it) }.orElse(true) &&
                 statement.findAncestor(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java).map { !body.isAncestorOf(it) }.orElse(true)
         }.map { it.expression.orElse(null) ?: return no("${method.nameAsString} returns no value") }
-        return values.isNotEmpty() && values.all { flows(flow, it, seen + method, depth + 1) }
+        return values.isNotEmpty() && values.all { flows(flow, it, seen + method, depth + 1, allowLoadedByKey) }
+    }
+
+    /** `optionalRecipe.ifPresent(r -> ...)`: proves `r` comes from an Optional<Recipe<?>> query. */
+    private fun ifPresentElement(parameter: Parameter, lambda: LambdaExpr, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
+        if (lambda.parameters.size != 1 || !unreassigned(parameter.nameAsString, lambda.body)) return false
+        val call = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        if (call.nameAsString != "ifPresent" || call.arguments.singleOrNull() !== lambda || !call.scope.isPresent) return false
+        val owner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+        if (owner != "java.util.Optional") return false
+        return optionalRecipeQuery(call.scope.get(), seen, depth + 1, allowLoadedByKey)
+    }
+
+    private fun tupleSlot(call: MethodCallExpr): Pair<Int, Expression>? {
+        if (call.arguments.isNotEmpty() || !call.scope.isPresent) return null
+        val slot = when (call.nameAsString) {
+            "getA", "getFirst" -> 0
+            "getB", "getSecond" -> 1
+            else -> return null
+        }
+        val expectedOwner = if (call.nameAsString in setOf("getA", "getB")) TUPLE else PAIR
+        val owner = types?.let { runCatching { Neo2612Resolution.method(call, it).declaringType().qualifiedName }.getOrNull() }
+            ?: runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+        if (owner == expectedOwner) return slot to call.scope.get()
+        if (owner == null) {
+            val scope = call.scope.get() as? NameExpr ?: return null
+            val lambdaParam = local(scope)?.first as? Parameter
+            val lambda = lambdaParam?.parentNode?.orElse(null) as? LambdaExpr
+            val mapCall = lambda?.parentNode?.orElse(null) as? MethodCallExpr
+            if (mapCall != null && mapCall.arguments.singleOrNull() === lambda) {
+                val streamCol = streamCollectionReceiver(mapCall)
+                val elemType = streamCol?.let {
+                    runCatching { elementType(types?.let { t -> Neo2612Resolution.type(it, t) } ?: it.calculateResolvedType()) }.getOrNull()
+                }?.takeIf { it.isReferenceType }?.asReferenceType()?.qualifiedName
+                if (elemType == expectedOwner) return slot to scope
+            }
+        }
+        return null
+    }
+
+    private fun streamCollectionReceiver(terminalMapCall: MethodCallExpr): Expression? {
+        if (terminalMapCall.nameAsString != "map" || !terminalMapCall.scope.isPresent) return null
+        var cur: Expression = terminalMapCall.scope.get()
+        while (cur is MethodCallExpr && cur.nameAsString == "filter" && cur.arguments.size == 1 && cur.scope.isPresent) {
+            cur = cur.scope.get()
+        }
+        val streamCall = cur as? MethodCallExpr ?: return null
+        if (streamCall.nameAsString != "stream" || streamCall.arguments.isNotEmpty() || !streamCall.scope.isPresent) return null
+        return streamCall.scope.get()
+    }
+
+    private fun tupleFlow(slot: Int, expr: Expression, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
+        if (depth > 24) return no("the tuple recipe flows through more than 24 steps")
+        return when (expr) {
+            is com.github.javaparser.ast.expr.EnclosedExpr -> tupleFlow(slot, expr.inner, seen, depth + 1, allowLoadedByKey)
+            is com.github.javaparser.ast.expr.CastExpr -> tupleFlow(slot, expr.expression, seen, depth + 1, allowLoadedByKey)
+            is com.github.javaparser.ast.expr.ObjectCreationExpr -> {
+                if (expr.anonymousClassBody.isPresent || expr.arguments.size != 2) return false
+                val qn = runCatching { expr.calculateResolvedType().asReferenceType().qualifiedName }.getOrNull()
+                    ?: runCatching { expr.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+                (qn == TUPLE || qn == PAIR) && flows(Flow.VALUE, expr.getArgument(slot), seen, depth + 1, allowLoadedByKey)
+            }
+            is MethodCallExpr -> {
+                if (expr.nameAsString == "of" && expr.arguments.size == 2 &&
+                    runCatching { expr.resolve().declaringType().qualifiedName }.getOrNull() == PAIR
+                ) {
+                    flows(Flow.VALUE, expr.getArgument(slot), seen, depth + 1, allowLoadedByKey)
+                } else false
+            }
+            is NameExpr -> {
+                val found = local(expr) ?: return false
+                val decl = found.first
+                if (decl in seen) return true
+                val next = seen + decl
+                when (decl) {
+                    is Parameter -> {
+                        val lambda = decl.parentNode.orElse(null) as? LambdaExpr ?: return false
+                        if (lambda.parameters.size != 1 || !unreassigned(decl.nameAsString, lambda.body)) return false
+                        val mapCall = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                        if (mapCall.arguments.singleOrNull() !== lambda) return false
+                        val collExpr = streamCollectionReceiver(mapCall) ?: return false
+                        tupleCollectionFlow(slot, collExpr, next, depth + 1, allowLoadedByKey)
+                    }
+                    is VariableDeclarator -> {
+                        val holder = decl.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+                        if (!unreassigned(expr.nameAsString, found.second)) return false
+                        val loop = holder.parentNode.orElse(null) as? ForEachStmt
+                        if (loop != null && loop.variable === holder) {
+                            return tupleCollectionFlow(slot, loop.iterable, next, depth + 1, allowLoadedByKey)
+                        }
+                        if (uses(expr.nameAsString, found.second).any { use ->
+                                val parentCall = use.parentNode.orElse(null) as? MethodCallExpr
+                                parentCall != null && parentCall.scope.orElse(null) === use && parentCall.nameAsString in setOf("setA", "setB")
+                            }) return false
+                        val init = decl.initializer.orElse(null) ?: return false
+                        tupleFlow(slot, init, next, depth + 1, allowLoadedByKey)
+                    }
+                    else -> false
+                }
+            }
+            else -> false
+        }
+    }
+
+    private fun tupleCollectionFlow(slot: Int, collExpr: Expression, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
+        if (depth > 24) return false
+        val declarator = when (collExpr) {
+            is NameExpr -> fieldOf(collExpr) ?: (local(collExpr)?.first as? VariableDeclarator)
+            is FieldAccessExpr -> fieldOf(collExpr)
+            else -> null
+        } ?: return false
+        if (declarator in seen) return true
+        val next = seen + declarator
+        val init = declarator.initializer.orElse(null) ?: return false
+        if (!freshCollection(init)) return false
+        val fieldDecl = declarator.parentNode.orElse(null) as? FieldDeclaration
+        if (fieldDecl != null) {
+            if (!fieldDecl.isPrivate) return false
+            val top = generateSequence(fieldDecl.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java).orElse(null) as com.github.javaparser.ast.Node?) {
+                it.parentNode.orElse(null)?.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java)?.orElse(null)
+            }.lastOrNull() ?: return false
+            if (top.findAll(MethodCallExpr::class.java).any {
+                    it.nameAsString in setOf("setA", "setB") &&
+                        runCatching { it.resolve().declaringType().qualifiedName }.getOrNull() == TUPLE
+                }) return false
+            fun names(expression: Expression): Boolean = when (expression) {
+                is NameExpr -> expression.nameAsString == declarator.nameAsString && local(expression) == null &&
+                    fieldOf(expression)?.let { it === declarator } == true
+                is FieldAccessExpr -> expression.nameAsString == declarator.nameAsString && fieldOf(expression)?.let { it === declarator } == true
+                else -> false
+            }
+            val references = top.findAll(Expression::class.java).filter {
+                (it is NameExpr || it is FieldAccessExpr) &&
+                    (it as com.github.javaparser.ast.nodeTypes.NodeWithSimpleName<*>).nameAsString == declarator.nameAsString
+            }
+            for (ref in references) {
+                val assign = ref.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr
+                if (assign != null && assign.target === ref && names(ref)) return false
+                if (!names(ref)) continue
+                val parent = ref.parentNode.orElse(null)
+                if (parent is ForEachStmt && parent.iterable === ref) continue
+                val call = parent as? MethodCallExpr ?: return false
+                if (call.scope.orElse(null) !== ref) return false
+                when {
+                    call.nameAsString in NO_INSERT -> Unit
+                    call.nameAsString == "add" && call.arguments.size in 1..2 ->
+                        if (!tupleFlow(slot, call.arguments.last(), next, depth + 1, allowLoadedByKey)) return false
+                    else -> return false
+                }
+            }
+            return true
+        }
+        val scope = declarator.findAncestor(com.github.javaparser.ast.stmt.BlockStmt::class.java).orElse(null) ?: return false
+        if (!unreassigned(declarator.nameAsString, scope)) return false
+        if (scope.findAll(MethodCallExpr::class.java).any {
+                it.nameAsString in setOf("setA", "setB") &&
+                    runCatching { it.resolve().declaringType().qualifiedName }.getOrNull() == TUPLE
+            }) return false
+        return uses(declarator.nameAsString, scope).all { use ->
+            val parent = use.parentNode.orElse(null)
+            if (parent is ForEachStmt && parent.iterable === use) return@all true
+            val call = parent as? MethodCallExpr ?: return@all false
+            if (call.scope.orElse(null) !== use) return@all false
+            when {
+                call.nameAsString in NO_INSERT -> true
+                call.nameAsString == "add" && call.arguments.size in 1..2 ->
+                    tupleFlow(slot, call.arguments.last(), next, depth + 1, allowLoadedByKey)
+                else -> false
+            }
+        }
     }
 
     /**
@@ -1349,7 +1561,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
      * only elements of the list; Comparator#comparing applies the extractor to the two compared values): an element of
      * that list. The parameter has no static type in the source (the symbol solver cannot infer it).
      */
-    private fun sortedElement(parameter: Parameter, lambda: com.github.javaparser.ast.expr.LambdaExpr, seen: Visited, depth: Int): Boolean {
+    private fun sortedElement(parameter: Parameter, lambda: com.github.javaparser.ast.expr.LambdaExpr, seen: Visited, depth: Int, allowLoadedByKey: Boolean): Boolean {
         if (lambda.parameters.size != 1 || !unreassigned(parameter.nameAsString, lambda.body)) return no("`$lambda` is not a one-parameter key extractor")
         val comparing = lambda.parentNode.orElse(null) as? MethodCallExpr
         if (comparing == null || comparing.nameAsString !in setOf("comparing", "comparingInt", "comparingLong", "comparingDouble") ||
@@ -1363,7 +1575,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         if (sort == null || sort.nameAsString != "sort" || sort.arguments.singleOrNull() !== comparing || !sort.scope.isPresent) return no("`$comparing` does not sort a list")
         val list = runCatching { sort.scope.get().calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
         if (list == null || list.qualifiedName != LIST && list.allAncestors.none { it.qualifiedName == LIST }) return no("`$sort` does not sort a java.util.List")
-        return flows(Flow.ELEMENTS, sort.scope.get(), seen, depth + 1)
+        return flows(Flow.ELEMENTS, sort.scope.get(), seen, depth + 1, allowLoadedByKey)
     }
 
     /**
@@ -1464,6 +1676,8 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         const val BUILT_IN_REGISTRIES = "net.minecraft.core.registries.BuiltInRegistries"
         const val LIST = "java.util.List"
         const val ITERABLE = "java.lang.Iterable"
+        const val TUPLE = "net.minecraft.util.Tuple"
+        const val PAIR = "com.mojang.datafixers.util.Pair"
         /** java.util collection calls that put no element into the collection (reads, iteration, sorting, removal). */
         val NO_INSERT = setOf("get", "size", "isEmpty", "contains", "containsAll", "indexOf", "lastIndexOf", "iterator", "stream",
             "forEach", "toArray", "equals", "hashCode", "toString", "getFirst", "getLast", "sort", "clear", "remove", "removeIf",

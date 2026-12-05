@@ -111,4 +111,101 @@ class Neo2612TagProviderContractsTest {
         assertTrue(!fallbacks.resolve("glass_panes.json").exists() && !fallbacks.resolve("berries.json").exists())
         assertEquals(authored, authoredPanes.readText())
     }
+
+    @Test fun `unpopulated recipe tag helper reference emits empty retained fallback tag while populated tag does not`() {
+        val input = temp.resolve("recipe-fallback").createDirectories(); val api = temp.resolve("api-recipe")
+        put(input, "gradle.properties", "mod_id=example\n")
+        val definitions = mapOf(
+            "net/minecraft/core/HolderLookup.java" to "package net.minecraft.core; public class HolderLookup { public interface Provider {} }",
+            "net/minecraft/core/registries/Registries.java" to "package net.minecraft.core.registries; public class Registries { public static final String ITEM = \"item\"; }",
+            "net/minecraft/resources/ResourceKey.java" to "package net.minecraft.resources; public class ResourceKey<T> {}",
+            "net/minecraft/resources/ResourceLocation.java" to "package net.minecraft.resources; public class ResourceLocation { public static ResourceLocation fromNamespaceAndPath(String ns, String path) { return null; } }",
+            "net/minecraft/tags/TagKey.java" to "package net.minecraft.tags; public class TagKey<T> { public static <T> TagKey<T> create(Object reg, net.minecraft.resources.ResourceLocation id) { return null; } }",
+            "net/minecraft/tags/ItemTags.java" to "package net.minecraft.tags; public class ItemTags { public static TagKey<net.minecraft.world.item.Item> create(net.minecraft.resources.ResourceLocation id) { return null; } }",
+            "net/minecraft/data/PackOutput.java" to "package net.minecraft.data; public class PackOutput {}",
+            "net/minecraft/world/level/block/Block.java" to "package net.minecraft.world.level.block; public class Block {}",
+            "net/minecraft/world/item/Item.java" to "package net.minecraft.world.item; public class Item {}",
+            "net/neoforged/neoforge/common/data/ExistingFileHelper.java" to "package net.neoforged.neoforge.common.data; public class ExistingFileHelper {}",
+            "net/minecraft/data/recipes/RecipeOutput.java" to "package net.minecraft.data.recipes; public interface RecipeOutput {}",
+            "net/minecraft/data/recipes/RecipeProvider.java" to "package net.minecraft.data.recipes; public abstract class RecipeProvider { public RecipeProvider(net.minecraft.data.PackOutput out, java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> lookup) {} protected abstract void buildRecipes(RecipeOutput output); }",
+            "net/minecraft/data/tags/TagsProvider.java" to """
+                package net.minecraft.data.tags;
+                public abstract class TagsProvider<T> {
+                    public interface TagLookup<T> {}
+                    public static class TagAppender<T> {
+                        public TagAppender<T> add(Object item) { return this; }
+                    }
+                    public TagAppender<T> tag(net.minecraft.tags.TagKey<T> key) { return new TagAppender<>(); }
+                    protected abstract void addTags(net.minecraft.core.HolderLookup.Provider lookup);
+                }
+            """,
+            "net/minecraft/data/tags/ItemTagsProvider.java" to """
+                package net.minecraft.data.tags;
+                public abstract class ItemTagsProvider extends TagsProvider<net.minecraft.world.item.Item> {
+                    public ItemTagsProvider(net.minecraft.data.PackOutput out, java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> lookup,
+                        java.util.concurrent.CompletableFuture<TagsProvider.TagLookup<net.minecraft.world.level.block.Block>> blocks, String id, net.neoforged.neoforge.common.data.ExistingFileHelper helper) {}
+                }
+            """
+        )
+        definitions.forEach { (name, text) -> put(api, name, text) }
+        put(input, "src/main/java/example/ForgeTags.java", """
+            package example;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Item;
+            public class ForgeTags {
+                public static final TagKey<Item> POPULATED = forgeItemTag("milk");
+                public static final TagKey<Item> BERRIES = forgeItemTag("berries");
+                private static TagKey<Item> forgeItemTag(String path) {
+                    return ItemTags.create(ResourceLocation.fromNamespaceAndPath("forge", path));
+                }
+            }
+        """)
+        put(input, "src/main/java/example/MyItemTags.java", """
+            package example;
+            import java.util.concurrent.CompletableFuture;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.data.tags.ItemTagsProvider;
+            import net.minecraft.data.tags.TagsProvider;
+            import net.minecraft.world.level.block.Block;
+            import net.neoforged.neoforge.common.data.ExistingFileHelper;
+            class MyItemTags extends ItemTagsProvider {
+                MyItemTags(PackOutput out, CompletableFuture<HolderLookup.Provider> lookup, CompletableFuture<TagsProvider.TagLookup<Block>> blocks, String id, ExistingFileHelper helper) {
+                    super(out, lookup, blocks, id, helper);
+                }
+                protected void addTags(HolderLookup.Provider lookup) {
+                    this.tag(ForgeTags.POPULATED);
+                }
+            }
+        """)
+        put(input, "src/main/java/example/MyRecipes.java", """
+            package example;
+            import java.util.concurrent.CompletableFuture;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.data.recipes.RecipeOutput;
+            import net.minecraft.data.recipes.RecipeProvider;
+            class MyRecipes extends RecipeProvider {
+                MyRecipes(PackOutput out, CompletableFuture<HolderLookup.Provider> lookup) { super(out, lookup); }
+                protected void buildRecipes(RecipeOutput output) {
+                    Object a = ForgeTags.POPULATED;
+                    Object b = ForgeTags.BERRIES;
+                }
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config))
+        solver.add(JavaParserTypeSolver(input.resolve("src/main/java"), config))
+        solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }).apply(input)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val fallbacks = input.resolve("src/modporter-retained/resources/data/forge/tags/item")
+        assertTrue(fallbacks.resolve("berries.json").exists())
+        assertContains(fallbacks.resolve("berries.json").readText(), "\"values\": []")
+        assertFalse(fallbacks.resolve("milk.json").exists())
+    }
 }

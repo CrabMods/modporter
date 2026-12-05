@@ -446,7 +446,7 @@ class Neo2612LibraryClientContractsTest {
         val client = root.resolve("src/main/java/com/modporter/generated/example/v2612/client")
         val visualsHelper = client.resolve("LegacyItemVisuals.java").readText()
         assertTrue(visualsHelper.contains("$pkg.LegacyItemColors.ItemColor color = $pkg.LegacyItemColors.get(item);"), visualsHelper)
-        assertTrue(visualsHelper.contains("return function == null ? -1 : function.color(stack, layer);"), visualsHelper)
+        assertTrue(visualsHelper.contains("if (function == null) return -1;") && visualsHelper.contains("(color & 0xFF000000) == 0 ? (color | 0xFF000000) : color"), visualsHelper)
         val layers = client.resolve("render/LegacyBlockLayers.java").readText()
         assertTrue(layers.contains("Set<$pkg.LegacyBlockLayers.Layer> layers = $pkg.LegacyBlockLayers.layers(block);"), layers)
         val tints = client.resolve("LegacyBlockTints.java").readText()

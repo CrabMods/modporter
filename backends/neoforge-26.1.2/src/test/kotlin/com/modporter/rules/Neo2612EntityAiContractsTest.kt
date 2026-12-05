@@ -316,6 +316,36 @@ class Neo2612EntityAiContractsTest {
         assertTrue(family.generated().isEmpty())
     }
 
+    @Test fun `super-guarded local control override splits client and server authority and bridges base calls`() {
+        val path = "fixture/GuardedBoat.java"
+        val source = mapOf(path to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            class GuardedBoat extends Entity {
+                private final boolean suppressed;
+                GuardedBoat(boolean client, boolean suppressed) { super(client); this.suppressed = suppressed; }
+                @Override public boolean isControlledByLocalInstance() { return super.isControlledByLocalInstance() && !suppressed; }
+                boolean checkViaBase(Entity other) { return other.isControlledByLocalInstance(); }
+            }
+        """)
+        val api = oldApi().toMutableMap()
+        val entity = "net/minecraft/world/entity/Entity.java"
+        api[entity] = api.getValue(entity).replace("public class Entity {", "public class Entity extends fixtureapi.AttachmentHolder {")
+        api["fixtureapi/AttachmentHolder.java"] = "package fixtureapi; public class AttachmentHolder {}"
+        val project = project("guarded-control", api, source)
+        val family = Neo2612EntityAiContracts(project.root, project.units, project.solver, Neo2612GeneratedMixins())
+        project.units.forEach { unit -> family.plan(unit).forEach { it() } }
+        val output = print(project).getValue(path)
+        assertContains(output, "implements com.modporter.generated.contracts.v2612.entityai.LegacyEntityAuthority.Override")
+        assertContains(output, "protected boolean isLocalClientAuthoritative()")
+        assertContains(output, "return super.isLocalClientAuthoritative() && (!suppressed);")
+        assertContains(output, "public boolean isClientAuthoritative()")
+        assertContains(output, "return super.isClientAuthoritative() || !(!suppressed);")
+        assertContains(output, "LegacyEntityAuthority.isControlledByLocalInstance(other)")
+        val generated = family.generated().values.joinToString("\n")
+        assertContains(generated, "entity instanceof Override custom")
+    }
+
     @Test fun `legacy method references refuse before mutation`() {
         val source = mapOf("fixture/NavigationReference.java" to """
             package fixture;

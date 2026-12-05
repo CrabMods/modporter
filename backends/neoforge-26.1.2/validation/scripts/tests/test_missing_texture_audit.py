@@ -70,7 +70,9 @@ class MissingTextureAuditTests(unittest.TestCase):
         code, receipt, output = self.audit(WARN + '    minecraft:other_texture\n')
         self.assertNotEqual(code, 0, output)
         self.assertEqual([f['text'] for f in receipt['findings']],
-                         ['Missing textures in model smc:block/potato_server_on: minecraft:other_texture (no missing-texture condition names this pair)'])
+                         ['Missing textures in model smc:block/potato_server_on: minecraft:other_texture'])
+        self.assertIn('the lane has no game log to compare with the 1.21.1 baseline',
+                      receipt['findings'][0]['refusedBecause'])
 
     def test_another_model_is_not_covered(self):
         code, receipt, output = self.audit(WARN.replace('smc:block/potato_server_on', 'smc:block/potato_server_off'))

@@ -44,7 +44,7 @@ object Neo2612Rules {
                 withheld = Neo2612WithheldMembers(options.portCandidates, context.target.coordinate) { symbols.modules },
                 linked = Neo2612LinkedClientContracts(options.portCandidates, context.target.coordinate) { symbols.modules },
                 staticFields = staticFields, equipmentAssets = equipment, dimensionTypes = dimensionTypes, cutoutAtlas = cutoutAtlas, legacyGeometry = legacyGeometry,
-                gameRuleFunctions = gameRuleFunctions, sourceModules = { symbols.modules }, libraryReplicas = Neo2612LibraryReplicas({ symbols.modules }), spawnEggs = spawnEggs,
+                hasCutoutAtlasConsumer = true, gameRuleFunctions = gameRuleFunctions, sourceModules = { symbols.modules }, libraryReplicas = Neo2612LibraryReplicas({ symbols.modules }), spawnEggs = spawnEggs,
                 targetPonderPinned = dependencyEvidence.selectsUpstream(Neo2612CreateSourceSnapshot.PONDER_MODULE, Neo2612CreateSourceSnapshot.TARGET_PONDER),
                 targetFtbTrainMapPinned = dependencyEvidence.selectsUpstream(Neo2612CreateTrainMapOverlay.FTB_CHUNKS, Neo2612CreateTrainMapOverlay.TARGET_CHUNKS) &&
                     dependencyEvidence.selectsUpstream(Neo2612CreateTrainMapOverlay.FTB_LIBRARY, Neo2612CreateTrainMapOverlay.TARGET_LIBRARY),

@@ -353,6 +353,74 @@ class DatagenControlRunTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "policy changed"):
                 audit.verify_datagen_log_audit(datagen, project, "", [])
 
+    def test_verify_external_mixin_refmap_conditions_checks_pinned_and_jarjar_archives(self):
+        import hashlib
+        import json
+        import zipfile
+        with tempfile.TemporaryDirectory(prefix="modporter-ext-refmap-") as temporary:
+            root = Path(temporary)
+            dep_jar = root / "extlib.jar"
+            with zipfile.ZipFile(dep_jar, "w") as z:
+                z.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId="extlib"\n[[mixins]]\nconfig="extlib.mixins.json"\n')
+                z.writestr("extlib.mixins.json", '{"refmap":"extlib.refmap.json"}')
+            dep_bytes = dep_jar.read_bytes()
+            dep_sha = hashlib.sha256(dep_bytes).hexdigest()
+
+            cand_jar = root / "cand.jar"
+            with zipfile.ZipFile(cand_jar, "w") as z:
+                z.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId="example"\n')
+                z.writestr("META-INF/jarjar/extlib.jar", dep_bytes)
+            cand_sha = hashlib.sha256(cand_jar.read_bytes()).hexdigest()
+
+            msg = "Reference map 'extlib.refmap.json' for extlib.mixins.json could not be read. If this is a development environment you can ignore this message"
+            game_log = root / "game.log"
+            game_log.write_text(
+                "[01Nov2026 00:00:00.000] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Starting FancyModLoader version 11.0.15 (CLIENT in DEV)\n"
+                f"[01Nov2026 00:00:05.000] [main/WARN] [mixin/]: {msg}\n",
+                encoding="utf-8",
+            )
+            cfg = root / "example.properties"
+            cfg.write_text(f"runtimeDependencies=file:{dep_jar.as_posix()}#sha256={dep_sha}\n", encoding="utf-8")
+            run = dict(targetConfig=dict(path=str(cfg)))
+            harness = dict(target=dict(
+                modId="example", loadedJarPath=str(cand_jar), jarSha256=cand_sha,
+                runtimeModJarInventory=[dict(modId="extlib", path=str(root / "recycled/extlib.jar"), sha256=dep_sha, regularJar=True)],
+            ))
+            ev_pinned = dict(
+                kind="external-dependency-dev-mixin-refmap",
+                rule=audit.EXTERNAL_MIXIN_REFMAP_RULE,
+                origin="runtimeModJarInventory",
+                depModId="extlib",
+                depJarSha256=dep_sha,
+                targetModId="example",
+                targetJarSha256=cand_sha,
+                mixinConfig="extlib.mixins.json",
+                refmap="extlib.refmap.json",
+                gameLogLines=[2],
+            )
+            record = dict(
+                gameLog=dict(path=str(game_log), sha256=audit.sha(game_log)),
+                allowedConditions=[dict(conditionId="external-dep-dev-mixin-refmap:extlib:extlib.mixins.json",
+                                        text=f"[00:00:05] [main/WARN] [mixin/]: {msg}", evidence=ev_pinned)],
+            )
+            audit.verify_external_mixin_refmap_conditions(record, run, harness, "client", cand_sha, "example")
+
+            ev_jarjar = dict(ev_pinned, origin="targetJarJar", nestedEntry="META-INF/jarjar/extlib.jar", nestedSha256=dep_sha)
+            del ev_jarjar["depJarSha256"]
+            record["allowedConditions"][0]["evidence"] = ev_jarjar
+            audit.verify_external_mixin_refmap_conditions(record, run, harness, "client", cand_sha, "example")
+
+            bad_jar = root / "bad.jar"
+            with zipfile.ZipFile(bad_jar, "w") as z:
+                z.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId="example"\n')
+                z.writestr("extlib.mixins.json", '{}')
+            bad_sha = hashlib.sha256(bad_jar.read_bytes()).hexdigest()
+            harness["target"]["loadedJarPath"] = str(bad_jar)
+            harness["target"]["jarSha256"] = bad_sha
+            ev_jarjar["targetJarSha256"] = bad_sha
+            with self.assertRaisesRegex(ValueError, "ships external mixin config"):
+                audit.verify_external_mixin_refmap_conditions(record, run, harness, "client", bad_sha, "example")
+
     def test_control_run_record_re_derives_with_the_log_audit(self):
         import hashlib
         import json

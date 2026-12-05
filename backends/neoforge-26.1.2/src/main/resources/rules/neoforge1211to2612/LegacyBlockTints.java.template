@@ -8,6 +8,7 @@ import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.color.block.BlockTintSource;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.BlockAndLightGetter;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jspecify.annotations.Nullable;
 
@@ -42,15 +43,16 @@ import org.jspecify.annotations.Nullable;
     }
 
     /**
-     * 1.21.1 BlockColors#getColor(state, level, pos, tintIndex) at colour time for a block whose 1.21.1 BlockColor this
-     * mod registered (proven at port time): 1.21.1 called the registered BlockColor with the same arguments; here it is
-     * the function behind the block's tint sources. A block whose sources are no longer this mod's (re-registered by
-     * another mod) has no 1.21.1 BlockColor to call.
+     * 1.21.1 BlockColors#getColor(state, level, pos, tintIndex) at colour time: for a block whose 1.21.1 BlockColor this
+     * mod registered, call that BlockColor directly; otherwise query the 26.1.2 BlockTintSource for that tintIndex
+     * (in world when both level and pos are present, or level-independent otherwise).
      */
     public static int getColor(BlockState state, @Nullable BlockAndTintGetter level, @Nullable BlockPos pos, int tintIndex) {
         List<BlockTintSource> sources = Minecraft.getInstance().getBlockColors().getTintSources(state);
         if (!sources.isEmpty() && sources.get(0) instanceof Layer layer) return layer.function().getColor(state, level, pos, tintIndex);
-        throw new IllegalStateException("1.21.1 BlockColors#getColor(" + state + "): the block's tint sources are not this mod's 1.21.1 BlockColor");
+        if (tintIndex < 0 || tintIndex >= sources.size()) return -1;
+        BlockTintSource source = sources.get(tintIndex);
+        return level != null && pos != null ? source.colorInWorld(state, level, pos) : source.color(state);
     }
 
     /** Colour a copied material with its registered handler, using the current world and position. */
@@ -63,15 +65,59 @@ import org.jspecify.annotations.Nullable;
         return sources.get(tintIndex).colorInWorld(state, level, pos);
     }
 
+    /** 1.21.1 BlockColors#getColor(state, level, pos, tintIndex) on an explicit BlockColors receiver. */
+    public static int getColor(BlockColors colors, BlockState state, @Nullable BlockAndLightGetter level, @Nullable BlockPos pos, int tintIndex) {
+        BlockAndTintGetter tintLevel = level instanceof BlockAndTintGetter getter ? getter : null;
+        List<BlockTintSource> sources = colors.getTintSources(state);
+        if (!sources.isEmpty() && sources.get(0) instanceof Layer layer) return layer.function().getColor(state, tintLevel, pos, tintIndex);
+        if (tintIndex < 0 || tintIndex >= sources.size()) return -1;
+        BlockTintSource source = sources.get(tintIndex);
+        return tintLevel != null && pos != null ? source.colorInWorld(state, tintLevel, pos) : source.color(state);
+    }
+
+    /**
+     * Read-only view of the initializing BlockColors entry for lookups inside RegisterColorHandlersEvent.
+     * Each lookup snapshots current tint sources before the listener overwrites them with a delegating wrapper.
+     */
+    public static java.util.Map<net.minecraft.world.level.block.Block, BlockColor> blockColorsView(
+            net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.BlockTintSources event) {
+        BlockColors colors = event.getBlockColors();
+        return new java.util.AbstractMap<>() {
+            @Override
+            public @Nullable BlockColor get(Object key) {
+                if (!(key instanceof net.minecraft.world.level.block.Block block)) return null;
+                List<BlockTintSource> sources = List.copyOf(colors.getTintSources(block.defaultBlockState()));
+                if (sources.isEmpty()) return null;
+                return (state, level, pos, tintIndex) -> {
+                    if (!sources.isEmpty() && sources.get(0) instanceof Layer layer) {
+                        return layer.function().getColor(state, level, pos, tintIndex);
+                    }
+                    if (tintIndex < 0 || tintIndex >= sources.size()) return -1;
+                    BlockTintSource source = sources.get(tintIndex);
+                    return level != null && pos != null ? source.colorInWorld(state, level, pos) : source.color(state);
+                };
+            }
+
+            @Override
+            public java.util.Set<Entry<net.minecraft.world.level.block.Block, BlockColor>> entrySet() {
+                return java.util.Collections.emptySet();
+            }
+        };
+    }
+
     private record Layer(BlockColor function, int index) implements BlockTintSource {
         @Override
         public int color(BlockState state) {
-            return function.getColor(state, null, null, index);
+            return opaqueIfAlphaZero(function.getColor(state, null, null, index));
         }
 
         @Override
         public int colorInWorld(BlockState state, BlockAndTintGetter level, BlockPos pos) {
-            return function.getColor(state, level, pos, index);
+            return opaqueIfAlphaZero(function.getColor(state, level, pos, index));
+        }
+
+        private static int opaqueIfAlphaZero(int color) {
+            return (color & 0xFF000000) == 0 ? (color | 0xFF000000) : color;
         }
     }
 }

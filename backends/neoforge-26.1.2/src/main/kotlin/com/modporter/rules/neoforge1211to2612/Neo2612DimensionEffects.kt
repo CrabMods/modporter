@@ -37,6 +37,11 @@ class Neo2612DimensionEffects(private val units: () -> List<com.github.javaparse
     private val constants by lazy { constantEffects(units()) }
     private val requested = mutableSetOf<Path>()
 
+    /** Pre-computes custom dimension effects from the unmutated 1.21.1 compilation units before source rewrites run. */
+    fun prepare() {
+        constants
+    }
+
     private fun key(project: Path) = project.toAbsolutePath().normalize()
 
     /** The qualified name of [project]'s generated class. */
@@ -64,10 +69,41 @@ class Neo2612DimensionEffects(private val units: () -> List<com.github.javaparse
         val name = className(project)
         val pkg = name.substringBeforeLast('.')
         val own = declared(project, constants)
-        val foggy = (VANILLA + own.mapValues { it.value.foggy }).toSortedMap()
-        val fixed = (VANILLA_FIXED_TIMES + own.filterValues { it.fixedTime != null }.mapValues { it.value.fixedTime!! }).filterKeys { it in foggy }.toSortedMap()
+        val foggy = (VANILLA + own.filterValues { it.foggy != null }.mapValues { it.value.foggy!! }).toSortedMap()
+        val fixed = (VANILLA_FIXED_TIMES + own.filterValues { it.fixedTime != null }.mapValues { it.value.fixedTime!! }).filterKeys { it in own || it in VANILLA }.toSortedMap()
         val sky = (VANILLA_SKY_TYPES + own.mapValues { it.value.skyType }).toSortedMap()
-        val linkedTypes = linked().mapNotNull { it.dimensionEffects }.flatMap { entry -> entry.types.filter { it !in foggy }.map { it to entry.table } }
+        val runs = (VANILLA.keys.associateWith { -1 } + own.filterValues { it.skyFogFormula == null }.mapValues { it.value.skyFogRuns }).toSortedMap()
+        val formulaSkyRuns = own.entries.filter { it.value.skyFogFormula == "starBrightnessPositive" }
+        val customSkyRuns = formulaSkyRuns.joinToString("") { (id, _) ->
+            "        if (type.equals(\"$id\")) {\n" +
+                "            return modporter\$starBrightness(level, partialTick) > 0.0F ? 1 : 0;\n        }\n"
+        }
+        val customSkyHelpers = if (formulaSkyRuns.isEmpty()) "" else "\n\n    /** 1.21.1 ClientLevel#getStarBrightness of the 1.21.1 time of day. */\n" +
+            "    private static float modporter\$starBrightness(ClientLevel level, float partialTick) {\n" +
+            "        int index = (int) (timeOfDay(level, partialTick) * (float) (Math.PI * 2) * 10430.378F + 16384.0F) & 65535;\n" +
+            "        float cos = (float) Math.sin((double) index * Math.PI * 2.0 / 65536.0);\n" +
+            "        float f = Math.max(0.0F, Math.min(1.0F, 1.0F - (cos * 2.0F + 0.25F)));\n" +
+            "        return f * f * 0.5F;\n" +
+            "    }"
+        val dynamic = own.entries.filter { it.value.foggy == null && it.value.foggyBody != null }
+        val customImports = linkedSetOf<String>()
+        val customCases = StringBuilder()
+        val customHelpers = StringBuilder()
+        val baseImports = setOf("java.util.Map", "net.minecraft.client.Camera", "net.minecraft.client.multiplayer.ClientLevel",
+            "net.minecraft.core.Holder", "net.minecraft.world.clock.WorldClock")
+        dynamic.forEachIndexed { index, (id, entry) ->
+            val body = entry.foggyBody!!
+            customImports += body.imports.filter { it !in baseImports }
+            val helperName = "modporter\$foggy$index"
+            customCases.append("        if (type.equals(\"$id\")) {\n")
+                .append("            return $helperName(x, y);\n")
+                .append("        }\n")
+            customHelpers.append("\n    private static boolean $helperName(int ${body.params.first}, int ${body.params.second}) ")
+                .append(body.body)
+                .append("\n")
+        }
+        val importBlock = customImports.sorted().joinToString("\n") { "import $it;" }.let { if (it.isEmpty()) "" else "\n$it" }
+        val linkedTypes = linked().mapNotNull { it.dimensionEffects }.flatMap { entry -> entry.types.filter { it !in sky }.map { it to entry.table } }
             .groupBy({ it.second }, { it.first }).toSortedMap()
         // Types of linked libraries go to their own generated class, which answers all three reads for them.
         fun cases(call: String) = linkedTypes.entries.joinToString("") { (table, types) ->
@@ -76,13 +112,19 @@ class Neo2612DimensionEffects(private val units: () -> List<com.github.javaparse
         }
         fun entries(values: Map<String, String>) = values.entries.joinToString(",\n        ", "\n        ") { "Map.entry(\"${it.key}\", ${it.value})" }
         val source = template().replace("@PACKAGE@", pkg)
+            .replace("@IMPORTS@", importBlock)
             .replace("@FOGGY@", entries(foggy.mapValues { it.value.toString() }))
             .replace("@FIXED@", if (fixed.isEmpty()) "" else entries(fixed.mapValues { "${it.value}L" }))
+            .replace("@CUSTOM_FOGGY@", customCases.toString())
             .replace("@LINKED_FOGGY@", cases("isFoggyAt(level, x, y)"))
             .replace("@LINKED_TIME@", cases("timeOfDay(level, partialTick)"))
+            .replace("@SKY_RUNS@", entries(runs.mapValues { it.value.toString() }))
+            .replace("@CUSTOM_SKY_RUNS@", customSkyRuns)
             .replace("@LINKED_RUNS@", cases("skyFogRuns(level, camera, partialTick, foggy)"))
             .replace("@SKY_TYPES@", entries(sky.mapValues { "\"${it.value}\"" }))
             .replace("@LINKED_SKY@", cases("skyType(level)"))
+            .replace("@CUSTOM_FOGGY_HELPERS@", customHelpers.toString())
+            .replace("@CUSTOM_SKY_HELPERS@", customSkyHelpers)
             .replace("@MODID@", Neo2612Datagen().modId(project))
         return mapOf(project.resolve("src/main/java/${pkg.replace('.', '/')}/$CLASS.java") to source)
     }
@@ -127,12 +169,12 @@ class Neo2612DimensionEffects(private val units: () -> List<com.github.javaparse
                     else -> run { errors += "$id ($file) has a fixed_time that is not an integer: $value"; null }
                 }
                 when {
-                    registered?.renderSky != null -> errors += "$id ($file) names the 1.21.1 dimension effects $effects, registered as " +
+                    registered?.renderSky != null && registered.skyFogRuns == null && registered.skyFogFormula == null -> errors += "$id ($file) names the 1.21.1 dimension effects $effects, registered as " +
                         "${registered.type}, whose renderSky override (${registered.renderSky}) decides the frame's sky fog setup runs: only its ported " +
                         "renderSky can answer them (custom dimension effects)"
-                    foggy != null && skyType == null -> errors += "$id ($file) names the 1.21.1 dimension effects $effects, registered as " +
+                    (foggy != null || registered?.foggyBody != null) && skyType == null -> errors += "$id ($file) names the 1.21.1 dimension effects $effects, registered as " +
                         "${registered?.type}, whose SkyType is not proven (the constructor must pass a literal SkyType to DimensionSpecialEffects)"
-                    foggy != null -> result[id] = Own(foggy, fixedTime, skyType!!)
+                    foggy != null || registered?.foggyBody != null -> result[id] = Own(foggy, fixedTime, skyType!!, registered?.foggyBody, registered?.skyFogRuns ?: -1, registered?.skyFogFormula)
                     registered != null -> errors += "$id ($file) names the 1.21.1 dimension effects $effects, registered as ${registered.type}, whose " +
                         "isFoggyAt is not a constant answer (${registered.reason}): only its ported effects class can answer it (custom dimension effects)"
                     else -> errors += "$id ($file) names the 1.21.1 dimension effects ${effects ?: json["effects"]}, which no proven " +
@@ -143,8 +185,11 @@ class Neo2612DimensionEffects(private val units: () -> List<com.github.javaparse
             return result
         }
 
-        /** A declared type's 1.21.1 isFoggyAt, fixed time (null: it follows its clock) and effects SkyType name. */
-        internal data class Own(val foggy: Boolean, val fixedTime: Long?, val skyType: String)
+        /** Static-like extracted `isFoggyAt(int, int)` body when it uses no instance state of the effects class. */
+        internal class FoggyBody(val params: Pair<String, String>, val body: String, val imports: Set<String>)
+
+        /** A declared type's 1.21.1 isFoggyAt (null when backed by [foggyBody]), fixed time, SkyType name, and proven sky fog run count (-1 without renderSky) or formula. */
+        internal data class Own(val foggy: Boolean?, val fixedTime: Long?, val skyType: String, val foggyBody: FoggyBody? = null, val skyFogRuns: Int = -1, val skyFogFormula: String? = null)
 
         /** 1.21.1 vanilla fixed-time types (BuiltinDimensionTypes: the nether at 18000, the end at 6000). */
         val VANILLA_FIXED_TIMES: Map<String, Long> = mapOf("minecraft:the_nether" to 18000L, "minecraft:the_end" to 6000L)
@@ -161,7 +206,8 @@ class Neo2612DimensionEffects(private val units: () -> List<com.github.javaparse
          * declaring a NeoForge 21.1 renderSky override (IDimensionSpecialEffectsExtension#renderSky), if any.
          */
         internal class CustomEffects(val type: String, val foggy: Boolean?, val reason: String?, val renderSky: String? = null,
-                                     val skyType: String? = null)
+                                     val skyType: String? = null, val foggyBody: FoggyBody? = null, val skyFogRuns: Int? = null,
+                                     val skyFogFormula: String? = null)
 
         private const val REGISTER_EVENT = "net.neoforged.neoforge.client.event.RegisterDimensionSpecialEffectsEvent"
         private const val EFFECTS = "net.minecraft.client.renderer.DimensionSpecialEffects"
@@ -190,7 +236,15 @@ class Neo2612DimensionEffects(private val units: () -> List<com.github.javaparse
                 }
                 val type = runCatching { creation.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull()
                 result[id] = if (type == null) CustomEffects(creation.typeAsString, null, "its class does not resolve")
-                    else foggy(type, creation.typeAsString).let { CustomEffects(it.type, it.foggy, it.reason, renderSkyOwner(type), skyType(creation, type)) }
+                else foggy(type, creation.typeAsString).let {
+                    val renderSkyOwner = renderSkyOwner(type)
+                    val resolvedSkyType = skyType(creation, type)
+                    val skyRuns = if (renderSkyOwner != null) {
+                        if (resolvedSkyType != null) provenSkyFogRuns(type) else null
+                    } else -1
+                    val skyFormula = if (renderSkyOwner != null && resolvedSkyType != null && skyRuns == null) provenSkyFogFormula(type) else null
+                    CustomEffects(it.type, it.foggy, it.reason, renderSkyOwner, resolvedSkyType, it.foggyBody, skyRuns, skyFormula)
+                }
             }
             return result
         }
@@ -235,6 +289,187 @@ class Neo2612DimensionEffects(private val units: () -> List<com.github.javaparse
             return null
         }
 
+        /** Proven top-level `setupFog.run()` count in a ported 1.21.1 `renderSky` override (directly or via single top-level static helper call). */
+        private fun provenSkyFogRuns(start: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration): Int? {
+            var current: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration? = start
+            var method: com.github.javaparser.ast.body.MethodDeclaration? = null
+            while (current != null && method == null) {
+                val declaration = (current as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserClassDeclaration)?.wrappedNode ?: return null
+                method = declaration.methods.firstOrNull { it.nameAsString == "renderSky" && it.parameters.size == 8 && !it.isStatic }
+                if (method == null) {
+                    current = runCatching { (current as com.github.javaparser.resolution.declarations.ResolvedClassDeclaration).superClass.orElse(null)
+                        ?.typeDeclaration?.orElse(null) }.getOrNull()
+                }
+            }
+            val body = method?.body?.orElse(null) ?: return null
+            val setupParam = method.getParameter(7).nameAsString
+            fun topLevelRuns(block: com.github.javaparser.ast.stmt.BlockStmt, param: String): Int? {
+                val uses = block.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).filter { it.nameAsString == param }
+                var count = 0
+                for (stmt in block.statements) {
+                    if (stmt is com.github.javaparser.ast.stmt.ReturnStmt || stmt is com.github.javaparser.ast.stmt.ThrowStmt) {
+                        return if (stmt.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).any { it.nameAsString == param }) null else break
+                    }
+                    if (stmt is com.github.javaparser.ast.stmt.ExpressionStmt) {
+                        val call = stmt.expression as? com.github.javaparser.ast.expr.MethodCallExpr
+                        val scope = call?.scope?.orElse(null) as? com.github.javaparser.ast.expr.NameExpr
+                        if (call != null && call.nameAsString == "run" && call.arguments.isEmpty() && scope != null && scope.nameAsString == param) {
+                            count++
+                            continue
+                        }
+                    }
+                    if (stmt.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).any { it.nameAsString == param }) return null
+                }
+                return if (count == uses.size) count else null
+            }
+            topLevelRuns(body, setupParam)?.let { if (it > 0 || body.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).none { n -> n.nameAsString == setupParam }) return it }
+            val uses = body.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).filter { it.nameAsString == setupParam }
+            val singleUse = uses.singleOrNull() ?: return null
+            val call = singleUse.parentNode.orElse(null) as? com.github.javaparser.ast.expr.MethodCallExpr ?: return null
+            val argIdx = call.arguments.indexOfFirst { it === singleUse }
+            if (argIdx < 0) return null
+            val callStmt = call.parentNode.orElse(null)
+            val isTopLevel = (callStmt is com.github.javaparser.ast.stmt.ReturnStmt && callStmt.parentNode.orElse(null) === body) ||
+                (callStmt is com.github.javaparser.ast.stmt.ExpressionStmt && callStmt.parentNode.orElse(null) === body)
+            if (!isTopLevel) return null
+            val helperMethod = (runCatching { call.resolve() }.getOrNull()
+                as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserMethodDeclaration)?.wrappedNode ?: return null
+            if (!helperMethod.isStatic && !helperMethod.isPrivate && !helperMethod.isFinal) return null
+            val helperBody = helperMethod.body.orElse(null) ?: return null
+            if (argIdx >= helperMethod.parameters.size) return null
+            return topLevelRuns(helperBody, helperMethod.getParameter(argIdx).nameAsString)
+        }
+
+        /**
+         * Proves a guarded `setupFog.run()` formula when `renderSky` gates its single `setupFog.run()` under
+         * shader-presence guards and `<level>.getStarBrightness(<partialTick>) > 0.0F`.
+         */
+        private fun provenSkyFogFormula(start: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration): String? {
+            var current: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration? = start
+            var method: com.github.javaparser.ast.body.MethodDeclaration? = null
+            while (current != null && method == null) {
+                val declaration = (current as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserClassDeclaration)?.wrappedNode ?: return null
+                method = declaration.methods.firstOrNull { it.nameAsString == "renderSky" && it.parameters.size == 8 && !it.isStatic }
+                if (method == null) {
+                    current = runCatching { (current as com.github.javaparser.resolution.declarations.ResolvedClassDeclaration).superClass.orElse(null)
+                        ?.typeDeclaration?.orElse(null) }.getOrNull()
+                }
+            }
+            val body = method?.body?.orElse(null) ?: return null
+            val levelParam = method.getParameter(0).nameAsString
+            val partialTickParam = method.getParameter(2).nameAsString
+            val setupParam = method.getParameter(7).nameAsString
+            val setupUse = body.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).filter { it.nameAsString == setupParam }.singleOrNull() ?: return null
+            val runCall = setupUse.parentNode.orElse(null) as? com.github.javaparser.ast.expr.MethodCallExpr ?: return null
+            if (runCall.nameAsString != "run" || runCall.arguments.isNotEmpty() || runCall.scope.orElse(null) !== setupUse) return null
+            val runStmt = runCall.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: return null
+
+            fun unwrap(expr: com.github.javaparser.ast.expr.Expression): com.github.javaparser.ast.expr.Expression =
+                if (expr is com.github.javaparser.ast.expr.EnclosedExpr) unwrap(expr.inner) else expr
+            fun isStarBrightnessCall(expr: com.github.javaparser.ast.expr.Expression): Boolean {
+                val call = unwrap(expr) as? com.github.javaparser.ast.expr.MethodCallExpr ?: return false
+                if (call.nameAsString != "getStarBrightness" || call.arguments.size != 1) return false
+                val scope = unwrap(call.scope.orElse(null) ?: return false) as? com.github.javaparser.ast.expr.NameExpr ?: return false
+                val arg = unwrap(call.getArgument(0)) as? com.github.javaparser.ast.expr.NameExpr ?: return false
+                return scope.nameAsString == levelParam && arg.nameAsString == partialTickParam
+            }
+            fun isZeroLiteral(expr: com.github.javaparser.ast.expr.Expression): Boolean = when (val inner = unwrap(expr)) {
+                is com.github.javaparser.ast.expr.DoubleLiteralExpr -> inner.asDouble() == 0.0
+                is com.github.javaparser.ast.expr.IntegerLiteralExpr -> inner.asNumber().toDouble() == 0.0
+                else -> false
+            }
+            fun isShaderGuard(expr: com.github.javaparser.ast.expr.Expression): Boolean {
+                val binary = unwrap(expr) as? com.github.javaparser.ast.expr.BinaryExpr ?: return false
+                if (binary.operator != com.github.javaparser.ast.expr.BinaryExpr.Operator.NOT_EQUALS) return false
+                val call = when {
+                    unwrap(binary.left) is com.github.javaparser.ast.expr.NullLiteralExpr -> unwrap(binary.right)
+                    unwrap(binary.right) is com.github.javaparser.ast.expr.NullLiteralExpr -> unwrap(binary.left)
+                    else -> return false
+                } as? com.github.javaparser.ast.expr.MethodCallExpr ?: return false
+                if (call.arguments.isNotEmpty()) return false
+                val scope = call.scope.orElse(null)?.toString()?.substringAfterLast('.')
+                return (scope == "RenderSystem" && call.nameAsString == "getShader") ||
+                    (scope == "GameRenderer" && call.nameAsString == "getPositionShader")
+            }
+
+            val conditions = mutableListOf<com.github.javaparser.ast.expr.Expression>()
+            val enclosingBlocks = mutableListOf<Pair<com.github.javaparser.ast.stmt.BlockStmt, com.github.javaparser.ast.stmt.Statement>>()
+            var child: com.github.javaparser.ast.Node = runStmt
+            while (child !== body) {
+                val parent = child.parentNode.orElse(null) ?: return null
+                when (parent) {
+                    is com.github.javaparser.ast.stmt.BlockStmt -> {
+                        val childStmt = child as? com.github.javaparser.ast.stmt.Statement ?: return null
+                        val idx = parent.statements.indexOfFirst { it === childStmt }
+                        if (idx < 0) return null
+                        val prior = parent.statements.subList(0, idx)
+                        if (prior.any {
+                                it is com.github.javaparser.ast.stmt.ReturnStmt ||
+                                    it is com.github.javaparser.ast.stmt.ThrowStmt ||
+                                    it is com.github.javaparser.ast.stmt.BreakStmt ||
+                                    it is com.github.javaparser.ast.stmt.ContinueStmt ||
+                                    it is com.github.javaparser.ast.stmt.WhileStmt ||
+                                    it is com.github.javaparser.ast.stmt.DoStmt ||
+                                    it is com.github.javaparser.ast.stmt.ForStmt ||
+                                    it is com.github.javaparser.ast.stmt.ForEachStmt
+                            }) return null
+                        enclosingBlocks += parent to childStmt
+                    }
+                    is com.github.javaparser.ast.stmt.IfStmt -> {
+                        if (parent.elseStmt.isPresent || parent.thenStmt !== child) return null
+                        conditions += parent.condition
+                    }
+                    else -> return null
+                }
+                child = parent
+            }
+            if (conditions.isEmpty()) return null
+
+            fun isStarBrightnessVar(expr: com.github.javaparser.ast.expr.Expression): Boolean {
+                if (isStarBrightnessCall(expr)) return true
+                val name = (unwrap(expr) as? com.github.javaparser.ast.expr.NameExpr)?.nameAsString ?: return false
+                val mutated = body.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any {
+                    (it.target as? com.github.javaparser.ast.expr.NameExpr)?.nameAsString == name
+                } || body.findAll(com.github.javaparser.ast.expr.UnaryExpr::class.java).any {
+                    (it.expression as? com.github.javaparser.ast.expr.NameExpr)?.nameAsString == name
+                }
+                if (mutated) return false
+                for ((block, beforeStmt) in enclosingBlocks) {
+                    val idx = block.statements.indexOfFirst { it === beforeStmt }
+                    for (stmt in block.statements.subList(0, idx).asReversed()) {
+                        val declExpr = (stmt as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: continue
+                        val declarator = declExpr.variables.lastOrNull { it.nameAsString == name } ?: continue
+                        return declarator.initializer.orElse(null)?.let(::isStarBrightnessCall) == true
+                    }
+                }
+                return false
+            }
+
+            fun isStarPositiveGuard(expr: com.github.javaparser.ast.expr.Expression): Boolean {
+                val binary = unwrap(expr) as? com.github.javaparser.ast.expr.BinaryExpr ?: return false
+                return when (binary.operator) {
+                    com.github.javaparser.ast.expr.BinaryExpr.Operator.GREATER -> isStarBrightnessVar(binary.left) && isZeroLiteral(binary.right)
+                    com.github.javaparser.ast.expr.BinaryExpr.Operator.LESS -> isZeroLiteral(binary.left) && isStarBrightnessVar(binary.right)
+                    else -> false
+                }
+            }
+
+            fun splitAnd(expr: com.github.javaparser.ast.expr.Expression): List<com.github.javaparser.ast.expr.Expression> {
+                val inner = unwrap(expr)
+                return if (inner is com.github.javaparser.ast.expr.BinaryExpr && inner.operator == com.github.javaparser.ast.expr.BinaryExpr.Operator.AND) {
+                    splitAnd(inner.left) + splitAnd(inner.right)
+                } else listOf(inner)
+            }
+
+            val conjuncts = conditions.flatMap(::splitAnd)
+            var hasStar = false
+            for (c in conjuncts) {
+                if (isStarPositiveGuard(c)) hasStar = true
+                else if (!isShaderGuard(c)) return null
+            }
+            return if (hasStar) "starBrightnessPositive" else null
+        }
+
         private fun foggy(start: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration, name: String): CustomEffects {
             var current: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration? = start
             while (current != null) {
@@ -244,11 +479,37 @@ class Neo2612DimensionEffects(private val units: () -> List<com.github.javaparse
                 val method = declaration.methods.firstOrNull { it.nameAsString == "isFoggyAt" && it.parameters.size == 2 &&
                     it.parameters.all { parameter -> parameter.typeAsString == "int" } }
                 if (method != null) return constantBody(declaration, method)?.let { CustomEffects(name, it, null) }
+                    ?: staticLikeBody(declaration, method)?.let { CustomEffects(name, null, null, foggyBody = it) }
                     ?: CustomEffects(name, null, "${current.qualifiedName}#isFoggyAt reads more than a constant")
                 current = runCatching { (current as com.github.javaparser.resolution.declarations.ResolvedClassDeclaration).superClass.orElse(null)
                     ?.typeDeclaration?.orElse(null) }.getOrNull()
             }
             return CustomEffects(name, null, "its isFoggyAt is not found")
+        }
+
+        private fun staticLikeBody(owner: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration,
+                                   method: com.github.javaparser.ast.body.MethodDeclaration): FoggyBody? {
+            val body = method.body.orElse(null) ?: return null
+            if (body.findAll(com.github.javaparser.ast.expr.ThisExpr::class.java).isNotEmpty()) return null
+            if (body.findAll(com.github.javaparser.ast.expr.SuperExpr::class.java).isNotEmpty()) return null
+            if (body.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java).any { !it.scope.isPresent }) return null
+            val ownerMembers = (owner.fields.flatMap { it.variables }.map { it.nameAsString } +
+                owner.methods.map { it.nameAsString }).toSet()
+            val localNames = (method.parameters.map { it.nameAsString } +
+                body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).map { it.nameAsString } +
+                body.findAll(com.github.javaparser.ast.expr.TypePatternExpr::class.java).map { it.nameAsString }).toSet()
+            if (body.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).any {
+                    it.nameAsString in ownerMembers && it.nameAsString !in localNames &&
+                        it.parentNode.orElse(null).let { p -> p !is com.github.javaparser.ast.expr.MethodCallExpr || p.scope.orElse(null) === it }
+                }) return null
+            val unit = owner.findCompilationUnit().orElse(null) ?: return null
+            val skippedImports = setOf(EFFECTS, "com.mojang.blaze3d.vertex.PoseStack")
+            val bodyText = body.toString()
+            val imports = unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString !in skippedImports }
+                .map { it.nameAsString }
+                .filter { imp -> Regex("\\b${Regex.escape(imp.substringAfterLast('.'))}\\b").containsMatchIn(bodyText) }
+                .toSet()
+            return FoggyBody(method.getParameter(0).nameAsString to method.getParameter(1).nameAsString, bodyText, imports)
         }
 
         private fun constantBody(owner: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration, method: com.github.javaparser.ast.body.MethodDeclaration): Boolean? {

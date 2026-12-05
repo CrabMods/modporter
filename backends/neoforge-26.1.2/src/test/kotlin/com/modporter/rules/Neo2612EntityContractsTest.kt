@@ -240,6 +240,93 @@ class Neo2612EntityContractsTest {
         assertEquals("fluid|true|5|false|true|3.0|true", targetResult)
     }
 
+    @Test fun `two-entity vehicle collision helper threads other Entity into canBeCollidedWith`() {
+        val source = mapOf("fixture/BoatHelper.java" to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            public class BoatHelper {
+                public static boolean canVehicleCollide(Entity vehicle, Entity entity) {
+                    return entity.canBeCollidedWith() && !vehicle.isPassengerOfSameVehicle(entity);
+                }
+            }
+        """)
+        val api = oldPhysicalApi().toMutableMap()
+        api["net/minecraft/world/entity/Entity.java"] = api.getValue("net/minecraft/world/entity/Entity.java")
+            .replace("public final boolean collide() { return canBeCollidedWith(); }",
+                "public final boolean collide() { return canBeCollidedWith(); }\n                public boolean isPassengerOfSameVehicle(Entity other) { return false; }")
+        val candidate = project("vehicle-collide", api, source)
+        val rule = Neo2612EntityPhysicalContracts(candidate.root, candidate.units, candidate.solver, Neo2612GeneratedMixins())
+        candidate.units.flatMap(rule::plan).forEach { it() }
+        candidate.units.flatMap(rule::lateActions).forEach { it() }
+        val text = print(candidate).values.single()
+        assertContains(text, "entity.canBeCollidedWith(vehicle)")
+    }
+
+    @Test fun `non-empty checkInsideBlocks overrides and entity calls rename to applyEffectsFromBlocks`() {
+        val source = mapOf("fixture/InsideCaller.java" to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            public class InsideCaller extends Entity {
+                @Override
+                protected void checkInsideBlocks() {
+                    Trace.add("inside");
+                }
+                public void tick() {
+                    this.checkInsideBlocks();
+                }
+            }
+            class SimpleProjectile extends Entity {
+                public void tick() {
+                    this.checkInsideBlocks();
+                }
+            }
+        """)
+        val candidate = project("inside-effects", oldPhysicalApi(), source)
+        val rule = Neo2612EntityPhysicalContracts(candidate.root, candidate.units, candidate.solver, Neo2612GeneratedMixins())
+        candidate.units.flatMap(rule::plan).forEach { it() }
+        candidate.units.flatMap(rule::lateActions).forEach { it() }
+        val text = print(candidate).values.single()
+        assertContains(text, "protected void applyEffectsFromBlocks()")
+        assertContains(text, "this.applyEffectsFromBlocks();")
+        assertFalse(text.contains("checkInsideBlocks"))
+    }
+
+    @Test fun `this getBaseExperienceReward inside ServerLevel instanceof guard threads ServerLevel`() {
+        val source = mapOf("fixture/Boss.java" to """
+            package fixture;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.entity.LivingEntity;
+            public class Boss extends LivingEntity {
+                private net.minecraft.world.level.Level level;
+                public net.minecraft.world.level.Level level() { return level; }
+                void drop(boolean ready) {
+                    if (this.level() instanceof ServerLevel && ready) {
+                        int reward = this.getBaseExperienceReward();
+                        Trace.add("xp=" + reward);
+                    }
+                }
+            }
+        """)
+        val candidate = project("guarded-xp", oldPhysicalApi(), source)
+        val rule = Neo2612EntityPhysicalContracts(candidate.root, candidate.units, candidate.solver, Neo2612GeneratedMixins())
+        candidate.units.flatMap(rule::plan).forEach { it() }
+        candidate.units.flatMap(rule::lateActions).forEach { it() }
+        val text = print(candidate).values.single()
+        assertContains(text, "this.getBaseExperienceReward((net.minecraft.server.level.ServerLevel) this.level())")
+
+        val unguardedSource = mapOf("fixture/UnsafeBoss.java" to """
+            package fixture;
+            import net.minecraft.world.entity.LivingEntity;
+            public class UnsafeBoss extends LivingEntity {
+                int drop() { return this.getBaseExperienceReward(); }
+            }
+        """)
+        val unsafe = project("unguarded-xp", oldPhysicalApi(), unguardedSource)
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612EntityPhysicalContracts(unsafe.root, unsafe.units, unsafe.solver, Neo2612GeneratedMixins())
+        }
+    }
+
     @Test fun `unsafe noPhysics false and arrow state writes refuse without partial edits`() {
         val unsafeNoPhysics = mapOf("fixture/Unsafe.java" to """
             package fixture;
@@ -358,6 +445,41 @@ class Neo2612EntityContractsTest {
         }
         assertContains(arrowError.message.orEmpty(), "writes need a separate setter transport")
         assertEquals(beforeArrow, print(arrow))
+    }
+
+    @Test fun `project Entity updateInWaterStateAndDoFluidPushing calls rename to updateFluidInteraction and mixin calls refuse`() {
+        val source = mapOf("fixture/CallFluid.java" to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            class CallFluid extends Entity {
+                boolean step() {
+                    return this.updateInWaterStateAndDoFluidPushing() && super.updateInWaterStateAndDoFluidPushing();
+                }
+            }
+        """)
+        val old = project("fluid-call", oldPhysicalApi(), source)
+        val unit = old.units.single()
+        val mixins = Neo2612GeneratedMixins()
+        val rule = Neo2612EntityPhysicalContracts(old.root, old.units, old.solver, mixins)
+        rule.plan(unit).forEach { it() }
+        rule.lateActions(unit).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(unit)
+        assertContains(printed, "this.updateFluidInteraction() && super.updateFluidInteraction()")
+
+        val mixinUnit = mapOf("fixture/MixinFluid.java" to """
+            package fixture;
+            import org.spongepowered.asm.mixin.Mixin;
+            import net.minecraft.world.entity.Entity;
+            @Mixin(Entity.class)
+            abstract class MixinFluid extends Entity {
+                void probe() { this.updateInWaterStateAndDoFluidPushing(); }
+            }
+        """)
+        val mixinProj = project("fluid-mixin-call", oldPhysicalApi() + mixinApi(), mixinUnit)
+        val err = assertFailsWith<IllegalArgumentException> {
+            Neo2612EntityPhysicalContracts(mixinProj.root, mixinProj.units, mixinProj.solver, Neo2612GeneratedMixins())
+        }
+        assertContains(err.message.orEmpty(), "Mixin updateInWaterStateAndDoFluidPushing call")
     }
 
     private fun physicalSource() = mapOf("fixture/Contracts.java" to """

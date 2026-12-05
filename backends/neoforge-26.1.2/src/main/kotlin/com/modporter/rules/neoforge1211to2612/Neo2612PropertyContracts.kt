@@ -6,11 +6,43 @@ import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
+import java.nio.file.Path
 
 /** A directional property becomes EnumProperty<Direction>; factory arguments and duplicate rejection are retained. */
 internal object Neo2612PropertyContracts {
     private const val SOURCE = "net.minecraft.world.level.block.state.properties.DirectionProperty"
     private const val TARGET = "net.minecraft.world.level.block.state.properties.EnumProperty"
+    private const val STATE_HOLDER_TARGET = "net.minecraft.world.level.block.state.StateHolder"
+    private const val STATE_HOLDER_SOURCE = "net/minecraft/world/level/block/state/StateHolder.java"
+    private const val STATE_HOLDER_SHA256 = "186e232fe4c81ecbfaabb7bf564376b32f334e9025b8410df85431b02754f479"
+    private val PROPERTY_FACTORY_SCOPES = setOf(
+        "BooleanProperty",
+        "IntegerProperty",
+        "EnumProperty",
+        "DirectionProperty",
+        "net.minecraft.world.level.block.state.properties.BooleanProperty",
+        "net.minecraft.world.level.block.state.properties.IntegerProperty",
+        "net.minecraft.world.level.block.state.properties.EnumProperty",
+        "net.minecraft.world.level.block.state.properties.DirectionProperty"
+    )
+
+    fun registerStateHolderMixinIfNeeded(project: Path, units: Collection<CompilationUnit>, mixins: Neo2612GeneratedMixins) {
+        if (Neo2612ModMetadata.modIdOrNull(project) == null && Neo2612ModMetadata.supportOwner(project) == null) return
+        val createsProperty = units.any { unit ->
+            unit.findAll(MethodCallExpr::class.java).any { call ->
+                call.nameAsString == "create" && call.scope.orElse(null)?.toString() in PROPERTY_FACTORY_SCOPES
+            }
+        }
+        if (!createsProperty) return
+        val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyStateHolderPropertyMixin.java.template"))
+            .bufferedReader().use { it.readText() }
+        mixins.register(project, Neo2612GeneratedMixins.Mixin(
+            "LegacyStateHolderPropertyMixin", source, STATE_HOLDER_TARGET,
+            STATE_HOLDER_SOURCE, STATE_HOLDER_SHA256, Neo2612GeneratedMixins.Side.COMMON,
+            family = "StateHolder equal-property lookup compatibility"
+        ))
+    }
+
     fun plan(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "create" }) {

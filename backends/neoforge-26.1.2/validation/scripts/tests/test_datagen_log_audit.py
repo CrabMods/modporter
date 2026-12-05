@@ -419,6 +419,117 @@ class DatagenControlRunTests(unittest.TestCase):
                                      str(self.root / 'unused'), '--data-run', 'data', '--output', str(clean)]), 3)
         self.assertFalse((self.root / 'unused').exists())
 
+    def test_required_external_dependency_missing_refmap_is_proven_and_candidate_own_refused(self):
+        ext_jar = self.root / 'cache' / 'extlib.jar'
+        ext_toml = b'modLoader="javafml"\n[[mods]]\nmodId="reqdep"\nversion="1.0"\n[[mixins]]\nconfig="reqdep.mixins.json"\n'
+        ext_jar.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': ext_toml,
+            'reqdep.mixins.json': b'{"package":"org.example.reqdep.mixin","refmap":"reqdep.refmap.json"}',
+            'org/example/reqdep/Api.class': b'api',
+        }))
+        self.required.write_bytes(ext_jar.read_bytes())
+        refmap_line = "[main/WARN] [mixin/]: Reference map 'reqdep.refmap.json' for reqdep.mixins.json could not be read. If this is a development environment you can ignore this message"
+        log = self.candidate_log(refmap_line)
+        result = audit.audit(self.candidate, '', log, self.policy)
+        self.assertTrue(result['passed'], result['findings'])
+        self.assertEqual(result['allowedConditionCount'], 1)
+        ev = result['allowedConditions'][0]['evidence']
+        self.assertEqual(ev['kind'], 'external-dependency-dev-mixin-refmap')
+        self.assertEqual(ev['rule'], audit.EXTERNAL_MIXIN_REFMAP_RULE)
+        self.assertEqual(ev['modId'], 'reqdep')
+
+        # Candidate JAR with jarJar embedding exact external dependency archive passes verify_not_shipped,
+        # while a candidate JAR shipping the dependency's mixin config at top level is refused.
+        bundled = self.root / 'candidate-jarjar.jar'
+        bundled.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\n',
+            'META-INF/jarjar/reqdep.jar': ext_jar.read_bytes(),
+            'org/example/Mod.class': b'mod',
+        }))
+        records = audit.verify_not_shipped(result, [bundled], self.policy)
+        self.assertTrue(any(r['conditionId'] == 'external-dep-dev-mixin-refmap:reqdep:reqdep.mixins.json' and r['mixinConfigExclusive'] for r in records))
+
+        own_shipped = self.root / 'candidate-bad.jar'
+        own_shipped.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\n',
+            'reqdep.mixins.json': b'{}',
+        }))
+        with self.assertRaisesRegex(ValueError, 'contains dependency mixin config'):
+            audit.verify_not_shipped(result, [own_shipped], self.policy)
+
+        # Missing refmap belonging to candidate's own mixin config is refused.
+        (self.candidate / 'src/main/resources/reqdep.mixins.json').write_text('{"refmap":"reqdep.refmap.json"}', encoding='utf-8')
+        refused = audit.audit(self.candidate, '', log, self.policy)
+        self.assertFalse(refused['passed'])
+        self.assertIn('candidate ships mixin config', refused['findings'][0]['refusedBecause'][0])
+
+    def test_inherited_1211_biome_feature_filter_proofs(self):
+        input_root = self.root / 'input1211'
+        biome_rel = 'data/example/worldgen/biome/forest.json'
+        feat_rel = 'data/example/worldgen/placed_feature/ore.json'
+        van_feat_rel = 'data/minecraft/worldgen/placed_feature/bush.json'
+        mc_jar = self.root / 'minecraft.jar'
+        mc_jar.write_bytes(jar_bytes({
+            van_feat_rel: json.dumps({'feature': 'minecraft:bush', 'placement': []}).encode('utf-8'),
+        }))
+
+        def write_json(base, rel, obj):
+            p = base / 'src/generated/resources' / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(obj), encoding='utf-8')
+
+        biome_obj = {'features': [['example:ore', 'minecraft:bush']]}
+        feat_obj = {'feature': 'example:ore', 'placement': [{'type': 'minecraft:in_square'}]}
+        write_json(input_root, biome_rel, biome_obj)
+        write_json(input_root, feat_rel, feat_obj)
+        write_json(self.candidate, biome_rel, biome_obj)
+        write_json(self.candidate, feat_rel, feat_obj)
+
+        lines = [
+            '[Worker-Main-1/ERROR] [net.minecraft.util.Util/]: Placed feature example:ore in biome example:forest is missing BiomeFilter.biome()',
+            '[Worker-Main-1/ERROR] [net.minecraft.util.Util/]: Placed feature minecraft:bush in biome example:forest is missing BiomeFilter.biome()',
+        ]
+        log = self.root / 'biome-filter.log'
+        log.write_text('\n'.join([
+            '[00:00:00] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Building game content classloader:',
+            f' - minecraft (jar({mc_jar.as_posix()}))',
+            ' - example (composite(folder(S:/candidate/build/classes/java/main)))',
+            '[00:00:01] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Built game content classloader in 5ms',
+        ] + lines) + '\n', encoding='utf-8')
+
+        # Positive case: inherited mod and vanilla placed_feature lines both pass when input_root is supplied.
+        res = audit.audit(self.candidate, '', log, self.policy, input_root=input_root)
+        self.assertTrue(res['passed'], res['findings'])
+        self.assertEqual(res['allowedConditionCount'], 2)
+        self.assertEqual(res['allowedConditions'][0]['evidence']['kind'], 'inherited-1211-biome-feature-filter')
+        self.assertEqual(res['allowedConditions'][0]['evidence']['rule'], audit.INHERITED_BIOME_FILTER_RULE)
+        self.assertIn('minecraftJarSha256', res['allowedConditions'][1]['evidence'])
+
+        # Negative 1: omitting input_root refuses.
+        no_input = audit.audit(self.candidate, '', log, self.policy)
+        self.assertFalse(no_input['passed'])
+        self.assertIn('no --input 1.21.1 root', no_input['findings'][0]['refusedBecause'][0])
+
+        # Negative 2: exceeding 1.21.1 biome occurrence count refuses.
+        dup_log = self.root / 'dup-biome-filter.log'
+        dup_log.write_text(log.read_text(encoding='utf-8') + lines[0] + '\n', encoding='utf-8')
+        dup = audit.audit(self.candidate, '', dup_log, self.policy, input_root=input_root)
+        self.assertFalse(dup['passed'])
+        self.assertIn('exceeding 1.21.1 count', dup['findings'][0]['refusedBecause'][-1])
+
+        # Negative 3: 1.21.1 placed feature had BiomeFilter.biome() -> refused.
+        write_json(input_root, feat_rel, {'feature': 'example:ore', 'placement': [{'type': 'minecraft:biome'}]})
+        had_filter = audit.audit(self.candidate, '', log, self.policy, input_root=input_root)
+        self.assertFalse(had_filter['passed'])
+        self.assertIn('already has BiomeFilter.biome()', had_filter['findings'][0]['refusedBecause'][0])
+
+        # Negative 4: 1.21.1 biome did not reference feature -> refused.
+        write_json(input_root, feat_rel, feat_obj)
+        write_json(input_root, biome_rel, {'features': [['minecraft:bush']]})
+        missing_ref = audit.audit(self.candidate, '', log, self.policy, input_root=input_root)
+        self.assertFalse(missing_ref['passed'])
+        self.assertIn('does not reference placed feature', missing_ref['findings'][0]['refusedBecause'][0])
+
 
 if __name__ == '__main__':
     unittest.main()

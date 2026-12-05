@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.level.block.state.StateHolder;
+import net.minecraft.world.level.block.state.properties.Property;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * 1.20.1 StateHolder matched block-state properties by Property#equals (name, value class, and values),
+ * whereas 26.1.2 StateHolder#valueIndex scans propertyKeys by reference identity (==).
+ * When the identity scan misses (-1), fall back to Property#equals so cross-declared equal properties
+ * keep working identically in datagen and runtime with zero overhead on the identity hot path.
+ */
+@Mixin(StateHolder.class)
+public abstract class LegacyStateHolderPropertyMixin {
+    @Shadow
+    @Final
+    private Property<?>[] propertyKeys;
+
+    @Inject(
+        method = "valueIndex(Lnet/minecraft/world/level/block/state/properties/Property;)I",
+        at = @At("RETURN"),
+        cancellable = true
+    )
+    private void modporter$matchEqualProperty(Property<?> property, CallbackInfoReturnable<Integer> cir) {
+        if (cir.getReturnValueI() != -1 || property == null) return;
+        for (int i = 0; i < this.propertyKeys.length; i++) {
+            if (this.propertyKeys[i].equals(property)) {
+                cir.setReturnValue(i);
+                return;
+            }
+        }
+    }
+}

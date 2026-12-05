@@ -118,16 +118,25 @@ class Neo2612BakedModelsTest {
                 package net.minecraft.client.resources.model;
                 public record ModelResourceLocation(net.minecraft.resources.ResourceLocation id, String variant) {}
             """,
+            "net/neoforged/neoforge/client/extensions/IModelBakerExtension.java" to """
+                package net.neoforged.neoforge.client.extensions;
+                import java.util.function.Function;
+                import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+                import net.minecraft.client.resources.model.*;
+                import net.minecraft.resources.ResourceLocation;
+                public interface IModelBakerExtension {
+                    BakedModel bake(ResourceLocation location, ModelState state, Function<Material, TextureAtlasSprite> sprites);
+                }
+            """,
             "net/minecraft/client/resources/model/ModelBaker.java" to """
                 package net.minecraft.client.resources.model;
                 import java.util.function.Function;
                 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
                 import net.minecraft.resources.ResourceLocation;
-                public interface ModelBaker {
+                public interface ModelBaker extends net.neoforged.neoforge.client.extensions.IModelBakerExtension {
                     UnbakedModel getModel(ResourceLocation location);
                     BakedModel bake(ResourceLocation location, ModelState state);
                     UnbakedModel getTopLevelModel(ModelResourceLocation location);
-                    BakedModel bake(ResourceLocation location, ModelState state, Function<Material, TextureAtlasSprite> sprites);
                     BakedModel bakeUncached(UnbakedModel model, ModelState state, Function<Material, TextureAtlasSprite> sprites);
                     Function<Material, TextureAtlasSprite> getModelTextureGetter();
                 }
@@ -1004,6 +1013,7 @@ class Neo2612BakedModelsTest {
         val composite = generated.resolve("LegacyCompositeModel.java").readText()
         assertTrue(composite.contains("Identifier.fromNamespaceAndPath(\"example\", \"modporter_legacy_composite\")"), composite)
         assertTrue(composite.contains("LegacyGeometries.register(event, LOADER, Loader.INSTANCE)"), composite)
+        assertTrue(composite.contains("child.model().parent()"), composite)
         assertFalse(Regex("@[A-Z_]+@").containsMatchIn(composite), composite)
         val geometries = generated.resolve("LegacyGeometries.java").readText()
         for (id in listOf("example:block/door", "example:block/door_open", "example:item/door")) assertTrue(geometries.contains("\"$id\", \"minecraft:cutout\""), geometries)
@@ -1035,6 +1045,7 @@ class Neo2612BakedModelsTest {
         val builder = root.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/CompositeModelBuilder.java").readText()
         assertTrue(builder.contains("Set.of(\"example:door\")"), builder)
         assertTrue(builder.contains("\"example:modporter_legacy_composite\""), builder)
+        assertTrue(builder.contains("renderTypeHint("), builder)
         assertTrue(root.resolve("src/main/java/example/Models.java").readText().contains("import com.modporter.generated.example.v2612.datagen.CompositeModelBuilder;"))
     }
 
@@ -1165,6 +1176,7 @@ class Neo2612BakedModelsTest {
         assertTrue(generated.resolve("LegacyBlockModel.java").isRegularFile())
         val geometries = generated.resolve("LegacyGeometries.java").readText()
         assertTrue(geometries.contains("\"example.ToolGeometry\", \"example:item/tool_base example:item/tool_held\""), geometries)
+        assertTrue(geometries.contains("parametersJson(") && geometries.contains("GENERATED_ITEM_PARENTS"), geometries)
         assertFalse(geometries.contains("@GEOMETRY_DEPENDENCIES@"), geometries)
         // A code-built BlockModel read for anything but resolving its parents keeps failing as a JSON block model in code.
         val read = geometryProject("geometry-dependencies-read")
@@ -1358,5 +1370,77 @@ class Neo2612BakedModelsTest {
         val blockRenderer = withCustom.resolve("src/main/java/com/modporter/generated/example/v2612/client/model/LegacyBlockRenderer.java").readText()
         assertFalse(Regex("@[A-Z_]+@").containsMatchIn(blockRenderer), blockRenderer)
         assertTrue(blockRenderer.contains("IClientItemExtensions.of(stack) instanceof $renderPkg.LegacyClientItemExtensions extensions"), blockRenderer)
+    }
+
+    @Test fun `item models using native 26_1_2 loaders stay readable and unregisterable templates are skipped via BuiltInRegistries`() {
+        val root = project("native-item-loaders", wrapper)
+        put(root, "src/main/resources/assets/example/models/block/template_obj.json",
+            """{"loader": "neoforge:obj", "model": "example:models/block/tub.obj", "render_type": "cutout"}""")
+        put(root, "src/main/resources/assets/example/models/item/tub_oak.json",
+            """{"parent": "example:block/template_obj"}""")
+        put(root, "src/main/resources/assets/example/models/item/empty_item.json",
+            """{"loader": "neoforge:empty"}""")
+        put(root, "src/main/resources/assets/example/models/item/layered_item.json",
+            """{"loader": "neoforge:item_layers", "parent": "minecraft:item/generated", "textures": {"layer0": "example:item/layered"}}""")
+        put(root, "src/main/resources/assets/example/models/item/native_composite.json",
+            """{"loader": "neoforge:composite", "parent": "block/block", "children": {"a": {"elements": []}, "b": {"elements": []}}}""")
+        put(root, "src/main/resources/assets/example/models/item/mixed_composite.json",
+            """{"loader": "neoforge:composite", "parent": "block/block", "children": {"a": {"render_type": "cutout", "elements": []}, "b": {"render_type": "translucent", "elements": []}}}""")
+        put(root, "src/main/resources/assets/example/models/item/separate_item.json",
+            """{"loader": "neoforge:separate_transforms", "base": {"parent": "minecraft:item/generated"}, "perspectives": {}}""")
+        put(root, "src/main/resources/assets/example/models/item/separate_item_with_perspectives.json",
+            """{"loader": "neoforge:separate_transforms", "base": {"parent": "minecraft:item/generated"}, "perspectives": {"gui": {"parent": "minecraft:item/generated"}}}""")
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val models = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/model/LegacyBakedModels.java").readText()
+        assertTrue(models.contains("\"example:item/tub_oak\", \"CUTOUT\""), models)
+        assertTrue(models.contains("\"example:item/empty_item\", \"\""), models)
+        assertTrue(models.contains("\"example:item/layered_item\", \"\""), models)
+        assertTrue(models.contains("\"example:item/native_composite\", \"\""), models)
+        assertFalse(models.contains("\"example:item/mixed_composite\""), models)
+        assertFalse(models.contains("\"example:item/separate_item\""), models)
+        assertTrue(models.contains("\"example:item/separate_item_with_perspectives\", \"\""), models)
+        assertTrue(models.contains("BuiltInRegistries.ITEM.containsKey(item)"), models)
+        assertTrue(models.contains("BuiltInRegistries.ITEM.containsKey(key.id())"), models)
+        assertTrue(models.contains("NATIVE_LOADERS"), models)
+    }
+
+    @Test fun `weighted blockstate variants reaching legacy composite rewrite cleanly and stay idempotent`() {
+        val weightedComposite = geometryProject("weighted-composite")
+        put(weightedComposite, "src/main/resources/assets/example/models/block/castle_rune_0.json", """
+            {
+              "loader": "neoforge:composite",
+              "parent": "minecraft:block/block",
+              "children": {
+                "brick": {"parent": "minecraft:block/stone"},
+                "runes": {"parent": "minecraft:block/stone", "render_type": "minecraft:cutout"}
+              }
+            }
+        """.trimIndent())
+        put(weightedComposite, "src/main/resources/assets/example/blockstates/castle_rune.json", """
+            {"variants": {"": [
+              {"model": "example:block/castle_rune_0", "weight": 1},
+              {"model": "example:block/castle_rune_0", "y": 90, "weight": 2}
+            ]}}
+        """.trimIndent())
+        runWithResources(weightedComposite).let { (api, resources) ->
+            assertTrue((api.errors + resources.errors).isEmpty(), (api.errors + resources.errors).joinToString())
+        }
+        val blockstateFile = weightedComposite.resolve("src/main/resources/assets/example/blockstates/castle_rune.json")
+        val blockstateText = blockstateFile.readText()
+        assertTrue(blockstateText.contains("\"type\": \"example:modporter_legacy_geometry\""), blockstateText)
+        assertTrue(weightedComposite.resolve("src/main/resources/assets/example/models/block/castle_rune_0.json").readText()
+            .contains("\"example:modporter_legacy_composite\""))
+        val geometriesText = weightedComposite.resolve("src/main/java/com/modporter/generated/example/v2612/client/model/LegacyGeometries.java").readText()
+        assertTrue(geometriesText.contains("bakeWeightedVariants"), geometriesText)
+        val rootMixinText = weightedComposite.resolve("src/main/java/com/modporter/generated/example/v2612/mixin/LegacyGeometryVariantRootMixin.java").readText()
+        assertTrue(rootMixinText.contains("bakeWeightedVariants"), rootMixinText)
+        // Idempotent when resources pass runs a second time on already-rewritten weighted blockstate + legacy composite.
+        val geometry = Neo2612LegacyGeometryResources().apply {
+            request(weightedComposite, Neo2612LegacyGeometryResources.Spec("example", setOf("example:door")))
+        }
+        val secondResources = Neo2612ResourcesPass(context, cutoutAtlas = Neo2612CutoutAtlas(), legacyGeometry = geometry).apply(weightedComposite)
+        assertTrue(secondResources.errors.isEmpty(), secondResources.errors.joinToString())
+        assertEquals(blockstateText, blockstateFile.readText())
     }
 }

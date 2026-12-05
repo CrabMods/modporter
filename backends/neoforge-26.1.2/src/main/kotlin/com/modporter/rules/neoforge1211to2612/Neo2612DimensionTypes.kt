@@ -70,9 +70,20 @@ import kotlin.io.path.*
  */
 class Neo2612DimensionTypes {
     private val levelData = mutableMapOf<Path, String?>()
+    private val customEffects = mutableMapOf<Path, Map<String, CustomEffectsSpec>>()
+    private val legacyClocks = mutableMapOf<Path, Map<String, Neo2612LegacyClock.Clock>>()
 
     /** Records [Neo2612LevelInternals.levelDataProof] of the project: null proves no project level holds a day time of its own. */
     fun levelData(project: Path, shape: String?) { levelData[key(project)] = shape }
+
+    /** Records custom `RegisterDimensionSpecialEffectsEvent` registrations scanned from the project's sources. */
+    internal fun customEffects(project: Path, specs: Map<String, CustomEffectsSpec>) { customEffects[key(project)] = specs }
+
+    /** Records dedicated legacy clocks (round 14 design D) per declared dimension type id for this project. */
+    internal fun legacyClocks(project: Path, clocks: Map<String, Neo2612LegacyClock.Clock>) { legacyClocks[key(project)] = clocks }
+
+    private fun ownCustomEffects(project: Path): Map<String, CustomEffectsSpec> = customEffects[key(project)].orEmpty()
+    private fun ownLegacyClocks(project: Path): Map<String, Neo2612LegacyClock.Clock> = legacyClocks[key(project)].orEmpty()
 
     /** Dimension type JSON files under the resource roots [Neo2612ResourcesPass] migrates. */
     fun declared(project: Path): List<Path> =
@@ -91,7 +102,8 @@ class Neo2612DimensionTypes {
             val id = "${relative.substringBefore('/')}:${relative.substringAfter("dimension_type/").removeSuffix(".json")}"
             try {
                 val legacy = Json.parseToJsonElement(read(file)).jsonObject
-                val plan = plan(id, legacy, { natural(id) }, { ownLevelData(project) })
+                val plan = plan(id, legacy, { natural(id) }, { ownLevelData(project) }, customEffects = ownCustomEffects(project),
+                    legacyClocks = ownLegacyClocks(project))
                 emit(file, json.encodeToString(JsonObject.serializer(), plan.json) + "\n")
                 // The generated constant timeline of a fixed-time type lives beside it in the same data root (round 12 lead decision 2).
                 plan.timeline?.let { timeline ->
@@ -190,8 +202,218 @@ class Neo2612DimensionTypes {
             fun describe(): String = tracks.sortedBy { it.attribute }.joinToString(", ") { "${it.attribute} ${it.modifier ?: "override"} ${it.json} (${it.formula})" }
         }
 
+        internal class CustomEffectsSpec(
+            val id: String,
+            val typeName: String,
+            val cloudHeight: Float,
+            val skybox: String,
+            val cardinalLight: String,
+            val hasSunriseColor: Boolean,
+            val fogFormula: String,
+            val customSkybox: Boolean,
+            val customWeather: Boolean,
+            val customClouds: Boolean,
+            val inexactReason: String? = null,
+            val customSunrise: Boolean = false
+        )
+
         /** The effects whose time-of-day dependent visuals [fixedTimeline] reproduces. */
         internal val FIXED_VISUAL_EFFECTS = setOf("minecraft:overworld", "minecraft:the_nether")
+
+        private const val REGISTER_EFFECTS_EVENT = "net.neoforged.neoforge.client.event.RegisterDimensionSpecialEffectsEvent"
+        private const val DIMENSION_SPECIAL_EFFECTS = "net.minecraft.client.renderer.DimensionSpecialEffects"
+
+        internal fun scanCustomEffects(units: Collection<com.github.javaparser.ast.CompilationUnit>): Map<String, CustomEffectsSpec> {
+            val specs = sortedMapOf<String, CustomEffectsSpec>()
+            for (call in units.flatMap { it.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java) }) {
+                if (call.nameAsString != "register" || call.arguments.size != 2 || !call.scope.isPresent) continue
+                val eventType = runCatching { call.scope.get().calculateResolvedType().erasure().describe() }.getOrNull()
+                if (eventType != REGISTER_EFFECTS_EVENT) continue
+                val id = locationValue(call.getArgument(0)) ?: continue
+                val value = call.getArgument(1)
+                val creation = value as? com.github.javaparser.ast.expr.ObjectCreationExpr
+                    ?: constantInitializer(value) as? com.github.javaparser.ast.expr.ObjectCreationExpr
+                if (creation == null || creation.anonymousClassBody.isPresent) {
+                    specs[id] = CustomEffectsSpec(id, value.toString(), Float.NaN, "NONE", "DEFAULT", false, "unknown", false, false, false,
+                        "the registered value is not a proven `new C(...)`")
+                    continue
+                }
+                val resolved = runCatching { creation.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull()
+                    as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserClassDeclaration
+                if (resolved == null) {
+                    specs[id] = CustomEffectsSpec(id, creation.typeAsString, Float.NaN, "NONE", "DEFAULT", false, "unknown", false, false, false,
+                        "its effects class does not resolve to project source")
+                    continue
+                }
+                specs[id] = inspectCustomEffects(id, creation, resolved)
+            }
+            return specs
+        }
+
+        private fun inspectCustomEffects(
+            id: String,
+            creation: com.github.javaparser.ast.expr.ObjectCreationExpr,
+            resolved: com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserClassDeclaration
+        ): CustomEffectsSpec {
+            val typeName = resolved.qualifiedName
+            fun failSpec(reason: String) = CustomEffectsSpec(id, typeName, Float.NaN, "NONE", "DEFAULT", false, "unknown", false, false, false, reason)
+            val decl = resolved.wrappedNode
+            val ctor = decl.constructors.filter { it.parameters.size == creation.arguments.size }.singleOrNull()
+                ?: return failSpec("no unique constructor of arity ${creation.arguments.size}")
+            val superCall = ctor.body.statements.firstOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+            if (superCall == null || superCall.isThis || superCall.arguments.size != 5) {
+                return failSpec("constructor does not delegate directly to 5-arg super(cloudLevel, hasGround, skyType, forceBrightLightmap, constantAmbientLight)")
+            }
+            fun argExpr(index: Int): com.github.javaparser.ast.expr.Expression {
+                val raw = superCall.getArgument(index)
+                val pIdx = (raw as? com.github.javaparser.ast.expr.NameExpr)?.let { n ->
+                    ctor.parameters.indexOfFirst { it.nameAsString == n.nameAsString }
+                } ?: -1
+                return if (pIdx in creation.arguments.indices) creation.getArgument(pIdx) else raw
+            }
+            fun floatOrNan(expr: com.github.javaparser.ast.expr.Expression): Float? = when (expr) {
+                is com.github.javaparser.ast.expr.EnclosedExpr -> floatOrNan(expr.inner)
+                is com.github.javaparser.ast.expr.DoubleLiteralExpr -> expr.asDouble().toFloat()
+                is com.github.javaparser.ast.expr.IntegerLiteralExpr -> expr.asNumber().toFloat()
+                is com.github.javaparser.ast.expr.UnaryExpr -> floatOrNan(expr.expression)?.let {
+                    if (expr.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.MINUS) -it else it
+                }
+                is com.github.javaparser.ast.expr.FieldAccessExpr ->
+                    if (expr.nameAsString == "NaN" && expr.scope.toString().substringAfterLast('.') == "Float") Float.NaN else null
+                else -> null
+            }
+            val cloudHeight = floatOrNan(argExpr(0))
+                ?: return failSpec("cloudLevel argument `${argExpr(0)}` is not a literal float or Float.NaN")
+            val skyTypeRaw = (argExpr(2) as? com.github.javaparser.ast.expr.FieldAccessExpr)
+                ?.takeIf { it.scope.toString().substringAfterLast('.') == "SkyType" }?.nameAsString
+                ?: return failSpec("skyType argument `${argExpr(2)}` is not a literal SkyType")
+            val skybox = when (skyTypeRaw) {
+                "NONE" -> "NONE"
+                "NORMAL" -> "OVERWORLD"
+                else -> return failSpec("SkyType.$skyTypeRaw custom effects are not proven")
+            }
+            val forceBright = (argExpr(3) as? com.github.javaparser.ast.expr.BooleanLiteralExpr)?.value
+                ?: return failSpec("forceBrightLightmap argument `${argExpr(3)}` is not a boolean literal")
+            if (forceBright) return failSpec("forceBrightLightmap = true has no proven 26.1.2 attribute")
+            val constantAmbient = (argExpr(4) as? com.github.javaparser.ast.expr.BooleanLiteralExpr)?.value
+                ?: return failSpec("constantAmbientLight argument `${argExpr(4)}` is not a boolean literal")
+            val cardinalLight = if (constantAmbient) "NETHER" else "DEFAULT"
+
+            var hasSunriseColor = true
+            var fogFormula = "overworld"
+            var customSkybox = false
+            var customWeather = false
+            var customClouds = false
+            var customSunrise = false
+
+            val chain = mutableListOf<com.github.javaparser.ast.body.ClassOrInterfaceDeclaration>()
+            var cur: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration? = resolved
+            while (cur != null) {
+                val cls = cur as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserClassDeclaration ?: break
+                chain += cls.wrappedNode
+                val sup = runCatching { cls.superClass.orElse(null)?.typeDeclaration?.orElse(null) }.getOrNull() ?: break
+                if (sup.qualifiedName == DIMENSION_SPECIAL_EFFECTS) break
+                cur = sup
+            }
+            val knownHooks = setOf("isFoggyAt", "getSunriseColor", "getBrightnessDependentFogColor",
+                "renderSky", "renderSnowAndRain", "tickRain", "renderClouds", "adjustLightmapColors", "renderClouds")
+            for (clazz in chain) {
+                for (method in clazz.methods) {
+                    if (method.isStatic) continue
+                    when (method.nameAsString) {
+                        "adjustLightmapColors" -> if (method.parameters.size == 6) {
+                            return failSpec("${clazz.nameAsString} overrides adjustLightmapColors, which has no proven 26.1.2 attribute yet")
+                        }
+                        "getSunriseColor" -> if (method.parameters.size == 2) {
+                            val ret = (method.body.orElse(null)?.statements?.singleOrNull() as? com.github.javaparser.ast.stmt.ReturnStmt)?.expression?.orElse(null)
+                            if (ret is com.github.javaparser.ast.expr.NullLiteralExpr) {
+                                hasSunriseColor = false
+                            } else {
+                                hasSunriseColor = true
+                                customSunrise = true
+                            }
+                        }
+                        "getBrightnessDependentFogColor" -> if (method.parameters.size == 2) {
+                            val p0 = method.getParameter(0).nameAsString
+                            val p1 = method.getParameter(1).nameAsString
+                            fogFormula = analyzeFogFormula(method, p0, p1, clazz)
+                                ?: return failSpec("${clazz.nameAsString}#getBrightnessDependentFogColor has an unproven formula")
+                        }
+                        "renderSky" -> if (method.parameters.size == 8) customSkybox = true
+                        "renderSnowAndRain" -> if (method.parameters.size == 7) customWeather = true
+                        "tickRain" -> if (method.parameters.size == 3) customWeather = true
+                        "renderClouds" -> if (method.parameters.size == 9) customClouds = true
+                        "isFoggyAt" -> Unit
+                        else -> if (method.annotations.any { it.nameAsString.substringAfterLast('.') == "Override" } ||
+                            method.nameAsString in setOf("getCloudHeight", "hasGround", "constantAmbientLight", "forceBrightLightmap")) {
+                            return failSpec("${clazz.nameAsString}#${method.nameAsString} overrides an unproven DimensionSpecialEffects hook")
+                        }
+                    }
+                }
+            }
+            return CustomEffectsSpec(id, typeName, cloudHeight, skybox, cardinalLight, hasSunriseColor, fogFormula, customSkybox, customWeather, customClouds, customSunrise = customSunrise)
+        }
+
+        private fun analyzeFogFormula(
+            method: com.github.javaparser.ast.body.MethodDeclaration,
+            p0: String,
+            p1: String,
+            owner: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration? = null
+        ): String? {
+            fun unwrap(e: com.github.javaparser.ast.expr.Expression): com.github.javaparser.ast.expr.Expression =
+                if (e is com.github.javaparser.ast.expr.EnclosedExpr) unwrap(e.inner) else e
+            val ret = (method.body.orElse(null)?.statements?.singleOrNull() as? com.github.javaparser.ast.stmt.ReturnStmt)?.expression?.orElse(null)
+                ?.let(::unwrap) ?: return null
+            if (ret is com.github.javaparser.ast.expr.NameExpr && ret.nameAsString == p0) return "identity"
+            val call = ret as? com.github.javaparser.ast.expr.MethodCallExpr ?: return null
+            if (call.nameAsString == "getBrightnessDependentFogColor" && call.arguments.size == 2 && owner != null &&
+                (unwrap(call.getArgument(0)) as? com.github.javaparser.ast.expr.NameExpr)?.nameAsString == p0 &&
+                (unwrap(call.getArgument(1)) as? com.github.javaparser.ast.expr.NameExpr)?.nameAsString == p1) {
+                val fieldName = when (val s = call.scope.orElse(null)?.let(::unwrap)) {
+                    is com.github.javaparser.ast.expr.NameExpr -> s.nameAsString
+                    is com.github.javaparser.ast.expr.FieldAccessExpr -> s.nameAsString.takeIf { s.scope is com.github.javaparser.ast.expr.ThisExpr }
+                    else -> null
+                }
+                if (fieldName != null &&
+                    method.parameters.none { it.nameAsString == fieldName } &&
+                    method.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).none { it.nameAsString == fieldName }) {
+                    val declarator = owner.fields.filter { it.isFinal }.flatMap { it.variables }.singleOrNull { it.nameAsString == fieldName }
+                    val creation = declarator?.initializer?.orElse(null) as? com.github.javaparser.ast.expr.ObjectCreationExpr
+                    if (creation != null && creation.anonymousClassBody.isEmpty) {
+                        return when (runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull()) {
+                            "$DIMENSION_SPECIAL_EFFECTS.OverworldEffects" -> "overworld"
+                            "$DIMENSION_SPECIAL_EFFECTS.NetherEffects", "$DIMENSION_SPECIAL_EFFECTS.EndEffects" -> "identity"
+                            else -> null
+                        }
+                    }
+                }
+            }
+            if (call.nameAsString != "multiply" || call.arguments.size != 3) return null
+            val scope = call.scope.orElse(null)?.let(::unwrap) as? com.github.javaparser.ast.expr.NameExpr ?: return null
+            if (scope.nameAsString != p0) return null
+            fun floatLit(e: com.github.javaparser.ast.expr.Expression): Float? = when (val u = unwrap(e)) {
+                is com.github.javaparser.ast.expr.DoubleLiteralExpr -> u.asDouble().toFloat()
+                is com.github.javaparser.ast.expr.IntegerLiteralExpr -> u.asNumber().toFloat()
+                else -> null
+            }
+            fun linear(expr: com.github.javaparser.ast.expr.Expression, mul: Float, add: Float): Boolean {
+                val bin = unwrap(expr) as? com.github.javaparser.ast.expr.BinaryExpr ?: return false
+                if (bin.operator != com.github.javaparser.ast.expr.BinaryExpr.Operator.PLUS) return false
+                fun isMul(e: com.github.javaparser.ast.expr.Expression): Boolean {
+                    val m = unwrap(e) as? com.github.javaparser.ast.expr.BinaryExpr ?: return false
+                    if (m.operator != com.github.javaparser.ast.expr.BinaryExpr.Operator.MULTIPLY) return false
+                    val l = unwrap(m.left)
+                    val r = unwrap(m.right)
+                    return (l is com.github.javaparser.ast.expr.NameExpr && l.nameAsString == p1 && floatLit(r) == mul) ||
+                        (r is com.github.javaparser.ast.expr.NameExpr && r.nameAsString == p1 && floatLit(l) == mul)
+                }
+                return (isMul(bin.left) && floatLit(bin.right) == add) || (isMul(bin.right) && floatLit(bin.left) == add)
+            }
+            if (linear(call.getArgument(0), 0.94f, 0.06f) &&
+                linear(call.getArgument(1), 0.94f, 0.06f) &&
+                linear(call.getArgument(2), 0.91f, 0.09f)) return "overworld"
+            return null
+        }
 
         /** The id of the generated timeline of fixed time [time] and 1.21.1 effects [effects] in [namespace]. */
         internal fun fixedTimelineId(namespace: String, time: Long, effects: String) =
@@ -221,8 +443,10 @@ class Neo2612DimensionTypes {
          *   SkyLightColor by the sky brightness and SkyFactor, and the weather layers lerp both as 1.21.1 scaled `d`, WeatherAttributes.java:17-21).
          * Colours are 26.1.2 8-bit channels (ARGB.as8BitChannel, as vanilla's own multipliers).
          */
-        internal fun fixedTimeline(namespace: String, time: Long, effects: String): FixedTimeline {
-            require(effects in FIXED_VISUAL_EFFECTS) { "no 1.21.1 visual formulas are known for effects $effects" }
+        internal fun fixedTimeline(namespace: String, time: Long, effects: String, custom: CustomEffectsSpec? = null): FixedTimeline {
+            require(effects in FIXED_VISUAL_EFFECTS || (custom != null && custom.inexactReason == null)) {
+                "no 1.21.1 visual formulas are known for effects $effects"
+            }
             val t = timeOfDay(time)
             val c = cos1211(t * TWO_PI)
             val light = (c * 2.0f + 0.5f).coerceIn(0.0f, 1.0f)
@@ -240,13 +464,15 @@ class Neo2612DimensionTypes {
             float("visual/star_brightness", "STAR_BRIGHTNESS", stars * stars * 0.5f, "ClientLevel#getStarBrightness")
             color("visual/sky_color", "SKY_COLOR", "multiply", "net.minecraft.world.attribute.modifier.ColorModifier.MULTIPLY_RGB",
                 rgb(light, light, light), false, "ClientLevel#getSkyColor time factor $light")
-            if (effects == OVERWORLD_EFFECTS) {
+            if (effects == OVERWORLD_EFFECTS || custom?.fogFormula == "overworld") {
                 color("visual/fog_color", "FOG_COLOR", "multiply", "net.minecraft.world.attribute.modifier.ColorModifier.MULTIPLY_RGB",
                     rgb(light * 0.94f + 0.06f, light * 0.94f + 0.06f, light * 0.91f + 0.09f), false, "OverworldEffects#getBrightnessDependentFogColor")
+            }
+            if (effects == OVERWORLD_EFFECTS || (custom != null && !custom.cloudHeight.isNaN())) {
                 color("visual/cloud_color", "CLOUD_COLOR", "multiply", "net.minecraft.world.attribute.modifier.ColorModifier.MULTIPLY_ARGB",
                     rgb(light * 0.9f + 0.1f, light * 0.9f + 0.1f, light * 0.85f + 0.15f), true, "ClientLevel#getCloudColor time factor")
             }
-            if (c >= -0.4f && c <= 0.4f) {
+            if ((custom?.hasSunriseColor ?: true) && c >= -0.4f && c <= 0.4f) {
                 val f3 = (c - -0.0f) / 0.4f * 0.5f + 0.5f
                 var f4 = 1.0f - (1.0f - sin1211(f3 * Math.PI.toFloat())) * 0.99f
                 f4 *= f4
@@ -362,6 +588,8 @@ class Neo2612DimensionTypes {
         internal fun constructors(unit: com.github.javaparser.ast.CompilationUnit, actions: MutableList<Pair<com.github.javaparser.ast.Node, () -> Unit>>,
                                   levelData: () -> String?, natural: (String?) -> String?,
                                   note: (com.github.javaparser.ast.Node, String) -> Unit = { _, _ -> },
+                                  customEffects: Map<String, CustomEffectsSpec> = emptyMap(),
+                                  legacyClocks: Map<String, Neo2612LegacyClock.Clock> = emptyMap(),
                                   timelines: (FixedTimeline) -> String? = { NO_TIMELINE_BOOTSTRAP }) {
             for (creation in unit.findAll(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java)) {
                 if (creation.type.nameAsString != "DimensionType" || creation.arguments.size != PARAMETERS.size + 1) continue
@@ -376,7 +604,7 @@ class Neo2612DimensionTypes {
                 // Without a bootstrap context the site fails below on the context alone; the timeline's namespace is then not the reason.
                 val namespace = registered?.substringBefore(':') ?: "datagen".takeIf { context == null }
                 val plan = try {
-                    plan(registered ?: "datagen:site", legacy, { if (isNatural) natural(registered) else null }, levelData, namespace)
+                    plan(registered ?: "datagen:site", legacy, { if (isNatural) natural(registered) else null }, levelData, namespace, customEffects, legacyClocks)
                 } catch (failure: IllegalArgumentException) { fail(failure.message) }
                 if (context == null) fail("the 26.1.2 constructor takes the timelines and default clock from the bootstrap context's lookups " +
                     "(vanilla DimensionTypes.java:29-30), and no enclosing method or lambda has a BootstrapContext parameter")
@@ -442,7 +670,8 @@ class Neo2612DimensionTypes {
          * with effects [fixedTimeline] covers, registered under a proven key (whose namespace names the timeline). Sites that do not
          * migrate fail in [constructors].
          */
-        internal fun datagenTimelines(unit: com.github.javaparser.ast.CompilationUnit): List<FixedTimeline> =
+        internal fun datagenTimelines(unit: com.github.javaparser.ast.CompilationUnit,
+                                      customEffects: Map<String, CustomEffectsSpec> = emptyMap()): List<FixedTimeline> =
             unit.findAll(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java).mapNotNull { creation ->
                 if (creation.type.nameAsString != "DimensionType" || creation.arguments.size != PARAMETERS.size + 1) return@mapNotNull null
                 if (runCatching { creation.resolve().declaringType().qualifiedName }.getOrNull() != DIMENSION_TYPE) return@mapNotNull null
@@ -450,9 +679,10 @@ class Neo2612DimensionTypes {
                 val fixed = (legacy["fixed_time"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull ?: return@mapNotNull null
                 val effects = (legacy["effects"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { if (':' in it) it else "minecraft:$it" }
                     ?: OVERWORLD_EFFECTS
-                if (effects !in FIXED_VISUAL_EFFECTS) return@mapNotNull null
+                val custom = customEffects[effects]
+                if (effects !in FIXED_VISUAL_EFFECTS && (custom == null || custom.inexactReason != null)) return@mapNotNull null
                 val registered = site(creation).registered ?: return@mapNotNull null
-                fixedTimeline(registered.substringBefore(':'), fixed, effects)
+                fixedTimeline(registered.substringBefore(':'), fixed, effects, custom)
             }
 
         /**
@@ -473,10 +703,14 @@ class Neo2612DimensionTypes {
 
         /** Adds `.add(Registries.TIMELINE, <bootstrap>)` before the dimension types of the registry set [call] (any registry order binds, RegistrySetBuilder#build). */
         internal fun addTimelines(call: com.github.javaparser.ast.expr.MethodCallExpr, bootstrap: String) {
+            addRegistryEntries(call, "net.minecraft.core.registries.Registries.TIMELINE", "$bootstrap::bootstrap")
+        }
+
+        internal fun addRegistryEntries(call: com.github.javaparser.ast.expr.MethodCallExpr, registry: String, bootstrapExpr: String) {
             val scope = call.scope.get()
             call.setScope(com.github.javaparser.ast.expr.MethodCallExpr(scope.clone(), "add", com.github.javaparser.ast.NodeList(
-                com.github.javaparser.StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>("net.minecraft.core.registries.Registries.TIMELINE"),
-                com.github.javaparser.StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>("$bootstrap::bootstrap"))))
+                com.github.javaparser.StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>(registry),
+                com.github.javaparser.StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>(bootstrapExpr))))
         }
 
         /** The 26.1.2 constructor arguments in place of the 1.21.1 ones (see [constructors]). */
@@ -486,22 +720,40 @@ class Neo2612DimensionTypes {
             val monsters = old.last() as com.github.javaparser.ast.expr.ObjectCreationExpr
             monsters.setArguments(com.github.javaparser.ast.NodeList(monsters.getArgument(2), monsters.getArgument(3)))
             val attributes = "net.minecraft.world.attribute.EnvironmentAttributeMap.builder()" +
-                plan.attributes.joinToString("") { ".set(net.minecraft.world.attribute.EnvironmentAttributes.${it.constant}, ${it.java})" } + ".build()"
+                plan.attributes.joinToString("") {
+                    val constantRef = if ('.' in it.constant) it.constant else "net.minecraft.world.attribute.EnvironmentAttributes.${it.constant}"
+                    ".set($constantRef, ${it.java})"
+                } + ".build()"
             val timelines = "$context.lookup(net.minecraft.core.registries.Registries.TIMELINE)"
-            creation.setArguments(com.github.javaparser.ast.NodeList(
-                com.github.javaparser.ast.expr.BooleanLiteralExpr(plan.fixed), old[1], old[2], com.github.javaparser.ast.expr.BooleanLiteralExpr(false),
-                old[5], old[8], old[9], old[10], old[11], old[13], monsters,
-                parse("net.minecraft.world.level.dimension.DimensionType.Skybox.${if (plan.nether) "NONE" else "OVERWORLD"}"),
-                parse("net.minecraft.world.level.CardinalLighting.Type.${if (plan.nether) "NETHER" else "DEFAULT"}"),
-                parse(attributes),
-                parse(if (plan.fixed) "net.minecraft.core.HolderSet.direct(" + (FIXED_TIMELINES.map {
+            val timelinesExpr = when {
+                plan.legacyClock != null -> "net.minecraft.core.HolderSet.direct(" + plan.legacyClock.timelines().joinToString(", ") {
+                    "$timelines.getOrThrow(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.TIMELINE, " +
+                        "net.minecraft.resources.Identifier.fromNamespaceAndPath(\"${it.substringBefore(':')}\", \"${it.substringAfter(':')}\")))"
+                } + ")"
+                plan.fixed -> "net.minecraft.core.HolderSet.direct(" + (FIXED_TIMELINES.map {
                     "$timelines.getOrThrow(net.minecraft.world.timeline.Timelines.${it.second})"
                 } + listOfNotNull(plan.timeline?.let {
                     "$timelines.getOrThrow(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.TIMELINE, " +
                         "net.minecraft.resources.Identifier.fromNamespaceAndPath(\"${it.id.substringBefore(':')}\", \"${it.id.substringAfter(':')}\")))"
-                })).joinToString(", ") + ")" else "$timelines.getOrThrow(net.minecraft.tags.TimelineTags.IN_OVERWORLD)"),
-                parse("java.util.Optional.of($context.lookup(net.minecraft.core.registries.Registries.WORLD_CLOCK)" +
-                    ".getOrThrow(net.minecraft.world.clock.WorldClocks.OVERWORLD))")))
+                })).joinToString(", ") + ")"
+                else -> "$timelines.getOrThrow(net.minecraft.tags.TimelineTags.IN_OVERWORLD)"
+            }
+            val clockExpr = if (plan.legacyClock != null) {
+                "java.util.Optional.of($context.lookup(net.minecraft.core.registries.Registries.WORLD_CLOCK)" +
+                    ".getOrThrow(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.WORLD_CLOCK, " +
+                    "net.minecraft.resources.Identifier.fromNamespaceAndPath(\"${plan.legacyClock.id.substringBefore(':')}\", \"${plan.legacyClock.id.substringAfter(':')}\"))))"
+            } else {
+                "java.util.Optional.of($context.lookup(net.minecraft.core.registries.Registries.WORLD_CLOCK)" +
+                    ".getOrThrow(net.minecraft.world.clock.WorldClocks.OVERWORLD))"
+            }
+            creation.setArguments(com.github.javaparser.ast.NodeList(
+                com.github.javaparser.ast.expr.BooleanLiteralExpr(plan.fixed), old[1], old[2], com.github.javaparser.ast.expr.BooleanLiteralExpr(false),
+                old[5], old[8], old[9], old[10], old[11], old[13], monsters,
+                parse("net.minecraft.world.level.dimension.DimensionType.Skybox.${plan.skybox}"),
+                parse("net.minecraft.world.level.CardinalLighting.Type.${plan.cardinalLight}"),
+                parse(attributes),
+                parse(timelinesExpr),
+                parse(clockExpr)))
         }
 
         private const val BOOTSTRAP_CONTEXT = "net.minecraft.data.worldgen.BootstrapContext"
@@ -775,8 +1027,9 @@ class Neo2612DimensionTypes {
         internal class Attribute(val name: String, val json: JsonElement, val constant: String, val java: String)
 
         /** A migrated type: its 26.1.2 JSON, report note and attributes (sorted by id, as the JSON). */
-        internal class Plan(val json: JsonObject, val note: String, val attributes: List<Attribute>, val fixed: Boolean = false, val nether: Boolean = false,
-                            val timeline: FixedTimeline? = null)
+        internal class Plan(val json: JsonObject, val note: String, val attributes: List<Attribute>, val fixed: Boolean = false,
+                            val skybox: String = "OVERWORLD", val cardinalLight: String = "DEFAULT", val timeline: FixedTimeline? = null,
+                            val legacyClock: Neo2612LegacyClock.Clock? = null)
 
         private const val NATURAL_UNPROVEN = "no generated clock and compass mixins are known to cover it"
 
@@ -790,7 +1043,9 @@ class Neo2612DimensionTypes {
             plan(id, legacy, natural, levelData).let { it.json to it.note }
 
         internal fun plan(id: String, legacy: JsonObject, natural: () -> String?, levelData: () -> String?,
-                          timelineNamespace: String? = id.substringBefore(':')): Plan {
+                          timelineNamespace: String? = id.substringBefore(':'),
+                          customEffects: Map<String, CustomEffectsSpec> = emptyMap(),
+                          legacyClocks: Map<String, Neo2612LegacyClock.Clock> = emptyMap()): Plan {
             require(!id.startsWith("minecraft:")) {
                 "overrides a vanilla dimension type; 26.1.2 vanilla types carry their own clocks, timelines and the end's dragon fight (DimensionTypes.java:28-151), " +
                     "so an override needs its own contract"
@@ -815,18 +1070,20 @@ class Neo2612DimensionTypes {
                 (value as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull ?: throw IllegalArgumentException("`fixed_time` is not an integer literal: $value")
             }
             val nether = effects == NETHER_EFFECTS
+            val custom = if (!nether && effects != OVERWORLD_EFFECTS) customEffects[effects] else null
             val skyLightLevel = fixed?.let { time ->
                 val (level, reason) = fixedSkyLightLevel(time)
                 reason?.let { inexact += "fixed_time $time: $it" }
                 level
             }
             // Round 12 lead decision 2: the 1.21.1 visuals at the fixed time of day as a generated constant timeline in the type's namespace.
-            val timeline = if (fixed != null && effects in FIXED_VISUAL_EFFECTS) {
+            val customTimelineOk = custom != null && custom.inexactReason == null
+            val timeline = if (fixed != null && (effects in FIXED_VISUAL_EFFECTS || customTimelineOk)) {
                 if (timelineNamespace == null) {
                     inexact += "fixed_time $fixed: the generated timeline with its 1.21.1 visuals is named in the namespace of the dimension type key, which " +
                         "is not a proven ResourceKey.create(Registries.DIMENSION_TYPE, <id>)"
                     null
-                } else fixedTimeline(timelineNamespace, fixed, effects)
+                } else fixedTimeline(timelineNamespace, fixed, effects, custom)
             } else null
             if (flags.getValue("natural")) natural()?.let { reason ->
                 inexact += "natural: true: 1.21.1 clocks showed this dimension's time of day (ItemProperties.java:147) and spawn compasses pointed at the " +
@@ -840,11 +1097,24 @@ class Neo2612DimensionTypes {
                     "give this type (DimensionSpecialEffects.java:110-123); only the fixed-time form is proven"
                 if (flags.getValue("has_skylight")) inexact += "effects $effects with has_skylight: true: the 1.21.1 sky light of a NetherEffects level " +
                     "(LightTexture) has no proven 26.1.2 sky light colour; only the form without skylight is proven"
-            } else if (effects != OVERWORLD_EFFECTS) inexact += "effects $effects: its 1.21.1 DimensionSpecialEffects (client sky, clouds, fog, lightmap) has " +
-                "no proven 26.1.2 form (pending lead decision)"
+            } else if (effects != OVERWORLD_EFFECTS) {
+                when {
+                    custom == null -> inexact += "effects $effects: its 1.21.1 DimensionSpecialEffects (client sky, clouds, fog, lightmap) has " +
+                        "no proven 26.1.2 form (pending lead decision)"
+                    custom.inexactReason != null -> inexact += "effects $effects (${custom.typeName}): ${custom.inexactReason}"
+                    fixed != null && custom.customSunrise ->
+                        inexact += "effects $effects (${custom.typeName}): custom getSunriseColor formula at fixed_time $fixed is not proven"
+                    fixed == null && custom.fogFormula != "overworld" ->
+                        inexact += "effects $effects (${custom.typeName}): custom non-fixed-time fog formula is not proven"
+                }
+            }
             if (ambient != 0.0f) inexact += "ambient_light $ambient: only 0.0 has a proven 26.1.2 ambient light colour (#0a0a0a, vanilla's migration of " +
                 "the 1.21.1 ambient 0.0 lightmap; the lightmap moved to a shader)"
-            levelData()?.let { shape ->
+            val clock = legacyClocks[id]
+            if (clock != null && fixed != null) {
+                inexact += "fixed_time $fixed with dedicated legacy clock ${clock.id}"
+            }
+            if (clock == null) levelData()?.let { shape ->
                 inexact += "${if (fixed == null) "no fixed_time" else "the moon phase and villager schedules of a fixed_time type"}, but a project level may " +
                     "hold a day time of its own ($shape): the 26.1.2 overworld clock would not follow it"
             }
@@ -888,24 +1158,43 @@ class Neo2612DimensionTypes {
                 attribute("visual/fog_end_distance", JsonPrimitive(96.0), "FOG_END_DISTANCE", "96.0F")
                 attribute("visual/fog_start_distance", JsonPrimitive(10.0), "FOG_START_DISTANCE", "10.0F")
             } else {
-                attribute("visual/cloud_color", JsonPrimitive("#ccffffff"), "CLOUD_COLOR", "-855638017")
-                attribute("visual/cloud_height", JsonPrimitive(192.33), "CLOUD_HEIGHT", "192.33F")
+                if (custom == null) {
+                    attribute("visual/cloud_color", JsonPrimitive("#ccffffff"), "CLOUD_COLOR", "-855638017")
+                    attribute("visual/cloud_height", JsonPrimitive(192.33), "CLOUD_HEIGHT", "192.33F")
+                } else if (!custom.cloudHeight.isNaN()) {
+                    attribute("visual/cloud_color", JsonPrimitive("#ccffffff"), "CLOUD_COLOR", "-855638017")
+                    attribute("visual/cloud_height", JsonPrimitive(custom.cloudHeight), "CLOUD_HEIGHT", "${custom.cloudHeight}F")
+                }
                 attribute("visual/fog_color", JsonPrimitive("#c0d8ff"), "FOG_COLOR", "-4138753")
                 attribute("visual/sky_color", JsonPrimitive("#78a7ff"), "SKY_COLOR", "-8869889")
+                if (custom?.customClouds == true) attributes["neoforge:custom_clouds"] = Attribute(
+                    "neoforge:custom_clouds", JsonPrimitive(effects),
+                    "net.neoforged.neoforge.common.world.NeoForgeEnvironmentAttributes.CUSTOM_CLOUDS",
+                    "net.minecraft.resources.Identifier.parse(\"$effects\")")
+                if (custom?.customSkybox == true) attributes["neoforge:custom_skybox"] = Attribute(
+                    "neoforge:custom_skybox", JsonPrimitive(effects),
+                    "net.neoforged.neoforge.common.world.NeoForgeEnvironmentAttributes.CUSTOM_SKYBOX",
+                    "net.minecraft.resources.Identifier.parse(\"$effects\")")
+                if (custom?.customWeather == true) attributes["neoforge:custom_weather_effects"] = Attribute(
+                    "neoforge:custom_weather_effects", JsonPrimitive(effects),
+                    "net.neoforged.neoforge.common.world.NeoForgeEnvironmentAttributes.CUSTOM_WEATHER_EFFECTS",
+                    "net.minecraft.resources.Identifier.parse(\"$effects\")")
             }
+            val skybox = if (nether) "NONE" else custom?.skybox ?: "OVERWORLD"
+            val cardinalLight = if (nether) "NETHER" else custom?.cardinalLight ?: "DEFAULT"
             val output = sortedMapOf<String, JsonElement>()
             for (name in COPIED) output[name] = legacy.getValue(name)
             output["attributes"] = JsonObject(attributes.mapValues { it.value.json })
-            output["default_clock"] = JsonPrimitive("minecraft:overworld")
+            output["default_clock"] = JsonPrimitive(clock?.id ?: "minecraft:overworld")
             output["has_ender_dragon_fight"] = JsonPrimitive(false)
-            if (fixed != null) {
+            if (clock != null) {
+                output["timelines"] = JsonArray(clock.timelines().map { JsonPrimitive(it) })
+            } else if (fixed != null) {
                 output["has_fixed_time"] = JsonPrimitive(true)
                 output["timelines"] = JsonArray((FIXED_TIMELINES.map { it.first } + listOfNotNull(timeline?.id)).map { JsonPrimitive(it) })
             } else output["timelines"] = JsonPrimitive("#minecraft:in_overworld")
-            if (nether) {
-                output["cardinal_light"] = JsonPrimitive("nether")
-                output["skybox"] = JsonPrimitive("none")
-            }
+            if (cardinalLight == "NETHER") output["cardinal_light"] = JsonPrimitive("nether")
+            if (skybox == "NONE") output["skybox"] = JsonPrimitive("none")
             val platform = mutableListOf<String>()
             if (fixed == null) platform += "the overworld clock's day.json keyframes approximate the 1.21.1 sky darkening (by 1 for 244 ticks a day; " +
                 "isBrightOutside about 37 ticks a day)"
@@ -952,7 +1241,7 @@ class Neo2612DimensionTypes {
             }
             return Plan(JsonObject(output), "migrated to the 26.1.2 codec with has_ender_dragon_fight false, $form and gameplay attributes for its " +
                 "1.21.1 flags$naturalNote; platform changes shared with the 26.1.2 vanilla dimensions: " + platform.joinToString("; "),
-                attributes.values.toList(), fixed != null, nether, timeline)
+                attributes.values.toList(), fixed != null, skybox, cardinalLight, timeline, clock)
         }
     }
 }

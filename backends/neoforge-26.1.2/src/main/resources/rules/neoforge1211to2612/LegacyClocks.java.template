@@ -7,7 +7,9 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.data.worldgen.BootstrapContext;
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -15,9 +17,11 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.attribute.EnvironmentAttribute;
 import net.minecraft.world.attribute.EnvironmentAttributeLayer;
 import net.minecraft.world.attribute.EnvironmentAttributeSystem;
+import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.clock.ClockManager;
 import net.minecraft.world.clock.ClockNetworkState;
 import net.minecraft.world.clock.ClockTimeMarker;
+import net.minecraft.world.clock.ClockTimeMarkers;
 import net.minecraft.world.clock.WorldClock;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.gamerules.GameRules;
@@ -41,6 +45,16 @@ public final class LegacyClocks {
     }
 
     private LegacyClocks() {
+    }
+
+    /** Registers this mod's dedicated legacy clocks for data generators whose dimension types look them up. */
+    public static void bootstrapClocks(BootstrapContext<WorldClock> context) {
+        @BOOTSTRAP_CLOCKS@
+    }
+
+    /** Registers this mod's scaled legacy timelines for data generators whose dimension types look them up. */
+    public static void bootstrapTimelines(BootstrapContext<Timeline> context) {
+        @BOOTSTRAP_TIMELINES@
     }
 
     /** Whether {@code clock} is one of the project's legacy clocks. */

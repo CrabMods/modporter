@@ -28,4 +28,7 @@ object Neo2612VanillaBuiltinItemModels {
 
     /** The table entry of a namespaced vanilla model id, or null when its 1.21.1 chain does not reach builtin/entity. */
     fun lookup(id: String): Entry? = entries[id]
+
+    /** Namespaced 1.21.1 vanilla builtin/entity item model ids whose 26.1.2 model resolves the same display transforms and textures. */
+    fun sameResolutionIds(): Set<String> = entries.filterValues { it.sameResolution }.keys.toSortedSet()
 }

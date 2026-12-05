@@ -343,7 +343,8 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         val sourceVersion: String?, val errors: List<String>)
 
     /** The literal and version-constraint edits that pin [declaration], solving its property placeholders where the template can express the pin. */
-    private fun rewrite(source: String, declaration: Declaration, pin: Pin, properties: Map<String, String>, final: Map<String, String>?): Rewrite {
+    private fun rewrite(source: String, declaration: Declaration, pin: Pin, properties: Map<String, String>, final: Map<String, String>?,
+        managed: Map<String, String?> = emptyMap()): Rewrite {
         val errors = mutableListOf<String>()
         val template = segments(declaration.parts)
         val target = pin.coordinate.split(':')
@@ -355,13 +356,19 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
             val segment = template[index]
             val wanted = targetSegments[index]
             val placeholders = segment.filter { it.text == null }
-            if (placeholders.isEmpty() || placeholders.any { it.property!!.startsWith("\u0000") }) { output += wanted; continue }
-            if (value(segment, properties) == wanted) { output += segment.joinToString("") { it.raw }; segment.filter { it.text == null }.forEach { assignments[it.property!!] = properties.getValue(it.property!!) }; continue }
-            // Solve the placeholders against the pinned segment: the same property always takes the same value.
+            if (placeholders.isEmpty() || placeholders.any { it.property!!.startsWith("\u0000") || (it.property in managed && managed[it.property] == null) }) { output += wanted; continue }
+            if (placeholders.none { it.property in managed && managed[it.property] != properties[it.property] } && value(segment, properties) == wanted) {
+                output += segment.joinToString("") { it.raw }
+                segment.filter { it.text == null }.forEach { assignments[it.property!!] = properties.getValue(it.property!!) }
+                continue
+            }
+            // Solve the placeholders against the pinned segment: the same property always takes the same value,
+            // while build-profile managed properties keep their fixed 26.1.2 values (forcing mismatching shapes literal).
             val groups = linkedMapOf<String, Int>()
             val pattern = StringBuilder("^")
             for (part in segment) {
                 if (part.text != null) pattern.append(Regex.escape(part.text))
+                else if (part.property in managed) pattern.append(Regex.escape(managed.getValue(part.property!!)!!))
                 else if (part.property in groups) pattern.append("\\${groups[part.property]}")
                 else { groups[part.property!!] = groups.size + 1; pattern.append("(.+?)") }
             }
@@ -440,7 +447,8 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         val errors: List<String>,
         val notes: List<ReportNote>,
         /** Accepted 1.21.1 outputs of skipped data generator statements, carried as static resources. */
-        val carried: List<Neo2612CarriedOutputs.Output> = emptyList()
+        val carried: List<Neo2612CarriedOutputs.Output> = emptyList(),
+        internal val managedProperties: Map<String, String?> = emptyMap()
     ) {
         val finalProperties get() = sourceProperties + propertyUpdates
     }
@@ -599,7 +607,7 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         for ((script, declaration, module) in declared) {
             when (val decision = decisions[module]) {
                 is Pinned -> {
-                    val rewrite = rewrite(script.text, declaration, decision.pin, properties, null)
+                    val rewrite = rewrite(script.text, declaration, decision.pin, properties, null, managed)
                     errors += rewrite.errors.map { "${script.file.fileName}: $module: $it" }
                     rewrite.assignments.forEach { (property, value) -> required.getOrPut(property) { linkedSetOf() } += value }
                     placeholderSites += script to (declaration.literal.start until declaration.literal.end)
@@ -628,7 +636,7 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         val final = properties + updates
         for ((script, declaration, module) in declared) {
             val decision = decisions[module] as? Pinned ?: continue
-            errors += rewrite(script.text, declaration, decision.pin, properties, final).errors.map { "${script.file.fileName}: $module: $it" }.filter { it !in errors }
+            errors += rewrite(script.text, declaration, decision.pin, properties, final, managed).errors.map { "${script.file.fileName}: $module: $it" }.filter { it !in errors }
         }
         for ((module, decision) in decisions) if (decision is Pinned) {
             val pin = decision.pin
@@ -669,7 +677,7 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
             }
         }
         updates.forEach { (property, value) -> notes += ReportNote("Pinned dependencies", "gradle property `$property`: `${properties[property]}` -> `$value` (it feeds only pinned coordinates)") }
-        return Plan(decisions, properties, updates, sourceEdits, deletions, errors.distinct(), if (errors.isEmpty()) notes else emptyList(), carried)
+        return Plan(decisions, properties, updates, sourceEdits, deletions, errors.distinct(), if (errors.isEmpty()) notes else emptyList(), carried, managed)
     }
 
     private fun lineOf(text: String, offset: Int) = text.substring(0, offset).count { it == '\n' } + 1
@@ -737,7 +745,7 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                         else {
                             val existingModule = module(existing.parts, plan.sourceProperties)
                             val existingPin = (existingModule?.let { plan.decisions[it] } as? Pinned)?.pin
-                            val coordinate = existingPin?.let { rewrite(source, existing, it, plan.sourceProperties, plan.finalProperties).coordinate }
+                            val coordinate = existingPin?.let { rewrite(source, existing, it, plan.sourceProperties, plan.finalProperties, plan.managedProperties).coordinate }
                                 ?: existing.parts.joinToString("") { it.text ?: plan.finalProperties[it.property].orEmpty() }
                             coordinate == child.coordinate
                         }
@@ -760,7 +768,7 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                 }
                 is Pinned -> {
                     val pin = decision.pin
-                    val rewrite = rewrite(source, declaration, pin, plan.sourceProperties, plan.finalProperties)
+                    val rewrite = rewrite(source, declaration, pin, plan.sourceProperties, plan.finalProperties, plan.managedProperties)
                     require(rewrite.errors.isEmpty()) { rewrite.errors.joinToString() }
                     val settings = mutableListOf<String>()
                     if (!pin.transitive) settings += "setTransitive(false)"

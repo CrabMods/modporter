@@ -46,7 +46,7 @@ internal class Neo2612EntityKill(units: List<CompilationUnit>, private val types
                 if (scope != null && !(scope is ThisExpr && scope.typeName.isEmpty) &&
                     !(scope is SuperExpr && scope.typeName.isEmpty)) continue
                 val method = Neo2612Resolution.method(call, types)
-                if (method.declaringType().qualifiedName != ENTITY || method.returnType.describe() != "void") continue
+                if (!isEntity(method.declaringType()) || method.returnType.describe() != "void") continue
                 val parent = generateSequence(call.parentNode.orElse(null)) { it.parentNode.orElse(null) }
                     .first { it is ClassOrInterfaceDeclaration || it is ObjectCreationExpr && it.anonymousClassBody.isPresent }
                 require(parent is ClassOrInterfaceDeclaration && !Neo2612EntityRendering.isMixinUnit(unit)) {

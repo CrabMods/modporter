@@ -131,6 +131,30 @@ class Neo2612LegacyGeometryResources {
         return true
     }
 
+    /** Whether [id] or any child reaches a custom mod geometry loader registered in [spec.loaders] (as opposed to only legacy composite). */
+    fun reachesCustomLoader(roots: List<Path>, spec: Spec, id: String, seen: Set<String> = emptySet()): Boolean {
+        if (id in seen) return false
+        val loader = loader(roots, id) ?: return false
+        if (loader in spec.loaders) return true
+        if (loader !in PARENTS && loader != spec.compositeLoader) return false
+        val (_, content) = chain(roots, id).first { "loader" in it.second }
+        return customLoaderChildren(roots, spec, content, seen + id)
+    }
+
+    private fun customLoaderChildren(roots: List<Path>, spec: Spec, content: JsonObject, seen: Set<String>): Boolean {
+        val children = (content["children"] as? JsonObject)?.values.orEmpty() + listOfNotNull(content["base"]) + (content["perspectives"] as? JsonObject)?.values.orEmpty()
+        for (child in children) {
+            val inline = child as? JsonObject
+            val inlineLoader = (inline?.get("loader") as? JsonPrimitive)?.contentOrNull?.let(::modelId)
+            if (inlineLoader != null && inlineLoader in spec.loaders) return true
+            if (inline != null && (inlineLoader in PARENTS || inlineLoader == spec.compositeLoader) &&
+                customLoaderChildren(roots, spec, inline, seen)) return true
+            val reference = (child as? JsonPrimitive)?.contentOrNull ?: inline?.get("parent")?.jsonPrimitive?.contentOrNull ?: continue
+            if (inlineLoader == null && reachesCustomLoader(roots, spec, modelId(reference), seen)) return true
+        }
+        return false
+    }
+
     /** Whether a child of the built-in parent model [content] reaches the geometry (an inline model with its own loader, or by its parent chain). */
     private fun legacyChildren(roots: List<Path>, spec: Spec, content: JsonObject, seen: Set<String>): Boolean {
         val children = (content["children"] as? JsonObject)?.values.orEmpty() + listOfNotNull(content["base"]) + (content["perspectives"] as? JsonObject)?.values.orEmpty()
@@ -175,7 +199,7 @@ class Neo2612LegacyGeometryResources {
      * legacy composite loader with every other key kept; a composite 26.1.2 bakes alike keeps its loader with its children's
      * face data in 26.1.2 form. [update] receives each changed file.
      */
-    fun migrateComposites(project: Path, roots: List<Path>, read: (Path) -> String, update: (Path, String) -> Unit) {
+    fun migrateComposites(project: Path, roots: List<Path>, read: (Path) -> String, mixins: Neo2612GeneratedMixins? = null, update: (Path, String) -> Unit) {
         val spec = spec(project)
         compositeNotes.remove(key(project))
         for (id in models(roots)) {
@@ -185,7 +209,7 @@ class Neo2612LegacyGeometryResources {
             val difference = if (spec != null && legacyChildren(roots, spec, content, setOf(id))) "a child reaches 1.21.1 custom geometry"
                 else builtins.compositeDifference(roots, id, content)
             if (difference == null) {
-                val migrated = builtins.migrateFaces(content, "Model $id")
+                val migrated = builtins.migrateFaces(content, "Model $id", project, mixins)
                 if (migrated != content) update(file, Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), migrated) + "\n")
                 compositeNotes.getOrPut(key(project)) { mutableListOf() } += com.modporter.core.pipeline.ReportNote("Model loaders", "Model $id keeps " +
                     "$COMPOSITE: every child resolves the composite's render type and item order, so 26.1.2's single quad collection draws as 1.21.1's composite did")
@@ -225,15 +249,35 @@ class Neo2612LegacyGeometryResources {
                   overridesTransported: Boolean = false,
                   reference: (String) -> JsonObject = { model -> buildJsonObject { put("type", "minecraft:model"); put("model", model) } }): JsonObject? {
         val spec = spec(project)
+        val outer = model(roots, id)
+        if ((outer?.get("loader") as? JsonPrimitive)?.contentOrNull?.let(::modelId) == Neo2612BuiltinModelLoaders.SEPARATE_TRANSFORMS) {
+            val base = outer["base"] as? JsonObject
+            fun separateRef(target: String): JsonObject {
+                if (target == id) {
+                    if (spec != null && base != null && legacyChildren(roots, spec, JsonObject(mapOf("base" to base)), setOf(id))) {
+                        throw IllegalArgumentException("Model $id is a neoforge:separate_transforms model with a base child reaching 1.21.1 custom geometry; its dynamic 1.21.1 model has no transport in this port yet")
+                    }
+                    return reference(target)
+                }
+                if (spec != null && reaches(roots, spec, target)) {
+                    requireNoOverrides(roots, target)
+                    return buildJsonObject { put("type", spec.itemType); put("model", target) }
+                }
+                return reference(target)
+            }
+            return builtins.itemDefinition(project, roots, id, overridesTransported, ::separateRef) { child ->
+                spec != null && legacyChildren(roots, spec, JsonObject(mapOf("base" to child)), setOf(id))
+            }
+        }
         if (spec == null || !reaches(roots, spec, id)) return builtins.itemDefinition(project, roots, id, overridesTransported, reference)
         requireNoOverrides(roots, id)
         return buildJsonObject { put("type", spec.itemType); put("model", id) }
     }
 
     /** Rewrites the block state definitions of the project's roots; [update] receives each changed file. */
-    fun migrateBlockStates(project: Path, roots: List<Path>, read: (Path) -> String, update: (Path, String) -> Unit) {
+    fun migrateBlockStates(project: Path, roots: List<Path>, read: (Path) -> String, mixins: Neo2612GeneratedMixins? = null, update: (Path, String) -> Unit) {
         // The models' NeoForge 21.1 built-in loaders and face data (every project, with or without its own geometry).
-        builtins.migrate(project, roots, read, update)
+        builtins.migrate(project, roots, read, mixins, update)
         val spec = spec(project)
         if (spec != null) for (root in roots.distinct()) {
             val assets = root.resolve("assets")
@@ -245,26 +289,32 @@ class Neo2612LegacyGeometryResources {
             for (file in files) {
                 val document = runCatching { Json.parseToJsonElement(read(file)).jsonObject }.getOrNull() ?: continue
                 var changed = false
+                fun rewriteVariantObject(obj: JsonObject, where: String): JsonObject {
+                    val model = obj["model"]?.jsonPrimitive?.contentOrNull ?: return obj
+                    if (!reaches(roots, spec, modelId(model))) return obj
+                    requireNoOverrides(roots, modelId(model))
+                    if ((obj["type"] as? JsonPrimitive)?.contentOrNull == spec.blockType &&
+                        (obj.keys - "type").all { it in setOf("model", "x", "y", "uvlock", "weight") }) {
+                        return obj
+                    }
+                    require(obj.keys.all { it in setOf("model", "x", "y", "uvlock", "weight") }) {
+                        "Block state $file $where has variant keys ${obj.keys} beyond a 1.21.1 variant"
+                    }
+                    changed = true
+                    return JsonObject(mapOf("type" to JsonPrimitive(spec.blockType)) + obj)
+                }
                 fun entry(value: JsonElement, where: String): JsonElement {
-                    when (value) {
-                        is JsonObject -> {
-                            val model = value["model"]?.jsonPrimitive?.contentOrNull ?: return value
-                            if (!reaches(roots, spec, modelId(model))) return value
-                            requireNoOverrides(roots, modelId(model))
-                            require(value.keys.all { it in setOf("model", "x", "y", "uvlock", "weight") }) { "Block state $file $where has variant keys ${value.keys} beyond a 1.21.1 variant" }
-                            changed = true
-                            return JsonObject(mapOf("type" to JsonPrimitive(spec.blockType)) + value)
-                        }
-                        is JsonArray -> {
-                            for (element in value) {
-                                val model = (element as? JsonObject)?.get("model")?.jsonPrimitive?.contentOrNull ?: continue
-                                require(!reaches(roots, spec, modelId(model))) {
-                                    "Block state $file $where is a weighted variant list with model $model reaching 1.21.1 custom geometry; a weighted entry bakes without its block state"
-                                }
+                    return when (value) {
+                        is JsonObject -> rewriteVariantObject(value, where)
+                        is JsonArray -> JsonArray(value.map { element ->
+                            val obj = element as? JsonObject ?: return@map element
+                            val model = obj["model"]?.jsonPrimitive?.contentOrNull ?: return@map element
+                            require(!reachesCustomLoader(roots, spec, modelId(model))) {
+                                "Block state $file $where is a weighted variant list with model $model reaching 1.21.1 custom geometry; a weighted entry bakes without its block state"
                             }
-                            return value
-                        }
-                        else -> return value
+                            rewriteVariantObject(obj, where)
+                        })
+                        else -> value
                     }
                 }
                 val variants = document["variants"] as? JsonObject
@@ -280,6 +330,6 @@ class Neo2612LegacyGeometryResources {
             }
         }
         // The composites those variants and item definitions reach become legacy composites.
-        migrateComposites(project, roots, read, update)
+        migrateComposites(project, roots, read, mixins, update)
     }
 }

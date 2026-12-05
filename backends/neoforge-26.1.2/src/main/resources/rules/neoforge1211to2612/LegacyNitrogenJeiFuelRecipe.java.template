@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.integration.jei.categories.fuel.FuelRecipe (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import com.google.common.base.Preconditions;
+import java.util.Collection;
+import java.util.List;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+
+public class @CLASS@ {
+    private final List<ItemStack> inputs;
+    private final int burnTime;
+    private final Block usage;
+
+    public @CLASS@(Collection<ItemStack> input, int burnTime, Block usage) {
+        Preconditions.checkArgument(burnTime > 0, "burn time must be greater than 0");
+        this.inputs = List.copyOf(input);
+        this.burnTime = burnTime;
+        this.usage = usage;
+    }
+
+    public List<ItemStack> getInput() {
+        return this.inputs;
+    }
+
+    public int getBurnTime() {
+        return this.burnTime;
+    }
+
+    public Block getUsage() {
+        return this.usage;
+    }
+}

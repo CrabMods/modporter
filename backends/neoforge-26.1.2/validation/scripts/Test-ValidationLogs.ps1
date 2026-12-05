@@ -86,6 +86,10 @@ function Test-KnownCondition([string]$Line, [object]$Condition) {
 #   3. no pinned absent entry exists in that JAR, and no assets/*/lang/*.json entry of it defines a pinned absent key,
 #      whose pinned lang entries keep their sha256.
 $InheritedRule = 'modporter.inherited-1211-resource-defect.v1'
+$MissingModelTextureRule = 'modporter.inherited-1211-missing-model-texture.v1'
+$ExtraFaceDataModelRule = 'modporter.neo2612-extra-face-data-model.v1'
+$ExternalMixinRefmapRule = 'modporter.external-dependency-dev-mixin-refmap.v1'
+$EmptyTagRecipeRule = 'modporter.unpopulated-optional-tag-recipe-placement.v1'
 $Sha256Pattern = '^[0-9a-f]{64}$'
 $TimestampPattern = '^\[[^\[\]]*\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?\] '
 
@@ -115,7 +119,8 @@ function Get-BaselineVerbatim([object]$Baseline, [string]$Line) {
     }
     if ($Baseline.PSObject.Properties.Name -contains 'platformEventRename' -and $null -ne $Baseline.platformEventRename) {
         $eventRename = $Baseline.platformEventRename
-        if ([string]$eventRename.rule -ceq 'vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager') {
+        $evRule = [string]$eventRename.rule
+        if ($evRule -ceq 'vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager') {
             $itemParts = ([string]$eventRename.item).Split(':', 2)
             if ($itemParts.Count -eq 2) {
                 $iNs, $iPath = $itemParts[0], $itemParts[1]
@@ -127,6 +132,43 @@ function Get-BaselineVerbatim([object]$Baseline, [string]$Line) {
                 } elseif ($verbatim.EndsWith($oldGameSuffix, [StringComparison]::Ordinal)) {
                     $prefix = $verbatim.Substring(0, $verbatim.Length - $oldGameSuffix.Length)
                     $verbatim = "$prefix [net.minecraft.client.resources.model.ModelManager/]: Missing item model for location ${iNs}:$iPath"
+                }
+            }
+        } elseif ($evRule -ceq 'vanilla-1211-blockstatemodelloader-missing-variant-to-2612-modelmanager') {
+            $blkParts = ([string]$eventRename.block).Split(':', 2)
+            if ($blkParts.Count -eq 2) {
+                $bNs, $bPath = $blkParts[0], $blkParts[1]
+                $vProps = [string]$eventRename.variant
+                $oldSuffix = " [minecraft/BlockStateModelLoader]: Exception loading blockstate definition: '${bNs}:blockstates/${bPath}.json' missing model for variant: '${bNs}:${bPath}#${vProps}'"
+                $oldGameSuffix = " [net.minecraft.client.resources.model.BlockStateModelLoader/]: Exception loading blockstate definition: '${bNs}:blockstates/${bPath}.json' missing model for variant: '${bNs}:${bPath}#${vProps}'"
+                $stateBracket = if ([string]::IsNullOrEmpty($vProps)) { '' } else { "[$vProps]" }
+                if ($verbatim.EndsWith($oldSuffix, [StringComparison]::Ordinal)) {
+                    $prefix = $verbatim.Substring(0, $verbatim.Length - $oldSuffix.Length)
+                    $verbatim = "$prefix [minecraft/ModelManager]: Missing model for variant: 'Block{${bNs}:${bPath}}${stateBracket}'"
+                } elseif ($verbatim.EndsWith($oldGameSuffix, [StringComparison]::Ordinal)) {
+                    $prefix = $verbatim.Substring(0, $verbatim.Length - $oldGameSuffix.Length)
+                    $verbatim = "$prefix [net.minecraft.client.resources.model.ModelManager/]: Missing model for variant: 'Block{${bNs}:${bPath}}${stateBracket}'"
+                }
+            }
+        } elseif ($evRule -ceq 'vanilla-1211-spriteloader-texture-mip-limit-to-2612-atlas-drop') {
+            $texParts = ([string]$eventRename.texture).Split(':', 2)
+            if ($texParts.Count -eq 2) {
+                $tNs, $tPath = $texParts[0], $texParts[1]
+                $w = [int]$eventRename.width
+                $h = [int]$eventRename.height
+                $bFrom = [int]$eventRename.baselineFromMip
+                $fromMip = [int]$eventRename.fromMip
+                $toMip = [int]$eventRename.toMip
+                $minPot = [int]$eventRename.minPowerOfTwo
+                $atlas = [string]$eventRename.atlas
+                $oldSuffix = " [minecraft/SpriteLoader]: Texture ${tNs}:$tPath with size ${w}x${h} limits mip level from $bFrom to $toMip"
+                $oldGameSuffix = " [net.minecraft.client.renderer.texture.SpriteLoader/]: Texture ${tNs}:$tPath with size ${w}x${h} limits mip level from $bFrom to $toMip"
+                if ($verbatim.EndsWith($oldSuffix, [StringComparison]::Ordinal)) {
+                    $prefix = $verbatim.Substring(0, $verbatim.Length - $oldSuffix.Length)
+                    $verbatim = "$prefix [minecraft/SpriteLoader]: ${atlas}: dropping miplevel from $fromMip to $toMip, because of minimum power of two: $minPot"
+                } elseif ($verbatim.EndsWith($oldGameSuffix, [StringComparison]::Ordinal)) {
+                    $prefix = $verbatim.Substring(0, $verbatim.Length - $oldGameSuffix.Length)
+                    $verbatim = "$prefix [net.minecraft.client.renderer.texture.SpriteLoader/]: ${atlas}: dropping miplevel from $fromMip to $toMip, because of minimum power of two: $minPot"
                 }
             }
         }
@@ -200,6 +242,440 @@ function Find-MatchingGameLines([hashtable]$ExpectedParts, [string]$SimpleClass)
         }
     }
     return @($matched)
+}
+
+function Test-ArchiveExternalMixinMissingRefmap([IO.Compression.ZipArchive]$Zip, [string]$ExpectedModId, [string]$ConfigName, [string]$RefmapName) {
+    $tomlEntry = $Zip.GetEntry('META-INF/neoforge.mods.toml')
+    if ($null -eq $tomlEntry) { return $false }
+    $tomlText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $tomlEntry))
+    $blocks = [regex]::Split(($tomlText -replace "`r`n", "`n"), '(?m)^\s*\[\[')
+    $declaresMod = $false
+    $declaresMixin = $false
+    foreach ($blk in $blocks) {
+        if ($blk -match '^mods\]\]' -and $blk -match '(?m)^\s*modId\s*=\s*["'']([^"'']+)["'']' -and $Matches[1] -ceq $ExpectedModId) {
+            $declaresMod = $true
+        }
+        if ($blk -match '^mixins\]\]' -and $blk -match '(?m)^\s*config\s*=\s*["'']([^"'']+)["'']' -and $Matches[1] -ceq $ConfigName) {
+            $declaresMixin = $true
+        }
+    }
+    if (-not ($declaresMod -and $declaresMixin)) { return $false }
+    $cfgEntry = $Zip.GetEntry($ConfigName)
+    if ($null -eq $cfgEntry -or $null -ne $Zip.GetEntry($RefmapName)) { return $false }
+    $cfgText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $cfgEntry))
+    try { $cfgJson = $cfgText | ConvertFrom-Json } catch { return $false }
+    return ($cfgJson.PSObject.Properties.Name -contains 'refmap') -and ([string]$cfgJson.refmap -ceq $RefmapName)
+}
+
+function Test-PrimaryJarExcludesMixinConfig([IO.Compression.ZipArchive]$TargetZip, [string]$ConfigName) {
+    if ($null -ne $TargetZip.GetEntry($ConfigName)) { return $false }
+    $tomlEntry = $TargetZip.GetEntry('META-INF/neoforge.mods.toml')
+    if ($null -eq $tomlEntry) { return $true }
+    $tomlText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $tomlEntry))
+    $blocks = [regex]::Split(($tomlText -replace "`r`n", "`n"), '(?m)^\s*\[\[')
+    foreach ($blk in $blocks) {
+        if ($blk -match '^mixins\]\]' -and $blk -match '(?m)^\s*config\s*=\s*["'']([^"'']+)["'']' -and $Matches[1] -ceq $ConfigName) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Resolve-ExternalDevMixinRefmap([object[]]$GroupEntries) {
+    $first = $GroupEntries[0]
+    $descriptor = $first.dynamicDescriptor
+    $cfgName = [string]$descriptor.config
+    $refmapName = [string]$descriptor.refmap
+    $consoleLines = @($GroupEntries | ForEach-Object { [string]$_.line })
+    $consoleCount = $GroupEntries.Count
+    $reasons = [Collections.Generic.List[string]]::new()
+
+    $curParts = Get-LogEventParts $consoleLines[0] $true
+    foreach ($entry in $GroupEntries) {
+        $eParts = Get-LogEventParts $entry.line $true
+        if ($null -eq $eParts -or $eParts.level -cne 'WARN' -or $entry.fatal) {
+            $reasons.Add('the mixin refmap log line is not an isolated WARN event')
+        }
+    }
+
+    $gameLineNums = @()
+    if ([string]::IsNullOrWhiteSpace($GameLogPath) -or -not (Test-Path -LiteralPath $GameLogPath -PathType Leaf)) {
+        $reasons.Add('the lane has no game log to attribute external mixin refmap warnings')
+    } else {
+        for ($i = 0; $i -lt $script:gameLog.Count; $i++) {
+            $gParts = Get-LogEventParts $script:gameLog[$i] $true
+            if ($null -eq $gParts) { continue }
+            if ($gParts.thread -ceq $curParts.thread -and $gParts.level -ceq $curParts.level -and
+                    $gParts.message -ceq $curParts.message -and
+                    ($gParts.logger -ceq 'mixin/' -or $gParts.logger -ceq 'mixin')) {
+                $gameLineNums += ($i + 1)
+            }
+        }
+        if ($gameLineNums.Count -lt $consoleCount) {
+            $reasons.Add("the game log holds the mixin refmap event $($gameLineNums.Count) times, the console $consoleCount times")
+        }
+    }
+
+    $allForEnv = if ($script:gameLog.Count -gt 0) { $script:gameLog } else { $lines }
+    $isDev = @($allForEnv | Where-Object { $_ -match '\[net\.neoforged\.fml\.loading\.FMLLoader/[^\]]*\]: Starting FancyModLoader version \S+ \([A-Z_]+ in DEV\)$' }).Count -eq 1
+    if (-not $isDev) {
+        $reasons.Add('run is not a FancyModLoader DEV environment')
+    }
+
+    $target = $script:harnessTarget
+    if ($null -eq $target -or [string]::IsNullOrWhiteSpace([string]$target.modId) -or
+            [string]::IsNullOrWhiteSpace([string]$target.loadedJarPath) -or
+            -not (Test-Path -LiteralPath ([string]$target.loadedJarPath) -PathType Leaf) -or
+            (Get-FileSha256 ([string]$target.loadedJarPath)) -cne [string]$target.jarSha256) {
+        $reasons.Add('the harness receipt does not bind the target JAR')
+    }
+
+    $matched = [Collections.Generic.List[hashtable]]::new()
+    if ($reasons.Count -eq 0) {
+        $targetArchive = [IO.Compression.ZipFile]::OpenRead([string]$target.loadedJarPath)
+        try {
+            if (-not (Test-PrimaryJarExcludesMixinConfig $targetArchive $cfgName)) {
+                $reasons.Add("the target JAR defines or declares mixin config $cfgName")
+            } else {
+                # 1. Inspect nested jarJar archives listed by FML classloader.
+                $sourceLines = if ($script:gameLog.Count -gt 0) { $script:gameLog } else { $lines }
+                $seenKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                for ($idx = 0; $idx -lt $sourceLines.Count; $idx++) {
+                    if ($sourceLines[$idx] -notmatch '\[net\.neoforged\.fml\.loading\.FMLLoader/[^\]]*\]: Building game content classloader:\s*$') { continue }
+                    for ($j = $idx + 1; $j -lt $sourceLines.Count; $j++) {
+                        if ($sourceLines[$j] -notmatch '^ - ([a-z][a-z0-9_.]*) \((.*)\)$') { break }
+                        $mId, $src = $Matches[1], $Matches[2]
+                        if ($mId -ceq [string]$target.modId -or $mId -in @('minecraft', 'neoforge', 'mixinextras.neoforge', 'exact_jar_validation')) { continue }
+                        if ($src -cmatch '^jar\(([^()>]+?) > ([^()>]+?)\)$') {
+                            $outerSpec, $nestedName = $Matches[1], $Matches[2]
+                            if ($outerSpec -cmatch '(?:^|/)target-under-test\.jar$' -or
+                                    ($target.expectedJarPath -and $outerSpec -ceq ([string]$target.expectedJarPath).Replace('\', '/'))) {
+                                $nestedPath = "META-INF/jarjar/$nestedName"
+                                $nestedEntry = $targetArchive.GetEntry($nestedPath)
+                                if ($null -ne $nestedEntry) {
+                                    $nestedBytes = Get-EntryBytes $nestedEntry
+                                    $nestedSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($nestedBytes)).ToLowerInvariant()
+                                    $ms = [IO.MemoryStream]::new($nestedBytes)
+                                    try {
+                                        $nestedZip = [IO.Compression.ZipArchive]::new($ms, [IO.Compression.ZipArchiveMode]::Read)
+                                        try {
+                                            if (Test-ArchiveExternalMixinMissingRefmap $nestedZip $mId $cfgName $refmapName) {
+                                                $dedup = "targetJarJar|$mId|$nestedSha"
+                                                if ($seenKeys.Add($dedup)) {
+                                                    $matched.Add(@{
+                                                        origin = 'targetJarJar'
+                                                        depModId = $mId
+                                                        nestedEntry = $nestedPath
+                                                        nestedSha256 = $nestedSha
+                                                    })
+                                                }
+                                            }
+                                        } finally { $nestedZip.Dispose() }
+                                    } finally { $ms.Dispose() }
+                                }
+                            }
+                        }
+                    }
+                }
+                # 2. Inspect external regular JARs in runtimeModJarInventory.
+                $inventory = if ($target.PSObject.Properties.Name -contains 'runtimeModJarInventory') { @($target.runtimeModJarInventory) } else { @() }
+                foreach ($inv in @($inventory | Where-Object { $_.regularJar -eq $true -and [string]$_.modId -cne [string]$target.modId })) {
+                    $invId = [string]$inv.modId
+                    $invPath = [string]$inv.path
+                    $invSha = [string]$inv.sha256
+                    if ([string]::IsNullOrWhiteSpace($invPath) -or -not (Test-Path -LiteralPath $invPath -PathType Leaf)) { continue }
+                    if ((Get-FileSha256 $invPath) -cne $invSha) {
+                        $reasons.Add("runtime dependency JAR changed: $invId")
+                        continue
+                    }
+                    $depZip = [IO.Compression.ZipFile]::OpenRead($invPath)
+                    try {
+                        if (Test-ArchiveExternalMixinMissingRefmap $depZip $invId $cfgName $refmapName) {
+                            $dedup = "runtimeModJarInventory|$invId|$invSha"
+                            if ($seenKeys.Add($dedup)) {
+                                $matched.Add(@{
+                                    origin = 'runtimeModJarInventory'
+                                    depModId = $invId
+                                    depJarSha256 = $invSha
+                                })
+                            }
+                        }
+                    } finally { $depZip.Dispose() }
+                }
+            }
+        } finally { $targetArchive.Dispose() }
+        if ($matched.Count -eq 0 -and $reasons.Count -eq 0) {
+            $reasons.Add("no external dependency JAR declares mixin config $cfgName with missing refmap $refmapName")
+        } elseif ($matched.Count -gt 1) {
+            $reasons.Add("ambiguous external dependency owners for mixin config $cfgName")
+        } elseif ($consoleCount -gt 1) {
+            $reasons.Add("mixin refmap warning logged $consoleCount times for one dependency archive")
+        }
+    }
+
+    if ($matched.Count -eq 1 -and $reasons.Count -eq 0) {
+        $chosen = $matched[0]
+        $ev = [ordered]@{
+            kind = 'external-dependency-dev-mixin-refmap'
+            rule = $ExternalMixinRefmapRule
+            origin = [string]$chosen.origin
+            depModId = [string]$chosen.depModId
+            targetModId = [string]$target.modId
+            targetJarSha256 = [string]$target.jarSha256
+            mixinConfig = $cfgName
+            refmap = $refmapName
+            gameLogLines = @($gameLineNums)
+            note = "DEV-only missing mixin refmap '$refmapName' for $cfgName proved against external dependency mod $($chosen.depModId) ($($chosen.origin))."
+        }
+        if ($chosen.origin -ceq 'targetJarJar') {
+            $ev.nestedEntry = [string]$chosen.nestedEntry
+            $ev.nestedSha256 = [string]$chosen.nestedSha256
+        } else {
+            $ev.depJarSha256 = [string]$chosen.depJarSha256
+        }
+        return @{
+            conditionId = "external-dep-dev-mixin-refmap:$($chosen.depModId):$cfgName"
+            reasons = @()
+            evidence = $ev
+        }
+    }
+    return @{
+        conditionId = "external-dep-dev-mixin-refmap:unverified:$cfgName"
+        reasons = @($reasons)
+        evidence = $null
+    }
+}
+
+function Collect-IngredientTagIds([object]$Node, [Collections.Generic.List[string]]$Out) {
+    if ($null -eq $Node) { return }
+    if ($Node -is [string]) {
+        if ($Node -cmatch '^#([a-z0-9_.-]+):([a-z0-9_./-]+)$') {
+            $tagId = "$($Matches[1]):$($Matches[2])"
+            if (-not $Out.Contains($tagId)) { $Out.Add($tagId) }
+        }
+        return
+    }
+    if ($Node -is [Collections.IDictionary]) {
+        foreach ($val in $Node.Values) {
+            Collect-IngredientTagIds $val $Out
+        }
+        return
+    }
+    if ($Node -is [Collections.IEnumerable]) {
+        foreach ($item in $Node) {
+            Collect-IngredientTagIds $item $Out
+        }
+    }
+}
+
+function Resolve-EmptyTagRecipePlacement([object[]]$GroupEntries) {
+    $first = $GroupEntries[0]
+    $descriptor = $first.dynamicDescriptor
+    $rNs = [string]$descriptor.recipeNs
+    $rPath = [string]$descriptor.recipePath
+    $recipeId = "${rNs}:${rPath}"
+    $recipeEntry = "data/$rNs/recipe/$rPath.json"
+    $allowedThreads = '^(?:main|Server thread|Render thread|Worker-Main-\d+)$'
+    $expectedMsg = "Recipe $recipeId can't be placed due to empty ingredients and will be ignored"
+    $consoleLines = @($GroupEntries | ForEach-Object { [string]$_.line })
+    $consoleCount = $GroupEntries.Count
+    $reasons = [Collections.Generic.List[string]]::new()
+
+    $curParts = Get-LogEventParts $consoleLines[0] $true
+    foreach ($entry in $GroupEntries) {
+        $eParts = Get-LogEventParts $entry.line $true
+        if ($null -eq $eParts -or $eParts.level -cne 'WARN' -or $entry.fatal -or
+                $eParts.logger -cne 'minecraft/RecipeManager' -or
+                $eParts.thread -cnotmatch $allowedThreads -or
+                $eParts.message -cne $expectedMsg) {
+            $reasons.Add('the empty-ingredient recipe log line is not an isolated RecipeManager WARN event')
+        }
+    }
+
+    $gameLineNums = @()
+    if ([string]::IsNullOrWhiteSpace($GameLogPath) -or -not (Test-Path -LiteralPath $GameLogPath -PathType Leaf)) {
+        $reasons.Add('the lane has no game log to attribute empty-ingredient recipe warnings')
+    } else {
+        $gameLineNums = @(Find-MatchingGameLines $curParts 'RecipeManager')
+        if ($gameLineNums.Count -lt $consoleCount) {
+            $reasons.Add("the game log holds the empty-ingredient recipe warning $($gameLineNums.Count) times, the console $consoleCount times")
+        }
+    }
+
+    $target = $script:harnessTarget
+    if ($null -eq $target -or [string]::IsNullOrWhiteSpace([string]$target.modId) -or
+            [string]::IsNullOrWhiteSpace([string]$target.loadedJarPath) -or
+            -not (Test-Path -LiteralPath ([string]$target.loadedJarPath) -PathType Leaf) -or
+            (Get-FileSha256 ([string]$target.loadedJarPath)) -cne [string]$target.jarSha256) {
+        $reasons.Add('the harness receipt does not bind the target JAR')
+    }
+
+    $verifiedEvidence = $null
+    if ($reasons.Count -eq 0) {
+        $archives = [Collections.Generic.List[hashtable]]::new()
+        $seenPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $targetResolved = [IO.Path]::GetFullPath([string]$target.loadedJarPath)
+        [void]$seenPaths.Add($targetResolved)
+        $archives.Add(@{
+            origin = 'target'
+            ownerModId = [string]$target.modId
+            path = $targetResolved
+            sha256 = [string]$target.jarSha256
+        })
+        $inventory = if ($target.PSObject.Properties.Name -contains 'runtimeModJarInventory') { @($target.runtimeModJarInventory) } else { @() }
+        foreach ($inv in @($inventory | Where-Object { $_.regularJar -eq $true })) {
+            $invPathRaw = [string]$inv.path
+            if ([string]::IsNullOrWhiteSpace($invPathRaw) -or -not (Test-Path -LiteralPath $invPathRaw -PathType Leaf)) {
+                $reasons.Add("runtime dependency JAR is missing: $($inv.modId)")
+                continue
+            }
+            $invResolved = [IO.Path]::GetFullPath($invPathRaw)
+            if (-not $seenPaths.Add($invResolved)) { continue }
+            $invSha = [string]$inv.sha256
+            if ((Get-FileSha256 $invResolved) -cne $invSha) {
+                $reasons.Add("runtime dependency JAR changed: $($inv.modId)")
+                continue
+            }
+            $archives.Add(@{
+                origin = 'runtimeModJarInventory'
+                ownerModId = [string]$inv.modId
+                path = $invResolved
+                sha256 = $invSha
+            })
+        }
+
+        $owners = [Collections.Generic.List[hashtable]]::new()
+        foreach ($arch in $archives) {
+            $zip = [IO.Compression.ZipFile]::OpenRead($arch.path)
+            try {
+                $entry = $zip.GetEntry($recipeEntry)
+                if ($null -ne $entry) {
+                    $owners.Add(@{
+                        archive = $arch
+                        recipeSha = (Get-EntrySha256 $entry)
+                        recipeText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $entry))
+                    })
+                }
+            } finally { $zip.Dispose() }
+        }
+
+        if ($owners.Count -eq 0) {
+            $reasons.Add("no bound regular JAR defines $recipeEntry")
+        } elseif ($owners.Count -gt 1) {
+            $reasons.Add("multiple bound regular JARs define $recipeEntry")
+        } elseif ($reasons.Count -eq 0) {
+            $ownerInfo = $owners[0]
+            $ownerArch = $ownerInfo.archive
+            try {
+                $recipeDoc = $ownerInfo.recipeText | ConvertFrom-Json -AsHashtable
+            } catch {
+                $recipeDoc = $null
+            }
+            if ($null -eq $recipeDoc -or -not ($recipeDoc -is [Collections.IDictionary])) {
+                $reasons.Add("$recipeEntry is not a valid JSON object")
+            } else {
+                $candidateTags = [Collections.Generic.List[string]]::new()
+                foreach ($field in @('key', 'ingredients', 'ingredient', 'base', 'template', 'addition')) {
+                    if ($recipeDoc.ContainsKey($field)) {
+                        Collect-IngredientTagIds $recipeDoc[$field] $candidateTags
+                    }
+                }
+                $nonVanillaTags = @($candidateTags | Where-Object { -not $_.StartsWith('minecraft:', [StringComparison]::Ordinal) })
+                if ($nonVanillaTags.Count -eq 0) {
+                    $reasons.Add("$recipeEntry references no non-vanilla ingredient tag")
+                } else {
+                    foreach ($tagId in $nonVanillaTags) {
+                        $tNs, $tPath = $tagId.Split(':', 2)
+                        $tagEntry = "data/$tNs/tags/item/$tPath.json"
+                        $tagSha = $null
+                        $ownerHasEmptyTag = $false
+                        $otherPopulated = $false
+                        $inputPopulated = $false
+
+                        foreach ($arch in $archives) {
+                            $zip = [IO.Compression.ZipFile]::OpenRead($arch.path)
+                            try {
+                                $tEntry = $zip.GetEntry($tagEntry)
+                                if ($arch.path -ceq $ownerArch.path) {
+                                    if ($null -eq $tEntry) { continue }
+                                    $tagSha = Get-EntrySha256 $tEntry
+                                    $tagText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $tEntry))
+                                    try { $tagDoc = $tagText | ConvertFrom-Json -AsHashtable } catch { $tagDoc = $null }
+                                    if ($null -ne $tagDoc -and ($tagDoc -is [Collections.IDictionary]) -and
+                                            $tagDoc.ContainsKey('replace') -and $tagDoc['replace'] -is [bool] -and $tagDoc['replace'] -eq $false -and
+                                            $tagDoc.ContainsKey('values') -and @($tagDoc['values']).Count -eq 0) {
+                                        $ownerHasEmptyTag = $true
+                                    }
+                                } elseif ($null -ne $tEntry) {
+                                    $otherText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $tEntry))
+                                    try { $otherDoc = $otherText | ConvertFrom-Json -AsHashtable } catch { $otherDoc = $null }
+                                    if ($null -eq $otherDoc -or -not ($otherDoc -is [Collections.IDictionary]) -or
+                                            -not $otherDoc.ContainsKey('values') -or @($otherDoc['values']).Count -ne 0) {
+                                        $otherPopulated = $true
+                                    }
+                                }
+                            } finally { $zip.Dispose() }
+                        }
+
+                        if ($ownerArch.origin -ceq 'target' -and
+                                -not [string]::IsNullOrWhiteSpace($InputModuleRoot) -and
+                                (Test-Path -LiteralPath $InputModuleRoot -PathType Container)) {
+                            foreach ($inCandidateRel in @($tagEntry, "data/$tNs/tags/items/$tPath.json")) {
+                                $inPath = Find-InputResource $InputModuleRoot $inCandidateRel
+                                if ($null -eq $inPath) { continue }
+                                try {
+                                    $inDoc = ([Text.UTF8Encoding]::new($false, $true).GetString([IO.File]::ReadAllBytes($inPath))) | ConvertFrom-Json -AsHashtable
+                                } catch {
+                                    $inDoc = $null
+                                }
+                                if ($null -eq $inDoc -or -not ($inDoc -is [Collections.IDictionary]) -or
+                                        -not $inDoc.ContainsKey('values') -or @($inDoc['values']).Count -ne 0) {
+                                    $inputPopulated = $true
+                                }
+                            }
+                        }
+
+                        if ($ownerHasEmptyTag -and -not $otherPopulated -and -not $inputPopulated) {
+                            $verifiedEvidence = [ordered]@{
+                                kind = 'unpopulated-optional-tag-recipe-placement'
+                                rule = $EmptyTagRecipeRule
+                                origin = $ownerArch.origin
+                                ownerModId = $ownerArch.ownerModId
+                                ownerJarSha256 = $ownerArch.sha256
+                                targetModId = [string]$target.modId
+                                targetJarSha256 = [string]$target.jarSha256
+                                recipeId = $recipeId
+                                recipeEntry = $recipeEntry
+                                recipeSha256 = $ownerInfo.recipeSha
+                                emptyTagId = $tagId
+                                emptyTagEntry = $tagEntry
+                                emptyTagSha256 = $tagSha
+                                gameLogLines = @($gameLineNums)
+                                note = "Inherited 1.21.1 unpopulated optional tag ingredient (#$tagId) in recipe $recipeId; 1.21.1 RecipeManager kept empty-tag recipes silently, whereas 26.1.2 RecipeManager#finalizeRecipeLoading logs an empty-ingredient warning and ignores the unplaceable recipe."
+                            }
+                            break
+                        }
+                    }
+                    if ($null -eq $verifiedEvidence) {
+                        $reasons.Add("$recipeEntry has no empty optional item tag fallback proven unpopulated across loaded JARs and 1.21.1 input")
+                    }
+                }
+            }
+        }
+    }
+
+    if ($null -ne $verifiedEvidence -and $reasons.Count -eq 0) {
+        return @{
+            conditionId = "inherited-1211-empty-tag-recipe:$recipeId"
+            reasons = @()
+            evidence = $verifiedEvidence
+        }
+    }
+    return @{
+        conditionId = "inherited-1211-empty-tag-recipe:unverified:$recipeId"
+        reasons = @($reasons)
+        evidence = $null
+    }
 }
 
 function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
@@ -405,6 +881,10 @@ function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
     $baselineSha = $null
     $expectedBaseMsg = $curParts.message
     $expectedBaseClass = $simpleClass
+    $atlasMipTexNs = $null
+    $atlasMipTexPath = $null
+    $atlasMipWidth = 0
+    $atlasMipHeight = 0
     if ($grammar -ceq 'missing-item-model') {
         $iNs = [string]$descriptor.itemNs
         $iPath = [string]$descriptor.itemPath
@@ -414,6 +894,28 @@ function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
             rule = 'vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager'
             item = "${iNs}:$iPath"
         }
+    } elseif ($grammar -ceq 'missing-blockstate-variant') {
+        $bNs = [string]$descriptor.blockNs
+        $bPath = [string]$descriptor.blockPath
+        $vProps = [string]$descriptor.variantProps
+        if ($null -eq $target -or $bNs -cne [string]$target.modId) {
+            $reasons.Add("missing blockstate variant block '$bNs`:$bPath' does not belong to target mod")
+        }
+        $expectedBaseMsg = "Exception loading blockstate definition: '${bNs}:blockstates/${bPath}.json' missing model for variant: '${bNs}:${bPath}#${vProps}'"
+        $expectedBaseClass = 'BlockStateModelLoader'
+        $platformEventRename = [ordered]@{
+            rule = 'vanilla-1211-blockstatemodelloader-missing-variant-to-2612-modelmanager'
+            block = "${bNs}:$bPath"
+            variant = $vProps
+        }
+    } elseif ($grammar -ceq 'atlas-miplevel-drop') {
+        $fromMip = [int]$descriptor.fromMip
+        $toMip = [int]$descriptor.toMip
+        $minPot = [int]$descriptor.minPowerOfTwo
+        if ($toMip -lt 0 -or $fromMip -le $toMip -or (1 -shl $toMip) -ne $minPot) {
+            $reasons.Add("inconsistent miplevel drop parameters: $fromMip -> $toMip (minPot=$minPot)")
+        }
+        $expectedBaseClass = 'SpriteLoader'
     }
     if ((Test-Path -LiteralPath $AcceptedClientLog -PathType Leaf)) {
         $baselineSha = Get-FileSha256 $AcceptedClientLog
@@ -428,6 +930,64 @@ function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
             }).Count -gt 0
             if (-not $loadedBaseline) {
                 $reasons.Add("the 1.21.1 baseline client log did not load $($target.modId)")
+            }
+        }
+        if ($grammar -ceq 'atlas-miplevel-drop' -and $null -ne $target -and -not [string]::IsNullOrWhiteSpace([string]$target.modId)) {
+            $targetMod = [string]$target.modId
+            $fromMip = [int]$descriptor.fromMip
+            $toMip = [int]$descriptor.toMip
+            $minPot = [int]$descriptor.minPowerOfTwo
+            $mipTexRegex = "^Texture ([a-z0-9_.-]+):([a-z0-9_./-]+) with size (\d+)x(\d+) limits mip level from (\d+) to $toMip$"
+            $runMatches = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+            foreach ($rLine in $lines) {
+                $rp = Get-LogEventParts $rLine $true
+                if ($null -eq $rp -or $rp.level -cne 'WARN' -or $rp.logger -cne 'minecraft/SpriteLoader') { continue }
+                $rm = [Text.RegularExpressions.Regex]::Match($rp.message, $mipTexRegex)
+                if (-not $rm.Success) { continue }
+                if ($rm.Groups[1].Value -cne $targetMod) { continue }
+                $rw = [int]$rm.Groups[3].Value
+                $rh = [int]$rm.Groups[4].Value
+                $rFrom = [int]$rm.Groups[5].Value
+                $rMinPot = [Math]::Min(($rw -band (-$rw)), ($rh -band (-$rh)))
+                if ($rFrom -le $fromMip -and $rFrom -gt $toMip -and $rMinPot -eq $minPot) {
+                    $keyTex = "$($rm.Groups[1].Value):$($rm.Groups[2].Value)|${rw}x${rh}"
+                    $runMatches[$keyTex] = @{ ns = $rm.Groups[1].Value; path = $rm.Groups[2].Value; w = $rw; h = $rh }
+                }
+            }
+            $baseMatches = [Collections.Generic.List[object]]::new()
+            foreach ($bLine in $script:acceptedClientLines) {
+                $bp = Get-LogEventParts $bLine $true
+                if ($null -eq $bp -or $bp.level -cne 'WARN' -or -not ($bp.logger -ceq 'minecraft/SpriteLoader' -or $bp.logger.TrimEnd('/').EndsWith('.SpriteLoader', [StringComparison]::Ordinal))) { continue }
+                $bm = [Text.RegularExpressions.Regex]::Match($bp.message, $mipTexRegex)
+                if (-not $bm.Success) { continue }
+                $bw = [int]$bm.Groups[3].Value
+                $bh = [int]$bm.Groups[4].Value
+                $bFrom = [int]$bm.Groups[5].Value
+                $keyTex = "$($bm.Groups[1].Value):$($bm.Groups[2].Value)|${bw}x${bh}"
+                if ($runMatches.ContainsKey($keyTex) -and $bFrom -le $fromMip -and $bFrom -gt $toMip) {
+                    $baseMatches.Add(@{ ns = $bm.Groups[1].Value; path = $bm.Groups[2].Value; w = $bw; h = $bh; bFrom = $bFrom })
+                }
+            }
+            if ($baseMatches.Count -eq 1) {
+                $chosen = $baseMatches[0]
+                $atlasMipTexNs = [string]$chosen.ns
+                $atlasMipTexPath = [string]$chosen.path
+                $atlasMipWidth = [int]$chosen.w
+                $atlasMipHeight = [int]$chosen.h
+                $expectedBaseMsg = "Texture ${atlasMipTexNs}:${atlasMipTexPath} with size ${atlasMipWidth}x${atlasMipHeight} limits mip level from $($chosen.bFrom) to $toMip"
+                $platformEventRename = [ordered]@{
+                    rule = 'vanilla-1211-spriteloader-texture-mip-limit-to-2612-atlas-drop'
+                    atlas = [string]$descriptor.atlas
+                    texture = "${atlasMipTexNs}:$atlasMipTexPath"
+                    width = $atlasMipWidth
+                    height = $atlasMipHeight
+                    baselineFromMip = [int]$chosen.bFrom
+                    fromMip = $fromMip
+                    toMip = $toMip
+                    minPowerOfTwo = $minPot
+                }
+            } else {
+                $reasons.Add("the 1.21.1 baseline does not uniquely match a target SpriteLoader mip-limit texture dropping to $toMip (matches=$($baseMatches.Count))")
             }
         }
         $firstThread = $null
@@ -631,6 +1191,64 @@ function Resolve-DynamicInheritedClient([object[]]$GroupEntries) {
                         }
                     }
                     $absentEntries = @($clientItemEntry, $legacyModelEntry)
+                }
+                'missing-blockstate-variant' {
+                    $bNs = [string]$descriptor.blockNs
+                    $bPath = [string]$descriptor.blockPath
+                    $vProps = [string]$descriptor.variantProps
+                    $bsEntry = "assets/$bNs/blockstates/$bPath.json"
+                    $checked = & $addCheckedResource $bsEntry
+                    if ($null -ne $checked) { $checkedResources += $checked }
+                    $jarBsEntry = $archive.GetEntry($bsEntry)
+                    if ($null -ne $jarBsEntry) {
+                        $bsText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $jarBsEntry))
+                        try { $bsDoc = $bsText | ConvertFrom-Json -AsHashtable } catch { $bsDoc = $null }
+                        if ($null -eq $bsDoc -or -not ($bsDoc -is [Collections.IDictionary]) -or
+                                $bsDoc.ContainsKey('multipart') -or
+                                -not $bsDoc.ContainsKey('variants') -or
+                                -not ($bsDoc['variants'] -is [Collections.IDictionary])) {
+                            $reasons.Add("$bsEntry is not a variants blockstate JSON")
+                        } else {
+                            $stateProps = Parse-BlockStateProps $vProps
+                            $covered = $false
+                            foreach ($vk in $bsDoc['variants'].Keys) {
+                                if (Test-VariantKeyCoversProps ([string]$vk) $stateProps) {
+                                    $covered = $true
+                                    break
+                                }
+                            }
+                            if ($covered) {
+                                $reasons.Add("$bsEntry already defines variant '$vProps'")
+                            }
+                        }
+                    }
+                }
+                'atlas-miplevel-drop' {
+                    if ([string]::IsNullOrWhiteSpace($atlasMipTexNs) -or [string]::IsNullOrWhiteSpace($atlasMipTexPath)) {
+                        $reasons.Add('no target mipmap-limiting texture identified')
+                    } else {
+                        $cleanPath = if ($atlasMipTexPath.EndsWith('.png', [StringComparison]::OrdinalIgnoreCase)) {
+                            $atlasMipTexPath.Substring(0, $atlasMipTexPath.Length - 4)
+                        } else { $atlasMipTexPath }
+                        $texEntry = "assets/$atlasMipTexNs/textures/$cleanPath.png"
+                        $checked = & $addCheckedResource $texEntry
+                        if ($null -ne $checked) { $checkedResources += $checked }
+                        $jarTexEntry = $archive.GetEntry($texEntry)
+                        if ($null -ne $jarTexEntry) {
+                            $png = Get-EntryBytes $jarTexEntry
+                            if ($png.Length -lt 24 -or $png[0] -ne 0x89 -or $png[1] -ne 0x50 -or $png[2] -ne 0x4E -or $png[3] -ne 0x47 -or
+                                    $png[12] -ne 0x49 -or $png[13] -ne 0x48 -or $png[14] -ne 0x44 -or $png[15] -ne 0x52) {
+                                $reasons.Add("$texEntry is not a valid PNG IHDR image")
+                            } else {
+                                $w = ([int]$png[16] -shl 24) -bor ([int]$png[17] -shl 16) -bor ([int]$png[18] -shl 8) -bor [int]$png[19]
+                                $h = ([int]$png[20] -shl 24) -bor ([int]$png[21] -shl 16) -bor ([int]$png[22] -shl 8) -bor [int]$png[23]
+                                $actualPot = [Math]::Min(($w -band (-$w)), ($h -band (-$h)))
+                                if ($w -ne $atlasMipWidth -or $h -ne $atlasMipHeight -or $actualPot -ne [int]$descriptor.minPowerOfTwo) {
+                                    $reasons.Add("$texEntry PNG ${w}x${h} (minPot=$actualPot) differs from logged ${atlasMipWidth}x${atlasMipHeight} (minPot=$($descriptor.minPowerOfTwo))")
+                                }
+                            }
+                        }
+                    }
                 }
                 default { $reasons.Add("Unsupported dynamic inherited grammar: $grammar") }
             }
@@ -1003,7 +1621,470 @@ function Test-MissingTextureBaseline([object]$Condition) {
     }
     return $null
 }
+function Parse-BlockStateProps([string]$PropsText) {
+    $map = @{}
+    if ([string]::IsNullOrWhiteSpace($PropsText)) { return $map }
+    foreach ($part in ($PropsText -split ',')) {
+        $trimmed = $part.Trim()
+        if ($trimmed -eq '') { continue }
+        $kv = $trimmed.Split('=', 2)
+        if ($kv.Count -eq 2) { $map[$kv[0].Trim()] = $kv[1].Trim() }
+    }
+    return $map
+}
+
+function Test-VariantKeyCoversProps([string]$VariantKey, [hashtable]$StateProps) {
+    $vMap = Parse-BlockStateProps $VariantKey
+    foreach ($k in $vMap.Keys) {
+        if (-not $StateProps.ContainsKey($k) -or $StateProps[$k] -cne $vMap[$k]) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Collect-BlockStateModelRefs([object]$ApplyNode, [Collections.Generic.List[string]]$Out) {
+    if ($null -eq $ApplyNode) { return }
+    if ($ApplyNode -is [Collections.IDictionary]) {
+        if ($ApplyNode.ContainsKey('model') -and $ApplyNode['model'] -is [string]) {
+            $raw = [string]$ApplyNode['model']
+            $norm = if ($raw.Contains(':')) { $raw } else { "minecraft:$raw" }
+            if (-not $Out.Contains($norm)) { $Out.Add($norm) }
+        }
+        return
+    }
+    if ($ApplyNode -is [Collections.IEnumerable] -and -not ($ApplyNode -is [string])) {
+        foreach ($item in $ApplyNode) {
+            Collect-BlockStateModelRefs $item $Out
+        }
+    }
+}
+
+function ConvertTo-CanonicalJsonString([object]$Node) {
+    if ($null -eq $Node) { return 'null' }
+    if ($Node -is [bool]) { return $(if ($Node) { 'true' } else { 'false' }) }
+    if ($Node -is [string]) { return (ConvertTo-Json -InputObject $Node -Compress) }
+    if ($Node -is [sbyte] -or $Node -is [byte] -or $Node -is [int16] -or $Node -is [uint16] -or
+            $Node -is [int] -or $Node -is [uint32] -or $Node -is [long] -or $Node -is [uint64]) {
+        return ([Convert]::ToInt64($Node)).ToString([Globalization.CultureInfo]::InvariantCulture)
+    }
+    if ($Node -is [single] -or $Node -is [double] -or $Node -is [decimal]) {
+        return ([Convert]::ToDouble($Node)).ToString('R', [Globalization.CultureInfo]::InvariantCulture)
+    }
+    if ($Node -is [Collections.IDictionary]) {
+        $keys = @($Node.Keys | Sort-Object { [string]$_ } -CaseSensitive)
+        $parts = foreach ($k in $keys) {
+            $ek = ConvertTo-Json -InputObject ([string]$k) -Compress
+            $ev = ConvertTo-CanonicalJsonString $Node[$k]
+            "${ek}:${ev}"
+        }
+        return '{' + ($parts -join ',') + '}'
+    }
+    if ($Node -is [Collections.IEnumerable]) {
+        $items = foreach ($item in $Node) { ConvertTo-CanonicalJsonString $item }
+        return '[' + ($items -join ',') + ']'
+    }
+    return (ConvertTo-Json -InputObject ([string]$Node) -Compress)
+}
+
+function Get-LightLevelInt([object]$Value, [ref]$Ok) {
+    if ($null -eq $Value) { return 0 }
+    if ($Value -is [bool] -or $Value -is [string]) { $Ok.Value = $false; return 0 }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte] -or
+            $Value -is [uint16] -or $Value -is [uint32]) {
+        $iv = [Convert]::ToInt64($Value)
+        if ($iv -lt 0 -or $iv -gt 15) { $Ok.Value = $false; return 0 }
+        return [int]$iv
+    }
+    $Ok.Value = $false
+    return 0
+}
+
+function ConvertTo-Neo2612FaceData([object]$Data) {
+    if ($null -eq $Data -or -not ($Data -is [Collections.IDictionary])) { return $null }
+    $allowedKeys = @('color', 'block_light', 'sky_light', 'ambient_occlusion')
+    foreach ($k in $Data.Keys) {
+        if ([string]$k -cnotin $allowedKeys) { return $null }
+    }
+    $okB = $true
+    $okS = $true
+    $bVal = if ($Data.ContainsKey('block_light')) { Get-LightLevelInt $Data['block_light'] ([ref]$okB) } else { 0 }
+    $sVal = if ($Data.ContainsKey('sky_light')) { Get-LightLevelInt $Data['sky_light'] ([ref]$okS) } else { 0 }
+    if (-not $okB -or -not $okS -or $bVal -ne $sVal -or ($bVal -ne 0 -and $bVal -ne 15)) {
+        return $null
+    }
+    $out = @{}
+    if ($Data.ContainsKey('color')) { $out['color'] = $Data['color'] }
+    if ($bVal -ne 0) { $out['light_emission'] = $bVal }
+    if ($Data.ContainsKey('ambient_occlusion')) { $out['ambient_occlusion'] = $Data['ambient_occlusion'] }
+    return $out
+}
+
+function ConvertTo-Neo2612FaceDataModel([object]$Model) {
+    if ($null -eq $Model -or -not ($Model -is [Collections.IDictionary])) { return $null }
+    $result = @{}
+    foreach ($k in $Model.Keys) { $result[$k] = $Model[$k] }
+    if ($Model.ContainsKey('elements') -and $Model['elements'] -is [Collections.IEnumerable] -and -not ($Model['elements'] -is [string])) {
+        $newElements = [Collections.Generic.List[object]]::new()
+        foreach ($el in $Model['elements']) {
+            if (-not ($el -is [Collections.IDictionary])) { $newElements.Add($el); continue }
+            $mEl = @{}
+            foreach ($ek in $el.Keys) { $mEl[$ek] = $el[$ek] }
+            if ($el.ContainsKey('neoforge_data')) {
+                $conv = ConvertTo-Neo2612FaceData $el['neoforge_data']
+                if ($null -eq $conv) { return $null }
+                $mEl['neoforge_data'] = $conv
+            }
+            if ($el.ContainsKey('faces') -and $el['faces'] -is [Collections.IDictionary]) {
+                $mFaces = @{}
+                foreach ($side in $el['faces'].Keys) {
+                    $face = $el['faces'][$side]
+                    if ($face -is [Collections.IDictionary] -and $face.ContainsKey('neoforge_data')) {
+                        $fConv = ConvertTo-Neo2612FaceData $face['neoforge_data']
+                        if ($null -eq $fConv) { return $null }
+                        $mFace = @{}
+                        foreach ($fk in $face.Keys) { $mFace[$fk] = $face[$fk] }
+                        $mFace['neoforge_data'] = $fConv
+                        $mFaces[$side] = $mFace
+                    } else {
+                        $mFaces[$side] = $face
+                    }
+                }
+                $mEl['faces'] = $mFaces
+            }
+            $newElements.Add($mEl)
+        }
+        $result['elements'] = @($newElements)
+    }
+    foreach ($nestedKey in @('children', 'perspectives')) {
+        if ($Model.ContainsKey($nestedKey) -and $Model[$nestedKey] -is [Collections.IDictionary]) {
+            $mNested = @{}
+            foreach ($nk in $Model[$nestedKey].Keys) {
+                $child = $Model[$nestedKey][$nk]
+                if ($child -is [Collections.IDictionary]) {
+                    $mChild = ConvertTo-Neo2612FaceDataModel $child
+                    if ($null -eq $mChild) { return $null }
+                    $mNested[$nk] = $mChild
+                } else {
+                    $mNested[$nk] = $child
+                }
+            }
+            $result[$nestedKey] = $mNested
+        }
+    }
+    if ($Model.ContainsKey('base') -and $Model['base'] -is [Collections.IDictionary]) {
+        $mBase = ConvertTo-Neo2612FaceDataModel $Model['base']
+        if ($null -eq $mBase) { return $null }
+        $result['base'] = $mBase
+    }
+    return $result
+}
+
+function Resolve-DynamicMissingModelTexture(
+    [string]$ConsoleHeaderLine,
+    [int]$ConsoleHeaderLineNum,
+    [string]$ModelId,
+    [string]$TextureId,
+    [int]$ConsoleTextureLineNum
+) {
+    $reasons = [Collections.Generic.List[string]]::new()
+    $curParts = Get-LogEventParts $ConsoleHeaderLine $true
+    if ($null -eq $curParts -or $curParts.level -cne 'WARN' -or $curParts.logger -cne 'minecraft/ModelManager') {
+        $reasons.Add('the missing-texture header line is not a ModelManager WARN event')
+    }
+    if ($ModelId -cnotmatch '^([a-z0-9_.-]+):([a-z0-9_./-]+)$') {
+        $reasons.Add("invalid model identifier '$ModelId'")
+        return @{ conditionId = "inherited-1211-missing-model-texture:invalid:$ModelId"; reasons = @($reasons); evidence = $null }
+    }
+    $mNs, $mPath = $Matches[1], $Matches[2]
+    if ($TextureId -cnotmatch '^([a-z0-9_.-]+):([a-z0-9_./-]+)$') {
+        $reasons.Add("invalid missing texture identifier '$TextureId'")
+        return @{ conditionId = "inherited-1211-missing-model-texture:invalid:$TextureId"; reasons = @($reasons); evidence = $null }
+    }
+    $tNs, $tPath = $Matches[1], $Matches[2]
+
+    $target = $script:harnessTarget
+    if ($null -eq $target -or [string]::IsNullOrWhiteSpace([string]$target.modId) -or
+            [string]::IsNullOrWhiteSpace([string]$target.loadedJarPath) -or
+            -not (Test-Path -LiteralPath ([string]$target.loadedJarPath) -PathType Leaf) -or
+            (Get-FileSha256 ([string]$target.loadedJarPath)) -cne [string]$target.jarSha256) {
+        $reasons.Add('the harness receipt does not bind the target JAR')
+    } elseif ($mNs -cne [string]$target.modId) {
+        $reasons.Add("missing-texture model '$ModelId' does not belong to target mod $($target.modId)")
+    }
+    if ([string]::IsNullOrWhiteSpace($AcceptedClientLog) -or -not (Test-Path -LiteralPath $AcceptedClientLog -PathType Leaf)) {
+        $reasons.Add('no -AcceptedClientLog baseline log was provided')
+    }
+    if ([string]::IsNullOrWhiteSpace($InputModuleRoot) -or -not (Test-Path -LiteralPath $InputModuleRoot -PathType Container)) {
+        $reasons.Add('no -InputModuleRoot directory was provided')
+    }
+
+    $gameHeaderLineNum = 0
+    $gameTextureLineNum = 0
+    if ([string]::IsNullOrWhiteSpace($GameLogPath) -or -not (Test-Path -LiteralPath $GameLogPath -PathType Leaf)) {
+        $reasons.Add('the lane has no game log to compare with the 1.21.1 baseline')
+    } else {
+        $expectedHeaderMsg = "Missing textures in model ${ModelId}:"
+        for ($i = 0; $i -lt $script:gameLog.Count - 1; $i++) {
+            $gp = Get-LogEventParts $script:gameLog[$i] $true
+            if ($null -eq $gp -or $gp.thread -cne $curParts.thread -or $gp.level -cne 'WARN') { continue }
+            if ($gp.logger -cne 'net.minecraft.client.resources.model.ModelManager/' -and -not ($gp.logger.TrimEnd('/').EndsWith('.ModelManager', [StringComparison]::Ordinal))) { continue }
+            if ($gp.message -cne $expectedHeaderMsg) { continue }
+            for ($j = $i + 1; $j -lt $script:gameLog.Count -and $script:gameLog[$j].StartsWith('    '); $j++) {
+                if ($script:gameLog[$j].Trim() -ceq $TextureId) {
+                    $gameHeaderLineNum = $i + 1
+                    $gameTextureLineNum = $j + 1
+                    break
+                }
+            }
+            if ($gameHeaderLineNum -gt 0) { break }
+        }
+        if ($gameHeaderLineNum -eq 0) {
+            $reasons.Add("the game log does not contain the Missing textures pair ($ModelId -> $TextureId)")
+        }
+    }
+
+    $checkedResources = [Collections.Generic.List[object]]::new()
+    $recordedEntries = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $texEntry = "assets/$tNs/textures/$tPath.png"
+    $absentEntries = @($texEntry)
+    $baselineSha = $null
+    $baselineHeaderLine = 0
+    $baselineTextureLine = 0
+    $baselineModel = $null
+    $baselineAtlasTex = $null
+
+    if ($reasons.Count -eq 0) {
+        $archive = [IO.Compression.ZipFile]::OpenRead([string]$target.loadedJarPath)
+        try {
+            $checkAndAddResource = {
+                param([string]$EntryPath)
+                $je = $archive.GetEntry($EntryPath)
+                if ($null -eq $je) {
+                    $reasons.Add("the target JAR is missing resource $EntryPath")
+                    return $null
+                }
+                $aSha = Get-EntrySha256 $je
+                $iPath = Find-InputResource $InputModuleRoot $EntryPath
+                if ($null -eq $iPath) {
+                    $reasons.Add("the 1.21.1 input has no resource $EntryPath")
+                    return $null
+                }
+                $iSha = Get-FileSha256 $iPath
+                $migratedRule = $null
+                if ($aSha -cne $iSha) {
+                    $matchedMigrated = $false
+                    if ($EntryPath -cmatch '^assets/[a-z0-9_.-]+/models/[a-z0-9_./-]+\.json$') {
+                        $jarJsonText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $je))
+                        $inJsonText = [Text.UTF8Encoding]::new($false, $true).GetString([IO.File]::ReadAllBytes($iPath))
+                        try { $jarJsonDoc = $jarJsonText | ConvertFrom-Json -AsHashtable } catch { $jarJsonDoc = $null }
+                        try { $inJsonDoc = $inJsonText | ConvertFrom-Json -AsHashtable } catch { $inJsonDoc = $null }
+                        $migratedDoc = if ($null -ne $inJsonDoc) { ConvertTo-Neo2612FaceDataModel $inJsonDoc } else { $null }
+                        if ($null -ne $jarJsonDoc -and $null -ne $migratedDoc) {
+                            $inCanon = ConvertTo-CanonicalJsonString $inJsonDoc
+                            $migCanon = ConvertTo-CanonicalJsonString $migratedDoc
+                            $jarCanon = ConvertTo-CanonicalJsonString $jarJsonDoc
+                            if ($migCanon -cne $inCanon -and $migCanon -ceq $jarCanon) {
+                                $migratedRule = $ExtraFaceDataModelRule
+                                $matchedMigrated = $true
+                            }
+                        }
+                    }
+                    if (-not $matchedMigrated) {
+                        $reasons.Add("target JAR resource $EntryPath ($aSha) differs from 1.21.1 input ($iSha)")
+                    }
+                }
+                if ($recordedEntries.Add($EntryPath)) {
+                    $rec = [ordered]@{
+                        entry = $EntryPath
+                        sha256 = $aSha
+                        input = [ordered]@{ path = [IO.Path]::GetFullPath($iPath); sha256 = $iSha }
+                    }
+                    if ($null -ne $migratedRule) {
+                        $rec.migratedRule = $migratedRule
+                    }
+                    $checkedResources.Add($rec)
+                }
+                return $je
+            }
+
+            $modelEntryPath = "assets/$mNs/models/$mPath.json"
+            $visitedModels = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $curModelPath = $modelEntryPath
+            $foundTexRef = $false
+            while ($null -ne $curModelPath -and $visitedModels.Add($curModelPath)) {
+                $mZipEntry = & $checkAndAddResource $curModelPath
+                if ($null -eq $mZipEntry) { break }
+                $mText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $mZipEntry))
+                try { $mDoc = $mText | ConvertFrom-Json -AsHashtable } catch { $mDoc = $null }
+                if ($null -eq $mDoc -or -not ($mDoc -is [Collections.IDictionary])) {
+                    $reasons.Add("$curModelPath does not parse as a model JSON object")
+                    break
+                }
+                if ($mDoc.ContainsKey('textures') -and $mDoc['textures'] -is [Collections.IDictionary]) {
+                    foreach ($tv in $mDoc['textures'].Values) {
+                        if ($tv -is [string]) {
+                            $rawTv = [string]$tv
+                            if ($rawTv.StartsWith('#', [StringComparison]::Ordinal)) { continue }
+                            $normTv = if ($rawTv.Contains(':')) { $rawTv } else { "minecraft:$rawTv" }
+                            if ($normTv -ceq $TextureId) {
+                                $foundTexRef = $true
+                                break
+                            }
+                        }
+                    }
+                }
+                if ($foundTexRef) { break }
+                if ($mDoc.ContainsKey('parent') -and $mDoc['parent'] -is [string]) {
+                    $rawParent = [string]$mDoc['parent']
+                    $normParent = if ($rawParent.Contains(':')) { $rawParent } else { "minecraft:$rawParent" }
+                    $pNs, $pPath = $normParent.Split(':', 2)
+                    if ($pNs -ceq $mNs) {
+                        $curModelPath = "assets/$pNs/models/$pPath.json"
+                    } else {
+                        break
+                    }
+                } else {
+                    break
+                }
+            }
+            if (-not $foundTexRef) {
+                $reasons.Add("$modelEntryPath does not reference missing texture '$TextureId'")
+            }
+
+            if ($null -ne $archive.GetEntry($texEntry)) { $reasons.Add("the target JAR holds $texEntry") }
+            if ($null -ne (Find-InputResource $InputModuleRoot $texEntry)) { $reasons.Add("the 1.21.1 input holds $texEntry") }
+            $inventory = if ($target.PSObject.Properties.Name -contains 'runtimeModJarInventory') { @($target.runtimeModJarInventory) } else { @() }
+            foreach ($other in @($inventory | Where-Object { $_.regularJar -eq $true -and [string]$_.path -cne [string]$target.loadedJarPath })) {
+                $oPath = [string]$other.path
+                if (-not (Test-Path -LiteralPath $oPath -PathType Leaf) -or (Get-FileSha256 $oPath) -cne [string]$other.sha256) {
+                    $reasons.Add("loaded JAR $($other.modId) is missing or changed")
+                    continue
+                }
+                $oZip = [IO.Compression.ZipFile]::OpenRead($oPath)
+                try {
+                    if ($null -ne $oZip.GetEntry($texEntry)) {
+                        $reasons.Add("loaded JAR $($other.modId) provides $texEntry")
+                    }
+                } finally { $oZip.Dispose() }
+            }
+
+            $baselineSha = Get-FileSha256 $AcceptedClientLog
+            if ($null -eq $script:acceptedClientLines) {
+                $script:acceptedClientLines = Read-StrictLines $AcceptedClientLog
+            }
+            $escapedMod = [regex]::Escape([string]$target.modId)
+            $loadedBaseline = @($script:acceptedClientLines | Where-Object {
+                $_ -match "Reloading ResourceManager:.*\bmod/$escapedMod\b" -or
+                $_ -match "Found valid mod file .* with \{[^}]*\b$escapedMod\b"
+            }).Count -gt 0
+            if (-not $loadedBaseline) {
+                $reasons.Add("the 1.21.1 baseline client log did not load $($target.modId)")
+            } else {
+                $escapedTex = [regex]::Escape($TextureId)
+                for ($bi = 0; $bi -lt $script:acceptedClientLines.Count - 1; $bi++) {
+                    $bp = Get-LogEventParts $script:acceptedClientLines[$bi] $true
+                    if ($null -eq $bp -or $bp.level -cne 'WARN') { continue }
+                    if ($bp.logger -cne 'minecraft/ModelManager' -and -not ($bp.logger.TrimEnd('/').EndsWith('.ModelManager', [StringComparison]::Ordinal))) { continue }
+                    if ($bp.message -cnotmatch '^Missing textures in model (.+):$') { continue }
+                    $bModelCandidate = $Matches[1]
+                    $matchedAtlasTex = $null
+                    $matchedTexLine = 0
+                    for ($bj = $bi + 1; $bj -lt $script:acceptedClientLines.Count -and $script:acceptedClientLines[$bj].StartsWith('    '); $bj++) {
+                        $trimmedTex = $script:acceptedClientLines[$bj].Trim()
+                        if ($trimmedTex -cmatch "^([a-z0-9_.-]+:[a-z0-9_./-]+):${escapedTex}$") {
+                            $matchedAtlasTex = $trimmedTex
+                            $matchedTexLine = $bj + 1
+                            break
+                        }
+                    }
+                    if ($null -eq $matchedAtlasTex) { continue }
+                    if ($bModelCandidate -ceq $ModelId) {
+                        $baselineHeaderLine = $bi + 1
+                        $baselineTextureLine = $matchedTexLine
+                        $baselineModel = $bModelCandidate
+                        $baselineAtlasTex = $matchedAtlasTex
+                        break
+                    }
+                    if ($bModelCandidate -cmatch "^$([regex]::Escape($mNs)):([a-z0-9_./-]+)#([a-z0-9_=,]*)$") {
+                        $bBlock, $bVariantProps = $Matches[1], $Matches[2]
+                        $bsEntryPath = "assets/$mNs/blockstates/$bBlock.json"
+                        $bsZipEntry = & $checkAndAddResource $bsEntryPath
+                        if ($null -eq $bsZipEntry) { continue }
+                        $bsText = [Text.UTF8Encoding]::new($false, $true).GetString((Get-EntryBytes $bsZipEntry))
+                        try { $bsDoc = $bsText | ConvertFrom-Json -AsHashtable } catch { $bsDoc = $null }
+                        if ($null -eq $bsDoc -or -not ($bsDoc -is [Collections.IDictionary])) { continue }
+                        $bStateProps = Parse-BlockStateProps $bVariantProps
+                        $linksToModel = $false
+                        if ($bsDoc.ContainsKey('variants') -and $bsDoc['variants'] -is [Collections.IDictionary]) {
+                            foreach ($vk in $bsDoc['variants'].Keys) {
+                                if (-not (Test-VariantKeyCoversProps ([string]$vk) $bStateProps)) { continue }
+                                $refs = [Collections.Generic.List[string]]::new()
+                                Collect-BlockStateModelRefs $bsDoc['variants'][$vk] $refs
+                                if ($refs.Contains($ModelId)) { $linksToModel = $true; break }
+                            }
+                        }
+                        if (-not $linksToModel -and $bsDoc.ContainsKey('multipart') -and $bsDoc['multipart'] -is [Collections.IEnumerable]) {
+                            foreach ($mp in $bsDoc['multipart']) {
+                                if ($mp -is [Collections.IDictionary] -and $mp.ContainsKey('apply')) {
+                                    $refs = [Collections.Generic.List[string]]::new()
+                                    Collect-BlockStateModelRefs $mp['apply'] $refs
+                                    if ($refs.Contains($ModelId)) { $linksToModel = $true; break }
+                                }
+                            }
+                        }
+                        if ($linksToModel) {
+                            $baselineHeaderLine = $bi + 1
+                            $baselineTextureLine = $matchedTexLine
+                            $baselineModel = $bModelCandidate
+                            $baselineAtlasTex = $matchedAtlasTex
+                            break
+                        }
+                    }
+                }
+                if ($baselineHeaderLine -eq 0) {
+                    $reasons.Add("no matching 1.21.1 baseline Missing textures WARN links to $ModelId -> $TextureId")
+                }
+            }
+        } finally { $archive.Dispose() }
+    }
+
+    if ($reasons.Count -eq 0) {
+        return @{
+            conditionId = "inherited-1211-missing-model-texture:${ModelId}->${TextureId}"
+            reasons = @()
+            evidence = [ordered]@{
+                kind = 'inherited-1211-missing-model-texture'
+                rule = $MissingModelTextureRule
+                targetModId = [string]$target.modId
+                targetJarSha256 = [string]$target.jarSha256
+                loadedJar = [ordered]@{ path = [IO.Path]::GetFullPath([string]$target.loadedJarPath); sha256 = [string]$target.jarSha256 }
+                model = $ModelId
+                texture = $TextureId
+                baselineLog = [ordered]@{ path = [IO.Path]::GetFullPath($AcceptedClientLog); sha256 = $baselineSha }
+                baselineHeaderLine = $baselineHeaderLine
+                baselineTextureLine = $baselineTextureLine
+                baselineModel = $baselineModel
+                baselineAtlasTexture = $baselineAtlasTex
+                consoleHeaderLine = $ConsoleHeaderLineNum
+                consoleTextureLine = $ConsoleTextureLineNum
+                gameLogHeaderLine = $gameHeaderLineNum
+                gameLogTextureLine = $gameTextureLineNum
+                resources = @($checkedResources)
+                absentEntries = @($absentEntries)
+                note = "Inherited 1.21.1 missing texture reference in model $ModelId ($TextureId), backed by byte-identical model/blockstate JSON and absent texture entries."
+            }
+        }
+    }
+    return @{
+        conditionId = "inherited-1211-missing-model-texture:unverified:${ModelId}->${TextureId}"
+        reasons = @($reasons)
+        evidence = $null
+    }
+}
+
 $script:gameLog = @()
+$script:acceptedClientLines = $null
 if (-not [string]::IsNullOrWhiteSpace($GameLogPath)) {
     if (-not (Test-Path -LiteralPath $GameLogPath -PathType Leaf)) { throw "Game log is missing: $GameLogPath" }
     $script:gameLog = Read-StrictLines $GameLogPath
@@ -1037,11 +2118,33 @@ for ($index = 0; $index -lt $lines.Count; $index++) {
                 @($_.lanes) -contains $Lane -and [string]$_.matchKind -eq 'missingTextures' -and
                 [string]$_.value -eq $model -and @($_.textures) -contains $texture
             } | Select-Object -First 1
-            $unverified = if ($null -ne $pair) { Test-MissingTextureBaseline $pair } else { 'no missing-texture condition names this pair' }
-            if ($null -eq $unverified) {
-                $allowed.Add([ordered]@{ line = $next + 1; conditionId = [string]$pair.id; text = "$model -> $texture" })
+            if ($null -ne $pair) {
+                $unverified = Test-MissingTextureBaseline $pair
+                if ($null -eq $unverified) {
+                    $allowed.Add([ordered]@{ line = $next + 1; conditionId = [string]$pair.id; text = "$model -> $texture" })
+                } else {
+                    $findings.Add([ordered]@{ line = $next + 1; severity = 'warning'; text = "Missing textures in model $model`: $texture ($unverified)" })
+                }
+            } elseif ($Lane -eq 'client') {
+                $dynMissing = Resolve-DynamicMissingModelTexture $line ($index + 1) $model $texture ($next + 1)
+                if (@($dynMissing.reasons).Count -eq 0) {
+                    $allowed.Add([ordered]@{
+                        line = $next + 1
+                        conditionId = [string]$dynMissing.conditionId
+                        text = "$model -> $texture"
+                        evidence = $dynMissing.evidence
+                    })
+                } else {
+                    $findings.Add([ordered]@{
+                        line = $next + 1
+                        severity = 'warning'
+                        conditionId = [string]$dynMissing.conditionId
+                        text = "Missing textures in model $model`: $texture"
+                        refusedBecause = @($dynMissing.reasons)
+                    })
+                }
             } else {
-                $findings.Add([ordered]@{ line = $next + 1; severity = 'warning'; text = "Missing textures in model $model`: $texture ($unverified)" })
+                $findings.Add([ordered]@{ line = $next + 1; severity = 'warning'; text = "Missing textures in model $model`: $texture (no missing-texture condition names this pair)" })
             }
         }
         $index = $next - 1
@@ -1183,6 +2286,27 @@ if ($Lane -eq 'client') {
                 itemNs = $iNs; itemPath = $iPath
                 note = 'Inherited 1.21.1 missing item model defect, reproduced dynamically against the accepted 1.21.1 client ModelBakery log and absent asset entries.'
             }
+        } elseif ($parts.level -ceq 'WARN' -and $parts.logger -ceq 'minecraft/ModelManager' -and
+                $parts.message -cmatch "^Missing model for variant: 'Block\{([a-z0-9_.-]+):([a-z0-9_./-]+)\}(?:\[([a-z0-9_=,]+)\])?'$") {
+            $bNs, $bPath = $Matches[1], $Matches[2]
+            $vProps = if ($Matches.Count -gt 3 -and $null -ne $Matches[3]) { [string]$Matches[3] } else { '' }
+            $dynKey = "target:missing-blockstate-variant:${bNs}:${bPath}:${vProps}"
+            $dynDesc = @{
+                kind = 'target'; grammar = 'missing-blockstate-variant'; level = 'WARN'; allowWorkerThread = $true
+                conditionId = "inherited-1211-missing-blockstate-variant:${bNs}:${bPath}:${vProps}"
+                blockNs = $bNs; blockPath = $bPath; variantProps = $vProps
+                note = 'Inherited 1.21.1 missing blockstate variant defect, reproduced dynamically against the accepted 1.21.1 BlockStateModelLoader log and byte-identical blockstate JSON.'
+            }
+        } elseif ($parts.thread -cmatch '^(?:resourceLoad|Worker-Main-\d+)$' -and $parts.level -ceq 'WARN' -and $parts.logger -ceq 'minecraft/SpriteLoader' -and
+                $parts.message -cmatch '^([a-z0-9_.-]+:[a-z0-9_./-]+): dropping miplevel from (\d+) to (\d+), because of minimum power of two: (\d+)$') {
+            $atlas, $fromMip, $toMip, $minPot = $Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4]
+            $dynKey = "target:atlas-miplevel-drop:${atlas}:${fromMip}:${toMip}:${minPot}"
+            $dynDesc = @{
+                kind = 'target'; grammar = 'atlas-miplevel-drop'; level = 'WARN'; allowWorkerThread = $true
+                conditionId = "inherited-1211-atlas-miplevel-drop:${atlas}:${fromMip}->${toMip}"
+                atlas = $atlas; fromMip = $fromMip; toMip = $toMip; minPowerOfTwo = $minPot
+                note = 'Inherited 1.21.1 atlas miplevel drop from non-power-of-two sprite, reproduced dynamically against the accepted 1.21.1 SpriteLoader log and byte-identical texture.'
+            }
         }
         if ($null -ne $dynKey) {
             $entry.dynamicKey = $dynKey
@@ -1194,9 +2318,43 @@ if ($Lane -eq 'client') {
         }
     }
 }
+foreach ($entry in $classified) {
+    if ($null -ne $entry.condition -or $entry.ContainsKey('dynamicKey') -or $entry.fatal) { continue }
+    $parts = Get-LogEventParts $entry.line $true
+    if ($null -eq $parts) { continue }
+    if ($parts.thread -ceq 'main' -and $parts.level -ceq 'WARN' -and ($parts.logger -ceq 'mixin/' -or $parts.logger -ceq 'mixin') -and
+            $parts.message -cmatch "^Reference map '([A-Za-z0-9_./-]+)' for ([A-Za-z0-9_./-]+) could not be read\. If this is a development environment you can ignore this message$") {
+        $refmapName, $cfgName = $Matches[1], $Matches[2]
+        $dynKey = "ext-mixin-refmap:${cfgName}:${refmapName}"
+        $entry.dynamicKey = $dynKey
+        $entry.dynamicDescriptor = @{ kind = 'ext-mixin-refmap'; refmap = $refmapName; config = $cfgName }
+        if (-not $dynamicGroups.ContainsKey($dynKey)) {
+            $dynamicGroups[$dynKey] = [Collections.Generic.List[object]]::new()
+        }
+        $dynamicGroups[$dynKey].Add($entry)
+    } elseif ($parts.thread -cmatch '^(?:main|Server thread|Render thread|Worker-Main-\d+)$' -and
+            $parts.level -ceq 'WARN' -and $parts.logger -ceq 'minecraft/RecipeManager' -and
+            $parts.message -cmatch "^Recipe ([a-z0-9_.-]+):([a-z0-9_./-]+) can't be placed due to empty ingredients and will be ignored$") {
+        $rNs, $rPath = $Matches[1], $Matches[2]
+        $dynKey = "empty-tag-recipe:${rNs}:${rPath}"
+        $entry.dynamicKey = $dynKey
+        $entry.dynamicDescriptor = @{ kind = 'empty-tag-recipe'; recipeNs = $rNs; recipePath = $rPath }
+        if (-not $dynamicGroups.ContainsKey($dynKey)) {
+            $dynamicGroups[$dynKey] = [Collections.Generic.List[object]]::new()
+        }
+        $dynamicGroups[$dynKey].Add($entry)
+    }
+}
 $dynamicResults = @{}
 foreach ($dynKey in @($dynamicGroups.Keys)) {
-    $dynamicResults[$dynKey] = Resolve-DynamicInheritedClient @($dynamicGroups[$dynKey])
+    $firstEntry = $dynamicGroups[$dynKey][0]
+    if ($firstEntry.dynamicDescriptor.kind -ceq 'ext-mixin-refmap') {
+        $dynamicResults[$dynKey] = Resolve-ExternalDevMixinRefmap @($dynamicGroups[$dynKey])
+    } elseif ($firstEntry.dynamicDescriptor.kind -ceq 'empty-tag-recipe') {
+        $dynamicResults[$dynKey] = Resolve-EmptyTagRecipePlacement @($dynamicGroups[$dynKey])
+    } else {
+        $dynamicResults[$dynKey] = Resolve-DynamicInheritedClient @($dynamicGroups[$dynKey])
+    }
 }
 
 foreach ($entry in $classified) {

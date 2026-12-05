@@ -742,4 +742,32 @@ class Neo2612ClientBoundaryContractsTest {
         assertTrue(result.errors.any { "Lookup.java" in it && "Block tooltip call has no 26.1.2 target" in it }, result.errors.joinToString())
         assertFalse(result.errors.any { "OnlyIn instance method" in it }, result.errors.joinToString())
     }
+
+    @Test fun `non-event-bus one-arg register call does not expose OnlyIn method reflectively`() {
+        val source = temp.resolve("non-bus-register").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("non-bus-api")
+        clientApi(api)
+        put(source, "src/main/java/example/CommandReg.java", """
+            package example;
+            public class CommandReg {
+                public void register(Object node) {}
+                public static void init(CommandReg dispatcher) {
+                    dispatcher.register("literal");
+                }
+            }
+        """.trimIndent())
+        put(source, "src/main/java/example/ClientHolder.java", """
+            package example;
+            import net.minecraft.client.renderer.Renderer;
+            import net.neoforged.api.distmarker.*;
+            public class ClientHolder {
+                public String id() { return ClientHolder.class.getName(); }
+                @OnlyIn(Dist.CLIENT)
+                private void play(Renderer r) {}
+            }
+        """.trimIndent())
+        val result = runPass(api, source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+    }
 }

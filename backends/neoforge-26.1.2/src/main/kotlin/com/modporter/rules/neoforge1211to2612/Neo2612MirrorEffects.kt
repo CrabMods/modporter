@@ -80,6 +80,17 @@ internal class Neo2612MirrorEffects(private val units: List<CompilationUnit>) {
         return analysis.entries.any { it === call }
     }
 
+    /** Whether [unit] belongs to a proven mirrored-effects carrier/handler flow owned by this contract. */
+    fun ownsUnit(unit: CompilationUnit, types: TypeSolver): Boolean {
+        if (this.types == null) this.types = types
+        val result = analysis
+        if (result.error != null || result.entries.isEmpty()) return false
+        return result.entries.any { it.findCompilationUnit().orElse(null) === unit } ||
+            result.lookups.any { it.findCompilationUnit().orElse(null) === unit } ||
+            result.handleTypes.any { it.findCompilationUnit().orElse(null) === unit } ||
+            result.handlers.any { it.findCompilationUnit().orElse(null) === unit }
+    }
+
     /** Plans [unit]'s edits: the server reads, the lookups, the carried types and the removed handler. */
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>, helper: () -> String, use: () -> Unit,
              template: (String) -> String, mixin: (Neo2612GeneratedMixins.Mixin) -> Unit) {

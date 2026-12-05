@@ -88,35 +88,55 @@ internal object Neo2612FluidItemConsumers {
     fun entry(call: MethodCallExpr, modId: String, types: TypeSolver, projectUnits: List<CompilationUnit> = emptyList()): String? {
         privateHelperEntry(call, types)?.let { return it }
         val body = call.findAncestor(MethodDeclaration::class.java).orElse(null)?.body?.orElse(null)
+            ?: call.findAncestor(com.github.javaparser.ast.body.ConstructorDeclaration::class.java).orElse(null)?.body
             ?: return if (isFreshStackExpr(call.scope.orElse(null), types)) "open" else null
         val lazy = "com.modporter.generated.$modId.compat.LazyOptional"
         val optional = call.parentNode.orElse(null) as? MethodCallExpr
         val handlers = if (optional != null && optional.nameAsString == "ofNullable") {
             if (optional.arguments.singleOrNull() !== call || owner(optional, types) != lazy) return null
-            val local = initializedBy(optional) ?: return if (isFreshStackExpr(call.scope.orElse(null), types)) "open" else null
-            if (!hasType(local, "$lazy<$HANDLER>")) return null
-            val aliases = mutableListOf<List<NameExpr>>()
-            for (use in uses(body, local) ?: return null) {
-                val invocation = memberUse(use) ?: return null
-                if (owner(invocation, types) != lazy) return null
-                when (invocation.nameAsString) {
-                    "isPresent" -> if (invocation.arguments.isNotEmpty()) return null
-                    "orElse" -> {
-                        if (invocation.arguments.singleOrNull()?.isNullLiteralExpr != true) return null
-                        val handler = initializedBy(invocation) ?: return null
-                        if (!hasType(handler, HANDLER)) return null
-                        aliases += uses(body, handler) ?: return null
-                    }
+            val direct = memberUse(optional)
+            if (direct != null && owner(direct, types) == lazy) {
+                when (direct.nameAsString) {
                     "ifPresent" -> {
-                        val callback = invocation.arguments.singleOrNull() as? LambdaExpr ?: return null
+                        val callback = direct.arguments.singleOrNull() as? LambdaExpr ?: return null
                         val parameter = callback.parameters.singleOrNull() ?: return null
-                        if (!parameter.type.isUnknownType) return null
-                        aliases += uses(callback.body, parameter) ?: return null
+                        if (!parameter.type.isUnknownType && !runCatching { parameter.type.resolve().describe() == HANDLER }.getOrDefault(false)) return null
+                        uses(callback.body, parameter) ?: return null
+                    }
+                    "orElse" -> {
+                        if (direct.arguments.singleOrNull()?.isNullLiteralExpr != true) return null
+                        val handler = initializedBy(direct) ?: return if (isFreshStackExpr(call.scope.orElse(null), types)) "open" else null
+                        if (!hasType(handler, HANDLER)) return null
+                        uses(body, handler) ?: return null
                     }
                     else -> return null
                 }
+            } else {
+                val local = initializedBy(optional) ?: return if (isFreshStackExpr(call.scope.orElse(null), types)) "open" else null
+                if (!hasType(local, "$lazy<$HANDLER>")) return null
+                val aliases = mutableListOf<List<NameExpr>>()
+                for (use in uses(body, local) ?: return null) {
+                    val invocation = memberUse(use) ?: return null
+                    if (owner(invocation, types) != lazy) return null
+                    when (invocation.nameAsString) {
+                        "isPresent" -> if (invocation.arguments.isNotEmpty()) return null
+                        "orElse" -> {
+                            if (invocation.arguments.singleOrNull()?.isNullLiteralExpr != true) return null
+                            val handler = initializedBy(invocation) ?: return null
+                            if (!hasType(handler, HANDLER)) return null
+                            aliases += uses(body, handler) ?: return null
+                        }
+                        "ifPresent" -> {
+                            val callback = invocation.arguments.singleOrNull() as? LambdaExpr ?: return null
+                            val parameter = callback.parameters.singleOrNull() ?: return null
+                            if (!parameter.type.isUnknownType) return null
+                            aliases += uses(callback.body, parameter) ?: return null
+                        }
+                        else -> return null
+                    }
+                }
+                aliases.flatten()
             }
-            aliases.flatten()
         } else {
             val handler = initializedBy(call)
                 ?: return if (isFreshStackExpr(call.scope.orElse(null), types)) "open" else null

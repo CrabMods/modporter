@@ -1,19 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import java.util.Objects;
+import net.minecraft.core.Direction;
 import net.minecraft.world.entity.decoration.HangingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ItemLike;
 
-/** The hanging entity's directional drop, with the one-argument overload's zero vertical offset. */
+/** The hanging entity's directional drops (matching 1.21.1 HangingEntity#spawnAtLocation without empty/client guards). */
 public final class LegacyHangingEntityDrops {
     private LegacyHangingEntityDrops() {}
 
+    public static ItemEntity spawnAtLocation(HangingEntity entity, ItemLike item) {
+        Objects.requireNonNull(entity);
+        return spawnAtLocation(entity, item, 0);
+    }
+
+    public static ItemEntity spawnAtLocation(HangingEntity entity, ItemLike item, int offset) {
+        Objects.requireNonNull(entity);
+        return spawnAtLocation(entity, new ItemStack(item), (float) offset);
+    }
+
     public static ItemEntity spawnAtLocation(HangingEntity entity, ItemStack stack) {
-        var direction = entity.getDirection();
+        Objects.requireNonNull(entity);
+        return spawnAtLocation(entity, stack, 0.0F);
+    }
+
+    public static ItemEntity spawnAtLocation(HangingEntity entity, ItemStack stack, float offset) {
+        Objects.requireNonNull(entity);
+        Direction direction = entity.getDirection();
         ItemEntity dropped = new ItemEntity(entity.level(),
             entity.getX() + (double) (direction.getStepX() * 0.15F),
-            entity.getY() + 0.0D,
+            entity.getY() + (double) offset,
             entity.getZ() + (double) (direction.getStepZ() * 0.15F),
             stack);
         dropped.setDefaultPickUpDelay();

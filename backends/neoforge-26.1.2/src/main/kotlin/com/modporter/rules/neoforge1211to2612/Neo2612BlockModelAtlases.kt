@@ -174,13 +174,17 @@ internal object Neo2612BlockModelAtlases {
         val mod = Neo2612ModMetadata.modIdOrNull(project)
         val prefix = setting("aliasPrefix")
         val legacyPrefix = setting("legacyTexturePrefix")
-        fun rewriteSlot(name: String, slot: Slot, sprite: String) {
+        fun validateAlias(name: String, sprite: String): String {
             val owner = requireNotNull(mod) { "Block model atlas aliases need a literal owning mod id" }
-            require(slot.model.file.startsWith(project.resolve("src/main/resources"))) { "Generated block model materials need datagen atlas transport before regeneration: ${slot.model.file}" }
             val texture = uniqueRoots.map { it.resolve("assets/${sprite.substringBefore(':')}/textures/${sprite.substringAfter(':')}.png") }.filter { it.isRegularFile() }
             require(texture.size == 1) { "Block model item sprite $sprite needs one source-bound texture resource (or a pinned runtime resource): $name" }
             val alias = "$owner:$prefix${sprite.substringBefore(':')}/${sprite.substringAfter(':')}"
             require(uniqueRoots.none { it.resolve("assets/$owner/textures/${alias.substringAfter(':')}.png").exists() }) { "Block atlas alias collides with an authored texture: $alias" }
+            return alias
+        }
+        fun rewriteSlot(name: String, slot: Slot, sprite: String) {
+            require(slot.model.file.startsWith(project.resolve("src/main/resources"))) { "Generated block model materials need datagen atlas transport before regeneration: ${slot.model.file}" }
+            val alias = validateAlias(name, sprite)
             aliases[sprite] = alias
             val target = changes.getOrPut(slot.model.file) { slot.model.json.toMutableMap() }
             val currentTextures = ((target["textures"] as? JsonObject) ?: (slot.model.json["textures"] as JsonObject)).toMutableMap()
@@ -255,7 +259,9 @@ internal object Neo2612BlockModelAtlases {
                         ((face as? JsonObject)?.get("texture") as? JsonPrimitive)?.takeIf { it.isString }?.let { faceUsed += it.content.removePrefix("#") }
                     }
                 }
-            } else if (externalParent != null && externalParent.substringAfter(':').startsWith("block/")) {
+            } else if (externalParent != null &&
+                (externalParent.substringAfter(':').startsWith("block/") || externalParent.substringAfter(':').startsWith("item/"))
+            ) {
                 faceUsed += slots.keys - "particle"
             } else continue
             fun resolveItemSlot(key: String, visited: MutableSet<String> = mutableSetOf()): Slot? {
@@ -276,15 +282,24 @@ internal object Neo2612BlockModelAtlases {
             }
             if (!hasItemFace || !hasBlockFace) continue
             for ((slot, sprite) in resolvedFaces) {
-                if (sprite.substringAfter(':').startsWith(legacyPrefix)) rewriteSlot(name, slot, sprite)
+                if (sprite.substringAfter(':').startsWith(legacyPrefix)) {
+                    if (slot.model.file.startsWith(project.resolve("src/main/resources"))) {
+                        rewriteSlot(name, slot, sprite)
+                    } else {
+                        aliases[sprite] = validateAlias(name, sprite)
+                    }
+                }
             }
             val particleSlot = resolveItemSlot("particle")
             val particleSprite = particleSlot?.let(::slotSprite)
             if (particleSlot != null && particleSprite != null &&
-                particleSprite.substringAfter(':').startsWith(legacyPrefix) &&
-                particleSlot.model.file.startsWith(project.resolve("src/main/resources"))
+                particleSprite.substringAfter(':').startsWith(legacyPrefix)
             ) {
-                rewriteSlot(name, particleSlot, particleSprite)
+                if (particleSlot.model.file.startsWith(project.resolve("src/main/resources"))) {
+                    rewriteSlot(name, particleSlot, particleSprite)
+                } else {
+                    aliases[particleSprite] = validateAlias(name, particleSprite)
+                }
             }
         }
         for ((sprite, alias) in standaloneAliases) aliases.putIfAbsent(sprite, alias)

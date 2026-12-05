@@ -192,6 +192,34 @@ class Neo2612SpecialRecipeContractsTest {
         assertTrue(run(subRoot, subApi).errors.any { "consumes a registry context" in it })
     }
 
+    @Test fun `plain non-special recipe generates ingredient-backed placementInfo instead of NOT_PLACEABLE`() {
+        val plain = """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.core.NonNullList;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.minecraft.world.item.crafting.Recipe;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            import net.minecraft.world.item.crafting.RecipeType;
+            class PlainRecipe implements Recipe<Input> {
+                @Override public boolean matches(Input input, net.minecraft.world.level.Level level) { return false; }
+                @Override public ItemStack assemble(Input input, HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                @Override public ItemStack getResultItem(HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                @Override public boolean canCraftInDimensions(int width, int height) { return true; }
+                @Override public NonNullList<Ingredient> getIngredients() { return NonNullList.create(); }
+                @Override public RecipeSerializer<?> getSerializer() { return null; }
+                @Override public RecipeType<?> getType() { return null; }
+            }
+        """.trimIndent()
+        val (root, api) = fixture("plain-placement", recipeText = plain)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/SampleRecipe.java").readText()
+        assertTrue(output.contains("public net.minecraft.world.item.crafting.PlacementInfo placementInfo()"), output)
+        assertTrue(output.contains("PlacementInfo.createFromOptionals("), output)
+    }
+
     @Test fun `registry consumption visibility overrides and target metadata collisions refuse all Java writes`() {
         val variants = listOf(
             recipe.replace("calls++;", "registries.toString(); calls++;"),

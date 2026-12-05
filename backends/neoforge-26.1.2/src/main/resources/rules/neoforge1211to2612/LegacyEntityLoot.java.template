@@ -60,7 +60,7 @@ public final class LegacyEntityLoot {
                 for (var method : current.getDeclaredMethods()) {
                     if (Modifier.isStatic(method.getModifiers()) || Modifier.isPrivate(method.getModifiers()) || method.getParameterCount() != 0) continue;
                     if (method.getName().equals("getLootTable") && current != Entity.class && current != Mob.class ||
-                        method.getName().equals("getDefaultLootTable")) {
+                        method.getName().equals("getDefaultLootTable") && !LegacyEntityLootMobAccess.DefaultOwner.class.isAssignableFrom(current)) {
                         throw new IllegalStateException("Untransported entity loot override: " + method);
                     }
                 }
@@ -75,6 +75,9 @@ public final class LegacyEntityLoot {
         if (entity instanceof Mob mob) {
             var override = ((LegacyEntityLootMobAccess) mob).@PREFIX@override();
             if (override.isPresent()) return override.get();
+            if (mob instanceof LegacyEntityLootMobAccess.DefaultOwner custom) {
+                return custom.@PREFIX@defaultLootTable();
+            }
             if (mob instanceof Sheep sheep && !sheep.isSheared()) {
                 return key("entities/sheep/" + sheep.getColor().getName());
             }
@@ -87,6 +90,7 @@ public final class LegacyEntityLoot {
     /** Source lookup receiver and key operands have both been evaluated before this method dereferences the receiver. */
     public static LootTable getLootTable(ReloadableServerRegistries.Holder tables, ResourceKey<LootTable> id) {
         if (tables.getClass() != ReloadableServerRegistries.Holder.class) throw new IllegalStateException("Untransported loot registry lookup override: " + tables.getClass());
+        if (id == null) return LootTable.EMPTY;
         LootTable table = tables.getLootTable(id);
         Identifier name = id.identifier();
         String expected = name.getNamespace().equals("minecraft") ? VANILLA.get(name.getPath()) : null;

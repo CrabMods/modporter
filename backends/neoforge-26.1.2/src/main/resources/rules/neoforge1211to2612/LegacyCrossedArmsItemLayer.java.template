@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+
+/** 1.21.1 CrossedArmsItemLayer for legacy entity renderers. */
+public class LegacyCrossedArmsItemLayer<T extends LivingEntity, M extends LegacyEntityModel<T>> extends LegacyRenderLayer<T, M> {
+    public LegacyCrossedArmsItemLayer(LegacyRenderLayerParent<T, M> renderer) {
+        super(renderer);
+    }
+
+    @Override
+    public void render(PoseStack poseStack, MultiBufferSource buffer, int packedLight, T entity,
+                       float limbSwing, float limbSwingAmount, float partialTicks, float ageInTicks,
+                       float netHeadYaw, float headPitch) {
+        ItemStack stack = entity.getItemBySlot(EquipmentSlot.MAINHAND);
+        if (stack.isEmpty()) {
+            return;
+        }
+        poseStack.pushPose();
+        poseStack.translate(0.0F, 0.4F, -0.4F);
+        poseStack.mulPose(Axis.XP.rotationDegrees(180.0F));
+        LegacyEntityItemRenderer.instance().renderStatic(
+            entity, stack, ItemDisplayContext.GROUND, false, poseStack, buffer, entity.level(),
+            packedLight, OverlayTexture.NO_OVERLAY, entity.getId());
+        poseStack.popPose();
+    }
+}

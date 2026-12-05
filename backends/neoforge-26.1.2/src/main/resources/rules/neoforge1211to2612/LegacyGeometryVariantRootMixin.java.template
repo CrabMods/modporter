@@ -4,6 +4,7 @@ package @PACKAGE@;
 import @MODEL_PACKAGE@.LegacyGeometries;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.SingleVariant;
+import net.minecraft.client.renderer.block.dispatch.WeightedVariants;
 import net.minecraft.client.resources.model.ModelBaker;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Final;
@@ -30,6 +31,13 @@ public abstract class LegacyGeometryVariantRootMixin {
     private void modporter$bakeLegacyGeometryVariant(BlockState state, ModelBaker baker, CallbackInfoReturnable<BlockStateModel> cir) {
         if (this.contents instanceof SingleVariant.Unbaked single && LegacyGeometries.reachesOwnGeometry(baker, single.variant().modelLocation())) {
             cir.setReturnValue(LegacyGeometries.bakeBlockVariant(single.variant(), state, baker));
+            return;
+        }
+        if (this.contents instanceof WeightedVariants.Unbaked weighted) {
+            BlockStateModel baked = LegacyGeometries.bakeWeightedVariants(weighted, state, baker);
+            if (baked != null) {
+                cir.setReturnValue(baked);
+            }
         }
     }
 }

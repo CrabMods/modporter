@@ -90,10 +90,19 @@ public final class CompositeModelBuilder<T extends ModelBuilder<T>> {
     JsonObject toJson(JsonObject json, java.util.function.Function<T, JsonObject> legacyJson, java.util.function.Function<Identifier, JsonObject> generated) {
         JsonObject children = new JsonObject();
         boolean legacy = false;
+        String ownRenderType = renderTypeHint(json, generated);
+        List<String> childNames = new ArrayList<>();
         for (Map.Entry<String, T> entry : childModels.entrySet()) {
             JsonObject child = legacyJson.apply(entry.getValue());
             legacy |= reachesLegacyGeometry(child, entry.getKey(), generated);
+            if (!Objects.equals(renderTypeHint(child, generated), ownRenderType)) {
+                legacy = true;
+            }
             children.add(entry.getKey(), child);
+            childNames.add(entry.getKey());
+        }
+        if (!itemRenderOrder.equals(childNames)) {
+            legacy = true;
         }
         json.addProperty("loader", legacy ? LEGACY_COMPOSITE : "neoforge:composite");
         if (!visibility.isEmpty()) {
@@ -133,6 +142,37 @@ public final class CompositeModelBuilder<T extends ModelBuilder<T>> {
             model = next.toString();
         }
         return false;
+    }
+
+    private String renderTypeHint(JsonObject root, java.util.function.Function<Identifier, JsonObject> generated) {
+        Set<Identifier> seen = new HashSet<>();
+        JsonObject current = root;
+        while (current != null) {
+            if (current.has("render_type")) {
+                JsonElement value = current.get("render_type");
+                if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
+                    return id(value.getAsString());
+                }
+            }
+            if (!current.has("parent")) return null;
+            String parentId = current.get("parent").getAsString();
+            if (parentId.startsWith("builtin/")) return null;
+            Identifier next = Identifier.parse(parentId);
+            if (!seen.add(next)) return null;
+            JsonObject written = generated.apply(next);
+            if (written != null) {
+                current = written;
+            } else {
+                Optional<Resource> resource = resources.getResource(next.withPrefix("models/").withSuffix(".json"));
+                if (resource.isEmpty()) return null;
+                try (Reader reader = new InputStreamReader(resource.get().open(), StandardCharsets.UTF_8)) {
+                    current = JsonParser.parseReader(reader).getAsJsonObject();
+                } catch (IOException failure) {
+                    return null;
+                }
+            }
+        }
+        return null;
     }
 
     private static String id(String raw) {

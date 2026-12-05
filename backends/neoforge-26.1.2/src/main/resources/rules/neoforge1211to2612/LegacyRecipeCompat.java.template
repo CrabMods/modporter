@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Stream;
+import net.minecraft.core.Holder;
+import net.minecraft.core.NonNullList;
+import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeSerializer;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.item.crafting.ShapedRecipe;
+import net.minecraft.world.item.crafting.ShapedRecipePattern;
+import net.minecraft.world.level.ItemLike;
+
+public final class LegacyRecipeCompat {
+    private LegacyRecipeCompat() {}
+
+    public static ItemStackTemplate stackTemplateOrPlaceholder(ItemStack stack) {
+        return stack.isEmpty() ? new ItemStackTemplate(Items.BARRIER) : ItemStackTemplate.fromNonEmptyStack(stack);
+    }
+
+    public static ItemStackTemplate stackTemplateOrPlaceholder(ItemLike item, int count) {
+        if (item == null || count <= 0 || item.asItem() == Items.AIR) {
+            return new ItemStackTemplate(Items.BARRIER);
+        }
+        return new ItemStackTemplate(item.asItem(), count);
+    }
+
+    public static ItemStackTemplate stackTemplateOrPlaceholder(Holder<Item> holder, int count) {
+        if (holder == null || count <= 0 || holder.value() == Items.AIR) {
+            return new ItemStackTemplate(Items.BARRIER);
+        }
+        return new ItemStackTemplate(holder, count, DataComponentPatch.EMPTY);
+    }
+
+    public static ShapedRecipePattern createShapedPattern(
+        int width,
+        int height,
+        List<Ingredient> ingredients,
+        Optional<ShapedRecipePattern.Data> data
+    ) {
+        List<Optional<Ingredient>> mapped = ingredients.stream()
+            .map(ingredient -> ingredient == null || LegacyEmptyIngredient.isEmpty(ingredient) || ingredient.isEmpty()
+                ? Optional.<Ingredient>empty()
+                : Optional.of(ingredient))
+            .toList();
+        return new ShapedRecipePattern(width, height, mapped, data);
+    }
+
+    public static ItemStack[] getItems(Ingredient ingredient) {
+        if (ingredient == null || LegacyEmptyIngredient.isEmpty(ingredient)) {
+            return new ItemStack[0];
+        }
+        return ingredient.items()
+            .map(holder -> {
+                if (holder instanceof Holder.Reference<Item> ref && !ref.areComponentsBound()) {
+                    return @DATAGEN_PACKAGE@.LegacyDatagenDefaults.stack(holder, 1);
+                }
+                return new ItemStack(holder);
+            })
+            .toArray(ItemStack[]::new);
+    }
+
+    public static Ingredient ingredientOfStacks(ItemStack... stacks) {
+        if (stacks == null || stacks.length == 0) {
+            return LegacyEmptyIngredient.EMPTY;
+        }
+        List<Item> items = Arrays.stream(stacks)
+            .filter(stack -> stack != null && !stack.isEmpty())
+            .map(ItemStack::getItem)
+            .toList();
+        return items.isEmpty() ? LegacyEmptyIngredient.EMPTY : Ingredient.of(items.stream());
+    }
+
+    public static Ingredient ingredientOfStacks(Stream<ItemStack> stacks) {
+        if (stacks == null) {
+            return LegacyEmptyIngredient.EMPTY;
+        }
+        List<Item> items = stacks
+            .filter(stack -> stack != null && !stack.isEmpty())
+            .map(ItemStack::getItem)
+            .toList();
+        return items.isEmpty() ? LegacyEmptyIngredient.EMPTY : Ingredient.of(items.stream());
+    }
+
+    public static NonNullList<Ingredient> getIngredients(Recipe<?> recipe) {
+        NonNullList<Ingredient> result = NonNullList.create();
+        if (recipe instanceof ShapedRecipe shaped) {
+            for (Optional<Ingredient> opt : shaped.getIngredients()) {
+                result.add(opt.orElse(LegacyEmptyIngredient.EMPTY));
+            }
+            return result;
+        }
+        result.addAll(recipe.placementInfo().ingredients());
+        return result;
+    }
+
+    public static boolean canCraftInDimensions(Recipe<?> recipe, int width, int height) {
+        if (recipe instanceof ShapedRecipe shaped) {
+            return shaped.getWidth() <= width && shaped.getHeight() <= height;
+        }
+        return true;
+    }
+
+    public static boolean isIncomplete(Recipe<?> recipe) {
+        return recipe.placementInfo().isImpossibleToPlace();
+    }
+
+    public static ResourceKey<Recipe<?>> defaultRecipeId(ItemLike item) {
+        return ResourceKey.create(Registries.RECIPE, BuiltInRegistries.ITEM.getKey(item.asItem()));
+    }
+
+    public static net.minecraft.resources.Identifier defaultRecipeLocation(ItemLike item) {
+        return BuiltInRegistries.ITEM.getKey(item.asItem());
+    }
+
+    public static NonNullList<Ingredient> patternIngredients(ShapedRecipePattern pattern) {
+        NonNullList<Ingredient> result = NonNullList.create();
+        for (Optional<Ingredient> opt : pattern.ingredients()) {
+            result.add(opt.orElse(LegacyEmptyIngredient.EMPTY));
+        }
+        return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static RecipeType<CraftingRecipe> asCraftingRecipeType(RecipeType<?> type) {
+        return (RecipeType<CraftingRecipe>) type;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static RecipeSerializer<ShapedRecipe> asShapedSerializer(RecipeSerializer<?> serializer) {
+        return (RecipeSerializer<ShapedRecipe>) serializer;
+    }
+
+    public static Optional<java.util.HashSet<net.minecraft.world.level.block.state.properties.Property.Value<?>>> toOptionalPropertyValues(
+            Optional<? extends java.util.Map<net.minecraft.world.level.block.state.properties.Property<?>, Comparable<?>>> opt) {
+        if (opt == null || opt.isEmpty()) {
+            return Optional.empty();
+        }
+        java.util.HashSet<net.minecraft.world.level.block.state.properties.Property.Value<?>> set = new java.util.HashSet<>();
+        for (java.util.Map.Entry<net.minecraft.world.level.block.state.properties.Property<?>, Comparable<?>> entry : opt.get().entrySet()) {
+            set.add(toPropertyValue(entry.getKey(), entry.getValue()));
+        }
+        return Optional.of(set);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static net.minecraft.world.level.block.state.properties.Property.Value<?> toPropertyValue(
+            net.minecraft.world.level.block.state.properties.Property property, Comparable value) {
+        return property.value(value);
+    }
+
+    public static Optional<it.unimi.dsi.fastutil.objects.Reference2ObjectArrayMap<net.minecraft.world.level.block.state.properties.Property<?>, Comparable<?>>> fromPropertyValues(
+            Optional<? extends java.util.Set<net.minecraft.world.level.block.state.properties.Property.Value<?>>> opt) {
+        if (opt == null || opt.isEmpty()) {
+            return Optional.empty();
+        }
+        it.unimi.dsi.fastutil.objects.Reference2ObjectArrayMap<net.minecraft.world.level.block.state.properties.Property<?>, Comparable<?>> map =
+                new it.unimi.dsi.fastutil.objects.Reference2ObjectArrayMap<>();
+        for (net.minecraft.world.level.block.state.properties.Property.Value<?> value : opt.get()) {
+            map.put(value.property(), value.value());
+        }
+        return Optional.of(map);
+    }
+
+    public static ItemStackTemplate templateFromStack(ItemStack stack) {
+        return stack == null || stack.isEmpty()
+            ? new ItemStackTemplate(Items.AIR)
+            : ItemStackTemplate.fromNonEmptyStack(stack);
+    }
+
+    public static net.minecraft.world.level.block.state.BlockState setPropertyHelper(
+            java.util.Map.Entry<net.minecraft.world.level.block.state.properties.Property<?>, Comparable<?>> entry,
+            net.minecraft.world.level.block.state.BlockState state) {
+        return applyProperty(state, entry.getKey(), entry.getValue());
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static net.minecraft.world.level.block.state.BlockState applyProperty(
+            net.minecraft.world.level.block.state.BlockState state,
+            net.minecraft.world.level.block.state.properties.Property property,
+            Comparable value) {
+        return state.hasProperty(property) ? state.setValue(property, value) : state;
+    }
+
+    public static <I extends net.minecraft.world.item.crafting.RecipeInput, T extends net.minecraft.world.item.crafting.Recipe<I>>
+    Optional<net.minecraft.world.item.crafting.RecipeHolder<T>> getRecipeFor(
+            net.minecraft.world.item.crafting.RecipeManager.CachedCheck<I, T> check,
+            I input,
+            net.minecraft.world.level.Level level) {
+        return level instanceof net.minecraft.server.level.ServerLevel sl
+            ? check.getRecipeFor(input, sl)
+            : Optional.empty();
+    }
+}

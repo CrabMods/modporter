@@ -356,6 +356,28 @@ internal class Neo2612ItemUseContracts(private val project: Path, units: List<Co
         return if (value.value) 1 else 0
     }
 
+    private fun isFinalInstanceOrStaticField(expression: Expression, expectedTypes: Set<String>, requiredDescribe: String? = null): Boolean {
+        val validShape = expression is NameExpr || (expression is FieldAccessExpr &&
+            (expression.scope is ThisExpr || runCatching { expression.resolve().asField().isStatic }.getOrDefault(false)))
+        if (!validShape) return false
+        val resolved = runCatching {
+            when (expression) {
+                is NameExpr -> expression.resolve()
+                is FieldAccessExpr -> expression.resolve()
+                else -> null
+            }
+        }.getOrNull() ?: return false
+        if (!resolved.isField) return false
+        return runCatching {
+            val declaration = resolved.asField()
+            val ast = declaration.toAst().orElse(null)?.let { it as? FieldDeclaration ?: it.findAncestor(FieldDeclaration::class.java).orElse(null) }
+            val isFinal = ast?.isFinal ?: Neo2612SerializerContracts.isFinal(declaration)
+            val erasure = declaration.type.erasure().describe()
+            isFinal && erasure in expectedTypes && (requiredDescribe == null || declaration.type.describe() == requiredDescribe) &&
+                (expression !is FieldAccessExpr || expression.scope is ThisExpr || declaration.isStatic)
+        }.getOrDefault(false)
+    }
+
     /** The literal value when known; null for a final field or vanilla tier constant read from the item at component time. */
     private fun intAnswer(method: MethodDeclaration, owner: String): Int? {
         val expression = answer(method, owner).let { if (it is EnclosedExpr) it.inner else it }
@@ -372,7 +394,18 @@ internal class Neo2612ItemUseContracts(private val project: Path, units: List<Co
         }.getOrDefault(false)
         val tierValue = expression is MethodCallExpr && expression.nameAsString == "getEnchantmentValue" && expression.arguments.isEmpty() &&
             expression.scope.map { scope -> runCatching { (scope as FieldAccessExpr).resolve().let { it.isEnumConstant && it.type.describe() == TIERS } }.getOrDefault(false) }.orElse(false)
-        require(stableField || tierValue) {
+        val materialOrTierField = expression is MethodCallExpr && expression.arguments.isEmpty() && (
+            (expression.nameAsString == "getEnchantmentValue" && expression.scope.map {
+                isFinalInstanceOrStaticField(it, setOf("net.minecraft.world.item.Tier"))
+            }.orElse(false)) ||
+                (expression.nameAsString == "enchantmentValue" && expression.scope.map { scope ->
+                    isFinalInstanceOrStaticField(scope, setOf("net.minecraft.world.item.ArmorMaterial")) ||
+                        (scope is MethodCallExpr && scope.nameAsString == "value" && scope.arguments.isEmpty() && scope.scope.map {
+                            isFinalInstanceOrStaticField(it, setOf("net.minecraft.core.Holder"), "net.minecraft.core.Holder<net.minecraft.world.item.ArmorMaterial>")
+                        }.orElse(false))
+                }.orElse(false))
+            )
+        require(stableField || tierValue || materialOrTierField) {
             "1.21.1 ${method.nameAsString} of $owner does not answer a constant; the 26.1.2 ENCHANTABLE component is fixed per item: $expression"
         }
         return null

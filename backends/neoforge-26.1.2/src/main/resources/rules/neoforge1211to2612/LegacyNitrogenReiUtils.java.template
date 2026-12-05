@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.integration.rei.REIUtils (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import com.aetherteam.nitrogen.recipe.BlockPropertyPair;
+import com.aetherteam.nitrogen.recipe.BlockStateRecipeUtil;
+import java.util.ArrayList;
+import java.util.List;
+import me.shedaniel.rei.api.common.entry.EntryIngredient;
+import me.shedaniel.rei.api.common.entry.EntryStack;
+import me.shedaniel.rei.api.common.util.EntryStacks;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+
+public class @CLASS@ {
+    public static List<EntryIngredient> toIngredientList(BlockPropertyPair... pairs) {
+        if (pairs == null) {
+            return List.of();
+        }
+        List<EntryStack<?>> stacks = new ArrayList<>();
+        for (BlockPropertyPair pair : pairs) {
+            if (pair.block() instanceof LiquidBlock liquidBlock) {
+                stacks.add(EntryStacks.of(liquidBlock.fluid, 1000L));
+            } else {
+                stacks.add(EntryStacks.of(setupIngredient(pair)));
+            }
+        }
+        return List.of(EntryIngredient.of(stacks));
+    }
+
+    private static ItemStack setupIngredient(BlockPropertyPair pair) {
+        ItemStack stack = ItemStack.EMPTY;
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.level != null) {
+            BlockState state = pair.block().defaultBlockState();
+            if (pair.properties().isPresent()) {
+                for (Property.Value<?> propertyValue : pair.properties().get()) {
+                    state = BlockStateRecipeUtil.setHelper(propertyValue, state);
+                }
+            }
+            stack = pair.block().getCloneItemStack(minecraft.level, BlockPos.ZERO, state, true, minecraft.player);
+        }
+        return stack.isEmpty() ? new ItemStack(Blocks.STONE) : stack;
+    }
+}

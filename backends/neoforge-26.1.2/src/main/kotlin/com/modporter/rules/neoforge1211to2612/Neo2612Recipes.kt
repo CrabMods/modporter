@@ -21,9 +21,15 @@ import kotlin.io.path.*
  * Exact cancellable RepairItemRecipe HEAD injections use the same context after their registry parameter is removed;
  * their input, callback, cancellation and source body remain in place.
  */
-class Neo2612Recipes {
+class Neo2612Recipes(private val requireRecipeCompat: (Path) -> Unit = {}) {
     private var helper: String? = null
     private var registriesHelper: String? = null
+    var onRecipeCompatUsed: (Path) -> Unit = {}
+
+    private fun markRecipeCompat(project: Path) {
+        requireRecipeCompat(project)
+        onRecipeCompatUsed(project)
+    }
 
     private fun registries(project: Path): String {
         val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "Recipe registries adapter needs a literal owning mod_id or rootProject.name" }
@@ -34,6 +40,8 @@ class Neo2612Recipes {
         val actions = mutableListOf<() -> Unit>()
         assemblyMixins(project, unit, actions)
         assemblyCalls(project, unit, actions)
+        cookingRecipes(project, unit, actions)
+        blockStateRecipes(unit, actions)
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
             val isCustom = type.extendedTypes.any { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == "net.minecraft.world.item.crafting.CustomRecipe" }
             val isDirectCrafting = !isCustom && !type.isInterface && !type.isAbstract &&
@@ -245,6 +253,261 @@ class Neo2612Recipes {
             actions += {
                 call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helperType), "assemble",
                     com.github.javaparser.ast.NodeList(scope.clone(), call.getArgument(0).clone(), call.getArgument(1).clone())))
+            }
+        }
+    }
+
+    private fun cookingRecipes(project: Path, unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val abstractCooking = "net.minecraft.world.item.crafting.AbstractCookingRecipe"
+        val recipeTypeFqn = "net.minecraft.world.item.crafting.RecipeType"
+        val recipeSerializerFqn = "net.minecraft.world.item.crafting.RecipeSerializer"
+        val modId = Neo2612ModMetadata.supportOwner(project)
+
+        fun isCookingSubtype(resolved: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration): Boolean =
+            resolved.qualifiedName == abstractCooking ||
+                runCatching { resolved.allAncestors.any { it.qualifiedName == abstractCooking } }.getOrDefault(false)
+
+        fun addUncheckedAndCastReturns(method: MethodDeclaration, targetTypeStr: String) {
+            if (method.annotations.none { it.nameAsString == "SuppressWarnings" }) {
+                method.addAnnotation(SingleMemberAnnotationExpr(Name("SuppressWarnings"), StringLiteralExpr("unchecked")))
+            }
+            for (ret in method.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java)) {
+                if (ret.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) !== method) continue
+                val expr = ret.expression.orElse(null) ?: continue
+                if (expr is NullLiteralExpr) continue
+                ret.setExpression(CastExpr(StaticJavaParser.parseType(targetTypeStr), EnclosedExpr(expr.clone())))
+            }
+        }
+
+        // Remove SimpleCookingSerializer import if no type/expression reference uses it
+        for (imp in unit.imports.toList()) {
+            if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.minecraft.world.item.crafting.SimpleCookingSerializer") {
+                val usedInAst = unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { it.nameAsString == "SimpleCookingSerializer" } ||
+                    unit.findAll(NameExpr::class.java).any { it.nameAsString == "SimpleCookingSerializer" }
+                if (!usedInAst) actions += { imp.remove() }
+            }
+        }
+
+        // Rewrite AbstractCookingRecipe#getGroup/getExperience/getCookingTime calls and method references
+        val cookingGetterRenames = mapOf(
+            "getGroup" to "group",
+            "getExperience" to "experience",
+            "getCookingTime" to "cookingTime"
+        )
+        for (mr in unit.findAll(MethodReferenceExpr::class.java)) {
+            val targetName = cookingGetterRenames[mr.identifier] ?: continue
+            val resolvedType = runCatching { (mr.scope as? TypeExpr)?.type?.resolve()?.asReferenceType()?.typeDeclaration?.orElse(null) }.getOrNull() ?: continue
+            if (isCookingSubtype(resolvedType)) {
+                actions += { mr.setIdentifier(targetName) }
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            val targetName = cookingGetterRenames[call.nameAsString] ?: continue
+            if (call.arguments.isNotEmpty()) continue
+            val resolved = runCatching { call.resolve() }.getOrNull()
+            val ownerOk = if (resolved != null) {
+                resolved.declaringType().qualifiedName in setOf(abstractCooking, "net.minecraft.world.item.crafting.Recipe")
+            } else {
+                // Unknown lambda parameter inside RecordCodecBuilder on a cooking subtype (e.g. `(recipe) -> recipe.getCookingTime()`)
+                val sc = call.scope.orElse(null) as? NameExpr
+                val lambda = sc?.let { s -> generateSequence(call.parentNode.orElse(null)) { it.parentNode.orElse(null) }.filterIsInstance<LambdaExpr>().firstOrNull { l -> l.parameters.any { p -> p.nameAsString == s.nameAsString } } }
+                val enc = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                lambda != null && enc != null && runCatching {
+                    val outerClass = enc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(enc)
+                    isCookingSubtype(outerClass.resolve())
+                }.getOrDefault(false)
+            }
+            if (ownerOk) {
+                actions += { call.setName(targetName) }
+            }
+        }
+        // AbstractCookingRecipe::getIngredients method reference -> LegacyRecipeCompat::getIngredients
+        if (modId != null) {
+            val compat = "com.modporter.generated.$modId.v2612.recipes.LegacyRecipeCompat"
+            for (mr in unit.findAll(MethodReferenceExpr::class.java)) {
+                if (mr.identifier != "getIngredients") continue
+                val t = (mr.scope as? TypeExpr)?.type as? com.github.javaparser.ast.type.ClassOrInterfaceType ?: continue
+                val td = runCatching { t.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: continue
+                if (td.qualifiedName in setOf(abstractCooking, "net.minecraft.world.item.crafting.SingleItemRecipe")) {
+                    markRecipeCompat(project)
+                    actions += { mr.setScope(StaticJavaParser.parseExpression(compat)) }
+                }
+            }
+        }
+
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (type.isInterface) continue
+            val resolved = runCatching { type.resolve() }.getOrNull() ?: continue
+            if (resolved.qualifiedName == abstractCooking || !isCookingSubtype(resolved)) continue
+            val directCookingParent = type.extendedTypes.any { ext ->
+                runCatching { ext.resolve().asReferenceType().qualifiedName }.getOrNull() == abstractCooking
+            }
+            val cookingAncestors = runCatching { resolved.allAncestors.map { it.qualifiedName }.toSet() }.getOrDefault(emptySet())
+            val hasSourceGroupField = resolved.getAllFields().any { it.name == "group" && it.declaringType().qualifiedName != "net.minecraft.world.item.crafting.SingleItemRecipe" && it.declaringType().qualifiedName != abstractCooking }
+            if (!hasSourceGroupField) {
+                for (fa in unit.findAll(FieldAccessExpr::class.java)) {
+                    if (fa.nameAsString != "group" || !type.isAncestorOf(fa)) continue
+                    val scope = fa.scope
+                    val targetIsCooking = if (scope is ThisExpr) true
+                    else runCatching { scope.calculateResolvedType().asReferenceType().typeDeclaration.orElse(null)?.let(::isCookingSubtype) == true }.getOrDefault(false) ||
+                        (scope is NameExpr && fa.findAncestor(LambdaExpr::class.java).map { l -> l.parameters.any { p -> p.nameAsString == scope.nameAsString } }.orElse(false))
+                    if (targetIsCooking) {
+                        actions += { fa.replace(MethodCallExpr(fa.scope.clone(), "group")) }
+                    }
+                }
+            }
+            if (directCookingParent) {
+                if (modId != null) {
+                    val compat = "com.modporter.generated.$modId.v2612.recipes.LegacyRecipeCompat"
+                    var storedTypeField = false
+                    for (ctor in type.constructors) {
+                        val inv = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
+                        if (inv.isThis || inv.arguments.size != 7) continue
+                        val typeArg = inv.getArgument(0).clone()
+                        val groupArg = inv.getArgument(1).clone()
+                        val bookCatArg = inv.getArgument(2).clone()
+                        val ingArg = inv.getArgument(3).clone()
+                        val resArg = inv.getArgument(4).clone()
+                        val expArg = inv.getArgument(5).clone()
+                        val timeArg = inv.getArgument(6).clone()
+                        markRecipeCompat(project)
+                        storedTypeField = true
+                        actions += {
+                            inv.arguments.clear()
+                            inv.addArgument(StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.Recipe.CommonInfo(true)"))
+                            inv.addArgument(StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.AbstractCookingRecipe.CookingBookInfo($bookCatArg, $groupArg)"))
+                            inv.addArgument(ingArg)
+                            inv.addArgument(StaticJavaParser.parseExpression("$compat.templateFromStack($resArg)"))
+                            inv.addArgument(expArg)
+                            inv.addArgument(timeArg)
+                            ctor.body.statements.add(1, StaticJavaParser.parseStatement("this.modporterCookingType = $typeArg;"))
+                        }
+                    }
+                    if (storedTypeField && type.fields.none { f -> f.variables.any { it.nameAsString == "modporterCookingType" } }) {
+                        actions += {
+                            type.addField("$recipeTypeFqn<?>", "modporterCookingType", Modifier.Keyword.PROTECTED, Modifier.Keyword.FINAL)
+                            if (type.methods.none { it.nameAsString == "getType" && it.parameters.isEmpty() }) {
+                                type.addMember(
+                                    StaticJavaParser.parseMethodDeclaration(
+                                        "@SuppressWarnings(\"unchecked\") @Override public $recipeTypeFqn<? extends $abstractCooking> getType() { " +
+                                            "return ($recipeTypeFqn<? extends $abstractCooking>) this.modporterCookingType; }"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                for (fa in type.findAll(FieldAccessExpr::class.java)) {
+                    if (fa.nameAsString == "result" && fa.scope is ThisExpr && type.fields.none { f -> f.variables.any { it.nameAsString == "result" } }) {
+                        actions += { fa.replace(StaticJavaParser.parseExpression("this.result().create()")) }
+                    }
+                }
+            }
+            for (method in type.methods) {
+                if ((method.nameAsString == "getToastSymbol" && method.parameters.isEmpty()) ||
+                    (method.nameAsString == "getResultItem" && method.parameters.size == 1) ||
+                    (method.nameAsString == "canCraftInDimensions" && method.parameters.size == 2)
+                ) {
+                    actions += { method.annotations.removeIf { it.nameAsString.endsWith("Override") } }
+                }
+                if (method.nameAsString == "assemble" && method.parameters.size == 2 &&
+                    runCatching { method.getParameter(1).type.resolve().describe() }.getOrNull() == "net.minecraft.core.HolderLookup.Provider"
+                ) {
+                    val p0Type = method.getParameter(0).typeAsString
+                    val p0Name = method.getParameter(0).nameAsString
+                    if (type.methods.none { it.nameAsString == "assemble" && it.parameters.size == 1 }) {
+                        actions += {
+                            method.annotations.removeIf { it.nameAsString.endsWith("Override") }
+                            type.addMember(
+                                StaticJavaParser.parseMethodDeclaration(
+                                    "@Override public net.minecraft.world.item.ItemStack assemble($p0Type $p0Name) { " +
+                                        "return this.assemble($p0Name, net.minecraft.core.RegistryAccess.EMPTY); }"
+                                )
+                            )
+                        }
+                    }
+                }
+                if (method.nameAsString == "getSerializer" && method.parameters.isEmpty()) {
+                    val targetTypeStr = "$recipeSerializerFqn<? extends $abstractCooking>"
+                    actions += {
+                        method.setType(targetTypeStr)
+                        addUncheckedAndCastReturns(method, targetTypeStr)
+                    }
+                }
+                if (method.nameAsString == "getType" && method.parameters.isEmpty()) {
+                    val targetTypeStr = "$recipeTypeFqn<? extends $abstractCooking>"
+                    actions += {
+                        method.setType(targetTypeStr)
+                        addUncheckedAndCastReturns(method, targetTypeStr)
+                    }
+                }
+            }
+            if (!type.isAbstract && type.methods.none { it.nameAsString == "furnaceIcon" && it.parameters.isEmpty() } &&
+                runCatching { resolved.declaredMethods.none { it.name == "furnaceIcon" } }.getOrDefault(true)
+            ) {
+                val hasToast = type.methods.any { it.nameAsString == "getToastSymbol" && it.parameters.isEmpty() } ||
+                    runCatching { resolved.allAncestors.any { it.qualifiedName != abstractCooking && it.qualifiedName !in setOf("net.minecraft.world.item.crafting.Recipe", "net.minecraft.world.item.crafting.SingleItemRecipe") && it.typeDeclaration.orElse(null)?.declaredMethods.orEmpty().any { m -> m.name == "getToastSymbol" && m.numberOfParams == 0 } } }.getOrDefault(false)
+                val bodyExpr = if (hasToast) "this.getToastSymbol().getItem()" else "net.minecraft.world.item.Items.FURNACE"
+                actions += {
+                    type.addMember(
+                        StaticJavaParser.parseMethodDeclaration(
+                            "@Override protected net.minecraft.world.item.Item furnaceIcon() { return $bodyExpr; }"
+                        )
+                    )
+                }
+            }
+            if (!type.isAbstract && type.methods.none { it.nameAsString == "recipeBookCategory" && it.parameters.isEmpty() } &&
+                runCatching { resolved.declaredMethods.none { it.name == "recipeBookCategory" && it.numberOfParams == 0 } }.getOrDefault(true)
+            ) {
+                actions += {
+                    type.addMember(
+                        StaticJavaParser.parseMethodDeclaration(
+                            "@Override public net.minecraft.world.item.crafting.RecipeBookCategory recipeBookCategory() { return net.minecraft.world.item.crafting.RecipeBookCategories.FURNACE_MISC; }"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun blockStateRecipes(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val absBlockState = "com.aetherteam.nitrogen.recipe.recipes.AbstractBlockStateRecipe"
+        val serializerTarget = "net.minecraft.world.item.crafting.RecipeSerializer<? extends $absBlockState>"
+        val typeTarget = "net.minecraft.world.item.crafting.RecipeType<? extends $absBlockState>"
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (type.isInterface) continue
+            val resolved = runCatching { type.resolve() }.getOrNull() ?: continue
+            if (resolved.qualifiedName == absBlockState ||
+                runCatching { resolved.allAncestors.none { it.qualifiedName == absBlockState } }.getOrDefault(true)
+            ) continue
+            for (ctor in type.constructors) {
+                val inv = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
+                if (inv.isThis || inv.arguments.isEmpty()) continue
+                val p0Type = runCatching { inv.getArgument(0).calculateResolvedType().describe() }.getOrNull() ?: continue
+                if (p0Type.startsWith("net.minecraft.world.item.crafting.RecipeType<?") && !p0Type.contains(absBlockState)) {
+                    actions += {
+                        if (ctor.annotations.none { it.nameAsString == "SuppressWarnings" }) {
+                            ctor.addAnnotation(SingleMemberAnnotationExpr(Name("SuppressWarnings"), StringLiteralExpr("unchecked")))
+                        }
+                        inv.setArgument(0, CastExpr(StaticJavaParser.parseType(typeTarget), EnclosedExpr(inv.getArgument(0).clone())))
+                    }
+                }
+            }
+            for (method in type.methods) {
+                if (method.nameAsString == "getSerializer" && method.parameters.isEmpty()) {
+                    actions += {
+                        method.setType(serializerTarget)
+                        if (method.annotations.none { it.nameAsString == "SuppressWarnings" }) {
+                            method.addAnnotation(SingleMemberAnnotationExpr(Name("SuppressWarnings"), StringLiteralExpr("unchecked")))
+                        }
+                        for (ret in method.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java)) {
+                            if (ret.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) !== method) continue
+                            val expr = ret.expression.orElse(null) ?: continue
+                            if (expr is NullLiteralExpr) continue
+                            ret.setExpression(CastExpr(StaticJavaParser.parseType(serializerTarget), EnclosedExpr(expr.clone())))
+                        }
+                    }
+                }
             }
         }
     }

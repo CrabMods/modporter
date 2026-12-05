@@ -16,9 +16,17 @@ internal class Neo2612RandomPatches {
     private var used = false
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
-        for (type in unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString in setOf("RandomPatchConfiguration", "RandomPatchFeature") }) {
+        for (type in unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString in setOf("RandomPatchConfiguration", "RandomPatchFeature", "NitrogenConfiguredFeatureBuilders") }) {
             val source = runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull()
             if (source in SOURCE_TYPES) used = true
+        }
+        if (unit.imports.any { !it.isAsterisk && it.nameAsString in SOURCE_TYPES }) {
+            used = true
+        }
+        if (unit.findAll(MethodCallExpr::class.java).any { call ->
+                runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == NITROGEN_BUILDERS
+            }) {
+            used = true
         }
         fun replace(node: Expression, field: com.github.javaparser.resolution.declarations.ResolvedValueDeclaration, scope: Expression?) {
             if (!field.isField || field.name !in FIELDS || field.asField().declaringType().qualifiedName != FEATURE) return
@@ -58,8 +66,10 @@ internal class Neo2612RandomPatches {
     companion object {
         private const val FEATURE = "net.minecraft.world.level.levelgen.feature.Feature"
         private val FIELDS = setOf("FLOWER", "RANDOM_PATCH")
+        private const val NITROGEN_BUILDERS = "com.aetherteam.nitrogen.data.resources.builders.NitrogenConfiguredFeatureBuilders"
         private val SOURCE_TYPES = setOf("net.minecraft.world.level.levelgen.feature.RandomPatchFeature",
-            "net.minecraft.world.level.levelgen.feature.configurations.RandomPatchConfiguration")
+            "net.minecraft.world.level.levelgen.feature.configurations.RandomPatchConfiguration",
+            NITROGEN_BUILDERS)
         val names = SOURCE_TYPES.toList() + FEATURE
         private fun mod(project: Path) = Neo2612Datagen().modId(project)
         private fun pkg(project: Path) = "com.modporter.generated.${mod(project)}.v2612.worldgen"

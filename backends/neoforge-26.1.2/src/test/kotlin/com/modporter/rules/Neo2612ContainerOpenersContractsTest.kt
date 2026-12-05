@@ -185,6 +185,54 @@ class Neo2612ContainerOpenersContractsTest {
         assertTrue(harness.toFile().isFile)
     }
 
+    @Test fun `field initializer counter allocation works with chained constructors`() {
+        val fieldInitSource = """
+            package example;
+            public class ChestEntity {
+                private final net.minecraft.world.level.block.entity.ContainerOpenersCounter counter =
+                    new net.minecraft.world.level.block.entity.ContainerOpenersCounter() {
+                        protected void onOpen(net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos,
+                                net.minecraft.world.level.block.state.BlockState state) {}
+                        protected void onClose(net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos,
+                                net.minecraft.world.level.block.state.BlockState state) {}
+                        protected void openerCountChanged(net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos,
+                                net.minecraft.world.level.block.state.BlockState state, int before, int after) {}
+                        protected boolean isOwnContainer(net.minecraft.world.entity.player.Player player) { return true; }
+                    };
+                public ChestEntity() { this(0); }
+                public ChestEntity(int mode) {}
+                void start(net.minecraft.world.entity.player.Player player, net.minecraft.world.level.Level level,
+                        net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state) {
+                    this.counter.incrementOpeners(player, level, pos, state);
+                }
+            }
+        """
+        val fixture = blockMigrationFixture(temp, "field-init", mapOf("example/ChestEntity.java" to fieldInitSource))
+        val unit = fixture.units.single()
+        val planner = Neo2612ContainerOpenersContracts(fixture.root, fixture.units, fixture.solver)
+        fixture.units.forEach { planner.plan(it).forEach { action -> action() } }
+        applyReprints(unit, planner.reprints(unit))
+        val printed = fixture.printed().single()
+        assertPrintMatches(unit, printed)
+        assertContains(printed, "com.modporter.generated.example.v2612.container.LegacyContainerOpenersCounter() {")
+        assertContains(printed, "com.modporter.generated.example.v2612.container.LegacyContainerOpenersCounter.incrementOpeners(this.counter, player, level, pos, state)")
+        val printedOwn = unit.findAll(MethodDeclaration::class.java).single { it.nameAsString == "isOwnContainer" }
+        assertTrue(printedOwn.isPublic)
+        assertFalse(printedOwn.isProtected)
+
+        fixture.root.resolve("src/main/java/example/ChestEntity.java").writeText(printed)
+        val generated = planner.generated().entries.single()
+        generated.key.parent.createDirectories()
+        generated.key.writeText(generated.value)
+        val classes = fixture.root.resolve("classes").createDirectories()
+        val javaFiles = listOf(fixture.root.resolve("api"), fixture.root.resolve("src/main/java")).flatMap { root ->
+            Files.walk(root).use { stream -> stream.filter { it.extension == "java" }.toList() }
+        }
+        val diagnostics = java.io.ByteArrayOutputStream()
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, diagnostics, diagnostics,
+            *(listOf("-encoding", "UTF-8", "-d", classes.toString()) + javaFiles.map { it.toString() }).toTypedArray()), diagnostics.toString("UTF-8"))
+    }
+
     @Test fun `counter field escape refuses before mutation`() {
         val fixture = blockMigrationFixture(temp, "escape", mapOf("example/Fridge.java" to source(escape = true)))
         assertFailsWith<IllegalArgumentException> {

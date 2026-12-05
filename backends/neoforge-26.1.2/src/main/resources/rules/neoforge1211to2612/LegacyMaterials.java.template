@@ -3,6 +3,7 @@ package @PACKAGE@;
 
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import java.util.Comparator;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
@@ -22,8 +23,41 @@ public final class LegacyMaterials {
      * (`minecraft:single` sources); the same file, codec and atlas location stitch them in 26.1.2.
      */
     private static final Set<String> CHEST_SPRITES = Set.of(@CHEST_SPRITES@);
+    private static final Map<Identifier, Set<String>> SHEET_SPRITES = Map.ofEntries(@SHEET_SPRITES@);
+    private static final Set<String> VANILLA_CHEST_SPRITES = Set.of(
+        "minecraft:entity/chest/ender",
+        "minecraft:entity/chest/normal",
+        "minecraft:entity/chest/normal_left",
+        "minecraft:entity/chest/normal_right",
+        "minecraft:entity/chest/trapped",
+        "minecraft:entity/chest/trapped_left",
+        "minecraft:entity/chest/trapped_right",
+        "minecraft:entity/chest/christmas",
+        "minecraft:entity/chest/christmas_left",
+        "minecraft:entity/chest/christmas_right"
+    );
 
     private LegacyMaterials() {}
+
+    /** Port of 1.21.1 Sheets#chooseMaterial(BlockEntity, ChestType, boolean) onto 26.1.2 Sheets#chooseSprite. */
+    public static Material chooseChestMaterial(
+        net.minecraft.world.level.block.entity.BlockEntity blockEntity,
+        net.minecraft.world.level.block.state.properties.ChestType chestType,
+        boolean holiday
+    ) {
+        net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType type;
+        if (blockEntity instanceof net.minecraft.world.level.block.entity.EnderChestBlockEntity) {
+            type = net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType.ENDER_CHEST;
+        } else if (holiday) {
+            type = net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType.CHRISTMAS;
+        } else if (blockEntity instanceof net.minecraft.world.level.block.entity.TrappedChestBlockEntity) {
+            type = net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType.TRAPPED;
+        } else {
+            type = net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType.REGULAR;
+        }
+        SpriteId sprite = Sheets.chooseSprite(type, chestType);
+        return new Material(sprite.atlasLocation(), sprite.texture());
+    }
 
     /**
      * 1.21.1 net.minecraft.client.resources.model.Material of a blocks atlas texture, member for member: the first
@@ -58,6 +92,14 @@ public final class LegacyMaterials {
         }
 
         public TextureAtlasSprite sprite() {
+            if (Sheets.CHEST_SHEET.equals(this.atlasLocation)
+                && (CHEST_SPRITES.contains(this.texture.toString()) || VANILLA_CHEST_SPRITES.contains(this.texture.toString()))) {
+                return net.minecraft.client.Minecraft.getInstance().getAtlasManager().get(new SpriteId(this.atlasLocation, this.texture));
+            }
+            Set<String> sheetSprites = SHEET_SPRITES.get(this.atlasLocation);
+            if (sheetSprites != null && sheetSprites.contains(this.texture.toString())) {
+                return net.minecraft.client.Minecraft.getInstance().getAtlasManager().get(new SpriteId(this.atlasLocation, this.texture));
+            }
             this.requireBlocks();
             return LegacyAtlases.block(this.texture);
         }

@@ -130,4 +130,31 @@ class Neo2612RegistrationContractsTest {
         assertTrue(file.readText().contains("Items.normal(modporterRegistrationId"))
         assertTrue(file.readText().contains(".setId("))
     }
+
+    @Test fun `nested static supplier wrappers and higher-order Function helpers carry registration ids`() {
+        val (result, file) = run("""
+            static Item FIRST = register("first", () -> new Item(new Item.Properties()));
+            static Item SECOND = baseRegister("second", () -> new Item(new Item.Properties()), Items::wrapItem);
+            private static <V extends Item> V baseRegister(
+                    String name,
+                    Supplier<V> item,
+                    java.util.function.Function<V, Supplier<? extends Item>> derived) {
+                V registered = ITEMS.register(name, item);
+                ITEMS.register(name + "_derived", derived.apply(registered));
+                return registered;
+            }
+            private static Item register(String name, Supplier<Item> item) {
+                return baseRegister(name, item, Items::wrapItem);
+            }
+            private static <B extends Item> Supplier<Item> wrapItem(final B target) {
+                return () -> new Item(new Item.Properties());
+            }
+        """.trimIndent())
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue(output.contains("Function<net.minecraft.resources.Identifier, V>"), output)
+        assertTrue(output.contains("Function<net.minecraft.resources.Identifier, Item>"), output)
+        assertTrue(output.contains("Function<V, java.util.function.Function<net.minecraft.resources.Identifier, ? extends Item>>"), output)
+        assertEquals(3, Regex("\\.setId\\(").findAll(output).count(), output)
+    }
 }

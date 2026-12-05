@@ -7,23 +7,24 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
 
 /**
- * The 1.21.1 NeoForge model element builder (ModelBuilder.ElementBuilder: from/to, shade, faces with texture, cull face,
- * tint index, uvs and emissivity), written as the element JSON both versions read. A 1.21.1 face emissivity was a block
- * and a sky light the vertex light was raised to per component, on the sub-level smooth light
- * (IVertexConsumerExtension#applyBakedLighting). 26.1.2 keeps one {@code light_emission} that raises both components to
- * that level after truncating the smooth light to whole levels (LightCoordsUtil#lightCoordsWithEmission). Equal block and
- * sky light 0..15 is that level (the truncation is platform behaviour, as for vanilla; 11-18 library decision); unequal
- * levels have no 26.1.2 form and are rejected when the model is written, as are levels outside 0..15, which 1.21.1
- * ExtraFaceData.CODEC (intRange 0..15) refused to encode.
+ * The 1.21.1 NeoForge model element builder (ModelBuilder.ElementBuilder: from/to, shade, rotation, faces with texture, cull face,
+ * rotation, tint index, uvs and emissivity), written as element JSON. A 1.21.1 face emissivity was a block and sky light
+ * raised per component on sub-level smooth light (IVertexConsumerExtension#applyBakedLighting).
  */
 public final class ElementBuilder<T> {
+    private static final boolean FACE_LIGHT_MIXINS = @FACE_LIGHT_MIXINS@;
     private final T owner;
     private float[] from = {0, 0, 0};
     private float[] to = {16, 16, 16};
     private boolean shade = true;
+    private int blockLight;
+    private int skyLight;
+    private RotationBuilder rotation;
     private final Map<Direction, FaceBuilder> faces = new LinkedHashMap<>();
 
     ElementBuilder(T owner) {
@@ -56,8 +57,31 @@ public final class ElementBuilder<T> {
         return faces.computeIfAbsent(direction, ignored -> new FaceBuilder());
     }
 
+    public RotationBuilder rotation() {
+        if (this.rotation == null) this.rotation = new RotationBuilder();
+        return this.rotation;
+    }
+
     public ElementBuilder<T> shade(boolean shade) {
         this.shade = shade;
+        return this;
+    }
+
+    public ElementBuilder<T> emissivity(int blockLight, int skyLight) {
+        this.blockLight = blockLight;
+        this.skyLight = skyLight;
+        return this;
+    }
+
+    public ElementBuilder<T> allFaces(BiConsumer<Direction, FaceBuilder> action) {
+        Objects.requireNonNull(action, "Action must not be null");
+        for (Direction direction : Direction.values()) action.accept(direction, face(direction));
+        return this;
+    }
+
+    public ElementBuilder<T> faces(BiConsumer<Direction, FaceBuilder> action) {
+        Objects.requireNonNull(action, "Action must not be null");
+        for (Map.Entry<Direction, FaceBuilder> entry : faces.entrySet()) action.accept(entry.getKey(), entry.getValue());
         return this;
     }
 
@@ -75,11 +99,32 @@ public final class ElementBuilder<T> {
         return array;
     }
 
+    private static void addLight(JsonObject target, Object model, String what, int blockLight, int skyLight) {
+        if (blockLight == 0 && skyLight == 0) return;
+        if (blockLight < 0 || blockLight > 15 || skyLight < 0 || skyLight > 15) {
+            throw new IllegalStateException(what + " of model " + model + " has emissivity " + blockLight + "/" + skyLight
+                    + " outside 0..15, which 1.21.1 ExtraFaceData.CODEC refused to encode");
+        }
+        JsonObject data = new JsonObject();
+        if (blockLight == skyLight && (!FACE_LIGHT_MIXINS || blockLight == 15)) {
+            data.addProperty("light_emission", blockLight);
+        } else if (FACE_LIGHT_MIXINS) {
+            data.addProperty("modporter_block_light", blockLight);
+            data.addProperty("modporter_sky_light", skyLight);
+        } else {
+            throw new IllegalStateException(what + " of model " + model + " has emissivity " + blockLight + "/" + skyLight
+                    + ": only equal block and sky light has a 26.1.2 light_emission");
+        }
+        target.add("neoforge_data", data);
+    }
+
     JsonObject toJson(Object model) {
         JsonObject element = new JsonObject();
         element.add("from", vector(from));
         element.add("to", vector(to));
+        if (rotation != null) element.add("rotation", rotation.toJson());
         if (!shade) element.addProperty("shade", false);
+        addLight(element, model, "Element", blockLight, skyLight);
         JsonObject written = new JsonObject();
         for (Direction direction : Direction.values()) {
             FaceBuilder face = faces.get(direction);
@@ -89,11 +134,57 @@ public final class ElementBuilder<T> {
         return element;
     }
 
+    public final class RotationBuilder {
+        private float[] origin = {0, 0, 0};
+        private Direction.Axis axis;
+        private float angle;
+        private boolean rescale;
+
+        private RotationBuilder() {}
+
+        public RotationBuilder origin(float x, float y, float z) {
+            this.origin = new float[] {x, y, z};
+            return this;
+        }
+
+        public RotationBuilder axis(Direction.Axis axis) {
+            this.axis = Objects.requireNonNull(axis, "Axis must not be null");
+            return this;
+        }
+
+        public RotationBuilder angle(float angle) {
+            if (angle != 0.0F && Mth.abs(angle) != 22.5F && Mth.abs(angle) != 45.0F) {
+                throw new IllegalArgumentException("Invalid rotation " + angle + " found, only -45/-22.5/0/22.5/45 allowed");
+            }
+            this.angle = angle;
+            return this;
+        }
+
+        public RotationBuilder rescale(boolean rescale) {
+            this.rescale = rescale;
+            return this;
+        }
+
+        public ElementBuilder<T> end() {
+            return ElementBuilder.this;
+        }
+
+        private JsonObject toJson() {
+            JsonObject rot = new JsonObject();
+            rot.add("origin", vector(origin));
+            rot.addProperty("axis", Objects.requireNonNull(axis, "Rotation axis must not be null").getSerializedName());
+            rot.addProperty("angle", number(angle));
+            if (rescale) rot.addProperty("rescale", true);
+            return rot;
+        }
+    }
+
     public final class FaceBuilder {
         private Direction cullface;
         private int tintindex = -1;
         private String texture;
         private float[] uvs;
+        private ModelBuilder.FaceRotation rotation = ModelBuilder.FaceRotation.ZERO;
         private int blockLight;
         private int skyLight;
 
@@ -120,6 +211,11 @@ public final class ElementBuilder<T> {
             return this;
         }
 
+        public FaceBuilder rotation(ModelBuilder.FaceRotation rot) {
+            this.rotation = Objects.requireNonNull(rot, "Rotation must not be null");
+            return this;
+        }
+
         public FaceBuilder emissivity(int blockLight, int skyLight) {
             this.blockLight = blockLight;
             this.skyLight = skyLight;
@@ -142,20 +238,9 @@ public final class ElementBuilder<T> {
                 face.add("uv", array);
             }
             if (cullface != null) face.addProperty("cullface", cullface.getSerializedName());
+            if (rotation != ModelBuilder.FaceRotation.ZERO) face.addProperty("rotation", rotation.rotation);
             if (tintindex != -1) face.addProperty("tintindex", tintindex);
-            if (blockLight != 0 || skyLight != 0) {
-                if (blockLight < 0 || blockLight > 15 || skyLight < 0 || skyLight > 15) {
-                    throw new IllegalStateException("Face " + direction + " of model " + model + " has emissivity " + blockLight + "/" + skyLight
-                            + " outside 0..15, which 1.21.1 ExtraFaceData.CODEC refused to encode");
-                }
-                if (blockLight != skyLight) {
-                    throw new IllegalStateException("Face " + direction + " of model " + model + " has emissivity " + blockLight + "/" + skyLight
-                            + ": only equal block and sky light has a 26.1.2 light_emission");
-                }
-                JsonObject data = new JsonObject();
-                data.addProperty("light_emission", blockLight);
-                face.add("neoforge_data", data);
-            }
+            addLight(face, model, "Face " + direction, blockLight, skyLight);
             return face;
         }
     }

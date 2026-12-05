@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.util.ARGB;
+import net.minecraft.util.Mth;
+
+/**
+ * Tracks 1.21.1 global GUI tint state (`GuiGraphics#setColor` / GUI `RenderSystem.setShaderColor`)
+ * across helper methods until the next reset or draw-color tint in 26.1.2 `GuiGraphicsExtractor`.
+ */
+public final class LegacyGuiTint {
+    private static int currentColor = -1;
+
+    private LegacyGuiTint() {
+    }
+
+    public static void setColor(float red, float green, float blue, float alpha) {
+        currentColor = ARGB.colorFromFloat(
+            Mth.clamp(alpha, 0.0F, 1.0F),
+            Mth.clamp(red, 0.0F, 1.0F),
+            Mth.clamp(green, 0.0F, 1.0F),
+            Mth.clamp(blue, 0.0F, 1.0F)
+        );
+    }
+
+    public static void reset() {
+        currentColor = -1;
+    }
+
+    public static int currentColor() {
+        return currentColor;
+    }
+}

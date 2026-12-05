@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.invoke.MethodHandles;
+import java.util.Map;
+import net.minecraft.world.entity.EntityFluidInteraction;
+import net.neoforged.neoforge.fluids.FluidType;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+
+@Mixin(EntityFluidInteraction.class)
+public abstract class LegacyEntityFluidInteractionMixin implements @ACCESS@ {
+    @Shadow @Final private Map<FluidType, Object> trackerByFluid;
+
+    @Override
+    public void modporter$setFluidTypeHeight(FluidType type, double height) {
+        @HELPER@.applyHeight((EntityFluidInteraction) (Object) this, this.trackerByFluid, MethodHandles.lookup(), type, height);
+    }
+
+    @Override
+    public FluidType modporter$setEyeFluidType(FluidType type) {
+        return @HELPER@.applyEyeFluid((EntityFluidInteraction) (Object) this, this.trackerByFluid, MethodHandles.lookup(), type);
+    }
+}

@@ -18,12 +18,12 @@ public final class LegacyGuiCalls {
     /** 1.21.1 blit(texture, x, y, width, height, u, v, uWidth, vHeight, textureWidth, textureHeight). */
     public static void blitRegion(GuiGraphicsExtractor graphics, Identifier texture, int x, int y, int width, int height,
                                   float u, float v, int uWidth, int vHeight, int textureWidth, int textureHeight) {
-        graphics.blit(RenderPipelines.GUI_TEXTURED, texture, x, y, u, v, width, height, uWidth, vHeight, textureWidth, textureHeight);
+        graphics.blit(RenderPipelines.GUI_TEXTURED, texture, x, y, u, v, width, height, uWidth, vHeight, textureWidth, textureHeight@TINT_COLOR_ARG@);
     }
 
     /** 1.21.1 blit(x, y, 0, width, height, sprite). */
     public static void blitSprite(GuiGraphicsExtractor graphics, int x, int y, int width, int height, TextureAtlasSprite sprite) {
-        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, x, y, width, height);
+        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, x, y, width, height@TINT_COLOR_ARG@);
     }
 
     /** 1.21.1 blit(x, y, 0, width, height, sprite, red, green, blue, alpha). */

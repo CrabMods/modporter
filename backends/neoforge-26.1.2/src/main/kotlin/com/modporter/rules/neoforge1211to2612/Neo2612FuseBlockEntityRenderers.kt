@@ -51,8 +51,7 @@ class Neo2612FuseBlockEntityRenderers(
         val dispatcherImport: com.github.javaparser.ast.ImportDeclaration?,
         val contextGetters: List<MethodCallExpr>,
         val render: MethodDeclaration,
-        val fuseCall: MethodCallExpr,
-        val fuseVariable: VariableDeclarator,
+        val fuseCalls: List<MethodCallExpr>,
         val helper: MethodCallExpr,
         val blockState: Expression
     )
@@ -122,18 +121,31 @@ class Neo2612FuseBlockEntityRenderers(
             val fuseVariables = render.findAll(VariableDeclarator::class.java).filter { variable ->
                 val call = variable.initializer.orElse(null) as? MethodCallExpr ?: return@filter false
                 variable.type.isPrimitiveType && variable.type.asPrimitiveType().type.name == "INT" &&
-                    call.nameAsString == "getFuse" && call.arguments.isEmpty() && call.scope.map { own(it, entity) }.orElse(false) &&
-                    owner(call) == PRIMED_TNT
+                    call.nameAsString == "getFuse" && call.arguments.isEmpty() && call.scope.map { own(it, entity) }.orElse(false)
             }
-            require(fuseVariables.size == 1) {
-                "A raw-fuse block renderer needs one int local initialized by its entity's PrimedTnt#getFuse(): ${renderer.nameAsString}.${render.nameAsString}"
+            val directFuseCalls = if (fuseVariables.isEmpty()) {
+                render.findAll(MethodCallExpr::class.java).filter { call ->
+                    call.nameAsString == "getFuse" && call.arguments.isEmpty() &&
+                        call.parentNode.orElse(null) !is VariableDeclarator &&
+                        call.scope.map { own(it, entity) }.orElse(false) &&
+                        runCatching { call.calculateResolvedType().describe() == "int" }.getOrDefault(true)
+                }
+            } else {
+                emptyList()
             }
-            val fuseVariable = fuseVariables.single()
-            val fuseCall = fuseVariable.initializer.orElseThrow() as MethodCallExpr
-            require(rawFuseFlash(helper.getArgument(5), fuseVariable)) {
-                "The TNT white-overlay predicate must be exactly `${fuseVariable.nameAsString} / 5 % 2 == 0`: $helper"
+            require(fuseVariables.size == 1 || (fuseVariables.isEmpty() && directFuseCalls.isNotEmpty())) {
+                "A raw-fuse block renderer needs one int local initialized by getFuse() or direct entity.getFuse() reads: ${renderer.nameAsString}.${render.nameAsString}"
             }
-            val permittedEntityReads = listOf(fuseCall.scope.orElseThrow(), baseRenders.single().getArgument(0))
+            val fuseVariable = fuseVariables.singleOrNull()
+            val fuseCalls = if (fuseVariable != null) {
+                listOf(fuseVariable.initializer.orElseThrow() as MethodCallExpr)
+            } else {
+                directFuseCalls
+            }
+            require(rawFuseFlash(helper.getArgument(5), fuseVariable, entity)) {
+                "The TNT white-overlay predicate must be exactly `<fuse> / 5 % 2 == 0`: $helper"
+            }
+            val permittedEntityReads = fuseCalls.map { it.scope.orElseThrow() } + baseRenders.single().getArgument(0)
             val entityReads = render.findAll(NameExpr::class.java).filter { own(it, entity) }
             require(entityReads.all { read -> permittedEntityReads.any { it === read } }) {
                 "The raw-fuse render body has a live entity read outside getFuse and the base render: " +
@@ -198,7 +210,7 @@ class Neo2612FuseBlockEntityRenderers(
             }
 
             val oldImport = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == BLOCK_RENDER_DISPATCHER }
-            val contract = Contract(unit, renderer, field, fieldType, oldImport, getters, render, fuseCall, fuseVariable, helper, blockState)
+            val contract = Contract(unit, renderer, field, fieldType, oldImport, getters, render, fuseCalls, helper, blockState)
             contracts += contract
             plans.getOrPut(unit) { mutableListOf() } += { applyPlan(contract) }
             late.getOrPut(unit) { mutableListOf() } += { applyLate(contract) }
@@ -236,9 +248,13 @@ class Neo2612FuseBlockEntityRenderers(
         render.setName(SUBMIT_HOOK)
         render.addParameter(stateType.clone(), stateName)
         render.addParameter(StaticJavaParser.parseType(SUBMIT_NODE_COLLECTOR), collectorName)
-        check(contract.fuseCall.replace(StaticJavaParser.parseExpression<Expression>("$stateName.modporterRawFuse"))) {
-            "Cannot replace the bound PrimedTnt#getFuse() read"
+        val primaryFuse = contract.fuseCalls.first()
+        for (fuseCall in contract.fuseCalls) {
+            check(fuseCall.replace(StaticJavaParser.parseExpression<Expression>("$stateName.modporterRawFuse"))) {
+                "Cannot replace the bound getFuse() read"
+            }
         }
+        primaryFuse.setParentNode(null)
 
         val poseArgument = contract.helper.getArgument(2)
         val lightArgument = contract.helper.getArgument(4)
@@ -274,7 +290,7 @@ class Neo2612FuseBlockEntityRenderers(
         ).asMethodDeclaration()
         val fusePlaceholder = extraction.findAll(MethodCallExpr::class.java).single { it.nameAsString == "__modporterFuseSource" }
         val blockPlaceholder = extraction.findAll(MethodCallExpr::class.java).single { it.nameAsString == "__modporterBlockSource" }
-        check(fusePlaceholder.replace(contract.fuseCall)) { "Cannot move the bound fuse read into extraction" }
+        check(fusePlaceholder.replace(primaryFuse)) { "Cannot move the bound fuse read into extraction" }
         check(blockPlaceholder.replace(contract.blockState)) { "Cannot move the bound block state into extraction" }
         contract.renderer.addMember(extraction)
     }
@@ -285,7 +301,7 @@ class Neo2612FuseBlockEntityRenderers(
         if (descriptions[1] != "float" || descriptions[2] != "float" || descriptions[3] != POSE_STACK ||
             descriptions[4] != MULTI_BUFFER_SOURCE || descriptions[5] != "int") return false
         val entity = runCatching { method.getParameter(0).type.resolve().asReferenceType() }.getOrNull() ?: return false
-        return entity.qualifiedName == PRIMED_TNT || entity.allAncestors.any { it.qualifiedName == PRIMED_TNT }
+        return entity.qualifiedName == ENTITY || entity.allAncestors.any { it.qualifiedName == ENTITY }
     }
 
     private fun inherits(renderer: ClassOrInterfaceDeclaration, type: String): Boolean = runCatching {
@@ -348,15 +364,19 @@ class Neo2612FuseBlockEntityRenderers(
         return owner.findAll(node.javaClass).firstOrNull { it.range.orElse(null) == range } as T?
     }
 
-    private fun rawFuseFlash(expression: Expression, variable: VariableDeclarator): Boolean {
+    private fun rawFuseFlash(expression: Expression, variable: VariableDeclarator?, entity: Parameter): Boolean {
         val equals = expression as? BinaryExpr ?: return false
         if (equals.operator != BinaryExpr.Operator.EQUALS || equals.right.toString() != "0") return false
         val modulo = equals.left as? BinaryExpr ?: return false
         if (modulo.operator != BinaryExpr.Operator.REMAINDER || modulo.right.toString() != "2") return false
         val division = modulo.left as? BinaryExpr ?: return false
         if (division.operator != BinaryExpr.Operator.DIVIDE || division.right.toString() != "5") return false
-        val fuse = division.left as? NameExpr ?: return false
-        return local(fuse) === variable
+        return when (val target = division.left) {
+            is NameExpr -> variable != null && local(target) === variable
+            is MethodCallExpr -> variable == null && target.nameAsString == "getFuse" &&
+                target.arguments.isEmpty() && target.scope.map { own(it, entity) }.orElse(false)
+            else -> false
+        }
     }
 
     private fun stableDefaultBlockState(expression: Expression): Boolean {
@@ -390,6 +410,7 @@ class Neo2612FuseBlockEntityRenderers(
     }
 
     companion object {
+        const val ENTITY = "net.minecraft.world.entity.Entity"
         const val ENTITY_RENDERER = "net.minecraft.client.renderer.entity.EntityRenderer"
         const val ENTITY_RENDERER_CONTEXT = "net.minecraft.client.renderer.entity.EntityRendererProvider.Context"
         const val PRIMED_TNT = "net.minecraft.world.entity.item.PrimedTnt"

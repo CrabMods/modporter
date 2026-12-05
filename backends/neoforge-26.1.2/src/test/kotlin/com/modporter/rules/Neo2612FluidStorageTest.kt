@@ -318,6 +318,54 @@ class Neo2612FluidStorageTest {
         val before=file.readText();val result=migrate(source)
         assertTrue(result.errors.any { "project-owned journaled" in it },result.errors.joinToString());assertEquals(before,file.readText())
     }
+
+    @Test fun `anonymous FluidTank with resource-only static helper filter and pure super fill drain guard succeeds while getAmount fails`() {
+        val api = api()
+        put(api, "example/Helper.java", """
+            package example;
+            import net.neoforged.neoforge.fluids.FluidStack;
+            public class Helper {
+                public static boolean isAllowed(FluidStack stack) { return stack.getFluidType().isLighterThanAir(); }
+                public static boolean hasEnough(FluidStack stack) { return stack.getAmount() > 0; }
+            }
+        """)
+        val good = project("anon-helper-ok")
+        val goodFile = put(good, "src/main/java/example/PoolTank.java", """
+            package example;
+            $declarations
+            class PoolTank {
+                boolean active() { return true; }
+                FluidTank make() {
+                    return new FluidTank(1000, f -> Helper.isAllowed(f)) {
+                        public int fill(FluidStack resource, IFluidHandler.FluidAction action) {
+                            return active() ? super.fill(resource, action) : 0;
+                        }
+                        public FluidStack drain(int amount, IFluidHandler.FluidAction action) {
+                            return active() ? super.drain(amount, action) : FluidStack.EMPTY;
+                        }
+                        @Override protected void onContentsChanged() { super.onContentsChanged(); }
+                    };
+                }
+            }
+        """)
+        val accepted = migrate(good)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        assertContains(goodFile.readText(), "LegacyFluidTank(1000, f -> Helper.isAllowed(f))")
+        assertContains(goodFile.readText(), "onCommittedContentsChanged")
+
+        val bad = project("anon-helper-bad")
+        val badFile = put(bad, "src/main/java/example/PoolTank.java", """
+            package example;
+            $declarations
+            class PoolTank {
+                FluidTank make() { return new FluidTank(1000, f -> Helper.hasEnough(f)); }
+            }
+        """)
+        val before = badFile.readText()
+        val refused = migrate(bad)
+        assertTrue(refused.errors.any { "resource-only contract" in it }, refused.errors.joinToString())
+        assertEquals(before, badFile.readText())
+    }
     @Test fun `constructor-bound setFluid observers queue with contents notifications and mutable observers refuse`() {
         val observer = """
             package example;
@@ -461,5 +509,47 @@ class Neo2612FluidStorageTest {
         assertContains(helper, "public static void registerItem(")
         assertContains(helper, "public static IFluidHandlerItem open(ItemStack stack)")
         assertContains(helper, "public static IFluidHandlerItem inPlace(ItemStack stack)")
+    }
+
+    @Test fun `project IFluidHandler helper returning owned FluidTank or null satisfies block capability registration while external helper refuses`() {
+        val good = project("handler-helper-ok")
+        val file = put(good, "src/main/java/example/Pool.java", """
+            package example;
+            import net.neoforged.neoforge.fluids.capability.IFluidHandler;
+            $declarations
+            class Pool {
+                private final FluidTank tank = new FluidTank(1000);
+                public IFluidHandler fluidHandler(boolean active) {
+                    return active ? this.tank : null;
+                }
+                static void register(RegisterCapabilitiesEvent event) {
+                    event.registerBlockEntity(Capabilities.FluidHandler.BLOCK, new Object(), (Pool pool, net.minecraft.core.Direction side) -> pool.fluidHandler(side != null));
+                }
+            }
+        """)
+        val okResult = migrate(good)
+        assertTrue(okResult.errors.isEmpty(), okResult.errors.joinToString())
+        val text = file.readText()
+        StaticJavaParser.parse(text)
+        assertContains(text, "LegacyFluidHandler.nativeOf(pool.fluidHandler(side != null))")
+
+        val bad = project("handler-helper-bad")
+        val badFile = put(bad, "src/main/java/example/Pool.java", """
+            package example;
+            import net.neoforged.neoforge.fluids.capability.IFluidHandler;
+            $declarations
+            class Pool {
+                public IFluidHandler fluidHandler() {
+                    return library.Tanks.create();
+                }
+                static void register(RegisterCapabilitiesEvent event) {
+                    event.registerBlockEntity(Capabilities.FluidHandler.BLOCK, new Object(), (Pool pool, net.minecraft.core.Direction side) -> pool.fluidHandler());
+                }
+            }
+        """)
+        val before = badFile.readText()
+        val refused = migrate(bad)
+        assertTrue(refused.errors.any { "project-owned journaled" in it }, refused.errors.joinToString())
+        assertEquals(before, badFile.readText())
     }
 }

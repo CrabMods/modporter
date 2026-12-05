@@ -12,7 +12,6 @@ import java.nio.file.Path
 internal class Neo2612EntityDrops(private val project: Path, private val units: List<CompilationUnit>, private val types: TypeSolver) {
     private var used=false
     private var hangingUsed=false
-    private val createSnapshot=Neo2612CreateSourceSnapshot()
     private val root="net.minecraft.world.entity.Entity"
     private val hanging="net.minecraft.world.entity.decoration.HangingEntity"
     private val params=setOf(listOf("net.minecraft.world.level.ItemLike"),listOf("net.minecraft.world.level.ItemLike","int"),
@@ -41,7 +40,8 @@ internal class Neo2612EntityDrops(private val project: Path, private val units: 
             val resolved=Neo2612Resolution.method(call,types)
             if(parameters(resolved) !in params || !entity(resolved.declaringType()))continue
             overrides()
-            require(resolved.declaringType().qualifiedName==root) {"Drop receiver uses a non-default source override: $call"}
+            val declaringName = resolved.declaringType().qualifiedName
+            require(declaringName == root || declaringName == hanging) {"Drop receiver uses a non-default source override: $call"}
             val scope=call.scope.orElse(null)
             val receiver=when(scope) {
                 null,is SuperExpr -> {
@@ -56,15 +56,11 @@ internal class Neo2612EntityDrops(private val project: Path, private val units: 
             }
             val declaration=if(receiver is ThisExpr) call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow().resolve()
                 else Neo2612Resolution.type(receiver,types).asReferenceType().typeDeclaration.orElseThrow()
-            // The one-argument Entity method dispatches to HangingEntity's two-argument override on this pinned receiver.
-            val blueprint = scope == null && parameters(resolved) == listOf("net.minecraft.world.item.ItemStack") &&
-                declaration.qualifiedName == "com.simibubi.create.content.equipment.blueprint.BlueprintEntity" &&
-                createSnapshot.matches(project)
-            require(blueprint || (entity(declaration) && declaration.qualifiedName!=root && declaration.qualifiedName!=hanging &&
-                declaration.allAncestors.none{it.qualifiedName==hanging})) {
+            val isHanging = declaration.qualifiedName == hanging || declaration.allAncestors.any { it.qualifiedName == hanging }
+            require(isHanging || (declaringName == root && entity(declaration) && declaration.qualifiedName != root)) {
                 "Drop receiver may be HangingEntity, whose source body has no empty/client guard: $call"
             }
-            val adapter = if (blueprint) {
+            val adapter = if (isHanging) {
                 hangingUsed = true
                 "LegacyHangingEntityDrops"
             } else {

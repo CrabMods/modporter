@@ -253,7 +253,7 @@ public class LegacyHumanoidModel<T extends LivingEntity> extends LegacyAgeableLi
         LegacyModelParts.copyFrom(this.hat, this.head);
     }
 
-    private void poseRightArm(T entity) {
+    protected void poseRightArm(T entity) {
         switch (this.rightArmPose) {
             case EMPTY:
                 this.rightArm.yRot = 0.0F;
@@ -298,7 +298,7 @@ public class LegacyHumanoidModel<T extends LivingEntity> extends LegacyAgeableLi
         }
     }
 
-    private void poseLeftArm(T entity) {
+    protected void poseLeftArm(T entity) {
         switch (this.leftArmPose) {
             case EMPTY:
                 this.leftArm.yRot = 0.0F;
@@ -432,7 +432,7 @@ public class LegacyHumanoidModel<T extends LivingEntity> extends LegacyAgeableLi
         return this.head;
     }
 
-    private HumanoidArm getAttackArm(T entity) {
+    protected HumanoidArm getAttackArm(T entity) {
         HumanoidArm mainArm = entity.getMainArm();
         return entity.swingingArm == InteractionHand.MAIN_HAND ? mainArm : mainArm.getOpposite();
     }

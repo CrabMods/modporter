@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import com.mojang.serialization.JsonOps;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import net.minecraft.client.renderer.Sheets;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.block.dispatch.VariantSelector;
+import net.minecraft.client.renderer.block.dispatch.multipart.Condition;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.texture.TextureAtlas;
@@ -24,6 +28,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.RandomSource;
+import net.minecraft.util.StrictJsonParser;
 import net.minecraft.util.TriState;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.LeavesBlock;
@@ -67,6 +72,14 @@ public final class LegacyBlockLayers {
      */
     private static final Map<String, Map<String, String>> VARIANT_LAYERS = Map.ofEntries(
         @VARIANT_LAYERS@
+    );
+    private record MultipartSelector(String whenJson, String layer) {}
+    /**
+     * Blocks whose multipart selectors use different 1.21.1 render_types across selectors: selector condition + layer,
+     * mapped 1:1 to MultiPartModel's matched selector parts in 26.1.2.
+     */
+    private static final Map<String, List<MultipartSelector>> MULTIPART_LAYERS = Map.ofEntries(
+        @MULTIPART_LAYERS@
     );
     /** Classes whose source getRenderShape returned the constant ENTITYBLOCK_ANIMATED, or that inherited it from a vanilla class. */
     private static final Set<String> ENTITY_BLOCK_ANIMATED = Set.of(@ENTITY_BLOCK_ANIMATED@);
@@ -138,7 +151,9 @@ public final class LegacyBlockLayers {
 
     /** The model under this hook's re-layering wrapper. */
     public static BlockStateModel unwrap(BlockStateModel model) {
-        return model instanceof Layered layered ? layered.delegate : model;
+        if (model instanceof Layered layered) return layered.delegate;
+        if (model instanceof MultipartLayered multipart) return multipart.delegate;
+        return model;
     }
 
     /**
@@ -166,12 +181,34 @@ public final class LegacyBlockLayers {
             Identifier id = BuiltInRegistries.BLOCK.getKey(block);
             if (!NAMESPACE.equals(id.getNamespace())) continue;
             boolean needsPerQuadModel = PER_QUAD_MODELS.contains(id.toString());
+            List<MultipartSelector> multipart = MULTIPART_LAYERS.get(id.toString());
+            List<Predicate<BlockState>> predicates = null;
+            if (multipart != null) {
+                predicates = new ArrayList<>(multipart.size());
+                for (MultipartSelector selector : multipart) {
+                    if (selector.whenJson().isEmpty()) {
+                        predicates.add(ignored -> true);
+                    } else {
+                        Condition condition = Condition.CODEC.parse(JsonOps.INSTANCE, StrictJsonParser.parse(selector.whenJson()))
+                            .getOrThrow(IllegalStateException::new);
+                        predicates.add(condition.instantiate(block.getStateDefinition()));
+                    }
+                }
+            }
             for (BlockState state : block.getStateDefinition().getPossibleStates()) {
                 BlockStateModel model = models.get(state);
                 if (needsPerQuadModel && !(model instanceof Prelayered)) {
                     throw new IllegalStateException("Missing legacy per-quad model for " + state);
                 }
                 if (model == null) continue;
+                if (multipart != null && !entityBlockAnimated(state) && !(model instanceof Prelayered)) {
+                    List<String> matched = new ArrayList<>(multipart.size());
+                    for (int i = 0; i < multipart.size(); i++) {
+                        if (predicates.get(i).test(state)) matched.add(multipart.get(i).layer());
+                    }
+                    models.put(state, new MultipartLayered(model, block, id.toString(), List.copyOf(matched)));
+                    continue;
+                }
                 models.put(state, entityBlockAnimated(state) ? new ParticleOnly(model) : model instanceof Prelayered ? model : new Layered(model, block, id.toString(), variantLayer(state, id.toString())));
             }
         }
@@ -308,6 +345,89 @@ public final class LegacyBlockLayers {
         private int flags(int source) {
             int flags = source & ~BakedQuad.FLAG_TRANSLUCENT;
             return layer() == Layer.TRANSLUCENT ? flags | BakedQuad.FLAG_TRANSLUCENT : flags;
+        }
+
+        @Override
+        @Deprecated
+        public int materialFlags() {
+            return flags(delegate.materialFlags());
+        }
+
+        @Override
+        public int materialFlags(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+            return flags(delegate.materialFlags(level, pos, state));
+        }
+    }
+
+    /** Multi-part wrapper assigning each matched selector's 1.21.1 render_type layer to its emitted part. */
+    private static final class MultipartLayered implements BlockStateModel {
+        private final BlockStateModel delegate;
+        private final Block block;
+        private final String id;
+        private final List<String> selectorLayers;
+        private final Map<Layer, Map<BlockStateModelPart, Part>> parts = Collections.synchronizedMap(new EnumMap<>(Layer.class));
+
+        MultipartLayered(BlockStateModel delegate, Block block, String id, List<String> selectorLayers) {
+            this.delegate = delegate;
+            this.block = block;
+            this.id = id;
+            this.selectorLayers = selectorLayers;
+        }
+
+        private Layer resolvedLayer(String layer) {
+            return layer.isEmpty() ? LegacyBlockLayers.layer(block, id) : Layer.valueOf(layer);
+        }
+
+        private void restate(List<BlockStateModelPart> source, List<BlockStateModelPart> output) {
+            if (source.size() != selectorLayers.size()) {
+                throw new IllegalStateException("Multipart model of " + id + " emitted " + source.size() +
+                    " parts for " + selectorLayers.size() + " matched selectors");
+            }
+            for (int i = 0; i < source.size(); i++) {
+                Layer layer = resolvedLayer(selectorLayers.get(i));
+                BlockStateModelPart part = source.get(i);
+                Map<BlockStateModelPart, Part> map = parts.computeIfAbsent(layer, ignored -> Collections.synchronizedMap(new IdentityHashMap<>()));
+                output.add(map.computeIfAbsent(part, p -> new Part(p, layer)));
+            }
+        }
+
+        @Override
+        @Deprecated
+        public void collectParts(RandomSource random, List<BlockStateModelPart> output) {
+            List<BlockStateModelPart> source = new ArrayList<>(selectorLayers.size());
+            delegate.collectParts(random, source);
+            restate(source, output);
+        }
+
+        @Override
+        public void collectParts(BlockAndTintGetter level, BlockPos pos, BlockState state, RandomSource random, List<BlockStateModelPart> output) {
+            List<BlockStateModelPart> source = new ArrayList<>(selectorLayers.size());
+            delegate.collectParts(level, pos, state, random, source);
+            restate(source, output);
+        }
+
+        @Override
+        public @Nullable Object createGeometryKey(BlockAndTintGetter level, BlockPos pos, BlockState state, RandomSource random) {
+            return delegate.createGeometryKey(level, pos, state, random);
+        }
+
+        @Override
+        @Deprecated
+        public Material.Baked particleMaterial() {
+            return delegate.particleMaterial();
+        }
+
+        @Override
+        public Material.Baked particleMaterial(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+            return delegate.particleMaterial(level, pos, state);
+        }
+
+        private int flags(int source) {
+            int flags = source & ~BakedQuad.FLAG_TRANSLUCENT;
+            for (String layer : selectorLayers) {
+                if (resolvedLayer(layer) == Layer.TRANSLUCENT) return flags | BakedQuad.FLAG_TRANSLUCENT;
+            }
+            return flags;
         }
 
         @Override

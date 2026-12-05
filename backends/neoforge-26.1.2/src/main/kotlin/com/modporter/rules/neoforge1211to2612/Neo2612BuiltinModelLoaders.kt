@@ -60,33 +60,63 @@ class Neo2612BuiltinModelLoaders {
      * (LightCoordsUtil#lightCoordsWithEmission), so only 0 and 15 agree (the baked family's ElementBuilder rule); an item
      * layer takes whole-level light and agrees for every equal level (ItemLayerModelBuilder).
      */
-    private fun faceData(data: JsonElement, where: String, element: Boolean): JsonObject {
+    private fun faceData(
+        data: JsonElement,
+        where: String,
+        element: Boolean,
+        project: Path? = null,
+        mixins: Neo2612GeneratedMixins? = null
+    ): JsonObject {
         val obj = data as? JsonObject ?: throw IllegalArgumentException("$where: neoforge_data $data is not the object 1.21.1 ExtraFaceData read")
-        val block = int(obj["block_light"], where) ?: 0
-        val sky = int(obj["sky_light"], where) ?: 0
-        require(block == sky && (!element || block == 0 || block == 15)) {
+        val allowLegacy = project != null && Neo2612FaceLightMixins.isRegistered(project, mixins)
+        val hasModporter = "modporter_block_light" in obj || "modporter_sky_light" in obj
+        val hasLegacy = "block_light" in obj || "sky_light" in obj
+        val block: Int
+        val sky: Int
+        if (hasModporter) {
+            require(allowLegacy) { "$where: modporter_block_light/modporter_sky_light requires LegacyQuadLightMixin registration" }
+            block = int(obj["modporter_block_light"], where) ?: 0
+            sky = int(obj["modporter_sky_light"], where) ?: 0
+        } else if (!hasLegacy && "light_emission" in obj) {
+            val emission = int(obj["light_emission"], where) ?: 0
+            block = emission
+            sky = emission
+        } else {
+            block = int(obj["block_light"], where) ?: 0
+            sky = int(obj["sky_light"], where) ?: 0
+        }
+        val exact = block == sky && (!element || block == 0 || block == 15)
+        require(exact || allowLegacy) {
             "$where: block light $block and sky light $sky; 26.1.2 face data has one light_emission raising both lightmap components" +
                 (if (element) " after truncating the smooth light to whole levels, so only equal lights of 0 or 15 are exact" else ", so only equal lights are exact")
         }
         return buildJsonObject {
             obj["color"]?.let { put("color", it) }
-            if (block != 0) put("light_emission", block)
+            if (exact) {
+                if (block != 0) put("light_emission", block)
+            } else {
+                put("modporter_block_light", block)
+                put("modporter_sky_light", sky)
+                if (project != null) {
+                    note(project, "$where: block light $block and sky light $sky kept per component through generated LegacyQuadLightMixin (26.1.2 light_emission truncates smooth light and applies equally to block and sky light)")
+                }
+            }
             obj["ambient_occlusion"]?.let { put("ambient_occlusion", it) }
         }
     }
 
     /** [model] (a model object, inline or from a file) with its elements' face data in 26.1.2 form, inline children included. */
-    fun migrateFaces(model: JsonObject, where: String): JsonObject {
+    fun migrateFaces(model: JsonObject, where: String, project: Path? = null, mixins: Neo2612GeneratedMixins? = null): JsonObject {
         var result = model
         (model["elements"] as? JsonArray)?.let { elements ->
             result = JsonObject(result + ("elements" to JsonArray(elements.mapIndexed { index, element ->
                 val obj = element as? JsonObject ?: return@mapIndexed element
                 var migrated = obj
-                obj["neoforge_data"]?.let { migrated = JsonObject(migrated + ("neoforge_data" to faceData(it, "$where element $index", true))) }
+                obj["neoforge_data"]?.let { migrated = JsonObject(migrated + ("neoforge_data" to faceData(it, "$where element $index", true, project, mixins))) }
                 (obj["faces"] as? JsonObject)?.let { faces ->
                     migrated = JsonObject(migrated + ("faces" to JsonObject(faces.mapValues { (side, face) ->
                         val data = (face as? JsonObject)?.get("neoforge_data") ?: return@mapValues face
-                        JsonObject(face + ("neoforge_data" to faceData(data, "$where element $index face $side", true)))
+                        JsonObject(face + ("neoforge_data" to faceData(data, "$where element $index face $side", true, project, mixins)))
                     })))
                 }
                 migrated
@@ -94,9 +124,9 @@ class Neo2612BuiltinModelLoaders {
         }
         // Inline models of the built-in parent loaders carry their own elements.
         for (key in listOf("children", "perspectives")) (model[key] as? JsonObject)?.let { inline ->
-            result = JsonObject(result + (key to JsonObject(inline.mapValues { (name, child) -> (child as? JsonObject)?.let { migrateFaces(it, "$where $key.$name") } ?: child })))
+            result = JsonObject(result + (key to JsonObject(inline.mapValues { (name, child) -> (child as? JsonObject)?.let { migrateFaces(it, "$where $key.$name", project, mixins) } ?: child })))
         }
-        (model["base"] as? JsonObject)?.let { result = JsonObject(result + ("base" to migrateFaces(it, "$where base"))) }
+        (model["base"] as? JsonObject)?.let { result = JsonObject(result + ("base" to migrateFaces(it, "$where base", project, mixins))) }
         return result
     }
 
@@ -130,7 +160,7 @@ class Neo2612BuiltinModelLoaders {
     }
 
     /** The 26.1.2 generated item model of the 1.21.1 item_layers [model] ([id]), or why it has none. */
-    private fun itemLayers(project: Path, roots: List<Path>, id: String, model: JsonObject): JsonObject {
+    private fun itemLayers(project: Path, roots: List<Path>, id: String, model: JsonObject, mixins: Neo2612GeneratedMixins? = null): JsonObject {
         val where = "Model $id ($ITEM_LAYERS)"
         require(model["parent"]?.jsonPrimitive?.contentOrNull?.let { generated(roots, it) } == true && "elements" !in model) {
             "$where: its parent chain does not reach the generated item root (${GENERATED_ROOTS.joinToString()}) without elements, so 26.1.2 would not build the generated layer geometry the 1.21.1 loader built"
@@ -152,15 +182,24 @@ class Neo2612BuiltinModelLoaders {
             val texture = (textures["layer$layer"] as? JsonPrimitive)?.contentOrNull
             require(texture != null && !texture.startsWith("#")) { "$where: item layer $layer has layer data but no texture of its own on this model" }
             val type = renderTypes[layer]
+            var forceTranslucent = false
             if (type != null) {
                 require(type == TRANSLUCENT) { "$where: item layer render type $type of layer $layer has no 26.1.2 item model contract" }
-                require(translucent(roots, texture, where)) {
-                    "$where: translucent item layer $layer uses texture $texture without translucent texels, which 26.1.2 draws with the cutout item sheet " +
-                        "(the datagen ItemLayerModelBuilder refuses the same)"
+                if (!translucent(roots, texture, where)) {
+                    require(Neo2612FaceLightMixins.isItemLayerTranslucentRegistered(project, mixins)) {
+                        "$where: translucent item layer $layer uses texture $texture without translucent texels, which 26.1.2 draws with the cutout item sheet " +
+                            "(the datagen ItemLayerModelBuilder refuses the same)"
+                    }
+                    forceTranslucent = true
+                    note(project, "$where: translucent item layer $layer uses binary-alpha texture $texture with force_translucent=true honored by generated LegacyItemLayerForceTranslucentMixin")
                 }
             }
-            val face = data[layer]?.let { faceData(it, "$where layer $layer", false) }
-            textures["layer$layer"] = if (face == null || face.isEmpty()) JsonPrimitive(texture) else buildJsonObject { put("sprite", texture); put("neoforge_data", face) }
+            val face = data[layer]?.let { faceData(it, "$where layer $layer", false, project, mixins) }
+            textures["layer$layer"] = if (!forceTranslucent && (face == null || face.isEmpty())) JsonPrimitive(texture) else buildJsonObject {
+                put("sprite", texture)
+                if (forceTranslucent) put("force_translucent", true)
+                if (face != null && face.isNotEmpty()) put("neoforge_data", face)
+            }
         }
         val defaults = layers.filter { it !in renderTypes }
         if (defaults.isNotEmpty()) note(project, "$where: layers $defaults had no render type; 1.21.1's loader drew them with the translucent item render type " +
@@ -207,17 +246,17 @@ class Neo2612BuiltinModelLoaders {
     }
 
     /** Project parents take precedence over pinned vanilla roots; unknown vanilla parents and loaders still refuse. */
-    private fun chain(roots: List<Path>, model: JsonObject): Chain? {
+    private fun chain(roots: List<Path>, model: JsonObject, allowLoader: Boolean = false): Chain? {
         val models = mutableListOf(model)
         var parent = model["parent"]?.jsonPrimitive?.contentOrNull?.let(Neo2612LegacyGeometryResources::modelId)
         while (parent != null) {
-            if (parent in GENERATED_ROOTS) return Chain(models, true).takeIf { it.elements == null && models.none { "loader" in it } }
+            if (parent in GENERATED_ROOTS) return Chain(models, true).takeIf { it.elements == null && (allowLoader || models.none { "loader" in it }) }
             val content = Neo2612LegacyGeometryResources.model(roots, parent) ?: Neo2612VanillaModelRoots.lookup(parent) ?: return null
             if (models.size > 64) return null
             models += content
             parent = content["parent"]?.jsonPrimitive?.contentOrNull?.let(Neo2612LegacyGeometryResources::modelId)
         }
-        return Chain(models, false).takeIf { models.none { "loader" in it } }
+        return Chain(models, false).takeIf { allowLoader || models.none { "loader" in it } }
     }
 
     /** The models of a separate_transforms item model's select, by project: model id to the JSON written there. */
@@ -235,7 +274,8 @@ class Neo2612BuiltinModelLoaders {
      * particle from the ground context's model (BreakingItemParticle 83): those two get the 1.21.1 values explicitly when
      * their own chains differ (a model whose faces draw `#particle` cannot take another particle and fails closed).
      */
-    fun itemDefinition(project: Path, roots: List<Path>, id: String, overridesTransported: Boolean, reference: (String) -> JsonObject): JsonObject? {
+    fun itemDefinition(project: Path, roots: List<Path>, id: String, overridesTransported: Boolean, reference: (String) -> JsonObject,
+                       allowCustomChild: (JsonObject) -> Boolean = { false }): JsonObject? {
         val outer = Neo2612LegacyGeometryResources.model(roots, id) ?: return null
         if ((outer["loader"] as? JsonPrimitive)?.contentOrNull?.let(Neo2612LegacyGeometryResources::modelId) != SEPARATE_TRANSFORMS) return null
         val where = "Model $id ($SEPARATE_TRANSFORMS)"
@@ -261,8 +301,8 @@ class Neo2612BuiltinModelLoaders {
         val base = outer["base"] as? JsonObject ?: throw IllegalArgumentException("$where: base is not the inline model 1.21.1's loader read")
         val perspectives = (outer["perspectives"] as? JsonObject ?: throw IllegalArgumentException("$where: perspectives is not the object 1.21.1's loader read"))
             .filterKeys { it in contexts }.mapValues { (name, value) -> value as? JsonObject ?: throw IllegalArgumentException("$where: perspective $name is not an inline model") }
-        fun chainOf(model: JsonObject, what: String) = chain(roots, model) ?: throw IllegalArgumentException(
-            "$where: the $what chain reaches a loader or a vanilla model other than ${(GENERATED_ROOTS + Neo2612VanillaModelRoots.ids).joinToString()}, whose 1.21.1 gui light and textures this port does not record")
+        fun chainOf(model: JsonObject, what: String, allowLoader: Boolean = false) = chain(roots, model, allowLoader) ?: throw IllegalArgumentException(
+            "$where: the $what chain reaches a loader or a vanilla model other than an unchanged vanilla model chain (${GENERATED_ROOTS.joinToString()} or Neo2612VanillaModelRoots), whose 1.21.1 gui light and textures this port does not record")
         // The outer model's own geometry keys are the loader's; its chain still decides gui light and particle.
         val outerChain = chainOf(JsonObject(outer - setOf("loader", "base", "perspectives")), "outer")
         val baseChain = chainOf(base, "base")
@@ -290,7 +330,14 @@ class Neo2612BuiltinModelLoaders {
         files[id] = adjusted(base, baseChain, "gui" !in perspectives, "ground" !in perspectives, "base")
         val targets = linkedMapOf<String, MutableList<String>>()
         for ((name, model) in perspectives) {
-            val result = adjusted(model, chainOf(model, "perspective $name"), name == "gui", name == "ground", "perspective $name")
+            val customChild = allowCustomChild(model)
+            val result = adjusted(model, chainOf(model, "perspective $name", allowLoader = customChild), name == "gui", name == "ground", "perspective $name")
+            if (customChild) {
+                val customParent = result["parent"]?.jsonPrimitive?.contentOrNull
+                require(result == model && result.keys == setOf("parent") && customParent != null) {
+                    "$where: perspective $name reaches 1.21.1 custom geometry and would need an adjusted model copy"
+                }
+            }
             val parent = result["parent"]?.jsonPrimitive?.contentOrNull
             val target = if (result.keys == setOf("parent") && parent != null) Neo2612LegacyGeometryResources.modelId(parent) else {
                 val file = "${id}_modporter_$name"
@@ -320,7 +367,7 @@ class Neo2612BuiltinModelLoaders {
      * separate_transforms item model into its base and perspective models ([itemDefinition]); fails closed for other
      * separate_transforms models and loaders without a 26.1.2 loader. Composites are [Neo2612LegacyGeometryResources]'.
      */
-    fun migrate(project: Path, roots: List<Path>, read: (Path) -> String, update: (Path, String) -> Unit) {
+    fun migrate(project: Path, roots: List<Path>, read: (Path) -> String, mixins: Neo2612GeneratedMixins? = null, update: (Path, String) -> Unit) {
         for (id in Neo2612LegacyGeometryResources.models(roots)) {
             val file = roots.distinct().map { it.resolve("assets/${id.substringBefore(':')}/models/${id.substringAfter(':')}.json") }.firstOrNull { it.isRegularFile() } ?: continue
             val content = runCatching { Json.parseToJsonElement(read(file)).jsonObject }.getOrNull() ?: continue
@@ -328,18 +375,18 @@ class Neo2612BuiltinModelLoaders {
             // A mod's own geometry reads its model in the 1.21.1 form (LegacyGeometries, LegacyBlockElement); composites are
             // kept or become legacy composites (1.21.1 children) in Neo2612LegacyGeometryResources.
             if (loader != null && (!loader.startsWith("neoforge:") || loader == COMPOSITE)) continue
-            var migrated = migrateFaces(content, "Model $id")
+            var migrated = migrateFaces(content, "Model $id", project, mixins)
             val selected = if (loader == SEPARATE_TRANSFORMS) selects[project.toAbsolutePath().normalize()]?.get(id) else null
             if (selected != null) {
                 // The item definition selects these models; the outer file holds the base model.
                 for ((model, json) in selected) {
                     val target = if (model == id) file else file.resolveSibling(model.substringAfterLast('/') + ".json")
-                    update(target, Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), migrateFaces(json, "Model $model")) + "\n")
+                    update(target, Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), migrateFaces(json, "Model $model", project, mixins)) + "\n")
                 }
                 continue
             }
             when {
-                loader == ITEM_LAYERS -> migrated = itemLayers(project, roots, id, migrated)
+                loader == ITEM_LAYERS -> migrated = itemLayers(project, roots, id, migrated, mixins)
                 loader == SEPARATE_TRANSFORMS -> throw IllegalArgumentException("Model $id is a $SEPARATE_TRANSFORMS model: 26.1.2 NeoForge registers no such loader " +
                     "(ClientNeoForgeMod 188-190), and only an item model no other model or block state names has its select transport (item definition " +
                     "minecraft:select on display_context over the base and perspective models)")

@@ -557,4 +557,55 @@ class Neo2612ServerCommandContractsTest {
         val missing = Neo2612AccessTransformerPass(widenings = widenings).apply(bare)
         assertTrue(missing.errors.any { "declares no access transformer file" in it }, missing.errors.joinToString())
     }
+
+    @Test fun `1_21_1 public fields narrowed into 26_1_2 record accessors rewrite reads without AT and refuse writes`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/world/entity/EntityType.java", "package net.minecraft.world.entity; public class EntityType<T> {}")
+        put(api, "net/minecraft/world/level/biome/MobSpawnSettings.java", """
+            package net.minecraft.world.level.biome;
+            import net.minecraft.world.entity.EntityType;
+            public class MobSpawnSettings {
+                public static class SpawnerData {
+                    public final EntityType<?> type = null;
+                }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/item/enchantment/EnchantmentInstance.java", """
+            package net.minecraft.world.item.enchantment;
+            public class EnchantmentInstance {
+                public int level;
+            }
+        """.trimIndent())
+        val reader = put(source, "src/main/java/example/Reader.java", """
+            package example;
+            import net.minecraft.world.entity.EntityType;
+            import net.minecraft.world.item.enchantment.EnchantmentInstance;
+            import net.minecraft.world.level.biome.MobSpawnSettings;
+            class Reader {
+                EntityType<?> entity(MobSpawnSettings.SpawnerData spawner) { return spawner.type; }
+                int level(EnchantmentInstance inst) { return inst.level; }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val rewritten = reader.readText()
+        assertTrue(rewritten.contains("return spawner.type();"), rewritten)
+        assertTrue(rewritten.contains("return inst.level();"), rewritten)
+        assertTrue(widenings.entries(source).isEmpty(), widenings.entries(source).toString())
+
+        val (badSource, badApi) = fixtureIn(temp.resolve("write-record").createDirectories())
+        put(badApi, "net/minecraft/world/item/enchantment/EnchantmentInstance.java", """
+            package net.minecraft.world.item.enchantment;
+            public class EnchantmentInstance { public int level; }
+        """.trimIndent())
+        put(badSource, "src/main/java/example/Writer.java", """
+            package example;
+            import net.minecraft.world.item.enchantment.EnchantmentInstance;
+            class Writer {
+                void bump(EnchantmentInstance inst) { inst.level++; }
+            }
+        """.trimIndent())
+        val bad = pass(badSource, badApi)
+        assertTrue(bad.errors.any { "has no 26.1.2 record setter" in it }, bad.errors.joinToString())
+    }
 }

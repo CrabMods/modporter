@@ -118,6 +118,7 @@ class Neo2612ParticleContractsTest {
                 import net.minecraft.core.particles.*;
                 public class RegisterParticleProvidersEvent {
                     public <T extends ParticleOptions> void registerSpriteSet(ParticleType<T> type, SpriteRegistration<T> registration) {}
+                    public <T extends ParticleOptions> void registerSpecial(ParticleType<T> type, ParticleProvider<T> provider) {}
                     public interface SpriteRegistration<T extends ParticleOptions> { ParticleProvider<T> create(SpriteSet sprites); }
                 }
             """
@@ -876,5 +877,63 @@ class Neo2612ParticleContractsTest {
         assertTrue(version.message!!.contains("the project resolves 1.1, which has no scene renderer contract"), version.message)
         val pinned = assertFailsWith<IllegalArgumentException> { contracts("1.0", "net.createmod.ponder:ponder-neoforge:9.9") }
         assertTrue(pinned.message!!.contains("dependencies.json pins net.createmod.ponder:ponder-neoforge:1.0.52+mc26.1.2"), pinned.message)
+    }
+
+    @Test fun `WaterDropParticle subclass, conditional render type, and ParticleEngine register migrate cleanly`() {
+        val code = """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.multiplayer.ClientLevel;
+            import net.minecraft.client.particle.*;
+            import net.minecraft.core.particles.SimpleParticleType;
+            import net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent;
+            public class Leaf extends WaterDropParticle {
+                boolean translucent;
+                public Leaf(ClientLevel level, double x, double y, double z) { super(level, x, y, z); }
+                @Override public ParticleRenderType getRenderType() {
+                    return translucent ? ParticleRenderType.PARTICLE_SHEET_TRANSLUCENT : ParticleRenderType.PARTICLE_SHEET_OPAQUE;
+                }
+                public static class SpriteFactory implements ParticleProvider<SimpleParticleType> {
+                    public SpriteFactory(SpriteSet sprites) {}
+                    @Override public Particle createParticle(SimpleParticleType t, ClientLevel l, double x, double y, double z, double xs, double ys, double zs) { return null; }
+                }
+                public static void register(RegisterParticleProvidersEvent event, SimpleParticleType a, SimpleParticleType b) {
+                    Minecraft.getInstance().particleEngine.register(a, sprites -> null);
+                    Minecraft.getInstance().particleEngine.register(a, SpriteFactory::new);
+                    Minecraft.getInstance().particleEngine.register(b, (type, lvl, x, y, z, xs, ys, zs) -> null);
+                }
+            }
+        """
+        val (root, api) = fixture("water-drop-and-engine", code)
+        put(api, "net/minecraft/client/particle/WaterDropParticle.java", """
+            package net.minecraft.client.particle;
+            public class WaterDropParticle extends TextureSheetParticle {
+                protected WaterDropParticle(net.minecraft.client.multiplayer.ClientLevel l,double x,double y,double z) { super(l,x,y,z,0,0,0); }
+            }
+        """)
+        put(api, "net/minecraft/client/particle/ParticleEngine.java", """
+            package net.minecraft.client.particle;
+            public class ParticleEngine {
+                public <T extends net.minecraft.core.particles.ParticleOptions> void register(net.minecraft.core.particles.ParticleType<T> type, SpriteParticleRegistration<T> factory) {}
+                public <T extends net.minecraft.core.particles.ParticleOptions> void register(net.minecraft.core.particles.ParticleType<T> type, ParticleProvider<T> provider) {}
+                public interface SpriteParticleRegistration<T extends net.minecraft.core.particles.ParticleOptions> { ParticleProvider<T> create(SpriteSet sprites); }
+            }
+        """)
+        put(api, "net/minecraft/client/Minecraft.java", """
+            package net.minecraft.client;
+            public class Minecraft {
+                public net.minecraft.client.particle.ParticleEngine particleEngine;
+                public static Minecraft getInstance() { return null; }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/Leaf.java").readText()
+        assertTrue(output.contains("super(level, x, y, z, null);"), output)
+        assertTrue(output.contains("public void pickSprite(net.minecraft.client.particle.SpriteSet sprites)"), output)
+        assertTrue(output.contains("getLayer()"), output)
+        assertTrue(output.contains("event.registerSpriteSet(a, sprites -> null);"), output)
+        assertTrue(output.contains("event.registerSpriteSet(a, SpriteFactory::new);"), output)
+        assertTrue(output.contains("event.registerSpecial(b, (type, lvl, x, y, z, xs, ys, zs) -> null);"), output)
     }
 }

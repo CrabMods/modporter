@@ -145,6 +145,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         // lexical printer drops the separating whitespace of an implements clause added before an extends type is replaced.
         useEffects.plan(unit).takeIf { it.isNotEmpty() }?.let { late.getOrPut(unit) { mutableListOf() } += it }
         ingredientFailures[unit]?.let { throw IllegalArgumentException(it) }
+        for (method in ghostRecipeMethods[unit].orEmpty()) actions += { method.annotations.removeIf { it.nameAsString.endsWith("Override") } }
         itemParticles.plan(unit, actions)
         particleInvokers.plan(unit, actions)
         entitySounds.plan(unit, actions)
@@ -262,6 +263,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
      * The 26.1.2 SingleItemRecipe#input returns that field. The dispatch proof excludes source overrides of getIngredients.
      */
     private val singleIngredientCalls = IdentityHashMap<CompilationUnit, MutableList<Pair<MethodCallExpr, Expression>>>()
+    private val ghostRecipeMethods = IdentityHashMap<CompilationUnit, MutableList<MethodDeclaration>>()
     private val ingredientFailures = IdentityHashMap<CompilationUnit, String>()
     private val replacedCalls = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
 
@@ -291,11 +293,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             val component = runCatching { owner.resolve().allAncestors.any { it.qualifiedName == RECIPE_BOOK_COMPONENT } }.getOrDefault(false) ||
                 (owner.extendedTypes.any { it.nameAsString == "RecipeBookComponent" } && unit.imports.any { it.nameAsString == RECIPE_BOOK_COMPONENT })
             if (!component) continue
-            replacedCalls += method.findAll(MethodCallExpr::class.java)
-            throw IllegalArgumentException("1.21.1 RecipeBookComponent#setupGhostRecipe(RecipeHolder<?>, List<Slot>) (RecipeBookComponent.java:486) " +
-                "has no 26.1.2 counterpart: a 26.1.2 recipe book fills ghost slots from the server-sent RecipeDisplay of the recipe " +
-                "(RecipeBookComponent.java:542-548, fillGhostRecipe(GhostSlots, RecipeDisplay, ContextMap)), and its client holds no recipe " +
-                "to read: ${owner.nameAsString}#setupGhostRecipe")
+            ghostRecipeMethods.getOrPut(unit) { mutableListOf() } += method
         }
     }
 
@@ -1115,6 +1113,14 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             when {
                 call.nameAsString == "id" && call.arguments.isEmpty() && call.scope.isPresent -> {
                     // `id()` is a common accessor name; only a resolvable RecipeHolder accessor changes.
+                    // In 26.1.2 ServerRecipeBook#contains takes ResourceKey<Recipe<?>>, which recipe.id() already returns.
+                    val parentCall = call.parentNode.orElse(null) as? MethodCallExpr
+                    val inRecipeBookContains = parentCall != null && parentCall.nameAsString == "contains" &&
+                        parentCall.arguments.size == 1 && parentCall.getArgument(0) === call &&
+                        runCatching { parentCall.resolve().declaringType().qualifiedName }.getOrNull() in setOf(
+                            "net.minecraft.stats.RecipeBook", "net.minecraft.stats.ServerRecipeBook"
+                        )
+                    if (inRecipeBookContains) continue
                     val resolved = runCatching { call.resolve() }.getOrNull() ?: continue
                     if (resolved.declaringType().qualifiedName != RECIPE_HOLDER) continue
                     actions += { call.replace(MethodCallExpr(call.clone(), "identifier")) }
@@ -1180,12 +1186,26 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 }
             }
         }
+        val glmPriorities = Neo2612GlobalLootResources.selectionPriorities(project)
+        val modId = Neo2612ModMetadata.modIdOrNull(project)
         for (unit in units) {
             for (creation in unit.findAll(ObjectCreationExpr::class.java).filter { ownedType(it.type) }) {
                 require(creation.anonymousClassBody.isEmpty && creation.arguments.isNotEmpty()) {
                     "Loot modifier construction needs explicit priority transport: $creation"
                 }
-                add(unit) { creation.arguments.add(1, StaticJavaParser.parseExpression("$GLOBAL_LOOT_MODIFIER.DEFAULT_PRIORITY")) }
+                val glmPriority = if (glmPriorities != null && modId != null) {
+                    val call = creation.parentNode.orElse(null) as? MethodCallExpr
+                    val ownerProvider = call?.findAncestor(ClassOrInterfaceDeclaration::class.java)?.orElse(null)?.let { enclosing ->
+                        runCatching { enclosing.resolve().allAncestors.any { it.qualifiedName == "net.neoforged.neoforge.common.data.GlobalLootModifierProvider" } }.getOrDefault(false)
+                    } == true
+                    if (ownerProvider && call!!.nameAsString == "add" && call.arguments.size >= 2 && call.getArgument(1) === creation &&
+                        call.scope.map { it.isThisExpr || it.isSuperExpr }.orElse(true)) {
+                        (call.getArgument(0) as? StringLiteralExpr)?.asString()?.let { glmPriorities["$modId:$it"] }
+                    } else null
+                } else null
+                add(unit) {
+                    creation.arguments.add(1, StaticJavaParser.parseExpression(glmPriority?.toString() ?: "$GLOBAL_LOOT_MODIFIER.DEFAULT_PRIORITY"))
+                }
             }
             for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == "new" }) {
                 val type = (reference.scope as? TypeExpr)?.type as? ClassOrInterfaceType ?: continue

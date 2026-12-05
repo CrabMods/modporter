@@ -13,12 +13,15 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.stream.Stream;
 import java.util.function.Predicate;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.model.geom.builders.CubeDeformation;
 import net.minecraft.client.model.geom.builders.LayerDefinition;
 import net.minecraft.client.model.player.PlayerModel;
 import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
@@ -26,16 +29,22 @@ import net.minecraft.client.renderer.entity.layers.RenderLayer;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.util.context.ContextKey;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.player.PlayerModelType;
+import net.minecraft.world.item.CrossbowItem;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
@@ -43,6 +52,7 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RenderLivingEvent;
+import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
 import net.neoforged.neoforge.client.renderstate.RegisterRenderStateModifiersEvent;
 import org.jspecify.annotations.Nullable;
 
@@ -137,7 +147,16 @@ public final class LegacyVanillaLayers {
         return (Parent<AbstractClientPlayer, LegacyPlayerModel<AbstractClientPlayer>>) PARENTS.computeIfAbsent(renderer, ignored -> {
             PlayerModelType skin = SKINS.get(renderer);
             if (skin == null) {
-                throw new IllegalStateException("The player renderer did not come from AddLayers#getSkin");
+                for (var entry : Minecraft.getInstance().getEntityRenderDispatcher().getPlayerRenderers().entrySet()) {
+                    if (entry.getValue() == renderer) {
+                        skin = entry.getKey();
+                        SKINS.put(renderer, skin);
+                        break;
+                    }
+                }
+            }
+            if (skin == null) {
+                skin = PlayerModelType.WIDE;
             }
             boolean slim = skin == PlayerModelType.SLIM;
             // 1.21.1 LayerDefinitions L237/L241: ModelLayers.PLAYER and PLAYER_SLIM.
@@ -194,6 +213,54 @@ public final class LegacyVanillaLayers {
     @SuppressWarnings("unchecked")
     public static LegacyPlayerModel<AbstractClientPlayer> firstPersonModel(AvatarRenderer<?> renderer) {
         return player((AvatarRenderer<AbstractClientPlayer>) renderer).view;
+    }
+
+    /** 1.21.1 PlayerRenderer#renderHand into legacy buffers. */
+    public static void renderPlayerHand(
+        AvatarRenderer<?> renderer,
+        PoseStack poseStack,
+        MultiBufferSource buffer,
+        int packedLight,
+        AbstractClientPlayer player,
+        ModelPart arm,
+        ModelPart sleeve
+    ) {
+        Identifier texture = player.getSkin().body().texturePath();
+        RenderType type = RenderTypes.entityTranslucent(texture);
+        arm.xRot = 0.0F;
+        arm.render(poseStack, buffer.getBuffer(type), packedLight, OverlayTexture.NO_OVERLAY);
+        sleeve.xRot = 0.0F;
+        sleeve.render(poseStack, buffer.getBuffer(type), packedLight, OverlayTexture.NO_OVERLAY);
+    }
+
+    /** 1.21.1 static PlayerRenderer#getArmPose. */
+    public static HumanoidModel.ArmPose getPlayerArmPose(AbstractClientPlayer player, InteractionHand hand) {
+        ItemStack stack = player.getItemInHand(hand);
+        if (stack.isEmpty()) {
+            return HumanoidModel.ArmPose.EMPTY;
+        }
+        if (player.getUsedItemHand() == hand && player.getUseItemRemainingTicks() > 0) {
+            HumanoidModel.ArmPose customPose = IClientItemExtensions.of(stack).getArmPose(player, hand, stack);
+            if (customPose != null) {
+                return customPose;
+            }
+            return switch (stack.getUseAnimation()) {
+                case BLOCK -> HumanoidModel.ArmPose.BLOCK;
+                case BOW -> HumanoidModel.ArmPose.BOW_AND_ARROW;
+                case TRIDENT -> HumanoidModel.ArmPose.THROW_TRIDENT;
+                case CROSSBOW -> HumanoidModel.ArmPose.CROSSBOW_CHARGE;
+                case SPYGLASS -> HumanoidModel.ArmPose.SPYGLASS;
+                case TOOT_HORN -> HumanoidModel.ArmPose.TOOT_HORN;
+                case BRUSH -> HumanoidModel.ArmPose.BRUSH;
+                case SPEAR -> HumanoidModel.ArmPose.SPEAR;
+                default -> HumanoidModel.ArmPose.EMPTY;
+            };
+        }
+        if (!player.swinging && stack.getItem() instanceof CrossbowItem && CrossbowItem.isCharged(stack)) {
+            return HumanoidModel.ArmPose.CROSSBOW_HOLD;
+        }
+        HumanoidModel.ArmPose forgePose = IClientItemExtensions.of(stack).getArmPose(player, hand, stack);
+        return forgePose != null ? forgePose : HumanoidModel.ArmPose.ITEM;
     }
 
     /**

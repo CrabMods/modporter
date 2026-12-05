@@ -237,6 +237,61 @@ class Neo2612LegacyLevelDataTest {
         }
     }
 
+    @Test fun `project level data setRaining override cooperates with LegacyWeatherData when base LevelData reads exist`() {
+        val api = api()
+        put(api, "net/minecraft/world/level/storage/LevelData.java", """
+            package net.minecraft.world.level.storage;
+            public interface LevelData {
+                long getGameTime();
+                long getDayTime();
+                boolean isRaining();
+                boolean isThundering();
+                void setRaining(boolean raining);
+                net.minecraft.world.level.GameRules getGameRules();
+            }""")
+        put(api, "net/minecraft/world/level/storage/DerivedLevelData.java", """
+            package net.minecraft.world.level.storage;
+            public class DerivedLevelData implements ServerLevelData {
+                public DerivedLevelData(WorldData world, ServerLevelData wrapped) {}
+                public long getGameTime() { return 0L; }
+                public long getDayTime() { return 0L; }
+                public boolean isRaining() { return false; }
+                public boolean isThundering() { return false; }
+                public void setRaining(boolean raining) {}
+                public net.minecraft.world.level.GameRules getGameRules() { return null; }
+                public void setThundering(boolean thundering) {}
+                public void setRainTime(int time) {}
+                public void setThunderTime(int time) {}
+                public void setClearWeatherTime(int time) {}
+                public void setGameTime(long time) {}
+                public void setDayTime(long time) {}
+            }""")
+        val source = project(
+            data = DATA.replace("@Override\n                public void setClearWeatherTime(int time) {", """
+                @Override
+                public void setRaining(boolean raining) {
+                    this.wrapped.setRaining(raining);
+                }
+                @Override
+                public void setClearWeatherTime(int time) {"""),
+            hooks = HOOKS.replace("public static long day(ServerLevel level) {", """
+                public static boolean clientRain(net.minecraft.world.level.Level level) {
+                    return level.getLevelData().isRaining();
+                }
+                public static long day(ServerLevel level) {"""),
+            name = "weather-cooperate"
+        )
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val data = source.resolve("src/main/java/example/world/ExampleLevelData.java").readText()
+        assertContains(data, "$helper.setRaining(this.wrapped, raining);")
+        val hooks = source.resolve("src/main/java/example/Hooks.java").readText()
+        assertContains(hooks, "com.modporter.generated.example.v2612.weather.LegacyWeatherData.isRaining(level.getLevelData())")
+        val weather = source.resolve("src/main/java/com/modporter/generated/example/v2612/weather/LegacyWeatherData.java").readText()
+        assertContains(weather, "if (data instanceof example.world.ExampleLevelData legacy) {\n            legacy.setRaining(value);\n            return;\n        }")
+        assertContains(weather, "data.getClass() == DerivedLevelData.class || data instanceof example.world.ExampleLevelData")
+    }
+
     private companion object {
         val DATA = """
             package example.world;

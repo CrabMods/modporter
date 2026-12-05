@@ -488,12 +488,34 @@ internal class Neo2612LegacyClock(private val units: List<CompilationUnit>, priv
         val data = clocks.map { it.data }.distinct()
         val get = data.joinToString("") { "if (data instanceof $it legacy) {\n            return legacy.getDayTime();\n        }\n        " }
         val set = data.joinToString("") { "if (data instanceof $it legacy) {\n            legacy.setDayTime(time);\n            return;\n        }\n        " }
+        val vanilla = vanillaTimelines()
+        val bootstrapClocks = clocks.map { it.id }.distinct().joinToString("\n        ") { clockId ->
+            "context.register(ResourceKey.create(Registries.WORLD_CLOCK, Identifier.fromNamespaceAndPath(\"${clockId.substringBefore(':')}\", \"${clockId.substringAfter(':')}\")), new WorldClock());"
+        }
+        val bootstrapTimelines = buildString {
+            for (clock in clocks) {
+                val namespace = clock.id.substringBefore(':')
+                val path = clock.id.substringAfter(':')
+                val varName = "clock_${length}"
+                append("        Holder<WorldClock> $varName = context.lookup(Registries.WORLD_CLOCK).getOrThrow(ResourceKey.create(Registries.WORLD_CLOCK, Identifier.fromNamespaceAndPath(\"$namespace\", \"$path\")));\n")
+                for (m in clock.multipliers.sorted()) {
+                    append(timelineBootstrapCall("$namespace:$path/day_x$m", varName, scaled(vanilla.getValue("minecraft:day"), clock.id, m, markers = false)))
+                    append(timelineBootstrapCall("$namespace:$path/moon_x$m", varName, scaled(vanilla.getValue("minecraft:moon"), clock.id, m, markers = false)))
+                }
+                append(timelineBootstrapCall("$namespace:$path/villager_schedule", varName, scaled(vanilla.getValue("minecraft:villager_schedule"), clock.id, 1, markers = false)))
+                val early = JsonObject(scaled(vanilla.getValue("minecraft:early_game"), clock.id, 1, markers = false) + mapOf("time_markers" to buildJsonObject {
+                    for ((name, ticks) in listOf("day" to 1000, "midnight" to 18000, "night" to 13000, "noon" to 6000))
+                        putJsonObject("minecraft:$name") { put("show_in_commands", true); put("ticks", ticks) }
+                }))
+                append(timelineBootstrapCall("$namespace:$path/early_game", varName, early))
+            }
+        }.trim()
         output[project.resolve("src/main/java/${serverPackage.replace('.', '/')}/LegacyClocks.java")] = template("LegacyClocks").replace("@PACKAGE@", serverPackage)
+            .replace("@BOOTSTRAP_CLOCKS@", bootstrapClocks).replace("@BOOTSTRAP_TIMELINES@", bootstrapTimelines)
             .replace("@CLOCK_IDS@", ids).replace("@GATES@", gates).replace("@MULTIPLIER@", multiplier).replace("@DATA_GET@", get).replace("@DATA_SET@", set)
         val clientPackage = "com.modporter.generated.${Neo2612ModMetadata.modIdOrNull(project) ?: Neo2612Datagen().modId(project)}.v2612.client"
         output[project.resolve("src/main/java/${clientPackage.replace('.', '/')}/LegacyClientClocks.java")] = template("LegacyClientClocks")
             .replace("@PACKAGE@", clientPackage).replace("@CLOCK_IDS@", ids)
-        val vanilla = vanillaTimelines()
         for (clock in clocks) {
             val namespace = clock.id.substringBefore(':')
             val path = clock.id.substringAfter(':')
@@ -560,6 +582,78 @@ internal class Neo2612LegacyClock(private val units: List<CompilationUnit>, priv
                 "if (\"$effects\".equals(effects)) {\n            return level.dimensionType().defaultClock().flatMap(Holder::unwrapKey).map(key -> " +
                     "${held.joinToString(" || ") { "\"${it.id}\".equals(key.identifier().toString())" }}).orElse(false);\n        }\n        "
             })
+    }
+
+    private fun timelineBootstrapCall(id: String, clockVar: String, json: JsonObject): String = buildString {
+        val ns = id.substringBefore(':')
+        val path = id.substringAfter(':')
+        append("        context.register(ResourceKey.create(Registries.TIMELINE, Identifier.fromNamespaceAndPath(\"$ns\", \"$path\")),\n")
+        append("            Timeline.builder($clockVar)\n")
+        (json["period_ticks"] as? JsonPrimitive)?.intOrNull?.let { append("                .setPeriodTicks($it)\n") }
+        (json["time_markers"] as? JsonObject)?.forEach { (markerId, raw) ->
+            val key = when (markerId) {
+                "minecraft:day" -> "ClockTimeMarkers.DAY"
+                "minecraft:noon" -> "ClockTimeMarkers.NOON"
+                "minecraft:night" -> "ClockTimeMarkers.NIGHT"
+                "minecraft:midnight" -> "ClockTimeMarkers.MIDNIGHT"
+                "minecraft:wake_up_from_sleep" -> "ClockTimeMarkers.WAKE_UP_FROM_SLEEP"
+                "minecraft:roll_village_siege" -> "ClockTimeMarkers.ROLL_VILLAGE_SIEGE"
+                else -> error("Unsupported clock time marker: $markerId")
+            }
+            when (raw) {
+                is JsonPrimitive -> append("                .addTimeMarker($key, ${raw.int})\n")
+                is JsonObject -> append("                .addTimeMarker($key, ${raw.getValue("ticks").jsonPrimitive.int}, ${raw.getValue("show_in_commands").jsonPrimitive.boolean})\n")
+                else -> error("Unsupported clock time marker value: $raw")
+            }
+        }
+        (json["tracks"] as? JsonObject)?.forEach { (attrId, rawTrack) ->
+            val trackObj = rawTrack.jsonObject
+            val attrConst = "EnvironmentAttributes." + attrId.substringAfter('/').uppercase()
+            val modifier = (trackObj["modifier"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val modifierExpr = when (modifier) {
+                null -> null
+                "or" -> "net.minecraft.world.attribute.modifier.BooleanModifier.OR"
+                "and" -> "net.minecraft.world.attribute.modifier.BooleanModifier.AND"
+                "maximum" -> "net.minecraft.world.attribute.modifier.FloatModifier.MAXIMUM"
+                "multiply" -> when {
+                    attrId == "minecraft:visual/cloud_color" -> "net.minecraft.world.attribute.modifier.ColorModifier.MULTIPLY_ARGB"
+                    attrId.endsWith("_color") -> "net.minecraft.world.attribute.modifier.ColorModifier.MULTIPLY_RGB"
+                    else -> "net.minecraft.world.attribute.modifier.FloatModifier.MULTIPLY"
+                }
+                else -> error("Unsupported timeline track modifier $modifier for $attrId")
+            }
+            fun javaVal(v: JsonPrimitive): String = when {
+                attrId == "minecraft:gameplay/eyeblossom_open" -> if (v.boolean) "net.minecraft.util.TriState.TRUE" else "net.minecraft.util.TriState.FALSE"
+                attrId == "minecraft:visual/moon_phase" -> "net.minecraft.world.level.MoonPhase.${v.content.uppercase()}"
+                attrId.endsWith("_activity") -> "net.minecraft.world.entity.schedule.Activity.${v.content.substringAfter(':').uppercase()}"
+                v.isString && v.content.startsWith("#") -> {
+                    val hex = v.content.substring(1).uppercase()
+                    if (hex.length == 6) "0xFF$hex" else "0x$hex"
+                }
+                !v.isString && v.booleanOrNull != null -> v.boolean.toString()
+                !v.isString && attrId == "minecraft:visual/cloud_color" && v.intOrNull != null -> v.int.toString()
+                else -> "${v.float}F"
+            }
+            val easeCall = when (val ease = trackObj["ease"]) {
+                null -> ""
+                is JsonPrimitive -> {
+                    require(ease.content == "constant") { "Unsupported timeline ease $ease" }
+                    ".setEasing(net.minecraft.util.EasingType.CONSTANT)"
+                }
+                is JsonObject -> {
+                    val cb = ease.getValue("cubic_bezier").jsonArray
+                    ".setEasing(net.minecraft.util.EasingType.cubicBezier(${cb[0].jsonPrimitive.float}F, ${cb[1].jsonPrimitive.float}F, ${cb[2].jsonPrimitive.float}F, ${cb[3].jsonPrimitive.float}F))"
+                }
+                else -> error("Unsupported timeline ease $ease")
+            }
+            val kfs = trackObj.getValue("keyframes").jsonArray.joinToString("") { kf ->
+                val obj = kf.jsonObject
+                ".addKeyframe(${obj.getValue("ticks").jsonPrimitive.int}, ${javaVal(obj.getValue("value").jsonPrimitive)})"
+            }
+            if (modifierExpr == null) append("                .addTrack($attrConst, track -> track$easeCall$kfs)\n")
+            else append("                .addModifierTrack($attrConst, $modifierExpr, track -> track$easeCall$kfs)\n")
+        }
+        append("                .build());\n")
     }
 
     private fun scaled(vanilla: JsonObject, clock: String, multiplier: Int, markers: Boolean): JsonObject {

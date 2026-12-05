@@ -6,12 +6,14 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
+REPO_SCRIPTS = Path(__file__).resolve().parents[5] / 'scripts'
 PWSH = shutil.which('pwsh')
 GAMETEST_MARKERS = [
     '[ExactJarValidation] PASS target-jar-origin',
@@ -462,6 +464,308 @@ class RuntimeLogConditionTests(unittest.TestCase):
         bad_res, bad_audit = self._run_client_audit(console, game, dep_harness, accepted_client_log=baseline, input_module=dep_dir)
         self.assertNotEqual(bad_res.returncode, 0)
         self.assertIn('target JAR holds assets/example/items/descriptive_item.json', ' '.join(bad_audit['findings'][0]['refusedBecause']))
+
+    def test_external_dependency_dev_mixin_refmap_in_runtime_lanes(self):
+        dep_bytes = jar_bytes({
+            'META-INF/neoforge.mods.toml': b'modLoader="javafml"\n[[mods]]\nmodId="extlib"\nversion="1.0"\n[[mixins]]\nconfig="extlib.mixins.json"\n',
+            'extlib.mixins.json': b'{"package":"org.example.extlib.mixin","refmap":"extlib.refmap.json"}',
+        })
+        dep_jar = self.root / 'extlib.jar'
+        dep_jar.write_bytes(dep_bytes)
+        dep_sha = sha(dep_bytes)
+
+        # Case 1: external dependency in runtimeModJarInventory (server lane)
+        cand_jar = self.root / 'cand-ext.jar'
+        cand_jar.write_bytes(jar_bytes({'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1"\n'}))
+        cand_sha = sha(cand_jar.read_bytes())
+        refmap_line = "[00:00:05] [main/WARN] [mixin/]: Reference map 'extlib.refmap.json' for extlib.mixins.json could not be read. If this is a development environment you can ignore this message"
+        game_header = [
+            '[01Nov2026 00:00:00.000] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Starting FancyModLoader version 11.0.15 (SERVER in DEV)',
+            '[01Nov2026 00:00:01.000] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Building game content classloader:',
+            f' - example (jar(mods/target-under-test.jar))',
+            f' - extlib (jar({dep_jar.as_posix()}))',
+            '[01Nov2026 00:00:01.050] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Built game content classloader in 5ms',
+            f'[01Nov2026 00:00:05.100] [main/WARN] [mixin/]: Reference map \'extlib.refmap.json\' for extlib.mixins.json could not be read. If this is a development environment you can ignore this message',
+        ]
+        harness = dict(target=dict(
+            modId='example', loadedJarPath=str(cand_jar), jarSha256=cand_sha,
+            runtimeModJarInventory=[
+                dict(modId='example', path=str(cand_jar), sha256=cand_sha, regularJar=True),
+                dict(modId='extlib', path=str(dep_jar), sha256=dep_sha, regularJar=True),
+            ]))
+        res, audit_doc = self.run_audit('server', SERVER_MARKERS + [refmap_line], harness_extra=harness, game_log=game_header)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(audit_doc['allowedConditions'][0]['evidence']['origin'], 'runtimeModJarInventory')
+        self.assertEqual(audit_doc['allowedConditions'][0]['evidence']['depModId'], 'extlib')
+
+        # Case 2: external dependency embedded via jarJar inside target-under-test.jar (gametest lane)
+        jarjar_cand = self.root / 'cand-jarjar.jar'
+        jarjar_cand.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1"\n',
+            'META-INF/jarjar/extlib.jar': dep_bytes,
+        }))
+        jarjar_sha = sha(jarjar_cand.read_bytes())
+        jarjar_game = [
+            '[01Nov2026 00:00:00.000] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Starting FancyModLoader version 11.0.15 (SERVER in DEV)',
+            '[01Nov2026 00:00:01.000] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Building game content classloader:',
+            ' - example (jar(mods/target-under-test.jar))',
+            ' - extlib (jar(mods/target-under-test.jar > extlib.jar))',
+            '[01Nov2026 00:00:01.050] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Built game content classloader in 5ms',
+            "[01Nov2026 00:00:05.100] [main/WARN] [mixin/]: Reference map 'extlib.refmap.json' for extlib.mixins.json could not be read. If this is a development environment you can ignore this message",
+        ]
+        jarjar_harness = dict(target=dict(modId='example', loadedJarPath=str(jarjar_cand), jarSha256=jarjar_sha))
+        j_res, j_audit = self.run_audit('gametest', GAMETEST_MARKERS + [refmap_line], harness_extra=jarjar_harness, game_log=jarjar_game)
+        self.assertEqual(j_res.returncode, 0, j_res.stdout + j_res.stderr)
+        self.assertEqual(j_audit['allowedConditions'][0]['evidence']['origin'], 'targetJarJar')
+        self.assertEqual(j_audit['allowedConditions'][0]['evidence']['nestedSha256'], dep_sha)
+
+        # Case 3: candidate ships the mixin config itself -> refused!
+        bad_cand = self.root / 'cand-own.jar'
+        bad_cand.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\n[[mixins]]\nconfig="extlib.mixins.json"\n',
+            'extlib.mixins.json': b'{"refmap":"extlib.refmap.json"}',
+        }))
+        bad_harness = dict(target=dict(
+            modId='example', loadedJarPath=str(bad_cand), jarSha256=sha(bad_cand.read_bytes()),
+            runtimeModJarInventory=[dict(modId='extlib', path=str(dep_jar), sha256=dep_sha, regularJar=True)]))
+        b_res, b_audit = self.run_audit('server', SERVER_MARKERS + [refmap_line], harness_extra=bad_harness, game_log=game_header)
+        self.assertNotEqual(b_res.returncode, 0)
+        self.assertIn('target JAR defines or declares mixin config extlib.mixins.json', ' '.join(b_audit['findings'][0]['refusedBecause']))
+
+    def test_unpopulated_optional_tag_recipe_placement_in_runtime_lanes(self):
+        if str(REPO_SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(REPO_SCRIPTS))
+        import verify_neo2612_acceptance as vna
+
+        recipe_bytes = json.dumps({
+            'type': 'minecraft:crafting_shaped',
+            'key': {'A': '#forge:berries', 'B': 'minecraft:stick'},
+            'pattern': ['AB'],
+            'result': {'id': 'example:berry_snack', 'count': 1},
+        }).encode('utf-8')
+        empty_tag = json.dumps({'replace': False, 'values': []}).encode('utf-8')
+        cand_jar = self.root / 'cand-empty-tag.jar'
+        cand_jar.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1"\n',
+            'data/example/recipe/berry_snack.json': recipe_bytes,
+            'data/forge/tags/item/berries.json': empty_tag,
+        }))
+        cand_sha = sha(cand_jar.read_bytes())
+        warn_line = "[00:00:05] [main/WARN] [minecraft/RecipeManager]: Recipe example:berry_snack can't be placed due to empty ingredients and will be ignored"
+        game_log = [
+            "[01Nov2026 00:00:05.100] [main/WARN] [net.minecraft.world.item.crafting.RecipeManager/]: Recipe example:berry_snack can't be placed due to empty ingredients and will be ignored",
+        ]
+        harness = dict(target=dict(
+            modId='example', loadedJarPath=str(cand_jar), jarSha256=cand_sha,
+            runtimeModJarInventory=[dict(modId='example', path=str(cand_jar), sha256=cand_sha, regularJar=True)],
+        ))
+
+        res, audit_doc = self.run_audit('server', SERVER_MARKERS + [warn_line], harness_extra=harness, game_log=game_log)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        ev = audit_doc['allowedConditions'][0]['evidence']
+        self.assertEqual(ev['kind'], 'unpopulated-optional-tag-recipe-placement')
+        self.assertEqual(ev['emptyTagId'], 'forge:berries')
+        vna.verify_empty_tag_recipe_placement_conditions(audit_doc, None, harness, 'server', cand_sha, 'example')
+
+        # Refused if another JAR populates the tag
+        dep_jar = self.root / 'dep-berries.jar'
+        dep_jar.write_bytes(jar_bytes({'data/forge/tags/item/berries.json': json.dumps({'replace': False, 'values': ['minecraft:sweet_berries']}).encode('utf-8')}))
+        dep_sha = sha(dep_jar.read_bytes())
+        pop_harness = dict(target=dict(
+            modId='example', loadedJarPath=str(cand_jar), jarSha256=cand_sha,
+            runtimeModJarInventory=[
+                dict(modId='example', path=str(cand_jar), sha256=cand_sha, regularJar=True),
+                dict(modId='dep', path=str(dep_jar), sha256=dep_sha, regularJar=True),
+            ],
+        ))
+        p_res, p_audit = self.run_audit('server', SERVER_MARKERS + [warn_line], harness_extra=pop_harness, game_log=game_log)
+        self.assertNotEqual(p_res.returncode, 0)
+        self.assertIn('no empty optional item tag fallback proven unpopulated', ' '.join(p_audit['findings'][0]['refusedBecause']))
+
+        # Refused if recipe tag in candidate is non-empty
+        cand_jar.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1"\n',
+            'data/example/recipe/berry_snack.json': recipe_bytes,
+            'data/forge/tags/item/berries.json': json.dumps({'replace': False, 'values': ['minecraft:sweet_berries']}).encode('utf-8'),
+        }))
+        cand_sha2 = sha(cand_jar.read_bytes())
+        bad_harness = dict(target=dict(modId='example', loadedJarPath=str(cand_jar), jarSha256=cand_sha2))
+        n_res, _ = self.run_audit('server', SERVER_MARKERS + [warn_line], harness_extra=bad_harness, game_log=game_log)
+        self.assertNotEqual(n_res.returncode, 0)
+
+        # Refused if recipe does not reference the tag at all
+        other_recipe = json.dumps({
+            'type': 'minecraft:crafting_shaped',
+            'key': {'A': 'minecraft:stick'},
+            'pattern': ['A'],
+            'result': {'id': 'example:berry_snack', 'count': 1},
+        }).encode('utf-8')
+        cand_jar.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1"\n',
+            'data/example/recipe/berry_snack.json': other_recipe,
+            'data/forge/tags/item/berries.json': empty_tag,
+        }))
+        cand_sha3 = sha(cand_jar.read_bytes())
+        no_tag_harness = dict(target=dict(modId='example', loadedJarPath=str(cand_jar), jarSha256=cand_sha3))
+        t_res, t_audit = self.run_audit('server', SERVER_MARKERS + [warn_line], harness_extra=no_tag_harness, game_log=game_log)
+        self.assertNotEqual(t_res.returncode, 0)
+        self.assertIn('references no non-vanilla ingredient tag', ' '.join(t_audit['findings'][0]['refusedBecause']))
+
+        # Acceptance verifier detects evidence tampering
+        cand_jar.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1"\n',
+            'data/example/recipe/berry_snack.json': recipe_bytes,
+            'data/forge/tags/item/berries.json': empty_tag,
+        }))
+        audit_doc['allowedConditions'][0]['evidence']['emptyTagSha256'] = '0' * 64
+        with self.assertRaises(ValueError):
+            vna.verify_empty_tag_recipe_placement_conditions(audit_doc, None, harness, 'server', cand_sha, 'example')
+
+    def test_dynamic_inherited_blockstate_variant_atlas_mip_drop_and_model_texture(self):
+        if str(REPO_SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(REPO_SCRIPTS))
+        import verify_neo2612_acceptance as vna
+
+        mod_dir = self.root / 'example-input'
+        (mod_dir / 'src/main/resources/assets/example/blockstates').mkdir(parents=True)
+        (mod_dir / 'src/main/resources/assets/example/models/block').mkdir(parents=True)
+        (mod_dir / 'src/main/resources/assets/example/textures/block').mkdir(parents=True)
+
+        bs_bytes = json.dumps({
+            'variants': {
+                'facing=north,state=0': {'model': 'example:block/gadget_on'},
+            },
+        }).encode('utf-8')
+        model_bytes = json.dumps({
+            'textures': {
+                '1': 'example:block/odd_tex',
+                'particle': 'missing_particle_sprite',
+            },
+        }).encode('utf-8')
+        png_bytes = self._png_ihdr(17, 17)
+        (mod_dir / 'src/main/resources/assets/example/blockstates/gadget.json').write_bytes(bs_bytes)
+        (mod_dir / 'src/main/resources/assets/example/models/block/gadget_on.json').write_bytes(model_bytes)
+        (mod_dir / 'src/main/resources/assets/example/textures/block/odd_tex.png').write_bytes(png_bytes)
+
+        jar_path = self.root / 'example-cand.jar'
+        jar_path.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1.0"\n',
+            'assets/example/blockstates/gadget.json': bs_bytes,
+            'assets/example/models/block/gadget_on.json': model_bytes,
+            'assets/example/textures/block/odd_tex.png': png_bytes,
+        }))
+        jar_sha = sha(jar_path.read_bytes())
+
+        baseline = self.root / 'accepted-example-runClient.log'
+        baseline.write_text('\n'.join([
+            '[08:58:48] [main/DEBUG] [ne.ne.fm.lo.mo.ModFileInfo/LOADING]: Found valid mod file example.jar with {example} mods - versions {1.0}',
+            '[08:59:00] [Worker-Main-5/WARN] [minecraft/SpriteLoader]: Texture example:block/odd_tex with size 17x17 limits mip level from 4 to 0',
+            "[08:59:00] [Worker-Main-4/WARN] [minecraft/BlockStateModelLoader]: Exception loading blockstate definition: 'example:blockstates/gadget.json' missing model for variant: 'example:gadget#facing=south,state=2'",
+            '[08:59:01] [Worker-Main-4/WARN] [minecraft/ModelManager]: Missing textures in model example:gadget#facing=north,state=0:',
+            '    minecraft:textures/atlas/blocks.png:minecraft:missing_particle_sprite',
+        ]) + '\n', encoding='utf-8')
+
+        console = [
+            '[03:08:54] [resourceLoad/WARN] [minecraft/SpriteLoader]: Texture example:block/odd_tex with size 17x17 limits mip level from 4 to 0',
+            '[03:08:54] [resourceLoad/WARN] [minecraft/SpriteLoader]: minecraft:textures/atlas/blocks.png: dropping miplevel from 4 to 0, because of minimum power of two: 1',
+            "[03:08:54] [resourceLoad/WARN] [minecraft/ModelManager]: Missing model for variant: 'Block{example:gadget}[facing=south,state=2]'",
+            '[03:08:54] [resourceLoad/WARN] [minecraft/ModelManager]: Missing textures in model example:block/gadget_on:',
+            '    minecraft:missing_particle_sprite',
+        ]
+        game = [
+            '[01Dec2026 03:08:54.100] [resourceLoad/WARN] [net.minecraft.client.renderer.texture.SpriteLoader/]: Texture example:block/odd_tex with size 17x17 limits mip level from 4 to 0',
+            '[01Dec2026 03:08:54.101] [resourceLoad/WARN] [net.minecraft.client.renderer.texture.SpriteLoader/]: minecraft:textures/atlas/blocks.png: dropping miplevel from 4 to 0, because of minimum power of two: 1',
+            "[01Dec2026 03:08:54.102] [resourceLoad/WARN] [net.minecraft.client.resources.model.ModelManager/]: Missing model for variant: 'Block{example:gadget}[facing=south,state=2]'",
+            '[01Dec2026 03:08:54.103] [resourceLoad/WARN] [net.minecraft.client.resources.model.ModelManager/]: Missing textures in model example:block/gadget_on:',
+            '    minecraft:missing_particle_sprite',
+        ]
+        harness = dict(target=dict(
+            modId='example', loadedJarPath=str(jar_path), jarSha256=jar_sha,
+            runtimeModJarInventory=[dict(modId='example', path=str(jar_path), sha256=jar_sha, regularJar=True)],
+        ))
+
+        res, audit_doc = self._run_client_audit(console, game, harness, accepted_client_log=baseline, input_module=mod_dir)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(audit_doc['allowedConditionCount'], 4)
+        vna.verify_records(audit_doc)
+        vna.verify_inherited_log_conditions(audit_doc, 'client', jar_sha, 'example', harness)
+        vna.verify_missing_model_texture_conditions(audit_doc, harness, 'client', jar_sha, 'example')
+
+        # Negative 1: missing variant is actually present in blockstate JSON -> refused
+        bad_bs = json.dumps({
+            'variants': {
+                'facing=north,state=0': {'model': 'example:block/gadget_on'},
+                'state=2,facing=south': {'model': 'example:block/gadget_on'},
+            },
+        }).encode('utf-8')
+        (mod_dir / 'src/main/resources/assets/example/blockstates/gadget.json').write_bytes(bad_bs)
+        jar_path.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1.0"\n',
+            'assets/example/blockstates/gadget.json': bad_bs,
+            'assets/example/models/block/gadget_on.json': model_bytes,
+            'assets/example/textures/block/odd_tex.png': png_bytes,
+        }))
+        harness['target']['jarSha256'] = sha(jar_path.read_bytes())
+        bad_bs_res, bad_bs_audit = self._run_client_audit(console, game, harness, accepted_client_log=baseline, input_module=mod_dir)
+        self.assertNotEqual(bad_bs_res.returncode, 0)
+        self.assertIn("already defines variant 'facing=south,state=2'", ' '.join(bad_bs_audit['findings'][0]['refusedBecause']))
+
+        # Restore blockstate; Negative 2: missing texture exists in JAR -> refused
+        (mod_dir / 'src/main/resources/assets/example/blockstates/gadget.json').write_bytes(bs_bytes)
+        jar_path.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1.0"\n',
+            'assets/example/blockstates/gadget.json': bs_bytes,
+            'assets/example/models/block/gadget_on.json': model_bytes,
+            'assets/example/textures/block/odd_tex.png': png_bytes,
+            'assets/minecraft/textures/missing_particle_sprite.png': png_bytes,
+        }))
+        harness['target']['jarSha256'] = sha(jar_path.read_bytes())
+        bad_tex_res, bad_tex_audit = self._run_client_audit(console, game, harness, accepted_client_log=baseline, input_module=mod_dir)
+        self.assertNotEqual(bad_tex_res.returncode, 0)
+        self.assertIn('target JAR holds assets/minecraft/textures/missing_particle_sprite.png', ' '.join(bad_tex_audit['findings'][0]['refusedBecause']))
+
+        # Positive 2: ExtraFaceData block_light=15/sky_light=15 -> light_emission=15 migration + CRLF/tab reformatting
+        emissive_input_text = (
+            '{\r\n\t"textures": {\r\n\t\t"1": "example:block/odd_tex",\r\n\t\t"particle": "missing_particle_sprite"\r\n\t},\r\n'
+            '\t"elements": [\r\n\t\t{"from": [0, 0, 0], "to": [16, 8, 16], "faces": {"north": {"uv": [0, 0, 16, 8], "texture": "#1", '
+            '"neoforge_data": {"color": "FFFFFFFF", "block_light": 15, "sky_light": 15}}}}\r\n\t]\r\n}'
+        ).encode('utf-8')
+        emissive_jar_bytes = json.dumps({
+            'textures': {'1': 'example:block/odd_tex', 'particle': 'missing_particle_sprite'},
+            'elements': [{'from': [0, 0, 0], 'to': [16, 8, 16], 'faces': {'north': {'uv': [0, 0, 16, 8], 'texture': '#1', 'neoforge_data': {'color': 'FFFFFFFF', 'light_emission': 15}}}}],
+        }, indent=4).encode('utf-8')
+        (mod_dir / 'src/main/resources/assets/example/models/block/gadget_on.json').write_bytes(emissive_input_text)
+        jar_path.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1.0"\n',
+            'assets/example/blockstates/gadget.json': bs_bytes,
+            'assets/example/models/block/gadget_on.json': emissive_jar_bytes,
+            'assets/example/textures/block/odd_tex.png': png_bytes,
+        }))
+        mig_sha = sha(jar_path.read_bytes())
+        harness['target']['jarSha256'] = mig_sha
+        harness['target']['runtimeModJarInventory'] = [dict(modId='example', path=str(jar_path), sha256=mig_sha, regularJar=True)]
+        mig_res, mig_audit = self._run_client_audit(console, game, harness, accepted_client_log=baseline, input_module=mod_dir)
+        self.assertEqual(mig_res.returncode, 0, mig_res.stdout + mig_res.stderr)
+        vna.verify_records(mig_audit)
+        vna.verify_missing_model_texture_conditions(mig_audit, harness, 'client', mig_sha, 'example')
+
+        # Negative 3: Non-ExtraFaceData change in migrated model JSON -> refused by both scripts
+        tampered_jar_bytes = json.dumps({
+            'textures': {'1': 'example:block/other_tex', 'particle': 'missing_particle_sprite'},
+            'elements': [{'from': [0, 0, 0], 'to': [16, 8, 16], 'faces': {'north': {'uv': [0, 0, 16, 8], 'texture': '#1', 'neoforge_data': {'color': 'FFFFFFFF', 'light_emission': 15}}}}],
+        }, indent=4).encode('utf-8')
+        jar_path.write_bytes(jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="example"\nversion="1.0"\n',
+            'assets/example/blockstates/gadget.json': bs_bytes,
+            'assets/example/models/block/gadget_on.json': tampered_jar_bytes,
+            'assets/example/textures/block/odd_tex.png': png_bytes,
+        }))
+        bad_mig_sha = sha(jar_path.read_bytes())
+        harness['target']['jarSha256'] = bad_mig_sha
+        harness['target']['runtimeModJarInventory'] = [dict(modId='example', path=str(jar_path), sha256=bad_mig_sha, regularJar=True)]
+        t_res, t_audit = self._run_client_audit(console, game, harness, accepted_client_log=baseline, input_module=mod_dir)
+        self.assertNotEqual(t_res.returncode, 0)
+        self.assertIn('differs from 1.21.1 input', ' '.join(t_audit['findings'][0]['refusedBecause']))
 
 
 if __name__ == '__main__':

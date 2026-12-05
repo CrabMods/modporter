@@ -972,6 +972,85 @@ class Neo2612ItemRecipeContractsTest {
         assertEquals(buildJsonArray { add("example:heart") }, tag("modtiers/hearty")["values"])
     }
 
+    @Test fun `enum tiers expose asToolMaterial and rewrite Tier consumers`() {
+        val (source, api) = fixture("enum-tiers")
+        val enumFile = put(source, "src/main/java/example/ExampleTiers.java", """
+            package example;
+            import java.util.function.Supplier;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.item.Tier;
+            import net.minecraft.world.item.crafting.Ingredient;
+            public enum ExampleTiers implements Tier {
+                FIRST(null, 59, 2.0F, 0.0F, 15, () -> Ingredient.of(TAG)),
+                SECOND(null, 250, 6.0F, 2.0F, 14, () -> Ingredient.of(Items.SUGAR));
+                public static final TagKey<Item> TAG = new TagKey<>();
+                private final TagKey<Object> incorrect;
+                private final int uses;
+                private final float speed;
+                private final float damage;
+                private final int enchant;
+                private final Supplier<Ingredient> repair;
+                ExampleTiers(TagKey<Object> incorrect, int uses, float speed, float damage, int enchant, Supplier<Ingredient> repair) {
+                    this.incorrect = incorrect;
+                    this.uses = uses;
+                    this.speed = speed;
+                    this.damage = damage;
+                    this.enchant = enchant;
+                    this.repair = repair;
+                }
+                @Override public int getUses() { return this.uses; }
+                @Override public float getSpeed() { return this.speed; }
+                @Override public float getAttackDamageBonus() { return this.damage; }
+                @Override public TagKey<Object> getIncorrectBlocksForDrops() { return this.incorrect; }
+                @Override public int getEnchantmentValue() { return this.enchant; }
+                @Override public Ingredient getRepairIngredient() { return this.repair.get(); }
+            }
+        """)
+        val usersFile = put(source, "src/main/java/example/TierUsers.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class TierUsers extends SwordItem {
+                private final Tier fieldTier = ExampleTiers.FIRST;
+                public TierUsers(boolean flag, Item.Properties properties) {
+                    super(ExampleTiers.FIRST, properties.attributes(SwordItem.createAttributes(ExampleTiers.FIRST, 3, -2.4F)));
+                    ExampleTiers local = ExampleTiers.SECOND;
+                    AxeItem axe = new AxeItem(local, new Item.Properties().attributes(DiggerItem.createAttributes(local, 6.0F, -3.1F)));
+                    Tier picked = flag ? ExampleTiers.FIRST : Tiers.IRON;
+                    acceptTier(ExampleTiers.SECOND);
+                    acceptEnum(ExampleTiers.SECOND);
+                }
+                static Tier returnTier() { return ExampleTiers.FIRST; }
+                static void acceptTier(Tier t) {}
+                static void acceptEnum(ExampleTiers t) {}
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val enumOut = enumFile.readText().replace(Regex("\\s+"), " ")
+        val usersOut = usersFile.readText().replace(Regex("\\s+"), " ")
+        assertFalse(enumOut.contains("implements Tier"), enumOut)
+        assertFalse(enumOut.contains("getRepairIngredient"), enumOut)
+        assertFalse(enumOut.contains("Supplier"), enumOut)
+        assertFalse(enumOut.contains("Ingredient"), enumOut)
+        assertTrue(enumOut.contains("FIRST(null, 59, 2.0F, 0.0F, 15, TAG)"), enumOut)
+        fun key(path: String) = "net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.ITEM, net.minecraft.resources.Identifier.fromNamespaceAndPath(\"example\", \"modporter/repair/$path\"))"
+        assertTrue(enumOut.contains("SECOND(null, 250, 6.0F, 2.0F, 14, ${key("exampletiers/second")})"), enumOut)
+        assertTrue(enumOut.contains("public net.minecraft.world.item.ToolMaterial asToolMaterial() { return this.modporterMaterial; }"), enumOut)
+        assertTrue(enumOut.contains("this.modporterMaterial = new net.minecraft.world.item.ToolMaterial(this.incorrect, this.uses, this.speed, this.damage, this.enchant, repair);"), enumOut)
+        assertTrue(usersOut.contains("private final ToolMaterial fieldTier = ExampleTiers.FIRST.asToolMaterial();"), usersOut)
+        assertTrue(usersOut.contains("properties.sword(ExampleTiers.FIRST.asToolMaterial(), 3, -2.4F)"), usersOut)
+        assertTrue(usersOut.contains("ExampleTiers local = ExampleTiers.SECOND;"), usersOut)
+        assertTrue(usersOut.contains("new AxeItem(local.asToolMaterial(), 6.0F, -3.1F, new Item.Properties())"), usersOut)
+        assertTrue(usersOut.contains("ToolMaterial picked = flag ? ExampleTiers.FIRST.asToolMaterial() : ToolMaterial.IRON;"), usersOut)
+        assertTrue(usersOut.contains("acceptTier(ExampleTiers.SECOND.asToolMaterial());"), usersOut)
+        assertTrue(usersOut.contains("acceptEnum(ExampleTiers.SECOND);"), usersOut)
+        assertTrue(usersOut.contains("return ExampleTiers.FIRST.asToolMaterial();"), usersOut)
+        val tag = Json.parseToJsonElement(source.resolve("src/main/resources/data/example/tags/item/modporter/repair/exampletiers/second.json").readText()).jsonObject
+        assertEquals(buildJsonArray { add("minecraft:sugar") }, tag["values"])
+    }
+
     @Test fun `sword identities hit callbacks remainders and burn times keep their 1_21_1 behaviour`() {
         val (source, api) = fixture("item-hooks")
         val file = put(source, "src/main/java/example/Hooks.java", """

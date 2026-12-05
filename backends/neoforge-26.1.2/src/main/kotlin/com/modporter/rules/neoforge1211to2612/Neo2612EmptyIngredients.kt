@@ -19,6 +19,7 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
     private val actions = IdentityHashMap<CompilationUnit, MutableList<Pair<Node, () -> Unit>>>()
     private var used = required
     private var stacksUsed = false
+    fun requireEmpty() { used = true }
     private val target by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.recipes.LegacyEmptyIngredient" }
     private val stackAdapter by lazy { "${target.substringBeforeLast('.')}.LegacyIngredientStacks" }
 

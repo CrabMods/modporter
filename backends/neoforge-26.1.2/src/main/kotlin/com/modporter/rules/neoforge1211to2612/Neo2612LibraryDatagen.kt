@@ -268,7 +268,7 @@ class Neo2612LibraryDatagen {
         recipeOutputs(unit, actions)
         dataMaps(unit, actions)
         val changed = HashMap<MethodDeclaration, Pair<String, String?>>()
-        recipeHelperCalls(project, unit, types, actions, changed)
+        recipeHelperCalls(project, unit, types, units, actions, changed)
         lootReExports(project, unit, types, actions, changed)
         for ((method, change) in changed) signatureChange(project, method, change.first, change.second, units, types, actions)
         // A unit planned after a library member changed (its own test mod included) calls it as a consumer does.
@@ -627,8 +627,11 @@ class Neo2612LibraryDatagen {
 
     private fun helperClass(project: Path) = "${pkg(project)}.LegacyRecipeHelpers"
 
-    private fun recipeHelperCalls(project: Path, unit: CompilationUnit, types: TypeSolver, actions: MutableList<() -> Unit>,
+    private fun recipeHelperCalls(project: Path, unit: CompilationUnit, types: TypeSolver, units: List<CompilationUnit>, actions: MutableList<() -> Unit>,
                                   changed: MutableMap<MethodDeclaration, Pair<String, String?>>) {
+        val projectTypes by lazy {
+            units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
+        }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString !in helperNames && call.nameAsString != "trimSmithing") continue
             val resolved = resolve(call, types) ?: continue
@@ -650,9 +653,14 @@ class Neo2612LibraryDatagen {
                     "(${signature.joinToString()}), which 26.1.2 changed; it keeps its signature and replicates the 1.21.1 body on 26.1.2 builders")
                 continue
             }
-            if (method == null || !method.isStatic) continue
+            if (method == null) continue
+            val externalInstanceSubclass = !method.isStatic &&
+                call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.let { inheritsExternalRecipeProvider(it, projectTypes) } == true
+            if (!method.isStatic && !externalInstanceSubclass) continue
+            if (externalInstanceSubclass && call.nameAsString in setOf("has", "getHasName") &&
+                (call.scope.isEmpty || call.scope.get() is ThisExpr || call.scope.get() is SuperExpr)) continue
             if (call.nameAsString == "trimSmithing" && signature == trimSmithing) {
-                withholdTrimSmithing(project, call, method, actions)
+                if (method.isStatic) withholdTrimSmithing(project, call, method, actions)
                 continue
             }
             val helper = helpers.firstOrNull { it.name == call.nameAsString && it.parameters == signature } ?: continue
@@ -660,14 +668,14 @@ class Neo2612LibraryDatagen {
             when (helper.kind) {
                 Kind.PURE -> actions += { call.setScope(StaticJavaParser.parseExpression(helperClass(project))); call.setName(helper.target) }
                 Kind.BUILDER -> {
-                    val registries = registriesParameter(method, changed, renamed = collides(method, helper))
+                    val registries = if (externalInstanceSubclass) "this.registries" else registriesParameter(method, changed, renamed = collides(method, helper))
                     actions += {
                         call.replace(StaticJavaParser.parseExpression("new ${helperClass(project)}($registries, null).${helper.target}(" +
                             call.arguments.joinToString(", ") + ")"))
                     }
                 }
                 Kind.BOUND, Kind.REPLICA -> {
-                    val registries = registriesParameter(method, changed, renamed = false)
+                    val registries = if (externalInstanceSubclass) "this.registries" else registriesParameter(method, changed, renamed = false)
                     actions += {
                         call.replace(StaticJavaParser.parseExpression("new ${helperClass(project)}($registries, ${call.getArgument(0)}).${helper.target}(" +
                             call.arguments.drop(1).joinToString(", ") + ")"))
@@ -675,6 +683,23 @@ class Neo2612LibraryDatagen {
                 }
             }
         }
+    }
+
+    private fun inheritsExternalRecipeProvider(type: ClassOrInterfaceDeclaration, projectTypes: Set<String>): Boolean {
+        var current: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration =
+            runCatching { type.resolve() }.getOrNull() ?: return false
+        val seen = mutableSetOf<String>()
+        while (seen.add(current.qualifiedName)) {
+            val superClass = runCatching { current.asClass().superClass.orElse(null) }.getOrNull() ?: return false
+            val superDecl = superClass.typeDeclaration.orElse(null) ?: return false
+            if (superDecl.qualifiedName in projectTypes) {
+                current = superDecl
+                continue
+            }
+            return superDecl.qualifiedName != RECIPE_PROVIDER &&
+                runCatching { superDecl.allAncestors.any { it.qualifiedName == RECIPE_PROVIDER } }.getOrDefault(false)
+        }
+        return false
     }
 
     private fun owner(method: MethodDeclaration): String =

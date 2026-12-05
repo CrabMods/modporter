@@ -307,7 +307,12 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
         val creations = units.flatMap { it.findAll(ObjectCreationExpr::class.java) }.filter {
             runCatching { it.type.resolve().asReferenceType().qualifiedName }.getOrNull() == owner
         }
-        require(creations.isNotEmpty()) { "The item class $owner owning LivingEntity#eat has no visible registration construction" }
+        val references = units.flatMap { it.findAll(MethodReferenceExpr::class.java) }.filter { ref ->
+            ref.identifier == "new" && ((ref.scope as? com.github.javaparser.ast.expr.TypeExpr)?.type)?.let { t ->
+                runCatching { t.resolve().asReferenceType().qualifiedName }.getOrNull()
+            } == owner
+        }
+        require(creations.isNotEmpty() || references.isNotEmpty()) { "The item class $owner owning LivingEntity#eat has no visible registration construction" }
         for (creation in creations) {
             val registration = ancestorCalls(creation).firstOrNull { it.nameAsString == "register" && it.arguments.size >= 2 }
             require(registration != null) { "The item class $owner is constructed outside a visible register call: $creation" }
@@ -318,6 +323,29 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
                 "The registered direct-eat item $owner has no conversion-free food proof: $food"
             }
         }
+        for (reference in references) {
+            val registration = ancestorCalls(reference).firstOrNull { it.nameAsString == "register" && it.arguments.size >= 2 }
+            require(registration != null) { "The item class $owner is constructed outside a visible register call: $reference" }
+            val foodCalls = referenceFoods(owner, reference)
+            require(foodCalls.size == 1) { "The registered item $owner must have exactly one source-bound Item.Properties#food value: $reference" }
+            val food = foodCalls.single()
+            require(safeFood(food, linkedSetOf())) {
+                "The registered direct-eat item $owner has no conversion-free food proof: $food"
+            }
+        }
+    }
+
+    private fun referenceFoods(owner: String, reference: MethodReferenceExpr): List<Expression> {
+        val declaration = declarations[owner]?.second ?: return emptyList()
+        val constructors = declaration.constructors.filter { it.parameters.isEmpty() }
+        require(constructors.size == 1) {
+            "The registered item $owner has no uniquely bound source constructor for its food proof: $reference"
+        }
+        val constructor = constructors.single()
+        return constructor.findAll(MethodCallExpr::class.java).filter(::itemPropertiesFood).filter { call ->
+            val invocation = call.findAncestor(ExplicitConstructorInvocationStmt::class.java).orElse(null)
+            invocation != null && !invocation.isThis && invocation.arguments.any { argument -> argument === call || argument.isAncestorOf(call) }
+        }.map { call -> call.getArgument(0) }
     }
 
 

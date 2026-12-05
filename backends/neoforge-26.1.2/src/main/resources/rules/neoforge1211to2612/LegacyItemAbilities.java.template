@@ -16,6 +16,7 @@ public final class LegacyItemAbilities {
     public static final ItemAbility SHOVEL_DIG = ItemAbility.get("shovel_dig");
     public static final ItemAbility PICKAXE_DIG = ItemAbility.get("pickaxe_dig");
     public static final ItemAbility SWORD_DIG = ItemAbility.get("sword_dig");
+    public static final ItemAbility SHIELD_BLOCK = ItemAbility.get("shield_block");
 
     public static final Set<ItemAbility> DEFAULT_AXE_ACTIONS = identitySet(
         AXE_DIG, ItemAbilities.AXE_STRIP, ItemAbilities.AXE_SCRAPE, ItemAbilities.AXE_WAX_OFF
@@ -26,6 +27,7 @@ public final class LegacyItemAbilities {
     );
     public static final Set<ItemAbility> DEFAULT_PICKAXE_ACTIONS = identitySet(PICKAXE_DIG);
     public static final Set<ItemAbility> DEFAULT_SWORD_ACTIONS = identitySet(SWORD_DIG, ItemAbilities.SWORD_SWEEP);
+    public static final Set<ItemAbility> DEFAULT_SHIELD_ACTIONS = identitySet(SHIELD_BLOCK);
 
     private LegacyItemAbilities() {}
 

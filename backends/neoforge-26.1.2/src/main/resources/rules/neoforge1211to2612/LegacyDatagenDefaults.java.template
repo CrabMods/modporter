@@ -56,6 +56,66 @@ public final class LegacyDatagenDefaults {
         return components;
     }
 
+    private static volatile java.util.concurrent.CompletableFuture<HolderLookup.Provider> fallbackFuture;
+    private static volatile HolderLookup.Provider fallbackRegistries;
+
+    public static void registerFallback(java.util.concurrent.CompletableFuture<HolderLookup.Provider> lookup) {
+        fallbackFuture = lookup;
+        fallbackRegistries = null;
+    }
+
+    private static HolderLookup.Provider fallbackRegistries() {
+        HolderLookup.Provider current = fallbackRegistries;
+        if (current != null) return current;
+        java.util.concurrent.CompletableFuture<HolderLookup.Provider> future = fallbackFuture;
+        if (future != null && future.isDone() && !future.isCompletedExceptionally()) {
+            HolderLookup.Provider resolved = future.join();
+            if (resolved != null) {
+                fallbackRegistries = resolved;
+                return resolved;
+            }
+        }
+        synchronized (LegacyDatagenDefaults.class) {
+            if (fallbackRegistries == null) {
+                if (future != null && future.isDone() && !future.isCompletedExceptionally()) {
+                    fallbackRegistries = future.join();
+                } else {
+                    fallbackRegistries = net.minecraft.data.registries.VanillaRegistries.createLookup();
+                }
+            }
+            return fallbackRegistries;
+        }
+    }
+
+    public static ItemStack stack(ItemLike value, int count) {
+        return stack(value, count, DataComponentPatch.EMPTY);
+    }
+
+    public static ItemStack stack(ItemLike value, int count, DataComponentPatch patch) {
+        Item item = value.asItem();
+        Holder.Reference<Item> original = item.builtInRegistryHolder();
+        if (original.areComponentsBound()) return new ItemStack(original, count, patch);
+        return stack(fallbackRegistries(), value, count, patch);
+    }
+
+    public static ItemStack stack(Holder<Item> value, int count) {
+        return stack(value.value(), count, DataComponentPatch.EMPTY);
+    }
+
+    public static ItemStack stack(Holder<Item> value, int count, DataComponentPatch patch) {
+        return stack(value.value(), count, patch);
+    }
+
+    public static FluidStack fluid(Fluid fluid, int amount) {
+        return fluid(fluid, amount, DataComponentPatch.EMPTY);
+    }
+
+    public static FluidStack fluid(Fluid fluid, int amount, DataComponentPatch patch) {
+        Holder.Reference<Fluid> original = fluid.builtInRegistryHolder();
+        if (original.areComponentsBound()) return new FluidStack(original, amount, patch);
+        return fluid(fallbackRegistries(), fluid, amount, patch);
+    }
+
     /** Match ItemStack(ItemLike,int)'s single asItem()/builtInRegistryHolder() evaluation. */
     public static ItemStack stack(HolderLookup.Provider registries, ItemLike value, int count) {
         return stack(registries, value, count, DataComponentPatch.EMPTY);
@@ -63,9 +123,14 @@ public final class LegacyDatagenDefaults {
     public static ItemStack stack(HolderLookup.Provider registries, ItemLike value, int count, DataComponentPatch patch) {
         Item item = value.asItem();
         Holder.Reference<Item> original = item.builtInRegistryHolder();
-        if (original.areComponentsBound()) return new ItemStack(original, count, patch);
+        if (original.areComponentsBound() || registries == null) return new ItemStack(original, count, patch);
         var lookup = registries.lookupOrThrow(Registries.ITEM);
         return new ItemStack(new DataHolder<>(lookup, original, components(registries, item)), count, patch);
+    }
+
+    public static ItemStack defaultInstance(HolderLookup.Provider registries, Item item) {
+        if (item.builtInRegistryHolder().areComponentsBound()) return item.getDefaultInstance();
+        return stack(registries, item, 1);
     }
 
     public static FluidStack fluid(HolderLookup.Provider registries, Fluid fluid, int amount) {
@@ -73,7 +138,7 @@ public final class LegacyDatagenDefaults {
     }
     public static FluidStack fluid(HolderLookup.Provider registries, Fluid fluid, int amount, DataComponentPatch patch) {
         Holder.Reference<Fluid> original = fluid.builtInRegistryHolder();
-        if (original.areComponentsBound()) return new FluidStack(original, amount, patch);
+        if (original.areComponentsBound() || registries == null) return new FluidStack(original, amount, patch);
         var lookup = registries.lookupOrThrow(Registries.FLUID);
         return new FluidStack(new DataHolder<>(lookup, original, components(registries, fluid)), amount, patch);
     }
@@ -98,7 +163,8 @@ public final class LegacyDatagenDefaults {
             public HolderLookup.RegistryLookup<T> parent() { return parent; }
             @Override public Optional<HolderSet.Named<T>> get(TagKey<T> key) {
                 var original = parent.get(key);
-                if (original.isEmpty() || original.get().isBound() || original.get().getClass() == HolderSet.Named.class) return original;
+                if (original.isEmpty()) return Optional.of(tags.getOrThrow(key));
+                if (original.get().isBound() || original.get().getClass() == HolderSet.Named.class) return original;
                 if (!original.get().getClass().getName().equals("net.minecraft.core.HolderSet$1")) throw new IllegalStateException("Unknown datagen tag placeholder " + key);
                 return Optional.of(tags.getOrThrow(key));
             }

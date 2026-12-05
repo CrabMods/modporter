@@ -274,11 +274,19 @@ class Neo2612NbtContracts {
         }) {
             removed += imported to { imported.remove() }
         }
-        val createUuid = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) in CREATE_UUID_ENTITIES && createSnapshot.matches(project)
         for (access in unit.findAll(FieldAccessExpr::class.java).filter {
-            it.nameAsString == "COMPOUND_TAG" || createUuid && it.nameAsString == "OPTIONAL_UUID"
+            it.nameAsString == "COMPOUND_TAG" || it.nameAsString == "OPTIONAL_UUID"
         }) {
             if (!serializerField(access)) continue
+            if (access.nameAsString == "OPTIONAL_UUID") {
+                val tamable = "net.minecraft.world.entity.TamableAnimal"
+                val ownerDecl = access.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val isTamableOwner = ownerDecl != null && runCatching {
+                    val r = ownerDecl.resolve()
+                    r.qualifiedName == tamable || r.allAncestors.any { it.qualifiedName == tamable }
+                }.getOrDefault(false)
+                if (isTamableOwner) continue
+            }
             require(access.scope.toString() in setOf(SERIALIZERS, SERIALIZERS.substringAfterLast('.'))) {
                 "Entity data serializer has a receiver expression with evaluation effects: $access"
             }
@@ -290,7 +298,7 @@ class Neo2612NbtContracts {
                 require(definition.nameAsString == "defineId" && definition.arguments.size == 2 && definition.getArgument(1) === access &&
                     Neo2612Resolution.method(definition, types).declaringType().qualifiedName == "net.minecraft.network.syncher.SynchedEntityData" &&
                     variable.type.resolve().describe() == "net.minecraft.network.syncher.EntityDataAccessor<java.util.Optional<java.util.UUID>>") {
-                    "Create's UUID serializer no longer defines an optional UUID entity slot: $access"
+                    "Optional UUID serializer no longer defines an optional UUID entity slot: $access"
                 }
                 "$pkg.LegacyOptionalUuidSerializer".also { uuidSerializerHelper = it }
             } else "$pkg.LegacyEntityDataSerializers".also { serializerHelper = it }

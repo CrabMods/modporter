@@ -42,10 +42,15 @@ internal object Neo2612RetainedResources {
                 }
             }
         }
-        // A checked-in pack may refer to a first-hop item tag that its native provider no longer writes.
+        // A checked-in or preserved pack may refer to a first-hop item tag that its native provider no longer writes.
         val mainData = project.resolve(MAIN).resolve("data")
         if (mainData.isDirectory() && data.isDirectory()) {
             for (namespace in mainData.listDirectoryEntries().filter { it.isDirectory() }.sorted()) {
+                for (file in jsonFiles(namespace.resolve("enchantment"))) {
+                    val enchantment = Json.parseToJsonElement(read(file)) as? JsonObject
+                        ?: throw IllegalArgumentException("Enchantment input is not a JSON object: $file")
+                    listOf("supported_items", "primary_items").mapNotNullTo(pendingTags) { tagId(enchantment[it]) }
+                }
                 for (file in jsonFiles(namespace.resolve("recipe"))) {
                     val recipe = Json.parseToJsonElement(read(file)) as? JsonObject ?: continue
                     Neo2612RecipeData.referencedTags(recipe).mapNotNullTo(pendingTags, ::tagId)

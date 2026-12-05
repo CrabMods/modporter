@@ -157,13 +157,37 @@ class Neo2612BlockCloneContractsTest {
         val superCall = blockMigrationFixture(temp, "superclone", mapOf("example/SuperClone.java" to """
             package example;
             class SuperClone extends net.minecraft.world.level.block.Block {
-                @Override public net.minecraft.world.item.ItemStack getCloneItemStack(net.minecraft.world.level.LevelReader l,
+                net.minecraft.world.item.ItemStack helper(net.minecraft.world.level.LevelReader l,
                     net.minecraft.core.BlockPos p, net.minecraft.world.level.block.state.BlockState s) { return super.getCloneItemStack(l,p,s); }
             }
         """))
         assertFailsWith<IllegalArgumentException> {
             Neo2612BlockCloneContracts(superCall.root, superCall.units, superCall.solver, Neo2612GeneratedMixins())
         }
+    }
+
+    @Test fun `three-argument clone hook super call forwards includeData without invoker mixin`() {
+        val fixture = blockMigrationFixture(temp, "three-super", mapOf("example/SuperThreeClone.java" to """
+            package example;
+            class SuperThreeClone extends net.minecraft.world.level.block.Block {
+                @Override public net.minecraft.world.item.ItemStack getCloneItemStack(net.minecraft.world.level.LevelReader level,
+                        net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state) {
+                    return super.getCloneItemStack(level, pos, state);
+                }
+            }
+        """))
+        val mixins = Neo2612GeneratedMixins()
+        val rule = Neo2612BlockCloneContracts(fixture.root, fixture.units, fixture.solver, mixins)
+        fixture.units.forEach { rule.plan(it).forEach { action -> action() } }
+        val printed = fixture.printed().single()
+        val normalized = printed.replace(Regex("\\s+"), " ")
+        assertTrue(normalized.contains("getCloneItemStack(net.minecraft.world.level.LevelReader level, net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state, boolean includeData)"), printed)
+        assertTrue(printed.contains("return super.getCloneItemStack(level, pos, state, includeData);"), printed)
+        assertTrue(mixins.registered(fixture.root).isEmpty())
+        val before = fixture.printed().single()
+        val second = Neo2612BlockCloneContracts(fixture.root, fixture.units, fixture.solver, mixins)
+        assertTrue(fixture.units.flatMap { second.plan(it) }.isEmpty())
+        assertEquals(before, fixture.printed().single())
     }
 
     @Test fun `unannotated authored overload remains untouched`() {

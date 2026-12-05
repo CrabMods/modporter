@@ -58,11 +58,13 @@ internal class Neo2612ContainerOpenersContracts(
             require(declaration.isPrivate && declaration.isFinal && declaration.variables.size == 1) {
                 "Legacy ContainerOpenersCounter must be one private final field: ${field.nameAsString}"
             }
-            require(initializer == null && assignments.size == 1 && sourceCreations.size == 1 && creations.size == 1) {
-                "Legacy ContainerOpenersCounter needs one constructor allocation and no reassignment: ${field.nameAsString}"
+            val fromFieldInit = initializer is ObjectCreationExpr && assignments.isEmpty()
+            val fromCtorAssign = initializer == null && assignments.size == 1
+            require((fromFieldInit || fromCtorAssign) && sourceCreations.size == 1 && creations.size == 1) {
+                "Legacy ContainerOpenersCounter needs one constructor or field-initializer allocation and no reassignment: ${field.nameAsString}"
             }
             val creation = sourceCreations.single()
-            require(creation.findAncestor(com.github.javaparser.ast.body.ConstructorDeclaration::class.java).isPresent) {
+            require(fromFieldInit || creation.findAncestor(com.github.javaparser.ast.body.ConstructorDeclaration::class.java).isPresent) {
                 "Legacy ContainerOpenersCounter allocation must be constructor-owned: $creation"
             }
 
@@ -80,7 +82,7 @@ internal class Neo2612ContainerOpenersContracts(
             val references = owner.findAll(Expression::class.java).filter { owned(it, owner) && fieldReference(it, field, owner) }
             val calls = mutableListOf<MethodCallExpr>()
             for (reference in references) {
-                if (reference === assignments.single().target) continue
+                if (assignments.any { reference === it.target }) continue
                 val call = reference.parentNode.orElse(null) as? MethodCallExpr
                 require(call != null && call.scope.orElse(null) === reference) {
                     "Legacy ContainerOpenersCounter escapes its owned calls: $reference"

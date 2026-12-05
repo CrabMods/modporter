@@ -2,19 +2,34 @@
 package @PACKAGE@;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import net.minecraft.client.model.HeadedModel;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.entity.EntityRenderer;
+import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.context.ContextKey;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RenderArmEvent;
 import net.neoforged.neoforge.client.event.RenderHandEvent;
 import net.neoforged.neoforge.client.event.RenderLivingEvent;
 import net.neoforged.neoforge.client.event.RenderPlayerEvent;
+import org.jspecify.annotations.Nullable;
 
 /**
  * 1.21.1 RenderLivingEvent, RenderPlayerEvent, RenderArmEvent and RenderHandEvent listener bodies on the 26.1.2 events.
@@ -28,6 +43,7 @@ import net.neoforged.neoforge.client.event.RenderPlayerEvent;
  * listener body does not run for them, as it never ran in 1.21.1. The first-person RenderArmEvent and RenderHandEvent are posted at
  * the same points of the hand render in both versions, with a submit collector where 1.21.1 handed the hand render's buffer source.
  */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
 public final class LegacyRenderEvents {
     /**
      * The 26.1.2 vanilla living entity types 1.21.1 did not have (EntityRenderers and EntityType of both versions): the types
@@ -35,6 +51,89 @@ public final class LegacyRenderEvents {
      */
     private static final Set<EntityType<?>> ADDED = Set.of(EntityType.CAMEL_HUSK, EntityType.COPPER_GOLEM, EntityType.CREAKING,
         EntityType.HAPPY_GHAST, EntityType.NAUTILUS, EntityType.PARCHED, EntityType.ZOMBIE_NAUTILUS, EntityType.MANNEQUIN);
+
+    /** Head/hat visibility proxy captured for a 1.21.1 RenderLivingEvent.Pre listener. */
+    public static final ContextKey<VisibilityOverride> VISIBILITY_OVERRIDE =
+        new ContextKey<>(Identifier.fromNamespaceAndPath("@MODID@", "modporter_model_visibility"));
+
+    public record VisibilityOverride(Object targetModel, Object returnedModel, @Nullable ModelPart head, @Nullable ModelPart hat,
+                                     boolean savedHead, boolean savedHat, boolean isLegacy) {
+    }
+
+    private static ModelPart emptyPart() {
+        return new ModelPart(List.of(), Map.of());
+    }
+
+    private static ModelPart dummyHumanoidRoot() {
+        return new ModelPart(List.of(), Map.of(
+            "head", emptyPart(),
+            "hat", emptyPart(),
+            "body", emptyPart(),
+            "right_arm", emptyPart(),
+            "left_arm", emptyPart(),
+            "right_leg", emptyPart(),
+            "left_leg", emptyPart()
+        ));
+    }
+
+    /**
+     * 1.21.1 RenderLivingEvent.Pre#getRenderer().getModel() when only head/hat part visibility is written:
+     * returns the legacy model for a legacy renderer (restoring its pre-render visibility in Post) or a proxy
+     * model whose head/hat visibility is applied during ModelFeatureRenderer#renderModel for the exact renderer model.
+     */
+    public static @Nullable Object modelForVisibility(RenderLivingEvent.Pre<?, ?, ?> event) {
+        LivingEntityRenderer<?, ?, ?> renderer = event.getRenderer();
+        LivingEntityRenderState state = event.getRenderState();
+        if (renderer instanceof LegacyRenderLayerParent<?, ?> legacy) {
+            Object model = legacy.legacyModel();
+            VisibilityOverride existing = state.getRenderData(VISIBILITY_OVERRIDE);
+            if (existing != null && existing.targetModel() == model) {
+                return existing.returnedModel();
+            }
+            if (model instanceof HeadedModel headed) {
+                ModelPart head = headed.getHead();
+                ModelPart hat = model instanceof LegacyHumanoidModel<?> h ? h.hat : null;
+                state.setRenderData(VISIBILITY_OVERRIDE,
+                    new VisibilityOverride(model, model, head, hat, head.visible, hat != null && hat.visible, true));
+            }
+            return model;
+        }
+        Object model = renderer.getModel();
+        VisibilityOverride existing = state.getRenderData(VISIBILITY_OVERRIDE);
+        if (existing != null && existing.targetModel() == model) {
+            return existing.returnedModel();
+        }
+        if (model instanceof HumanoidModel<?> humanoid) {
+            LegacyHumanoidModel<LivingEntity> proxy = new LegacyHumanoidModel<>(dummyHumanoidRoot());
+            proxy.head.visible = humanoid.head.visible;
+            proxy.hat.visible = state instanceof AvatarRenderState avatar ? avatar.showHat : humanoid.hat.visible;
+            state.setRenderData(VISIBILITY_OVERRIDE,
+                new VisibilityOverride(model, proxy, proxy.head, proxy.hat, true, true, false));
+            return proxy;
+        }
+        if (model instanceof HeadedModel headed) {
+            ModelPart headProxy = emptyPart();
+            headProxy.visible = headed.getHead().visible;
+            HeadedModel returned = () -> headProxy;
+            state.setRenderData(VISIBILITY_OVERRIDE,
+                new VisibilityOverride(model, returned, headProxy, null, true, true, false));
+            return returned;
+        }
+        return null;
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void restoreLegacyVisibility(RenderLivingEvent.Post<?, ?, ?> event) {
+        VisibilityOverride override = event.getRenderState().getRenderData(VISIBILITY_OVERRIDE);
+        if (override != null && override.isLegacy()) {
+            if (override.head() != null) {
+                override.head().visible = override.savedHead();
+            }
+            if (override.hat() != null) {
+                override.hat().visible = override.savedHat();
+            }
+        }
+    }
 
     private LegacyRenderEvents() {
     }

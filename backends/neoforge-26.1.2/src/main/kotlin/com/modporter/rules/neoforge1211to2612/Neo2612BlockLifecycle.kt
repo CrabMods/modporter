@@ -386,6 +386,14 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
                         if (pending.none { it.parameter === helper.parameter }) pending += helper
                     }
                 }
+                parent is ObjectCreationExpr && !parent.anonymousClassBody.isPresent && parent.arguments.any { it === use } -> {
+                    val target = parent.resolve()
+                    val index = parent.arguments.indexOfFirst { it === use }
+                    if (acceptsConstructorReader(target, index)) continue
+                    val preserve = preserveShapeConstructorWriter(parent, target, index, ticks)
+                        ?: throw IllegalArgumentException("Shape update passes its level as a writer: $parent")
+                    planned += preserve
+                }
                 parent is InstanceOfExpr || parent is CastExpr -> Unit
                 else -> throw IllegalArgumentException("Shape update level escapes its reader contract: $parent")
             }
@@ -426,6 +434,29 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
             val level = call.getArgument(index)
             val original = MethodCallExpr(StaticJavaParser.parseExpression(helper), "writableLevel")
             call.setArgument(index, original)
+            original.addArgument(level)
+            original.addArgument(NameExpr(ticks))
+        }
+    }
+
+    private fun acceptsConstructorReader(target: com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration, index: Int): Boolean {
+        val type = target.getParam(minOf(index, target.numberOfParams - 1)).type
+        val name = if (type.isReferenceType) type.asReferenceType().qualifiedName else type.describe()
+        return name in readerTypes || name == "java.lang.Object"
+    }
+
+    private fun preserveShapeConstructorWriter(
+        creation: ObjectCreationExpr,
+        target: com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration,
+        index: Int,
+        ticks: String
+    ): (() -> Unit)? {
+        if (target.declaringType().qualifiedName !in sourceTypes || target.getParam(index).type.describe() != ACCESSOR) return null
+        val helper = shapeSupport()
+        return {
+            val level = creation.getArgument(index)
+            val original = MethodCallExpr(StaticJavaParser.parseExpression(helper), "writableLevel")
+            creation.setArgument(index, original)
             original.addArgument(level)
             original.addArgument(NameExpr(ticks))
         }

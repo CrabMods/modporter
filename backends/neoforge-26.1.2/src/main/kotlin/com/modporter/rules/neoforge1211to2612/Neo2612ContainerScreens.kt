@@ -26,11 +26,13 @@ import java.util.IdentityHashMap
  */
 class Neo2612ContainerScreens {
     private var used = false
+    private var effectUsed = false
     private var mutableSize = false
     private val handled = Collections.newSetFromMap(IdentityHashMap<AssignExpr, Boolean>())
 
     private companion object {
         const val SCREEN = "net.minecraft.client.gui.screens.inventory.AbstractContainerScreen"
+        const val EFFECT_SCREEN = "net.minecraft.client.gui.screens.inventory.EffectRenderingInventoryScreen"
         /** 1.21.1 AbstractContainerScreen hooks whose 26.1.2 extraction counterpart changed shape. */
         val UNBOUND_HOOKS = setOf("renderSlot", "renderSlotHighlight", "renderSlotContents", "renderFloatingItem")
         /** 1.21.1 hooks the generated base still dispatches under their legacy names. */
@@ -108,9 +110,10 @@ class Neo2612ContainerScreens {
         // An unresolvable hierarchy keeps its source shape: its legacy hook names cannot link
         // and any image-size write is still refused by the assignment check below.
         val screens = types.filter { type -> type.extendedTypes.isNonEmpty &&
-            runCatching { type.resolve().allAncestors.any { it.qualifiedName == SCREEN } }.getOrDefault(false) }
+            runCatching { type.resolve().allAncestors.any { it.qualifiedName == SCREEN || it.qualifiedName == EFFECT_SCREEN } }.getOrDefault(false) }
         if (screens.isEmpty() && sizeWrites(unit).isEmpty()) return actions
         val pkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.client.gui"
+        var rebasedEffectInUnit = false
         for (type in screens) {
             for (method in type.methods) {
                 if (method.nameAsString in UNBOUND_HOOKS && method.resolve().declaringType().allAncestors.any { ancestor ->
@@ -119,22 +122,29 @@ class Neo2612ContainerScreens {
                 }
             }
             val direct = type.extendedTypes.indexOfFirst {
-                it.nameAsString == SCREEN.substringAfterLast('.') && it.resolve().asReferenceType().qualifiedName == SCREEN
+                val qname = runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull()
+                qname == SCREEN || qname == EFFECT_SCREEN
             }
             if (direct < 0) {
                 // Legacy hook names reach the generated base only through source parents.
                 val sdkParent = generateSequence(type.resolve().asClass().superClass.orElse(null)) { parent ->
                     if (parent.typeDeclaration.orElseThrow().toAst().isPresent) parent.typeDeclaration.orElseThrow().asClass().superClass.orElse(null) else null
                 }.last()
-                require(sdkParent.qualifiedName == SCREEN || type.methods.none { it.nameAsString in LEGACY_HOOKS }) {
+                require(sdkParent.qualifiedName == SCREEN || sdkParent.qualifiedName == EFFECT_SCREEN || type.methods.none { it.nameAsString in LEGACY_HOOKS }) {
                     "SDK container screen subclass needs its own target background contract: ${type.nameAsString} extends ${sdkParent.qualifiedName}"
                 }
                 continue
             }
             used = true
             val extended = type.extendedTypes[direct]
+            val isEffectBase = extended.resolve().asReferenceType().qualifiedName == EFFECT_SCREEN
+            if (isEffectBase) {
+                effectUsed = true
+                rebasedEffectInUnit = true
+            }
+            val baseName = if (isEffectBase) "LegacyEffectRenderingInventoryScreen" else "LegacyContainerScreen"
             actions += {
-                val replacement = StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyContainerScreen")
+                val replacement = StaticJavaParser.parseClassOrInterfaceType("$pkg.$baseName")
                 extended.typeArguments.ifPresent { replacement.setTypeArguments(it.map { argument -> argument.clone() }.let { list -> com.github.javaparser.ast.NodeList(list) }) }
                 type.extendedTypes[direct] = replacement
             }
@@ -153,6 +163,16 @@ class Neo2612ContainerScreens {
             val target = if (write is AssignExpr) write.target else (write as UnaryExpr).expression
             require(mutableTarget(target)) { "Container image size is assigned outside a generated-base screen instance: $write" }
             mutableSize = true
+        }
+        if (rebasedEffectInUnit) {
+            actions += {
+                unit.imports.filter { it.nameAsString == EFFECT_SCREEN }.forEach { imported ->
+                    val simple = "EffectRenderingInventoryScreen"
+                    val hasOther = unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { it.nameAsString == simple && !it.scope.isPresent } ||
+                        unit.findAll(NameExpr::class.java).any { it.nameAsString == simple }
+                    if (!hasOther) imported.remove()
+                }
+            }
         }
         return actions
     }
@@ -184,7 +204,7 @@ class Neo2612ContainerScreens {
 
     private tailrec fun rebasedScreen(type: com.github.javaparser.resolution.declarations.ResolvedClassDeclaration): Boolean {
         val parent = type.superClass.orElse(null) ?: return false
-        if (parent.qualifiedName == SCREEN) return type.toAst().isPresent
+        if (parent.qualifiedName == SCREEN || parent.qualifiedName == EFFECT_SCREEN) return type.toAst().isPresent
         val declaration = parent.typeDeclaration.orElse(null) ?: return false
         if (!declaration.toAst().isPresent || !declaration.isClass) return false
         return rebasedScreen(declaration.asClass())
@@ -198,7 +218,8 @@ class Neo2612ContainerScreens {
         }
         if (assignments.isEmpty()) return
         val invocation = statements.firstOrNull() as? ExplicitConstructorInvocationStmt
-        require(invocation != null && !invocation.isThis && invocation.arguments.size == 3 && invocation.resolve().declaringType().qualifiedName == SCREEN) {
+        require(invocation != null && !invocation.isThis && invocation.arguments.size == 3 &&
+            invocation.resolve().declaringType().qualifiedName in setOf(SCREEN, EFFECT_SCREEN)) {
             "Container image size needs the source super(menu, inventory, title) contract: ${type.nameAsString}"
         }
         require(assignments.all { it.operator == AssignExpr.Operator.ASSIGN } && assignments.groupBy { sizeField(it.target) }.values.all { it.size == 1 }) {
@@ -256,6 +277,12 @@ class Neo2612ContainerScreens {
         val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyContainerScreen.java.template"))
             .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
             .replace(Regex("@MUTABLE_IMAGE_SIZE@\\r?\\n"), if (mutableSize) MUTABLE_IMAGE_SIZE else "")
-        return mapOf(project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyContainerScreen.java") to template)
+        val out = linkedMapOf(project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyContainerScreen.java") to template)
+        if (effectUsed) {
+            val effectTemplate = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyEffectRenderingInventoryScreen.java.template"))
+                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
+            out[project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyEffectRenderingInventoryScreen.java")] = effectTemplate
+        }
+        return out
     }
 }

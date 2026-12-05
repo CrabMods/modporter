@@ -27,6 +27,7 @@ import org.jspecify.annotations.Nullable;
 @EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
 public final class LegacyItemVisuals {
     private static final Map<Identifier, Map<Item, PropertyFunction>> PROPERTIES = new ConcurrentHashMap<>();
+    private static final ThreadLocal<@Nullable ItemOwner> CURRENT_OWNER = new ThreadLocal<>();
     private static final Map<Item, ColorFunction> COLORS = Collections.synchronizedMap(new IdentityHashMap<>());
     private enum VanillaEvaluation { ACTIVE_USE_SAME_STACK }
     private record VanillaProperty(Item item, VanillaEvaluation evaluation) {}
@@ -66,9 +67,22 @@ public final class LegacyItemVisuals {
         }
     }
 
+    /** Registers an AIR-inert item colour, skipping any block whose ItemLike#asItem resolves to AIR. */
+    public static void registerColorSkippingAir(ColorFunction function, ItemLike... items) {
+        for (ItemLike like : items) {
+            Item item = like.asItem();
+            if (item != Items.AIR) COLORS.put(item, function);
+        }
+    }
+
     /** 1.21.1 ItemColors.getColor(stack, layer): the registered colour, or -1 (read by legacy baked item models). */
     public static int legacyColor(ItemStack stack, int layer) {
         return new Tint(layer).calculate(stack, null, null);
+    }
+
+    /** 1.21.1 ItemStack#getFrame() (nullable ItemFrame holding this stack). */
+    public static net.minecraft.world.entity.decoration.@Nullable ItemFrame legacyFrame(ItemStack stack) {
+        return CURRENT_OWNER.get() instanceof net.minecraft.world.entity.decoration.ItemFrame frame ? frame : null;
     }
 
     @SubscribeEvent
@@ -88,7 +102,14 @@ public final class LegacyItemVisuals {
         public float get(ItemStack stack, @Nullable ClientLevel level, @Nullable ItemOwner owner, int seed) {
             Map<Item, PropertyFunction> values = PROPERTIES.get(id);
             PropertyFunction function = values == null ? null : values.get(stack.getItem());
-            if (function != null) return function.call(stack, level, owner instanceof LivingEntity entity ? entity : null, seed);
+            if (function != null) {
+                CURRENT_OWNER.set(owner);
+                try {
+                    return function.call(stack, level, owner instanceof LivingEntity entity ? entity : null, seed);
+                } finally {
+                    CURRENT_OWNER.remove();
+                }
+            }
             VanillaProperty vanilla = VANILLA_PROPERTIES.get(id);
             if (vanilla == null || stack.getItem() != vanilla.item()) return Float.NEGATIVE_INFINITY;
             return switch (vanilla.evaluation()) {
@@ -106,8 +127,11 @@ public final class LegacyItemVisuals {
         @Override
         public int calculate(ItemStack stack, @Nullable ClientLevel level, @Nullable LivingEntity owner) {
             ColorFunction function = COLORS.get(stack.getItem());@LINKED_COLOR@@SPAWN_EGG_COLOR@
-            // 1.21.1 ItemRenderer.renderQuadList used the colour's alpha as the vertex alpha, as 26.1.2 does.
-            return function == null ? -1 : function.color(stack, layer);
+            if (function == null) return -1;
+            // 1.21.1 block/cutout item sheets ran without alpha blending, so 24-bit RGB tints (0x00RRGGBB) rendered opaque;
+            // 26.1.2 GuiItemRenderer composites with alpha blending enabled, so promote alpha-0 RGB to opaque while keeping explicit alpha.
+            int color = function.color(stack.copy(), layer);
+            return (color & 0xFF000000) == 0 ? (color | 0xFF000000) : color;
         }
 
         @Override

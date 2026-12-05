@@ -71,6 +71,17 @@ CONTROL_RECORD_SCHEMA = 'modporter.datagen-control-record.v1'
 CONTROL_MOD_ID = 'modporter_datagen_control'
 # Directories the control project's own Gradle build writes; everything else in it is a generated file.
 CONTROL_OUTPUT_DIRECTORIES = ('.gradle', 'build')
+EXTERNAL_MIXIN_REFMAP_RULE = 'modporter.external-dependency-dev-mixin-refmap.v1'
+MISSING_REFMAP_LINE = re.compile(
+    r"^\[main/WARN\] \[mixin/\]: Reference map '([A-Za-z0-9_./-]+)' for ([A-Za-z0-9_./-]+) "
+    r"could not be read\. If this is a development environment you can ignore this message$"
+)
+INHERITED_BIOME_FILTER_RULE = 'modporter.inherited-1211-biome-feature-filter.v1'
+MISSING_BIOME_FILTER_LINE = re.compile(
+    r'^\[[^\]]+/ERROR\] \[net\.minecraft\.util\.Util/\]: '
+    r'Placed feature ([a-z0-9_.-]+:[a-z0-9_./-]+) in biome ([a-z0-9_.-]+:[a-z0-9_./-]+) '
+    r'is missing BiomeFilter\.biome\(\)$'
+)
 TIMESTAMP = re.compile(r'^\[[^\[\]]*\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?\] ')
 FML_START = re.compile(r'\[net\.neoforged\.fml\.loading\.FMLLoader/[^\]]*\]: Starting FancyModLoader version (\S+) '
                        r'\(([A-Z_]+) in ([A-Z_]+)\)$')
@@ -673,23 +684,305 @@ def seal_control(plan_path, project, session, control_log):
                 project=Path(project).resolve().as_posix(), session=_artifact(session), runtimeLog=_artifact(control_log))
 
 
-def audit(candidate, module, runtime_log, policy_path=POLICY, control_run=None):
+def _top_class_entries(archive):
+    return {name for name in archive.namelist() if name.endswith('.class') and not name.startswith('META-INF/')}
+
+
+def _is_dev_environment(lines):
+    starts = [FML_START.search(line) for line in lines]
+    found = [m for m in starts if m is not None]
+    return len(found) == 1 and found[0].group(3) == 'DEV'
+
+
+def _candidate_declares_mixin_config(candidate_root, candidate_tomls, config_name):
+    for toml in candidate_tomls:
+        document = _project_toml(toml.read_bytes())
+        if document is None:
+            return f'candidate {toml.relative_to(candidate_root).as_posix()} is not parseable TOML'
+        for entry in document.get('mixins', []):
+            if isinstance(entry, dict) and entry.get('config') == config_name:
+                return f'candidate declares mixin config {config_name} in {toml.relative_to(candidate_root).as_posix()}'
+    for folder in ('resources', 'templates'):
+        for base in candidate_root.glob(f'src/*/{folder}'):
+            target = (base / config_name)
+            if target.is_file():
+                return f'candidate ships mixin config {target.relative_to(candidate_root).as_posix()}'
+    return None
+
+
+def _read_dep_archive_bytes(outer_jar, nested_jar):
+    try:
+        outer_bytes = Path(outer_jar).read_bytes()
+    except OSError:
+        return None, None
+    outer_sha = sha256_bytes(outer_bytes)
+    if nested_jar is None:
+        return outer_bytes, (outer_sha, outer_sha)
+    try:
+        with zipfile.ZipFile(io.BytesIO(outer_bytes)) as archive:
+            nested_bytes = archive.read(f'META-INF/jarjar/{nested_jar}')
+        return nested_bytes, (outer_sha, sha256_bytes(nested_bytes))
+    except (KeyError, zipfile.BadZipFile):
+        return None, None
+
+
+def _verify_dep_missing_refmap_archive(archive_bytes, dep_mod_id, config_name, refmap_name):
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+            names = set(archive.namelist())
+            if 'META-INF/neoforge.mods.toml' not in names or config_name not in names or refmap_name in names:
+                return False
+            toml_doc = _toml(archive.read('META-INF/neoforge.mods.toml')) or {}
+            mod_ids = {m.get('modId') for m in toml_doc.get('mods', []) if isinstance(m, dict)}
+            mixin_configs = {m.get('config') for m in toml_doc.get('mixins', []) if isinstance(m, dict)}
+            if dep_mod_id not in mod_ids or config_name not in mixin_configs:
+                return False
+            mixin_doc = json.loads(archive.read(config_name).decode('utf-8-sig'))
+            if not isinstance(mixin_doc, dict) or mixin_doc.get('refmap') != refmap_name:
+                return False
+            return True
+    except (ValueError, UnicodeDecodeError, zipfile.BadZipFile):
+        return False
+
+
+def _match_external_dev_mixin_refmap(refmap_name, config_name, lines, candidate, candidate_root, candidate_tomls):
+    """Attribute a DEV-only missing Mixin refmap WARN to an external loaded dependency JAR."""
+    if not _is_dev_environment(lines):
+        return None, ['run is not a FancyModLoader DEV environment']
+    own_issue = _candidate_declares_mixin_config(candidate_root, candidate_tomls, config_name)
+    if own_issue:
+        return None, [own_issue]
+    own = set()
+    for toml in candidate_tomls:
+        doc = _project_toml(toml.read_bytes()) or {}
+        own |= {m['modId'] for m in doc.get('mods', []) if isinstance(m, dict) and isinstance(m.get('modId'), str) and '${' not in m['modId']}
+    listing = classloader_listing(lines)
+    for mod_id, entry in listing.items():
+        if mod_id != 'minecraft' and any(Path(p).resolve().is_relative_to(candidate)
+                                         for p in entry['folders'] + [outer for outer, _ in entry['jars']]):
+            own.add(mod_id)
+    universal = None
+    neoforge = listing.get('neoforge')
+    if neoforge and len(neoforge['jars']) >= 1 and len({j[0] for j in neoforge['jars']}) == 1 and neoforge['jars'][0][1] is None:
+        universal = neoforge['jars'][0][0]
+    matches = []
+    for mod_id in sorted(listing):
+        entry = listing[mod_id]
+        if mod_id in own or (universal is not None and _is_platform(mod_id, entry, universal)):
+            continue
+        if mod_id in ('minecraft', 'neoforge') or entry['folders'] or len(entry['jars']) != 1:
+            continue
+        outer, nested = entry['jars'][0]
+        if not Path(outer).is_file():
+            continue
+        archive_bytes, shas = _read_dep_archive_bytes(outer, nested)
+        if archive_bytes is None:
+            continue
+        if _verify_dep_missing_refmap_archive(archive_bytes, mod_id, config_name, refmap_name):
+            outer_sha, archive_sha = shas
+            matches.append(dict(
+                modId=mod_id, jar=str(Path(outer).resolve()), nestedJar=nested,
+                jarSha256=outer_sha, archiveSha256=archive_sha,
+                logLine=entry['line']
+            ))
+    if not matches:
+        return None, [f"no external dependency JAR declares mixin config {config_name} with missing refmap {refmap_name}"]
+    if len(matches) != 1:
+        return None, [f"ambiguous external dependency owners for mixin config {config_name}: {[m['modId'] for m in matches]}"]
+    matched = matches[0]
+    return matched, []
+
+
+def _find_data_json(root, rel_path):
+    for sub in ('src/generated/resources', 'src/main/resources'):
+        candidate = root / sub / rel_path
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _parse_resource_id(value):
+    if ':' not in value:
+        return None
+    ns, path = value.split(':', 1)
+    if not ns or not path or '..' in path.split('/'):
+        return None
+    return ns, path
+
+
+def _biome_feature_count(biome_obj, feature_id):
+    if not isinstance(biome_obj, dict):
+        return 0
+    features = biome_obj.get('features')
+    if not isinstance(features, list):
+        return 0
+    count = 0
+    for step in features:
+        if isinstance(step, list):
+            for entry in step:
+                if isinstance(entry, str) and entry == feature_id:
+                    count += 1
+    return count
+
+
+def _has_biome_filter(placed_obj):
+    if not isinstance(placed_obj, dict):
+        return None
+    placement = placed_obj.get('placement')
+    if not isinstance(placement, list):
+        return None
+    for entry in placement:
+        if isinstance(entry, dict) and entry.get('type') in ('minecraft:biome', 'biome'):
+            return True
+    return False
+
+
+def _match_inherited_1211_biome_filter(feature_id, biome_id, input_module_root, candidate_module_root, lines):
+    parsed_feature = _parse_resource_id(feature_id)
+    parsed_biome = _parse_resource_id(biome_id)
+    if parsed_feature is None or parsed_biome is None:
+        return None, 0, [f'malformed feature/biome resource id: {feature_id} / {biome_id}']
+    f_ns, f_path = parsed_feature
+    b_ns, b_path = parsed_biome
+    biome_rel = f'data/{b_ns}/worldgen/biome/{b_path}.json'
+    feature_rel = f'data/{f_ns}/worldgen/placed_feature/{f_path}.json'
+
+    input_biome_file = _find_data_json(input_module_root, biome_rel)
+    if input_biome_file is None:
+        return None, 0, [f'1.21.1 input has no biome JSON {biome_rel}']
+    try:
+        input_biome = json.loads(input_biome_file.read_text(encoding='utf-8'))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, 0, [f'1.21.1 input biome JSON {biome_rel} is invalid: {exc}']
+    input_count = _biome_feature_count(input_biome, feature_id)
+    if input_count < 1:
+        return None, 0, [f'1.21.1 input biome {biome_id} does not reference placed feature {feature_id}']
+
+    minecraft_jar_sha = None
+    input_feature_file = _find_data_json(input_module_root, feature_rel)
+    if input_feature_file is not None:
+        input_feature_source = str(input_feature_file.resolve())
+        input_feature_bytes = input_feature_file.read_bytes()
+        input_feature_sha = sha256_bytes(input_feature_bytes)
+    elif f_ns == 'minecraft':
+        mc_jars = [j for j, nested in classloader_listing(lines).get('minecraft', {}).get('jars', [])
+                   if nested is None and Path(j).is_file()]
+        found_bytes = None
+        found_jar = None
+        for jar in dict.fromkeys(mc_jars):
+            try:
+                with zipfile.ZipFile(jar) as archive:
+                    if feature_rel in archive.namelist():
+                        found_bytes = archive.read(feature_rel)
+                        found_jar = jar
+                        break
+            except (OSError, zipfile.BadZipFile):
+                continue
+        if found_bytes is None or found_jar is None:
+            return None, 0, [f'neither 1.21.1 input nor loaded minecraft JAR provides {feature_rel}']
+        input_feature_source = f'{Path(found_jar).resolve()}!{feature_rel}'
+        input_feature_bytes = found_bytes
+        input_feature_sha = sha256_bytes(found_bytes)
+        minecraft_jar_sha = sha256(found_jar)
+    else:
+        return None, 0, [f'1.21.1 input has no placed_feature JSON {feature_rel}']
+
+    try:
+        input_feature = json.loads(input_feature_bytes.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, 0, [f'placed_feature JSON {feature_rel} is invalid: {exc}']
+    if _has_biome_filter(input_feature) is not False:
+        return None, 0, [f'1.21.1 placed_feature {feature_id} already has BiomeFilter.biome() or invalid placement']
+
+    cand_biome_file = _find_data_json(candidate_module_root, biome_rel)
+    if cand_biome_file is None:
+        return None, 0, [f'candidate has no biome JSON {biome_rel}']
+    try:
+        cand_biome = json.loads(cand_biome_file.read_text(encoding='utf-8'))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, 0, [f'candidate biome JSON {biome_rel} is invalid: {exc}']
+    if _biome_feature_count(cand_biome, feature_id) < 1:
+        return None, 0, [f'candidate biome {biome_id} does not reference placed feature {feature_id}']
+
+    if f_ns != 'minecraft':
+        cand_feature_file = _find_data_json(candidate_module_root, feature_rel)
+        if cand_feature_file is None:
+            return None, 0, [f'candidate has no placed_feature JSON {feature_rel}']
+        try:
+            cand_feature = json.loads(cand_feature_file.read_text(encoding='utf-8'))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return None, 0, [f'candidate placed_feature JSON {feature_rel} is invalid: {exc}']
+        if _has_biome_filter(cand_feature) is not False:
+            return None, 0, [f'candidate placed_feature {feature_id} has BiomeFilter.biome() or invalid placement']
+
+    evidence = dict(
+        kind='inherited-1211-biome-feature-filter',
+        rule=INHERITED_BIOME_FILTER_RULE,
+        feature=feature_id,
+        biome=biome_id,
+        inputBiomePath=str(input_biome_file.resolve()),
+        inputBiomeSha256=sha256(input_biome_file),
+        inputFeatureSource=input_feature_source,
+        inputFeatureSha256=input_feature_sha,
+        inputOccurrenceBound=input_count,
+        note=(f'Inherited 1.21.1 worldgen biome {biome_id} referencing placed feature {feature_id} without '
+              f'BiomeFilter.biome() checked by VanillaRegistries#validateThatAllBiomeFeaturesHaveBiomeFilter'),
+    )
+    if minecraft_jar_sha is not None:
+        evidence['minecraftJarSha256'] = minecraft_jar_sha
+    return evidence, input_count, []
+
+
+def audit(candidate, module, runtime_log, policy_path=POLICY, control_run=None, input_root=None):
     policy_path = Path(policy_path).resolve()
     policy = load_policy(policy_path)
     conditions = [c for c in policy['conditions'] if 'datagen' in c['lanes']]
     log = Path(runtime_log).resolve()
     lines = read_log_lines(log)
     loaded = loaded_mod_files(lines)
-    candidate_root, tomls = project_mod_tomls(Path(candidate).resolve(), module)
+    candidate_path = Path(candidate).resolve()
+    candidate_root, tomls = project_mod_tomls(candidate_path, module)
+    input_module_root = ((Path(input_root).resolve() / module).resolve() if module else Path(input_root).resolve()) if input_root is not None else None
     control, control_lines = (None, {}) if control_run is None else control_evidence(control_run, candidate, module, log, lines)
     occurrences = collections.Counter(verbatim(line) for line in lines)
-    checks, findings, allowed = {}, [], []
+    checks, refmap_checks, biome_filter_checks, findings, allowed = {}, {}, {}, [], []
     for number, line in enumerate(lines, 1):
         if not FINDING.search(line):
             continue
         fatal = FATAL.search(line) is not None
         in_control = dict(inControlRun=verbatim(line) in control_lines) if control is not None and control['passed'] else {}
+        if fatal:
+            bf_match = MISSING_BIOME_FILTER_LINE.match(verbatim(line))
+            if bf_match is not None:
+                feature_id, biome_id = bf_match.groups()
+                if input_module_root is None:
+                    findings.append(dict(line=number, severity='fatal', text=line.strip(),
+                                         refusedBecause=['no --input 1.21.1 root provided to prove inherited biome feature filter'], **in_control))
+                    continue
+                cache_key = (feature_id, biome_id)
+                if cache_key not in biome_filter_checks:
+                    biome_filter_checks[cache_key] = _match_inherited_1211_biome_filter(
+                        feature_id, biome_id, input_module_root, candidate_root, lines
+                    )
+                ev, input_count, bf_reasons = biome_filter_checks[cache_key]
+                v_count = occurrences[verbatim(line)]
+                if ev is not None and v_count > input_count:
+                    bf_reasons = list(bf_reasons) + [
+                        f'log emitted missing BiomeFilter.biome() {v_count} times for {feature_id} in {biome_id}, exceeding 1.21.1 count {input_count}'
+                    ]
+                if ev is not None and not bf_reasons:
+                    allowed.append(dict(
+                        line=number,
+                        conditionId=f'inherited-1211-biome-feature-filter:{biome_id}:{feature_id}',
+                        text=line.strip(),
+                        evidence=ev,
+                    ))
+                    continue
+                findings.append(dict(line=number, severity='fatal', text=line.strip(),
+                                     refusedBecause=bf_reasons, **in_control))
+                continue
         condition = next((c for c in conditions if matches(line, c)), None)
+        refused_reasons = None
         if condition is not None and not fatal:
             if condition['id'] not in checks:
                 checks[condition['id']] = dependency_check(condition, loaded, tomls, candidate_root)
@@ -715,8 +1008,49 @@ def audit(candidate, module, runtime_log, policy_path=POLICY, control_run=None):
             if not reasons:
                 allowed.append(dict(line=number, conditionId=condition['id'], text=line.strip(), **evidence))
                 continue
+            refused_reasons = reasons
+        if not fatal:
+            refmap_match = MISSING_REFMAP_LINE.match(verbatim(line))
+            if refmap_match is not None:
+                refmap_name, config_name = refmap_match.groups()
+                cache_key = (refmap_name, config_name)
+                if cache_key not in refmap_checks:
+                    refmap_checks[cache_key] = _match_external_dev_mixin_refmap(
+                        refmap_name, config_name, lines, candidate_path, candidate_root, tomls
+                    )
+                dep_info, dep_reasons = refmap_checks[cache_key]
+                v_count = occurrences[verbatim(line)]
+                if dep_info is not None and v_count > 1:
+                    dep_reasons = list(dep_reasons) + [f'mixin refmap warning logged {v_count} times for one dependency archive']
+                if dep_info is not None and not dep_reasons:
+                    cond_id = f"external-dep-dev-mixin-refmap:{dep_info['modId']}:{config_name}"
+                    allowed.append(dict(
+                        line=number,
+                        conditionId=cond_id,
+                        text=line.strip(),
+                        evidence=dict(
+                            kind='external-dependency-dev-mixin-refmap',
+                            rule=EXTERNAL_MIXIN_REFMAP_RULE,
+                            modId=dep_info['modId'],
+                            jar=dep_info['jar'],
+                            nestedJar=dep_info['nestedJar'],
+                            jarSha256=dep_info['jarSha256'],
+                            archiveSha256=dep_info['archiveSha256'],
+                            classloaderLogLine=dep_info['logLine'],
+                            mixinConfig=config_name,
+                            refmap=refmap_name,
+                            note=(f"DEV-only missing mixin refmap '{refmap_name}' for {config_name} proved against loaded "
+                                  f"external dependency mod {dep_info['modId']} ({dep_info['jar']})")
+                        )
+                    ))
+                    continue
+                if refused_reasons is None:
+                    findings.append(dict(line=number, severity='warning', text=line.strip(),
+                                         refusedBecause=dep_reasons, **in_control))
+                    continue
+        if condition is not None and not fatal and refused_reasons is not None:
             findings.append(dict(line=number, severity='warning', text=line.strip(), conditionId=condition['id'],
-                                 refusedBecause=reasons, **in_control))
+                                 refusedBecause=refused_reasons, **in_control))
             continue
         findings.append(dict(line=number, severity='fatal' if fatal else 'warning', text=line.strip(), **in_control))
     return dict(schema=SCHEMA, rule=RULE, lane='datagen',
@@ -747,6 +1081,31 @@ def _all_entries(data):
             yield name, content
             if name.endswith('.jar'):
                 yield from ((f'{name}!{inner}', body) for inner, body in _all_entries(content))
+
+
+def _verify_archive_excludes_dep(archive_bytes, dep_mod_id, config_name, dep_classes, expected_jarjar_sha, jar_label):
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        top_classes = _top_class_entries(archive)
+        shared = sorted(dep_classes & top_classes)
+        if shared:
+            raise ValueError(f'{jar_label} ships classes of {dep_mod_id}: {shared[:5]}')
+        for name in archive.namelist():
+            if name.endswith('/'):
+                continue
+            if name.startswith('META-INF/jarjar/') and name.endswith('.jar'):
+                nested_bytes = archive.read(name)
+                if expected_jarjar_sha is not None and sha256_bytes(nested_bytes) == expected_jarjar_sha:
+                    continue
+                _verify_archive_excludes_dep(nested_bytes, dep_mod_id, config_name, dep_classes, None, f'{jar_label}!{name}')
+                continue
+            if name == config_name:
+                raise ValueError(f'{jar_label} contains dependency mixin config {config_name}')
+            if name == 'META-INF/neoforge.mods.toml':
+                document = _toml(archive.read(name)) or {}
+                if any(m.get('modId') == dep_mod_id for m in document.get('mods', []) if isinstance(m, dict)):
+                    raise ValueError(f'{jar_label} provides {dep_mod_id} ({name})')
+                if any(m.get('config') == config_name for m in document.get('mixins', []) if isinstance(m, dict)):
+                    raise ValueError(f'{jar_label} declares mixin config {config_name} ({name})')
 
 
 def verify_not_shipped(result, jars, policy_path=POLICY):
@@ -787,6 +1146,30 @@ def verify_not_shipped(result, jars, policy_path=POLICY):
         records.append(dict(conditionId=check['conditionId'], modId=dependency['modId'], dependencyClassCount=len(dependency_classes),
                             candidateJars=[dict(path=str(Path(j).resolve()), sha256=sha256(j)) for j in jars],
                             notProvided=True, notRequired=True, notShipped=True, evidenceStringsAbsent=True))
+    seen_ext = set()
+    for item in result['allowedConditions']:
+        ev = item.get('evidence') if isinstance(item, dict) else None
+        if not isinstance(ev, dict) or ev.get('kind') != 'external-dependency-dev-mixin-refmap':
+            continue
+        if item['conditionId'] in seen_ext:
+            continue
+        seen_ext.add(item['conditionId'])
+        dep_jar = Path(ev['jar'])
+        if not dep_jar.is_file() or sha256(dep_jar) != ev['jarSha256']:
+            raise ValueError(f"External dependency JAR changed: {dep_jar}")
+        dep_bytes, shas = _read_dep_archive_bytes(dep_jar, ev.get('nestedJar'))
+        if dep_bytes is None or shas[1] != ev['archiveSha256'] or not _verify_dep_missing_refmap_archive(
+                dep_bytes, ev['modId'], ev['mixinConfig'], ev['refmap']):
+            raise ValueError(f"External dependency archive proof failed: {dep_jar}")
+        with zipfile.ZipFile(io.BytesIO(dep_bytes)) as dep_zip:
+            dep_classes = _top_class_entries(dep_zip)
+        expected_jarjar_sha = ev['jarSha256'] if ev.get('nestedJar') is None else None
+        for jar in jars:
+            _verify_archive_excludes_dep(Path(jar).read_bytes(), ev['modId'], ev['mixinConfig'], dep_classes,
+                                         expected_jarjar_sha, str(jar))
+        records.append(dict(conditionId=item['conditionId'], modId=ev['modId'], dependencyClassCount=len(dep_classes),
+                            candidateJars=[dict(path=str(Path(j).resolve()), sha256=sha256(j)) for j in jars],
+                            notProvided=True, notShipped=True, mixinConfigExclusive=True))
     return records
 
 
@@ -794,6 +1177,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--candidate', type=Path, required=True)
     parser.add_argument('--module', default='')
+    parser.add_argument('--input', type=Path, help='1.21.1 input root for dynamic inherited biome filter proofs')
     parser.add_argument('--runtime-log', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--control-run', type=Path, help='audit: the sealed control data run record of this run')
@@ -814,7 +1198,7 @@ def main(argv=None):
         if not args.data_run:
             parser.error('--plan-control needs --data-run')
         plan = control_plan(args.candidate, args.module, args.runtime_log, args.data_run)
-        needed = any(f['severity'] == 'warning' for f in audit(args.candidate, args.module, args.runtime_log)['findings'])
+        needed = any(f['severity'] == 'warning' for f in audit(args.candidate, args.module, args.runtime_log, input_root=args.input)['findings'])
         args.output.write_text(json.dumps(plan, indent=2) + '\n', encoding='utf-8')
         if not needed:
             return 3
@@ -831,7 +1215,7 @@ def main(argv=None):
                                       read_log_lines(args.runtime_log))
         print(json.dumps(summary, indent=2))
         return 0 if summary['passed'] else 2
-    result = audit(args.candidate, args.module, args.runtime_log, control_run=args.control_run)
+    result = audit(args.candidate, args.module, args.runtime_log, control_run=args.control_run, input_root=args.input)
     args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     return 0 if result['passed'] else 2
 

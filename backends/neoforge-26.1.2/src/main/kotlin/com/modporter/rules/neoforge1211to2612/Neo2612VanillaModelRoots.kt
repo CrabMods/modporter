@@ -1,28 +1,23 @@
 package com.modporter.rules.neoforge1211to2612
 
 import kotlinx.serialization.json.*
+import java.util.zip.GZIPInputStream
 
-/** Plain vanilla terminal model roots whose inherited properties are pinned across this exact route. */
+/** Vanilla model chains whose 1.21.1 and 26.1.2 definitions agree except for target-only `on_shelf` display. */
 internal object Neo2612VanillaModelRoots {
-    private val roots: Map<String, JsonObject> by lazy {
-        val data = Json.parseToJsonElement(requireNotNull(javaClass.getResourceAsStream(
-            "/rules/neoforge1211to2612/vanilla-model-chain-roots.json")).bufferedReader().use { it.readText() }).jsonObject
-        require(data.getValue("from").jsonPrimitive.content == "neoforge@1.21.1" && data.getValue("to").jsonPrimitive.content == "neoforge@26.1.2")
-        data.getValue("roots").jsonObject.mapValues { (id, value) ->
-            val entry = value.jsonObject
-            require(listOf("sourceSha256", "targetSha256").all { entry[it]?.jsonPrimitive?.content?.matches(Regex("[0-9a-f]{64}")) == true })
-            val source = entry.getValue("source").jsonObject
-            val target = entry.getValue("target").jsonObject
-            require(source.keys.all { it in setOf("gui_light", "display") } && source - "display" == target - "display") {
-                "Vanilla terminal model $id has an unproven geometry, texture or light change"
-            }
-            val oldDisplay = source["display"]?.jsonObject.orEmpty()
-            val newDisplay = target["display"]?.jsonObject.orEmpty()
-            require(oldDisplay.all { (context, transform) -> newDisplay[context] == transform } &&
-                (newDisplay.keys - oldDisplay.keys).all { it == "on_shelf" }) { "Vanilla terminal model $id changes a legacy display transform" }
-            source
+    private val models: Map<String, JsonObject> by lazy {
+        val stream = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/vanilla-model-chains.json.gz")) {
+            "Missing vanilla-model-chains.json.gz"
         }
+        val data = GZIPInputStream(stream).bufferedReader().use { Json.parseToJsonElement(it.readText()) }.jsonObject
+        require(data.getValue("from").jsonPrimitive.content == "neoforge@1.21.1" &&
+            data.getValue("to").jsonPrimitive.content == "neoforge@26.1.2" &&
+            data.getValue("sourceJarSha256").jsonPrimitive.content == Neo2612VanillaResources.sourceSha256 &&
+            data.getValue("targetJarSha256").jsonPrimitive.content == Neo2612VanillaResources.targetSha256) {
+            "Vanilla model chain table does not match pinned 1.21.1/26.1.2 client jars"
+        }
+        data.getValue("models").jsonObject.mapValues { (_, value) -> value.jsonObject }
     }
-    val ids: Set<String> get() = roots.keys
-    fun lookup(id: String): JsonObject? = roots[id]
+    val ids: Set<String> get() = models.keys
+    fun lookup(id: String): JsonObject? = models[id]
 }

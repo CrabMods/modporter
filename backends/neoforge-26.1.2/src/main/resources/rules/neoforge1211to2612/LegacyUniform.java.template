@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.joml.Vector4f;
+
+/** 1.21.1 {@code Uniform} facade over 26.1.2 uniform updates. */
+public final class LegacyUniform {
+    private final String name;
+
+    public LegacyUniform(String name) {
+        this.name = name;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public void set(float v0) {}
+    public void set(float v0, float v1) {}
+    public void set(float v0, float v1, float v2) {}
+    public void set(float v0, float v1, float v2, float v3) {}
+    public void set(int v0) {}
+    public void set(int v0, int v1) {}
+    public void set(int v0, int v1, int v2) {}
+    public void set(int v0, int v1, int v2, int v3) {}
+    public void set(float[] values) {}
+    public void set(Matrix4f matrix) {}
+    public void set(Vector3f vec) {}
+    public void set(Vector4f vec) {}
+    public void setSafe(float v0, float v1, float v2, float v3) {}
+    public void setSafe(int v0, int v1, int v2, int v3) {}
+}

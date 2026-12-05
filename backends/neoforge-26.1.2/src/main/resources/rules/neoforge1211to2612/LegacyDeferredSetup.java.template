@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.DefaultDataComponentsBoundEvent;
+
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyDeferredSetup {
+    private static final List<Runnable> PHASE_0 = new ArrayList<>();
+    private static final List<Runnable> PHASE_1 = new ArrayList<>();
+
+    private LegacyDeferredSetup() {}
+
+    public static synchronized void defer(int phase, Runnable task) {
+        if (BuiltInRegistries.ITEM.stream().allMatch(item -> item.builtInRegistryHolder().areComponentsBound())) {
+            task.run();
+        } else if (phase <= 0) {
+            PHASE_0.add(task);
+        } else {
+            PHASE_1.add(task);
+        }
+    }
+
+    @SubscribeEvent
+    public static synchronized void onComponentsBound(DefaultDataComponentsBoundEvent event) {
+        if (!event.shouldUpdateStaticData()) return;
+        List<Runnable> p0 = new ArrayList<>(PHASE_0);
+        PHASE_0.clear();
+        List<Runnable> p1 = new ArrayList<>(PHASE_1);
+        PHASE_1.clear();
+        for (Runnable task : p0) {
+            task.run();
+        }
+        for (Runnable task : p1) {
+            task.run();
+        }
+    }
+}

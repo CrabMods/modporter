@@ -203,4 +203,75 @@ class Neo2612LibraryReplicasTest {
         val delta = Neo2612LibraryReplicas.bundled("/rules/neoforge1211to2612/api-types.json")
         assertTrue(Regex(""""from": "com\.aetherteam\.nitrogen\.item\.block\.EntityBlockItem",\s*"to": "com\.modporter\.generated\.@MODID@\.v2612\.libraries\.LegacyEntityBlockItem"""").containsMatchIn(delta))
     }
+
+    @Test fun `replicates NitrogenConfiguredFeatureBuilders and INBTSynchable packet family`() {
+        val contract = Neo2612LibraryReplicas.bundled(Neo2612LibraryReplicas.RESOURCE)
+        val extra = listOf(
+            "com.aetherteam.nitrogen.data.resources.builders.NitrogenConfiguredFeatureBuilders",
+            "com.aetherteam.nitrogen.attachment.INBTSynchable",
+            "com.aetherteam.nitrogen.attachment.INBTSynchable\$Direction",
+            "com.aetherteam.nitrogen.attachment.INBTSynchable\$Type",
+            "com.aetherteam.nitrogen.attachment.AttachmentUtil",
+            "com.aetherteam.nitrogen.network.packet.SyncPacket",
+            "com.aetherteam.nitrogen.network.packet.SyncPacket\$1",
+            "com.aetherteam.nitrogen.network.packet.SyncEntityPacket",
+            "com.aetherteam.nitrogen.network.packet.SyncLevelPacket"
+        )
+        var rebound = contract
+        val jar = temp.resolve("nitrogen-sync.jar")
+        ZipOutputStream(jar.outputStream()).use { zip ->
+            for (name in nitrogen + extra) {
+                val bytes = "class $name".toByteArray()
+                zip.putNextEntry(ZipEntry(name.replace('.', '/') + ".class")); zip.write(bytes); zip.closeEntry()
+                val real = Regex(""""name": "${Regex.escape(name)}",\s*"classSha256": "([0-9a-f]{64})"""").find(rebound)!!.groupValues[1]
+                rebound = rebound.replace(real, sha256(bytes))
+            }
+        }
+        put(api().parent.resolve("api"), "com/aetherteam/nitrogen/data/resources/builders/NitrogenConfiguredFeatureBuilders.java", """
+            package com.aetherteam.nitrogen.data.resources.builders;
+            public class NitrogenConfiguredFeatureBuilders { public static Object grassPatch(Object p, int tries) { return null; } }
+        """)
+        val apiDir = temp.resolve("sync-api")
+        put(apiDir, "com/aetherteam/nitrogen/data/resources/builders/NitrogenConfiguredFeatureBuilders.java", """
+            package com.aetherteam.nitrogen.data.resources.builders;
+            public class NitrogenConfiguredFeatureBuilders { public static Object grassPatch(Object p, int tries) { return null; } }
+        """)
+        put(apiDir, "com/aetherteam/nitrogen/attachment/INBTSynchable.java", """
+            package com.aetherteam.nitrogen.attachment;
+            public interface INBTSynchable {
+                enum Direction { SERVER, CLIENT }
+                enum Type { INT }
+            }
+        """)
+        val source = temp.resolve("sync-proj").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        put(source, "src/main/java/example/Sample.java", """
+            package example;
+            import com.aetherteam.nitrogen.attachment.INBTSynchable;
+            import com.aetherteam.nitrogen.data.resources.builders.NitrogenConfiguredFeatureBuilders;
+            public class Sample implements INBTSynchable {
+                Direction dir = Direction.CLIENT;
+                Object patch = NitrogenConfiguredFeatureBuilders.grassPatch(null, 8);
+            }
+        """)
+        val module = ResolvedSourceModule("com.aetherteam.nitrogen", "nitrogen_internals", "1.21.1-1.1.25-neoforge", jar, "compileClasspath")
+        val replicas = Neo2612LibraryReplicas({ listOf(module) }, { rebound })
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(apiDir, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }, libraryReplicas = replicas).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612")
+        assertTrue(generated.resolve("libraries/LegacyINBTSynchable.java").exists())
+        assertTrue(generated.resolve("libraries/LegacyAttachmentUtil.java").exists())
+        assertTrue(generated.resolve("libraries/LegacySyncPacket.java").exists())
+        assertTrue(generated.resolve("libraries/LegacySyncEntityPacket.java").exists())
+        assertTrue(generated.resolve("libraries/LegacySyncLevelPacket.java").exists())
+        assertTrue(generated.resolve("libraries/LegacyNitrogenConfiguredFeatureBuilders.java").exists())
+        assertTrue(generated.resolve("worldgen/LegacyRandomPatchConfiguration.java").exists())
+        val sampleText = source.resolve("src/main/java/example/Sample.java").readText()
+        assertFalse(sampleText.contains("com.aetherteam.nitrogen"), sampleText)
+        assertTrue(generated.resolve("libraries/LegacyNitrogenConfiguredFeatureBuilders.java").readText()
+            .contains("com.modporter.generated.example.v2612.worldgen.LegacyRandomPatchConfiguration"))
+    }
 }

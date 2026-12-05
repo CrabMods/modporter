@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.data.resources.builders.NitrogenConfiguredFeatureBuilders (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import com.modporter.generated.@MODID@.v2612.worldgen.LegacyRandomPatchConfiguration;
+import net.minecraft.data.worldgen.placement.PlacementUtils;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.feature.configurations.SimpleBlockConfiguration;
+import net.minecraft.world.level.levelgen.feature.stateproviders.BlockStateProvider;
+
+public class @CLASS@ {
+    public static LegacyRandomPatchConfiguration grassPatch(BlockStateProvider stateProvider, int tries) {
+        return new LegacyRandomPatchConfiguration(
+                tries,
+                7,
+                3,
+                PlacementUtils.onlyWhenEmpty(Feature.SIMPLE_BLOCK, new SimpleBlockConfiguration(stateProvider))
+        );
+    }
+
+    public static LegacyRandomPatchConfiguration tallGrassPatch(BlockStateProvider stateProvider) {
+        return new LegacyRandomPatchConfiguration(
+                96,
+                7,
+                3,
+                PlacementUtils.onlyWhenEmpty(Feature.SIMPLE_BLOCK, new SimpleBlockConfiguration(stateProvider))
+        );
+    }
+}

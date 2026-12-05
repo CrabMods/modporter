@@ -40,6 +40,9 @@ import com.github.javaparser.resolution.declarations.ResolvedValueDeclaration
  *   RegisterEvent).
  */
 internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
+    private val allClasses by lazy { units.flatMap { it.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java) } }
+    private val classesByFqn by lazy { allClasses.mapNotNull { cls -> cls.fullyQualifiedName.orElse(null)?.let { it to cls } }.toMap() }
+    private val classesBySimple by lazy { allClasses.groupBy { it.nameAsString } }
     private fun ancestors(type: ResolvedReferenceTypeDeclaration?): Set<String> = if (type == null) emptySet() else
         setOf(type.qualifiedName) + runCatching { type.getAllAncestors().map { it.qualifiedName } }.getOrDefault(emptyList())
 
@@ -80,7 +83,7 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         val names = ancestors(type)
         return when {
             ITEM in names -> itemReason(argument, type.qualifiedName)
-            BLOCK in names -> blockReason(argument)
+            BLOCK in names || DEFERRED_BLOCK in names -> blockReason(argument)
             else -> "`$argument` (${where(argument)}) is a ${type.qualifiedName}, neither an item nor a block"
         }
     }
@@ -186,6 +189,97 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         return call.scope.flatMap { scope -> java.util.Optional.ofNullable(staticField(scope)?.first) }.orElse(null)
     }
 
+    /** Registers attached to an IEventBus in project source, proving their holders register before color/setup events. */
+    private val attachedRegisters: Set<String> by lazy {
+        units.flatMap { it.findAll(MethodCallExpr::class.java) }.filter { call ->
+            call.nameAsString == "register" && call.arguments.size == 1 && runCatching {
+                val method = call.resolve()
+                method.declaringType().qualifiedName.startsWith(DEFERRED_REGISTER) && method.getParam(0).type.describe() == EVENT_BUS
+            }.getOrDefault(false)
+        }.mapNotNull { call -> call.scope.orElse(null)?.let { staticField(it)?.first } }.toSet()
+    }
+
+    /** Classes owning at least one IEventBus-attached DeferredRegister (completed static init before RegisterEvent). */
+    private val attachedOwners: Set<String> by lazy {
+        attachedRegisters.map { it.substringBeforeLast('.') }.toSet()
+    }
+
+    /** True when [expression] is a static field initialized by a bus-attached block DeferredRegister with no BlockItem. */
+    fun isBlockHolderWithoutItem(expression: Expression): Boolean {
+        val held = unwrap(expression)
+        val key = holderField(held) ?: staticField(held)?.first ?: return false
+        if (key in blockItems) return false
+        val initializer = staticFieldInitializer(key) ?: return false
+        return attachedBlockRegistration(initializer, HashSet())
+    }
+
+    private fun staticFieldInitializer(key: String): Expression? {
+        val ownerName = key.substringBeforeLast('.')
+        val fieldName = key.substringAfterLast('.')
+        val declaration = units.flatMap { it.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java) }
+            .firstOrNull { it.fullyQualifiedName.orElse(null) == ownerName } ?: return null
+        val field = declaration.getFieldByName(fieldName).orElse(null) ?: return null
+        if (!field.isStatic || !field.isFinal) return null
+        return field.variables.firstOrNull { it.nameAsString == fieldName }?.initializer?.orElse(null)
+    }
+
+    private fun attachedBlockRegistration(initializer: Expression, seen: MutableSet<String>): Boolean {
+        val call = unwrap(initializer) as? MethodCallExpr ?: return false
+        val register = call.scope.orElse(null)?.let { staticField(it)?.first }?.takeIf { deferredRegister(it) }
+        val resolved = runCatching { call.resolve() }.getOrNull()
+        val owner = resolved?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() }
+            ?: if (register != null) DEFERRED_REGISTER else null
+        if (owner != null && owner.startsWith(DEFERRED_REGISTER)) {
+            if (register == null || register !in attachedRegisters || itemRegister(register)) return false
+            val supplier = when {
+                call.nameAsString == "register" && call.arguments.size == 2 -> call.getArgument(1)
+                else -> return false
+            }
+            return fresh(supplier)
+        }
+        val declaration = resolveProjectStaticMethod(call) ?: return false
+        val signature = declaration.signature.toString() + "#" +
+            declaration.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
+                .flatMap { it.fullyQualifiedName }.orElse("")
+        if (!seen.add(signature)) return false
+        val returns = declaration.findAll(ReturnStmt::class.java).filter { it.findAncestor(LambdaExpr::class.java).isEmpty }
+        if (returns.isEmpty()) return false
+        return returns.all { stmt -> stmt.expression.map { attachedBlockRegistration(it, seen) }.orElse(false) }
+    }
+
+    /** Resolves a call to a static method in project AST even when JavaParser fails on generic helper lambdas. */
+    private fun resolveProjectStaticMethod(call: MethodCallExpr): MethodDeclaration? {
+        val resolved = runCatching { call.resolve() }.getOrNull()
+        val fromSolver = resolved?.let {
+            runCatching { (it as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserMethodDeclaration)?.wrappedNode }.getOrNull()
+        }
+        if (fromSolver != null && fromSolver.isStatic) return fromSolver
+        val targetOwner: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration? = when (val scope = call.scope.orElse(null)) {
+            null -> call.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).orElse(null)
+            else -> runCatching {
+                call.findCompilationUnit().flatMap { cu ->
+                    val wanted = scope.toString()
+                    val found = classesByFqn[wanted] ?: classesBySimple[wanted].orEmpty().firstOrNull { cls ->
+                        val fqn = cls.fullyQualifiedName.orElse(null)
+                        cu.packageDeclaration.map { it.nameAsString }.orElse("") == fqn?.substringBeforeLast('.', "") ||
+                            cu.imports.any { !it.isStatic && (it.nameAsString == fqn || (it.isAsterisk && it.nameAsString == fqn?.substringBeforeLast('.', ""))) }
+                    }
+                    java.util.Optional.ofNullable(found)
+                }.orElse(null)
+            }.getOrNull()
+        }
+        var current: Node? = targetOwner
+        while (current is com.github.javaparser.ast.body.ClassOrInterfaceDeclaration) {
+            val candidates = current.methods.filter {
+                it.isStatic && it.nameAsString == call.nameAsString && it.parameters.size == call.arguments.size
+            }
+            if (candidates.size == 1) return candidates.single()
+            if (call.scope.isPresent) break
+            current = current.parentNode.orElse(null)
+        }
+        return null
+    }
+
     /** Null when [initializer] is a DeferredRegister registration whose supplier creates a fresh object, else why not. */
     private fun freshRegistration(initializer: Expression, seen: MutableSet<String>): String? {
         val call = unwrap(initializer) as? MethodCallExpr ?: return "`$initializer` is not a registration"
@@ -194,8 +288,7 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         val register = call.scope.orElse(null)?.let { staticField(it)?.first }?.takeIf { deferredRegister(it) }
         val method = runCatching { call.resolve() }.getOrNull()
         val owner = method?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() } ?: if (register != null) DEFERRED_REGISTER else null
-            ?: return "`$call` does not resolve"
-        if (owner.startsWith(DEFERRED_REGISTER)) {
+        if (owner != null && owner.startsWith(DEFERRED_REGISTER)) {
             val supplier = when {
                 call.nameAsString == "register" && call.arguments.size == 2 -> call.getArgument(1)
                 call.nameAsString == "registerItem" && call.arguments.size in 2..3 -> call.getArgument(1)
@@ -203,10 +296,13 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
             }
             return if (fresh(supplier)) null else "the supplier `$supplier` of `$call` does not create a fresh object"
         }
-        if (method == null) return "`$call` does not resolve"
-        val declaration = runCatching { (method as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserMethodDeclaration)?.wrappedNode }.getOrNull()
-            ?: return "`$call` is neither a DeferredRegister registration nor a project method"
-        val signature = runCatching { method.qualifiedSignature }.getOrDefault(call.toString())
+        val declaration = (method?.let {
+            runCatching { (it as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserMethodDeclaration)?.wrappedNode }.getOrNull()
+        }) ?: resolveProjectStaticMethod(call)
+            ?: return if (method == null) "`$call` does not resolve" else "`$call` is neither a DeferredRegister registration nor a project method"
+        val signature = method?.let { runCatching { it.qualifiedSignature }.getOrNull() }
+            ?: (declaration.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
+                .flatMap { it.fullyQualifiedName }.orElse("") + "#" + declaration.nameAsString + "/" + declaration.parameters.size)
         if (!seen.add(signature)) return "`$call` recurses"
         val returns = declaration.findAll(ReturnStmt::class.java).filter { it.findAncestor(LambdaExpr::class.java).isEmpty }
         if (returns.isEmpty()) return "${declaration.nameAsString} returns nothing"
@@ -242,12 +338,7 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
 
     /** Block holder keys for which the project registers a BlockItem through a bus-attached DeferredRegister of items. */
     private val blockItems: Set<String> by lazy {
-        val attached = units.flatMap { it.findAll(MethodCallExpr::class.java) }.filter { call ->
-            call.nameAsString == "register" && call.arguments.size == 1 && runCatching {
-                val method = call.resolve()
-                method.declaringType().qualifiedName.startsWith(DEFERRED_REGISTER) && method.getParam(0).type.describe() == EVENT_BUS
-            }.getOrDefault(false)
-        }.mapNotNull { call -> call.scope.orElse(null)?.let { staticField(it)?.first } }.toSet()
+        val attached = attachedRegisters
         val result = HashSet<String>()
         for (creation in units.flatMap { it.findAll(ObjectCreationExpr::class.java) }) {
             val blockIndex = blockParameter(creation) ?: continue
@@ -261,16 +352,23 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
                 }
             } ?: continue
             if (produced(lambda).none { unwrap(it) === creation } || produced(lambda).size != 1) continue
-            val registration = lambda.parentNode.orElse(null) as? MethodCallExpr ?: continue
-            if (registration.arguments.size < 2 || registration.getArgument(1) !== lambda) continue
-            if (registration.nameAsString !in setOf("register", "registerItem")) continue
-            val register = registration.scope.orElse(null)?.let { staticField(it)?.first } ?: continue
-            val method = runCatching { registration.resolve() }.getOrNull()
-            val owner = method?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() } ?: DEFERRED_REGISTER.takeIf { deferredRegister(register) }
-            if (owner == null || !owner.startsWith(DEFERRED_REGISTER)) continue
-            if (register !in attached || !itemRegister(register)) continue
-            val registerOwner = register.substringBeforeLast('.')
-            for ((key, runs) in blockKeys(block, registration)) if (runs == registerOwner) result += key
+            val parentCall = lambda.parentNode.orElse(null) as? MethodCallExpr ?: continue
+            val register = parentCall.scope.orElse(null)?.let { staticField(it)?.first }
+            val method = runCatching { parentCall.resolve() }.getOrNull()
+            val owner = method?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() }
+                ?: register?.let { DEFERRED_REGISTER.takeIf { deferredRegister(register) } }
+            if (parentCall.arguments.size >= 2 && parentCall.getArgument(1) === lambda &&
+                parentCall.nameAsString in setOf("register", "registerItem") &&
+                register != null && owner != null && owner.startsWith(DEFERRED_REGISTER) &&
+                register in attached && itemRegister(register)
+            ) {
+                for ((key, runs) in blockKeys(block, parentCall)) if (runs in attachedOwners) result += key
+                continue
+            }
+            // Also accept a co-registration helper taking a Function<BlockHolder, BlockItem> lambda (`ret -> new BlockItem(ret.get(), ...)`).
+            for ((key, runs) in coRegistrationKeys(lambda, block, parentCall, attached)) {
+                if (runs in attachedOwners) result += key
+            }
         }
         result
     }
@@ -289,16 +387,35 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         return type.startsWith(DEFERRED_REGISTER)
     }
 
-    /** The argument index of [creation] that becomes the BlockItem's block: BlockItem itself, or a project subclass chaining to it. */
+    private fun vanillaBlockItemParam(owner: String, params: Int): Int? = when (owner) {
+        BLOCK_ITEM,
+        "net.minecraft.world.item.DoubleHighBlockItem",
+        "net.minecraft.world.item.PlaceOnWaterBlockItem",
+        "net.minecraft.world.item.ScaffoldingBlockItem" -> if (params == 2) 0 else null
+        "net.minecraft.world.item.StandingAndWallBlockItem" -> if (params == 4) 0 else null
+        else -> null
+    }
+
+    /** The argument index of [creation] that becomes the BlockItem's block: BlockItem itself, a vanilla subclass, or a project subclass chaining to it. */
     private fun blockParameter(creation: ObjectCreationExpr, depth: Int = 0): Int? {
         if (depth > 8) return null
-        val constructor = runCatching { creation.resolve() }.getOrNull() ?: return null
-        val owner = runCatching { constructor.declaringType().qualifiedName }.getOrNull() ?: return null
-        if (owner == BLOCK_ITEM) return if (constructor.numberOfParams == 2) 0 else null
-        val declaration = runCatching {
-            (constructor as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserConstructorDeclaration<*>)?.wrappedNode
-        }.getOrNull() ?: return null
-        return superBlockParameter(declaration, depth)
+        if (creation.anonymousClassBody.isEmpty) {
+            val constructor = runCatching { creation.resolve() }.getOrNull()
+            val owner = constructor?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() }
+            if (owner != null) {
+                vanillaBlockItemParam(owner, constructor.numberOfParams)?.let { return it }
+                val declaration = runCatching {
+                    (constructor as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserConstructorDeclaration<*>)?.wrappedNode
+                }.getOrNull()
+                if (declaration != null) return superBlockParameter(declaration, depth)
+            }
+        }
+        val superDecl = runCatching { creation.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: return null
+        val superName = runCatching { superDecl.qualifiedName }.getOrNull() ?: return null
+        vanillaBlockItemParam(superName, creation.arguments.size)?.let { return it }
+        val ast = (superDecl as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserClassDeclaration)?.wrappedNode ?: return null
+        val matching = ast.constructors.filter { it.parameters.size == creation.arguments.size }
+        return if (matching.size == 1) superBlockParameter(matching.single(), depth) else null
     }
 
     private fun superBlockParameter(constructor: ConstructorDeclaration, depth: Int): Int? {
@@ -306,18 +423,76 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         val invocation = constructor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: return null
         val target = runCatching { invocation.resolve() }.getOrNull() ?: return null
         val owner = runCatching { target.declaringType().qualifiedName }.getOrNull() ?: return null
-        val index = when {
-            owner == BLOCK_ITEM && target.numberOfParams == 2 -> 0
-            else -> {
-                val declaration = runCatching {
-                    (target as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserConstructorDeclaration<*>)?.wrappedNode
-                }.getOrNull() ?: return null
-                superBlockParameter(declaration, depth + 1) ?: return null
-            }
+        val index = vanillaBlockItemParam(owner, target.numberOfParams) ?: run {
+            val declaration = runCatching {
+                (target as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserConstructorDeclaration<*>)?.wrappedNode
+            }.getOrNull() ?: return null
+            superBlockParameter(declaration, depth + 1) ?: return null
         }
         val argument = invocation.arguments.getOrNull(index)?.let { unwrap(it) } as? NameExpr ?: return null
         val parameter = constructor.parameters.indexOfFirst { it.nameAsString == argument.nameAsString }
         return parameter.takeIf { it >= 0 }
+    }
+
+    /** Block keys reached via a co-registration helper `H(..., Function<Holder, BlockItem> item)`. */
+    private fun coRegistrationKeys(
+        lambda: LambdaExpr,
+        block: Expression,
+        helperCall: MethodCallExpr,
+        attached: Set<String>
+    ): List<Pair<String, String>> {
+        val param = lambda.parameters.singleOrNull()?.nameAsString ?: return emptyList()
+        val held = unwrap(block)
+        val receiver = (held as? MethodCallExpr)?.takeIf { it.nameAsString in setOf("get", "value") && it.arguments.isEmpty() }?.scope?.orElse(null)
+            ?: held
+        if ((receiver as? NameExpr)?.nameAsString != param) return emptyList()
+        val argIndex = helperCall.arguments.indexOfFirst { it === lambda }
+        if (argIndex < 0) return emptyList()
+        val helperMethod = resolveProjectStaticMethod(helperCall) ?: return emptyList()
+        val fnParam = helperMethod.parameters.getOrNull(argIndex)?.nameAsString ?: return emptyList()
+        val appliedVars = helperMethod.findAll(MethodCallExpr::class.java).mapNotNull { itemReg ->
+            if (itemReg.arguments.size < 2 || itemReg.nameAsString !in setOf("register", "registerItem")) return@mapNotNull null
+            val reg = itemReg.scope.orElse(null)?.let { staticField(it)?.first } ?: return@mapNotNull null
+            if (reg !in attached || !itemRegister(reg)) return@mapNotNull null
+            val itemLambda = itemReg.getArgument(1) as? LambdaExpr ?: return@mapNotNull null
+            val sole = produced(itemLambda).singleOrNull()?.let { unwrap(it) } as? MethodCallExpr ?: return@mapNotNull null
+            if (sole.nameAsString != "apply" || sole.arguments.size != 1) return@mapNotNull null
+            if ((sole.scope.orElse(null) as? NameExpr)?.nameAsString != fnParam) return@mapNotNull null
+            (unwrap(sole.getArgument(0)) as? NameExpr)?.nameAsString
+        }.toSet()
+        if (appliedVars.isEmpty()) return emptyList()
+        val retVars = helperMethod.findAll(VariableDeclarator::class.java).filter { decl ->
+            if (decl.nameAsString !in appliedVars) return@filter false
+            val regCall = decl.initializer.orElse(null)?.let { unwrap(it) } as? MethodCallExpr ?: return@filter false
+            val reg = regCall.scope.orElse(null)?.let { staticField(it)?.first } ?: return@filter false
+            reg in attached && !itemRegister(reg)
+        }.map { it.nameAsString }.toSet()
+        if (helperMethod.findAll(ReturnStmt::class.java).none { stmt ->
+                stmt.expression.map { (unwrap(it) as? NameExpr)?.nameAsString in retVars }.orElse(false)
+            }
+        ) return emptyList()
+        return methodCallKeys(helperCall, HashSet())
+    }
+
+    /** Static field keys receiving the return value of [call] directly or through static wrapper helpers. */
+    private fun methodCallKeys(call: MethodCallExpr, seen: MutableSet<MethodDeclaration>): List<Pair<String, String>> {
+        staticInitializerOwner(call)?.let { ownerClass ->
+            val variable = call.findAncestor(VariableDeclarator::class.java).orElse(null) ?: return@let
+            return listOf("$ownerClass.${variable.nameAsString}" to ownerClass)
+        }
+        val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return emptyList()
+        if (!enclosing.isStatic || !seen.add(enclosing)) return emptyList()
+        if (enclosing.findAll(ReturnStmt::class.java).none { stmt -> stmt.expression.map { unwrap(it) === call }.orElse(false) }) {
+            return emptyList()
+        }
+        val results = ArrayList<Pair<String, String>>()
+        for (caller in units.flatMap { it.findAll(MethodCallExpr::class.java) }) {
+            if (caller.nameAsString != enclosing.nameAsString || caller.arguments.size != enclosing.parameters.size) continue
+            if (resolveProjectStaticMethod(caller) === enclosing) {
+                results += methodCallKeys(caller, seen)
+            }
+        }
+        return results
     }
 
     /**
@@ -333,16 +508,39 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
             as? NameExpr ?: return emptyList()
         val method = registration.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return emptyList()
         if (!method.isStatic) return emptyList()
+        val signature = runCatching { method.resolve().qualifiedSignature }.getOrNull()
+        val matchingCalls = units.flatMap { it.findAll(MethodCallExpr::class.java) }
+            .filter { it.nameAsString == method.nameAsString && it.arguments.size == method.parameters.size }
+            .filter { call ->
+                (signature != null && runCatching { call.resolve().qualifiedSignature }.getOrNull() == signature) ||
+                    resolveProjectStaticMethod(call) === method
+            }
         val index = method.parameters.indexOfFirst { it.nameAsString == name.nameAsString }
-        if (index < 0) return emptyList()
-        if (method.findAll(ReturnStmt::class.java).none { statement -> statement.expression.map { unwrap(it) === registration }.orElse(false) }) return emptyList()
-        val signature = runCatching { method.resolve().qualifiedSignature }.getOrNull() ?: return emptyList()
-        return units.flatMap { it.findAll(MethodCallExpr::class.java) }.filter { it.nameAsString == method.nameAsString && it.arguments.size == method.parameters.size }
-            .filter { call -> runCatching { call.resolve().qualifiedSignature }.getOrNull() == signature }
-            .mapNotNull { call ->
+        if (index >= 0) {
+            if (method.findAll(ReturnStmt::class.java).none { statement -> statement.expression.map { unwrap(it) === registration }.orElse(false) }) return emptyList()
+            return matchingCalls.mapNotNull { call ->
                 val key = staticField(call.getArgument(index))?.first ?: return@mapNotNull null
                 staticInitializerOwner(call)?.let { key to it }
             }
+        }
+        // Co-registration helper returning a local block holder:
+        // `DeferredHolder<Block, T> ret = BLOCKS.register(name, block); ITEMS.register(name, () -> new ...BlockItem(ret.get(), ...)); return ret;`
+        if (registration.findAncestor(LambdaExpr::class.java).isPresent) return emptyList()
+        if ((registration.parentNode.orElse(null) as? ExpressionStmt)?.parentNode?.orElse(null) !== method.body.orElse(null)) return emptyList()
+        val retDecl = method.findAll(VariableDeclarator::class.java).singleOrNull { it.nameAsString == name.nameAsString } ?: return emptyList()
+        val reassigned = method.body.map { body ->
+            body.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == name.nameAsString }
+        }.orElse(true)
+        if (reassigned) return emptyList()
+        val init = retDecl.initializer.orElse(null) ?: return emptyList()
+        val regCall = unwrap(init) as? MethodCallExpr
+        val reg = regCall?.scope?.orElse(null)?.let { staticField(it)?.first }
+        if (!((reg != null && reg in attachedRegisters && !itemRegister(reg)) || attachedBlockRegistration(init, HashSet()))) return emptyList()
+        val returns = method.findAll(ReturnStmt::class.java).filter { it.findAncestor(LambdaExpr::class.java).isEmpty }
+        if (returns.isEmpty() || returns.any { stmt -> stmt.expression.map { (unwrap(it) as? NameExpr)?.nameAsString != name.nameAsString }.orElse(true) }) {
+            return emptyList()
+        }
+        return matchingCalls.flatMap { call -> methodCallKeys(call, HashSet()) }
     }
 
     /** The class whose static field initializer evaluates [node] directly (not inside a lambda), or null. */
@@ -364,6 +562,7 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         const val BLOCK_ITEM = "net.minecraft.world.item.BlockItem"
         const val DEFERRED_REGISTER = "net.neoforged.neoforge.registries.DeferredRegister"
         const val DEFERRED_HOLDER = "net.neoforged.neoforge.registries.DeferredHolder"
+        const val DEFERRED_BLOCK = "net.neoforged.neoforge.registries.DeferredBlock"
         const val DEFERRED_ITEM = "net.neoforged.neoforge.registries.DeferredItem"
         const val EVENT_BUS = "net.neoforged.bus.api.IEventBus"
     }

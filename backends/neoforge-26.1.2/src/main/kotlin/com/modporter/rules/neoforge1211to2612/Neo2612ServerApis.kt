@@ -61,6 +61,7 @@ internal class Neo2612ServerApis(
     private val units: List<CompilationUnit>,
     private val serverPackage: (Path) -> String,
     private val template: (String, Path) -> String,
+    private val widenings: Neo2612AccessWidenings = Neo2612AccessWidenings(),
     /** Registers a generated mixin for the project ([Neo2612GeneratedMixins.register]). */
     private val mixin: (Path, Neo2612GeneratedMixins.Mixin) -> Unit = { _, _ -> }
 ) {
@@ -68,13 +69,14 @@ internal class Neo2612ServerApis(
     private val derivedChecked = mutableSetOf<Path>()
     private var projectChecked = false
     private val notes = mutableMapOf<Path, MutableSet<com.modporter.core.pipeline.ReportNote>>()
-    private val levels = Neo2612LevelInternals(units)
+    private val levels = Neo2612LevelInternals(units, widenings)
     private val mirror = Neo2612MirrorEffects(units)
     private val moonPhases = Neo2612MoonPhases(units)
     private val createSnapshot = Neo2612CreateSourceSnapshot()
 
     /** Nodes the project level data contracts transport as a whole, which the game rule gates skip ([Neo2612LegacyLevelData.transported]). */
     fun gameRulesTransported(node: Node): Boolean = levels.legacyData.transported(node) || levels.legacyClock.transported(node)
+    internal val legacyLevelData: Neo2612LegacyLevelData get() = levels.legacyData
 
     /**
      * The helper class replacing a server level data `getGameRules()` call proven to read the world rules
@@ -85,6 +87,9 @@ internal class Neo2612ServerApis(
         used.add(key(project))
         return "${serverPackage(project)}.LegacyServerApis"
     }
+
+    /** Whether [unit] is part of a proven mirror-effects flow owned by [Neo2612MirrorEffects]. */
+    fun ownsMirrorEffects(unit: CompilationUnit, types: TypeSolver): Boolean = mirror.ownsUnit(unit, types)
 
     /** Report notes of the accepted 26.1.2 platform changes, one per site. */
     fun notes(project: Path): List<com.modporter.core.pipeline.ReportNote> = notes[key(project)].orEmpty().toList() + mirror.notes(project)
@@ -243,17 +248,60 @@ internal class Neo2612ServerApis(
                             "net.minecraft.server.permissions.LevelBasedPermissionSet.forLevel(net.minecraft.server.permissions.PermissionLevel.${LEVELS[level!!]})"))
                     }
                 }
+                "getOffspringColor" -> if (params == listOf(ANIMAL, ANIMAL) && isA(owner, SHEEP) && platform(owner.qualifiedName)) {
+                    val scope = call.scope.orElse(null)
+                    require(scope == null || scope !is SuperExpr || scope.typeName.isEmpty) {
+                        "A qualified super.getOffspringColor() needs explicit transport: $call"
+                    }
+                    use()
+                    actions += call to {
+                        val first = call.getArgument(0).clone()
+                        val second = call.getArgument(1).clone()
+                        call.setScope(StaticJavaParser.parseExpression(helper()))
+                        call.setName("offspringColor")
+                        call.arguments.clear()
+                        if (scope != null && scope !is ThisExpr && scope !is SuperExpr) {
+                            call.addArgument(scope)
+                        }
+                        call.addArgument(first)
+                        call.addArgument(second)
+                    }
+                }
+                "isDamageSourceBlocked" -> if (params == listOf(DAMAGE_SOURCE) && isA(owner, LIVING_ENTITY) && platform(owner.qualifiedName)) {
+                    val scope = call.scope.orElse(null)
+                    if (scope == null) {
+                        require(enclosingClass(call) != null) { "An implicit isDamageSourceBlocked() receiver outside its own class needs explicit transport: $call" }
+                    } else if (scope is SuperExpr) {
+                        require(scope.typeName.isEmpty) { "A qualified super.isDamageSourceBlocked() needs explicit transport: $call" }
+                    }
+                    use()
+                    actions += call to {
+                        val source = call.getArgument(0).clone()
+                        val target = if (scope == null || scope is ThisExpr || scope is SuperExpr) ThisExpr() else scope
+                        call.setScope(StaticJavaParser.parseExpression(helper()))
+                        call.setName("damageSourceBlocked")
+                        call.arguments.clear()
+                        call.addArgument(target)
+                        call.addArgument(source)
+                    }
+                }
             }
         }
         for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier in REFERENCE_NAMES }) {
-            val resolved = runCatching { reference.resolve() }.getOrNull() ?: continue
-            val owner = resolved.declaringType().qualifiedName
+            val resolved = runCatching { reference.resolve() }.getOrNull()
+            val ownerDecl = resolved?.declaringType()
+                ?: (reference.scope as? TypeExpr)?.let { runCatching { it.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() }
+                ?: runCatching { reference.scope.calculateResolvedType().asReferenceType().typeDeclaration.orElse(null) }.getOrNull()
+                ?: continue
+            val owner = ownerDecl.qualifiedName
             require(!(platform(owner) && when (reference.identifier) {
-                "getServer" -> owner in SERVER_OWNERS && resolved.numberOfParams == 0
-                "displayClientMessage" -> isA(resolved.declaringType(), PLAYER)
+                "getServer" -> owner in SERVER_OWNERS && resolved?.numberOfParams == 0
+                "displayClientMessage" -> isA(ownerDecl, PLAYER)
                 "getDayTime", "setDayTime", "setWeatherParameters" -> owner == LEVEL || owner == SERVER_LEVEL
                 "op", "deop" -> owner == PLAYER_LIST
                 "effectsLocation" -> owner == "net.minecraft.world.level.dimension.DimensionType"
+                "getOffspringColor" -> isA(ownerDecl, SHEEP)
+                "isDamageSourceBlocked" -> isA(ownerDecl, LIVING_ENTITY)
                 else -> owner == COMMAND_SOURCE_STACK || owner == ENTITY
             })) { "A method reference to the removed ${owner.substringAfterLast('.')}#${reference.identifier} needs explicit transport: $reference" }
         }
@@ -394,6 +442,10 @@ internal class Neo2612ServerApis(
 
     companion object {
         private const val ENTITY = "net.minecraft.world.entity.Entity"
+        private const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
+        private const val DAMAGE_SOURCE = "net.minecraft.world.damagesource.DamageSource"
+        private const val ANIMAL = "net.minecraft.world.entity.animal.Animal"
+        private const val SHEEP = "net.minecraft.world.entity.animal.Sheep"
         private const val PLAYER = "net.minecraft.world.entity.player.Player"
         private const val SERVER_PLAYER = "net.minecraft.server.level.ServerPlayer"
         private const val FAKE_PLAYER = "net.neoforged.neoforge.common.util.FakePlayer"
@@ -433,7 +485,9 @@ internal class Neo2612ServerApis(
             "setDayTime" to (SERVER_LEVEL to listOf("long")),
             "setWeatherParameters" to (SERVER_LEVEL to listOf("int", "int", "boolean", "boolean")),
             "op" to (PLAYER_LIST to listOf(GAME_PROFILE)),
-            "deop" to (PLAYER_LIST to listOf(GAME_PROFILE)))
+            "deop" to (PLAYER_LIST to listOf(GAME_PROFILE)),
+            "getOffspringColor" to (SHEEP to listOf(ANIMAL, ANIMAL)),
+            "isDamageSourceBlocked" to (LIVING_ENTITY to listOf(DAMAGE_SOURCE)))
 
         /** 1.21.1 types that 26.1.2 removed or replaced with a different contract. */
         private val REMOVED_TYPES = linkedMapOf(
@@ -456,13 +510,13 @@ internal class Neo2612ServerApis(
                 "counterpart: a 26.1.2 dimension type describes its look by skybox, cardinal light, environment attributes and timelines " +
                 "(DimensionType.java:30-46), so no id names the effects of a dimension type ported or defined natively for 26.1.2"))
         private val CALL_NAMES = GATES.map { it.name }.toSet() + setOf("getSharedSpawnPos", "spawnForChunk", "getServer", "displayClientMessage", "hasPermission", "hasPermissions",
-            "withPermission", "getRule", "getBoolean", "getInt", "computeIfAbsent", "addPlayer", "getDragonFight", "op", "deop")
+            "withPermission", "getRule", "getBoolean", "getInt", "computeIfAbsent", "addPlayer", "getDragonFight", "op", "deop", "getOffspringColor", "isDamageSourceBlocked")
         private val FIELD_NAMES = setOf("DEFAULT", "SECTION_BIOMES", "SECTION_STATES", "AIR", "LIQUID")
         private val REFERENCE_NAMES = setOf("getServer", "displayClientMessage", "hasPermission", "hasPermissions", "withPermission",
-            "getDayTime", "setDayTime", "setWeatherParameters", "op", "deop", "effectsLocation")
+            "getDayTime", "setDayTime", "setWeatherParameters", "op", "deop", "effectsLocation", "getOffspringColor", "isDamageSourceBlocked")
 
         /** Source APIs these contracts migrate, for the per-file symbol gate. */
-        val names = listOf(ENTITY, PLAYER, SERVER_PLAYER, COMMAND_SOURCE_STACK, BOSS_EVENT, TICKET_TYPE, LEVEL, SERVER_LEVEL,
+        val names = listOf(ENTITY, LIVING_ENTITY, SHEEP, PLAYER, SERVER_PLAYER, COMMAND_SOURCE_STACK, BOSS_EVENT, TICKET_TYPE, LEVEL, SERVER_LEVEL,
             "net.minecraft.world.level.NaturalSpawner", PLAYER_LIST, "net.minecraft.world.level.dimension.DimensionType") + REMOVED_TYPES.keys.map { it.substringBefore(".DelegateBorderChangeListener")
             .substringBefore(".Strategy").substringBefore(".Carving").substringBefore(".Factory") } + Neo2612LevelInternals.names + Neo2612MoonPhases.names
     }

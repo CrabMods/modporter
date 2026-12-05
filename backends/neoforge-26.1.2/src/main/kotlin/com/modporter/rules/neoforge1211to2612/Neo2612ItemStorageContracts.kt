@@ -191,8 +191,10 @@ class Neo2612ItemStorageContracts {
             val target = StaticJavaParser.parseExpression<Expression>("$receiver.<$storage>toHandler($helper::new)")
             actions += { check(factory.replace(target)) }
         }
+        val componentHandlers = unit.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
+            .mapNotNull { Neo2612ItemComponentHandlers.matchComponentHandler(it, unit, types) }
         for (type in unit.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)) {
-            if (!storageSubclass(type, project)) continue
+            if (!storageSubclass(type, project) || componentHandlers.any { it.type === type }) continue
             actions += subclass(type, helper, project)
             used = true
         }

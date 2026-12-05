@@ -195,7 +195,7 @@ public final class LegacyRenderFog {
         FogData fog = event.getFogData();
         // 1.21.1 drew the sky disc after renderSky's first run (LevelRenderer 1590-1609); with no run, after 953.
         SkyFog sky = calls[Math.min(1, calls.length - 1)];
-        /*@ALL_PASSES{*/darkDisc(level, (float) partialTick, calls);/*}@*/
+        /*@ALL_PASSES{*/if (@DIMENSION_EFFECTS@.skyFogRuns(level, camera, (float) partialTick, foggy) < 0) darkDisc(level, (float) partialTick, calls);/*}@*/
         if (sky.canceled()) fog.skyEnd = sky.end();
         if (terrain.canceled) {
             if (terrain.fogShape == FogShape.CYLINDER) {

@@ -99,8 +99,7 @@ internal class Neo2612LightCoords(private val project: Path, private val types: 
         for (imported in unit.imports.filter { it.isStatic && !it.isAsterisk && it.nameAsString == "$LEVEL_RENDERER.getLightColor" }) {
             actions += { imported.remove() }
         }
-        if (actions.isEmpty()) return actions
-        actions += {
+        val stripUnusedImport: () -> Unit = {
             // The class is gone in 26.1.2: its imports go once nothing names it.
             if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "LightTexture" } &&
                 unit.findAll(NameExpr::class.java).none { it.nameAsString == "LightTexture" }) {
@@ -108,6 +107,11 @@ internal class Neo2612LightCoords(private val project: Path, private val types: 
             }
             staticImports.filter { imported -> imported.nameAsString.substringAfterLast('.') in FIELDS + setOf("pack", "block", "sky") }.forEach { it.remove() }
         }
+        val needsUnusedLightImportCleanup = unit.imports.any { !it.isStatic && it.nameAsString == LIGHT } &&
+            unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "LightTexture" } &&
+            unit.findAll(NameExpr::class.java).none { it.nameAsString == "LightTexture" }
+        if (actions.isEmpty() && !needsUnusedLightImportCleanup) return actions
+        actions += stripUnusedImport
         return actions
     }
 

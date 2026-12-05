@@ -25,16 +25,20 @@ import java.util.IdentityHashMap
 internal class Neo2612BlockCallbacks(
     private val project: Path,
     units: List<CompilationUnit>,
-    private val types: TypeSolver
+    private val types: TypeSolver,
+    private val mixins: Neo2612GeneratedMixins? = null,
+    private val useOriginMixins: Boolean = false
 ) {
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private val helper by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.block.LegacyLevelCallbacks" }
+    private val originHelper by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.world.LegacyNeighborOrigins" }
     private var caughtFire = false
     private var exploded = false
     private var inside = false
     private var updated = false
     private var stateInside = false
     private var neighborBridged = false
+    private var originMixinsUsed = false
     private var falls = false
 
     init {
@@ -264,18 +268,60 @@ internal class Neo2612BlockCallbacks(
         }
 
         for ((unit, method, owner) in candidateNeighborMethods) {
-            if (owner.qualifiedName in unmigratedNeighborOwners) continue
+            val readsFromPos = owner.qualifiedName in unmigratedNeighborOwners
+            if (readsFromPos && !(useOriginMixins && mixins != null)) continue
             val declaration = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
             val superCalls = neighborSuperCalls(method)
-            if (superCalls.isNotEmpty() && hasUnmigratedProjectAncestor(owner, unmigratedNeighborOwners)) continue
+            if (superCalls.isNotEmpty() && !readsFromPos && hasUnmigratedProjectAncestor(owner, unmigratedNeighborOwners) && !(useOriginMixins && mixins != null)) continue
             if (superCalls.isNotEmpty() && hasExternalNeighborChangedOverride(declaration, projectTypes)) continue
             val orientation = "net.minecraft.world.level.redstone.Orientation"
             require(declaration.getMethodsByName("neighborChanged").none {
                 it !== method && parameterTypes(it) == listOf(BLOCK_STATE, LEVEL, BLOCK_POS, BLOCK, orientation, "boolean")
             }) { "Legacy neighbor callback collides with an orientation overload in ${owner.qualifiedName}" }
             val sourcePosition = method.getParameter(4)
+            val oldFromPosName = sourcePosition.nameAsString
+            val levelParamName = method.getParameter(1).nameAsString
+            val posParamName = method.getParameter(2).nameAsString
+            val blockParamName = method.getParameter(3).nameAsString
             val hasInternalBlockPosCall = projectNeighborSixArgCalls.any { callOwner ->
                 isA(owner, callOwner.qualifiedName) || isA(callOwner, owner.qualifiedName)
+            }
+            if (readsFromPos) {
+                val activeMixins = requireNotNull(mixins)
+                if (!originMixinsUsed) {
+                    originMixinsUsed = true
+                    Neo2612NeighborOriginMixins.register(project, originHelper, activeMixins)
+                }
+                if (hasInternalBlockPosCall) {
+                    val names = freshNames(declaration, listOf("state", "level", "pos", "block", "orientation", "movedByPiston"))
+                    neighborBridged = true
+                    add(unit) {
+                        for (superCall in superCalls) {
+                            superCall.setArgument(4, StaticJavaParser.parseExpression("($orientation) null"))
+                        }
+                        removeOverride(method)
+                        declaration.addMember(StaticJavaParser.parseBodyDeclaration("""
+                            @Override
+                            public void neighborChanged($BLOCK_STATE ${names[0]}, $LEVEL ${names[1]}, $BLOCK_POS ${names[2]},
+                                    $BLOCK ${names[3]}, $orientation ${names[4]}, boolean ${names[5]}) {
+                                this.neighborChanged(${names[0]}, ${names[1]}, ${names[2]}, ${names[3]}, $originHelper.origin(${names[1]}, ${names[2]}, ${names[3]}), ${names[5]});
+                            }
+                        """.trimIndent()))
+                    }
+                } else {
+                    val name = freshNames(declaration, listOf("modporterOrientation")).single()
+                    val body = method.body.orElse(null)
+                    add(unit) {
+                        for (superCall in superCalls) {
+                            superCall.setArgument(4, NameExpr(name))
+                        }
+                        sourcePosition.setType("net.minecraft.world.level.redstone.@org.jspecify.annotations.Nullable Orientation").setName(name)
+                        body?.statements?.addFirst(
+                            StaticJavaParser.parseStatement("net.minecraft.core.BlockPos $oldFromPosName = $originHelper.origin($levelParamName, $posParamName, $blockParamName);")
+                        )
+                    }
+                }
+                continue
             }
             if (hasInternalBlockPosCall) {
                 val names = freshNames(declaration, listOf("state", "level", "pos", "block", "orientation", "movedByPiston"))
@@ -482,11 +528,19 @@ internal class Neo2612BlockCallbacks(
 
     fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()
 
-    fun generated(): Map<Path, String> {
-        if (!updated && !stateInside) return emptyMap()
-        val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyLevelCallbacks.java.template"))
-            .bufferedReader().use { it.readText() }.replace("@PACKAGE@", helper.substringBeforeLast('.'))
-        return mapOf(project.resolve("src/main/java/${helper.replace('.', '/')}.java") to template)
+    fun generated(): Map<Path, String> = buildMap {
+        if (updated || stateInside) {
+            val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyLevelCallbacks.java.template"))
+                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", helper.substringBeforeLast('.'))
+            put(project.resolve("src/main/java/${helper.replace('.', '/')}.java"), template)
+        }
+        if (originMixinsUsed) {
+            val pkg = originHelper.substringBeforeLast('.')
+            put(
+                project.resolve("src/main/java/${originHelper.replace('.', '/')}.java"),
+                Neo2612NeighborOriginMixins.template("LegacyNeighborOrigins").replace("@PACKAGE@", pkg)
+            )
+        }
     }
 
     fun notes(): List<ReportNote> = buildList {

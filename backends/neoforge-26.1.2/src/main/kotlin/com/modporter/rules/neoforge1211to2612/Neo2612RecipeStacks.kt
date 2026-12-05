@@ -18,9 +18,15 @@ internal class Neo2612RecipeStacks(private val project: Path, units: List<Compil
     private val installed = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
     private val pkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.recipes"
     private val helper = "$pkg.LegacyRecipeStacks"
+    private val codecMethods = setOf(
+        "decode", "parse", "encode", "encodeStart",
+        "fieldOf", "optionalFieldOf", "lenientOptionalFieldOf",
+        "listOf", "xmap", "flatXmap", "comapFlatMap", "validate"
+    )
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
-        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in setOf("decode", "parse") && it.arguments.size == 2 }) {
+        val callScopes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Expression, Boolean>())
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in codecMethods }) {
             val serializer = call.ancestorClasses().firstOrNull { it in serializers } ?: continue
             val field = call.scope.orElse(null) ?: continue
             val resolved = runCatching {
@@ -34,14 +40,29 @@ internal class Neo2612RecipeStacks(private val project: Path, units: List<Compil
             require(field is NameExpr || field.toString() in setOf("ItemStack.CODEC", "net.minecraft.world.item.ItemStack.CODEC")) {
                 "Recipe ItemStack codec qualifier needs evaluation-preserving transport: $field"
             }
+            callScopes.add(field)
             use()
             require(!serializer.isInterface) { "Recipe stack codec needs a concrete source serializer initializer: ${serializer.nameAsString}" }
             if (installed.add(serializer)) actions += { serializer.addStaticInitializer().addStatement(StaticJavaParser.parseStatement("$helper.install();")) }
             actions += { call.setScope(StaticJavaParser.parseExpression("$helper.CODEC")) }
         }
+        for (field in unit.findAll(FieldAccessExpr::class.java)) {
+            if (field in callScopes) continue
+            val serializer = field.ancestorClasses().firstOrNull { it in serializers } ?: continue
+            if ((field.parentNode.orElse(null) as? MethodCallExpr)?.scope?.orElse(null) === field) continue
+            val resolved = runCatching { Neo2612Resolution.field(field, types) }.getOrNull() ?: continue
+            if (!resolved.isField || resolved.asField().declaringType().qualifiedName != "net.minecraft.world.item.ItemStack" || resolved.name != "CODEC") continue
+            require(field.toString() in setOf("ItemStack.CODEC", "net.minecraft.world.item.ItemStack.CODEC")) {
+                "Recipe ItemStack codec qualifier needs evaluation-preserving transport: $field"
+            }
+            use()
+            require(!serializer.isInterface) { "Recipe stack codec needs a concrete source serializer initializer: ${serializer.nameAsString}" }
+            if (installed.add(serializer)) actions += { serializer.addStaticInitializer().addStatement(StaticJavaParser.parseStatement("$helper.install();")) }
+            actions += { field.replace(StaticJavaParser.parseExpression("$helper.CODEC")) }
+        }
         return actions
     }
-    private fun MethodCallExpr.ancestorClasses(): Sequence<ClassOrInterfaceDeclaration> = generateSequence(parentNode.orElse(null)) { it.parentNode.orElse(null) }
+    private fun com.github.javaparser.ast.Node.ancestorClasses(): Sequence<ClassOrInterfaceDeclaration> = generateSequence(parentNode.orElse(null)) { it.parentNode.orElse(null) }
         .filterIsInstance<ClassOrInterfaceDeclaration>()
     private fun use() {
         if (used) return

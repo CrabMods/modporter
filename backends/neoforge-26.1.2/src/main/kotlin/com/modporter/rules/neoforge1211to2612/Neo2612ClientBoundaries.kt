@@ -106,8 +106,18 @@ internal object Neo2612ClientBoundaries {
             }
         }
         private val names = java.util.IdentityHashMap<ClassExpr, String?>()
+        private val busCalls = java.util.IdentityHashMap<MethodCallExpr, Boolean>()
         private val types = java.util.IdentityHashMap<MethodCallExpr, ResolvedType?>()
         private val exposures = java.util.IdentityHashMap<TypeDeclaration<*>, String?>()
+
+        private fun mayBeEventBus(call: MethodCallExpr): Boolean = busCalls.getOrPut(call) {
+            val scope = call.scope.orElse(null) ?: return@getOrPut false
+            val resolved = runCatching { scope.calculateResolvedType() }.getOrNull() ?: return@getOrPut true
+            resolved.isReferenceType && resolved.asReferenceType().let { ref ->
+                ref.qualifiedName == "net.neoforged.bus.api.IEventBus" ||
+                    runCatching { ref.allAncestors.any { it.qualifiedName == "net.neoforged.bus.api.IEventBus" } }.getOrDefault(true)
+            }
+        }
 
         fun exposure(declaring: TypeDeclaration<*>): String? {
             if (!exposures.containsKey(declaring)) exposures[declaring] = findExposure(declaring)
@@ -136,6 +146,7 @@ internal object Neo2612ClientBoundaries {
                     if (!nameOnly) return "${parent ?: literal}"
                 }
                 for (call in calls) {
+                    if (!mayBeEventBus(call)) continue
                     if (!types.containsKey(call)) types[call] = runCatching { call.arguments[0].calculateResolvedType() }.getOrNull()
                     val type = types[call]
                     if (type == null || type.isReferenceType && runCatching { self.isAssignableBy(type) }.getOrDefault(true)) return "$call"
@@ -162,15 +173,30 @@ internal object Neo2612ClientBoundaries {
             require(annotationMarksClient(annotation)) {
                 "OnlyIn side needs an explicit target dispatch contract: $annotation"
             }
-            fun linksClientSdk(type: TypeDeclaration<*>) = type.resolve().allAncestors.any {
-                it.qualifiedName.startsWith("net.minecraft.client.") && it.qualifiedName !in changingTypes
+            fun linksClientSdkRef(type: ResolvedReferenceTypeDeclaration) =
+                type.qualifiedName.startsWith("net.minecraft.client.") && type.qualifiedName !in changingTypes ||
+                    type.allAncestors.any { it.qualifiedName.startsWith("net.minecraft.client.") && it.qualifiedName !in changingTypes }
+            fun linksClientSdk(type: TypeDeclaration<*>) = linksClientSdkRef(type.resolve())
+            fun isClientOnlyAnnotated(node: com.github.javaparser.ast.nodeTypes.NodeWithAnnotations<*>) = node.annotations.any { candidate ->
+                candidate !== annotation && candidate.name.identifier == "OnlyIn" &&
+                    runCatching { candidate.resolve().qualifiedName }.getOrNull() == "net.neoforged.api.distmarker.OnlyIn" &&
+                    annotationMarksClient(candidate)
+            }
+            fun hasClientEnclosingScope(start: Node?): Boolean = generateSequence(start?.parentNode?.orElse(null)) { it.parentNode.orElse(null) }.any { ancestor ->
+                when (ancestor) {
+                    is MethodDeclaration -> isClientOnlyAnnotated(ancestor)
+                    is TypeDeclaration<*> -> isClientOnlyAnnotated(ancestor) || linksClientSdk(ancestor)
+                    is ObjectCreationExpr -> ancestor.anonymousClassBody.isPresent &&
+                        runCatching { ancestor.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull()?.let(::linksClientSdkRef) == true
+                    else -> false
+                }
             }
             val annotated = annotation.parentNode.orElse(null)
             // Such a class already requires an unchanged SDK client superclass
-            // or interface to link. The legacy annotation adds no server-side
-            // loadability; remove it from that class and its members.
+            // or interface to link, or sits inside an already client-only method/type/anonymous class.
+            // The legacy annotation adds no server-side loadability; remove it from that class and its members.
             val clientOwner = (annotated as? TypeDeclaration<*>) ?: annotation.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
-            if (clientOwner != null && linksClientSdk(clientOwner)) {
+            if ((clientOwner != null && linksClientSdk(clientOwner)) || hasClientEnclosingScope(annotated)) {
                 actions += { annotation.remove() }
                 continue
             }
@@ -226,6 +252,13 @@ internal object Neo2612ClientBoundaries {
             }
             val method = annotated as? MethodDeclaration
                 ?: throw IllegalArgumentException("OnlyIn member stripping needs a target class/field/constructor transport: $annotation")
+            // 26.1.2 Slot#getNoItemIcon() returns common Identifier on both dists; if a Slot override references no client-only types,
+            // removing @OnlyIn preserves identical server/client signature without relocating to ModporterClientOnly.
+            if (method.nameAsString == "getNoItemIcon" && method.parameters.isEmpty() && !method.isStatic &&
+                isSlotOwner(method.parentNode.orElse(null)) && !referencesServerAbsent(method)) {
+                actions += { annotation.remove() }
+                continue
+            }
             val units = projectUnits.ifEmpty { listOf(unit) }
             val clientPose = clientPoseParameter(method, project)
             val particleFactory = particleFactory(method, project)
@@ -874,6 +907,36 @@ internal object Neo2612ClientBoundaries {
         check(target.isSuccessful) { "Cannot print qualified client body pattern: ${target.problems}" }
         val printed = LexicalPreservingPrinter.setup(target.result.orElseThrow())
         check(pattern.replace(printed)) { "Cannot replace qualified client body pattern: $pattern" }
+    }
+
+    private fun isSlotOwner(owner: Node?): Boolean {
+        val slot = "net.minecraft.world.inventory.Slot"
+        val resolved = when (owner) {
+            is ClassOrInterfaceDeclaration -> runCatching { owner.resolve() }.getOrNull()
+            is ObjectCreationExpr -> if (owner.anonymousClassBody.isPresent) runCatching { owner.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() else null
+            else -> null
+        } ?: return false
+        return resolved.qualifiedName == slot || resolved.allAncestors.any { it.qualifiedName == slot }
+    }
+
+    private fun referencesServerAbsent(method: MethodDeclaration): Boolean {
+        val signatureTypes = listOf(method.type) + method.parameters.map { it.type } + method.thrownExceptions
+        if (signatureTypes.any { runCatching { serverAbsent(it.resolve()) }.getOrDefault(false) }) return true
+        val body = method.body.orElse(null) ?: return false
+        return body.findAll(ClassOrInterfaceType::class.java).any { runCatching { serverAbsent(it.resolve()) }.getOrDefault(false) } ||
+            body.findAll(ObjectCreationExpr::class.java).any { runCatching { serverAbsent(it.type.resolve()) }.getOrDefault(false) } ||
+            body.findAll(MethodCallExpr::class.java).any { call ->
+                runCatching {
+                    val m = call.resolve()
+                    serverAbsent(ReferenceTypeImpl(m.declaringType())) || serverAbsent(m.returnType)
+                }.getOrDefault(false)
+            } ||
+            body.findAll(FieldAccessExpr::class.java).any { access ->
+                runCatching {
+                    val f = access.resolve()
+                    (f.isField && serverAbsent(ReferenceTypeImpl(f.asField().declaringType().asReferenceType()))) || serverAbsent(f.type)
+                }.getOrDefault(false)
+            }
     }
 
     /** Whether loading [type]'s erasure on the 26.1.2 server needs a class the server does not ship. */

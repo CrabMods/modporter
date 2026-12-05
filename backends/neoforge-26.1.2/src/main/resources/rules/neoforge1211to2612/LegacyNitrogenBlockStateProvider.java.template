@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.data.providers.NitrogenBlockStateProvider (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import com.modporter.generated.@MODID@.v2612.datagen.BlockModelBuilder;
+import com.modporter.generated.@MODID@.v2612.datagen.ConfiguredModel;
+import com.modporter.generated.@MODID@.v2612.datagen.LegacyBlockStateProvider;
+import com.modporter.generated.@MODID@.v2612.datagen.ModelBuilder;
+import com.modporter.generated.@MODID@.v2612.datagen.ModelFile;
+import com.modporter.generated.@MODID@.v2612.datagen.MultiPartBlockStateBuilder;
+import java.util.Map;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.data.PackOutput;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.world.level.block.AbstractFurnaceBlock;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.CrossCollisionBlock;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
+import net.minecraft.world.level.block.LadderBlock;
+import net.minecraft.world.level.block.NetherPortalBlock;
+import net.minecraft.world.level.block.PressurePlateBlock;
+import net.minecraft.world.level.block.RotatedPillarBlock;
+import net.minecraft.world.level.block.SaplingBlock;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.StandingSignBlock;
+import net.minecraft.world.level.block.TransparentBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
+import net.minecraft.world.level.block.WallBlock;
+import net.minecraft.world.level.block.WallSignBlock;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.level.block.state.properties.WallSide;
+
+public abstract class @CLASS@ extends LegacyBlockStateProvider {
+    public @CLASS@(PackOutput output, String id, ResourceManager helper) {
+        super(output, id, helper);
+    }
+
+    public String name(Block block) {
+        return BuiltInRegistries.BLOCK.getKey(block).getPath();
+    }
+
+    public Identifier texture(String texture) {
+        return modLoc("block/" + texture);
+    }
+
+    public Identifier texture(String texture, String location) {
+        return modLoc("block/" + location + texture);
+    }
+
+    public Identifier texture(String texture, String location, String suffix) {
+        return modLoc("block/" + location + texture + suffix);
+    }
+
+    public Identifier extend(Identifier rl, String suffix) {
+        return Identifier.fromNamespaceAndPath(rl.getNamespace(), rl.getPath() + suffix);
+    }
+
+    public void block(Block block, String location) {
+        simpleBlock(block, cubeAll(block, location));
+    }
+
+    public void portal(Block block) {
+        ModelFile ew = models().withExistingParent(name(block) + "_ew", mcLoc("block/nether_portal_ew"))
+                .texture("particle", modLoc("block/miscellaneous/" + name(block)))
+                .texture("portal", modLoc("block/miscellaneous/" + name(block)))
+                .renderType(Identifier.withDefaultNamespace("translucent"));
+        ModelFile ns = models().withExistingParent(name(block) + "_ns", mcLoc("block/nether_portal_ns"))
+                .texture("particle", modLoc("block/miscellaneous/" + name(block)))
+                .texture("portal", modLoc("block/miscellaneous/" + name(block)))
+                .renderType(Identifier.withDefaultNamespace("translucent"));
+        getVariantBuilder(block).forAllStates(state -> {
+            Direction.Axis axis = state.getValue(NetherPortalBlock.AXIS);
+            return ConfiguredModel.builder()
+                    .modelFile(axis == Direction.Axis.Z ? ew : ns)
+                    .build();
+        });
+    }
+
+    public void translucentBlock(Block block, String location) {
+        simpleBlock(block, cubeAllTranslucent(block, location));
+    }
+
+    public void log(RotatedPillarBlock block) {
+        axisBlock(
+                block,
+                texture(name(block), "natural/"),
+                extend(texture(name(block), "natural/"), "_top")
+        );
+    }
+
+    public void wood(RotatedPillarBlock block, RotatedPillarBlock baseBlock) {
+        axisBlock(
+                block,
+                texture(name(baseBlock), "natural/"),
+                texture(name(baseBlock), "natural/")
+        );
+    }
+
+    public void pane(IronBarsBlock block, TransparentBlock glass, String location) {
+        paneBlockWithRenderType(
+                block,
+                texture(name(glass), location),
+                extend(texture(name(block), location), "_top"),
+                Identifier.tryParse("translucent")
+        );
+    }
+
+    public void torchBlock(Block block, Block wall) {
+        ModelFile torch = models().torch(name(block), texture(name(block), "utility/"))
+                .renderType(Identifier.withDefaultNamespace("cutout"));
+        ModelFile wallTorch = models().torchWall(name(wall), texture(name(block), "utility/"))
+                .renderType(Identifier.withDefaultNamespace("cutout"));
+        simpleBlock(block, torch);
+        getVariantBuilder(wall).forAllStates(state -> ConfiguredModel.builder()
+                .modelFile(wallTorch)
+                .rotationY(((int) state.getValue(BlockStateProperties.HORIZONTAL_FACING).toYRot() + 90) % 360)
+                .build());
+    }
+
+    public void signBlock(StandingSignBlock signBlock, WallSignBlock wallSignBlock, Identifier texture) {
+        ModelFile sign = models().sign(name(signBlock), texture);
+        signBlock(signBlock, wallSignBlock, sign);
+    }
+
+    public void crossBlock(Block block, String location) {
+        crossBlock(
+                block,
+                models().cross(name(block), texture(name(block), location))
+                        .renderType(Identifier.withDefaultNamespace("cutout"))
+        );
+    }
+
+    public void crossBlock(Block block, ModelFile model) {
+        getVariantBuilder(block).forAllStates(state -> ConfiguredModel.builder().modelFile(model).build());
+    }
+
+    public void pottedPlant(Block block, Block flower, String location) {
+        ModelFile pot = models().withExistingParent(name(block), mcLoc("block/flower_pot_cross"))
+                .texture("plant", modLoc("block/" + location + name(flower)))
+                .renderType(Identifier.withDefaultNamespace("cutout"));
+        getVariantBuilder(block).partialState().addModels(new ConfiguredModel(pot));
+    }
+
+    public void saplingBlock(Block block, String location) {
+        ModelFile sapling = models().cross(name(block), texture(name(block), location))
+                .renderType(Identifier.withDefaultNamespace("cutout"));
+        getVariantBuilder(block).forAllStatesExcept(
+                state -> ConfiguredModel.builder().modelFile(sapling).build(),
+                SaplingBlock.STAGE
+        );
+    }
+
+    public void chest(Block block, ModelFile dummy) {
+        getVariantBuilder(block).forAllStatesExcept(
+                state -> ConfiguredModel.builder().modelFile(dummy).build(),
+                ChestBlock.TYPE,
+                ChestBlock.WATERLOGGED
+        );
+    }
+
+    public void fence(FenceBlock block, Block baseBlock, String location) {
+        fenceBlock(block, texture(name(baseBlock), location));
+        fenceColumn(block, name(baseBlock), location);
+    }
+
+    public void fenceColumn(CrossCollisionBlock block, String name, String location) {
+        String baseName = name(block);
+        fourWayBlock(
+                block,
+                models().fencePost(baseName + "_post", texture(name, location)),
+                models().fenceSide(baseName + "_side", texture(name, location))
+        );
+    }
+
+    public void fenceGateBlock(FenceGateBlock block, Block baseBlock, String location) {
+        fenceGateBlockInternal(block, name(block), texture(name(baseBlock), location));
+    }
+
+    public void fenceGateBlockInternal(FenceGateBlock block, String baseName, Identifier texture) {
+        ModelFile gate = models().fenceGate(baseName, texture);
+        ModelFile gateOpen = models().fenceGateOpen(baseName + "_open", texture);
+        ModelFile gateWall = models().fenceGateWall(baseName + "_wall", texture);
+        ModelFile gateWallOpen = models().fenceGateWallOpen(baseName + "_wall_open", texture);
+        fenceGateBlock(block, gate, gateOpen, gateWall, gateWallOpen);
+    }
+
+    public void doorBlock(DoorBlock block, Identifier bottom, Identifier top) {
+        doorBlockWithRenderType(block, bottom, top, "cutout");
+    }
+
+    public void trapdoorBlock(TrapDoorBlock block, Identifier texture, boolean orientable) {
+        trapdoorBlockWithRenderType(block, texture, orientable, "cutout");
+    }
+
+    public void buttonBlock(ButtonBlock block, Identifier texture) {
+        ModelFile button = models().button(name(block), texture);
+        ModelFile buttonPressed = models().buttonPressed(name(block) + "_pressed", texture);
+        buttonBlock(block, button, buttonPressed);
+    }
+
+    public void pressurePlateBlock(PressurePlateBlock block, Identifier texture) {
+        ModelFile pressurePlate = models().pressurePlate(name(block), texture);
+        ModelFile pressurePlateDown = models().pressurePlateDown(name(block) + "_down", texture);
+        pressurePlateBlock(block, pressurePlate, pressurePlateDown);
+    }
+
+    public void wallBlock(WallBlock block, Block baseBlock, String location) {
+        wallBlockInternal(block, name(block), texture(name(baseBlock), location));
+    }
+
+    public void wallBlockInternal(WallBlock block, String baseName, Identifier texture) {
+        wallBlock(
+                block,
+                models().wallPost(baseName + "_post", texture),
+                models().wallSide(baseName + "_side", texture),
+                models().wallSideTall(baseName + "_side_tall", texture)
+        );
+    }
+
+    protected BlockModelBuilder makeWallPostModel(int width, int height, String name) {
+        return models().withExistingParent(name, mcLoc("block/block"))
+                .element()
+                .from((float) (8 - width), 0.0F, (float) (8 - width))
+                .to((float) (8 + width), (float) height, (float) (8 + width))
+                .face(Direction.DOWN).texture("#top").cullface(Direction.DOWN).end()
+                .face(Direction.UP).texture("#top").cullface(Direction.UP).end()
+                .face(Direction.NORTH).texture("#side").end()
+                .face(Direction.SOUTH).texture("#side").end()
+                .face(Direction.WEST).texture("#side").end()
+                .face(Direction.EAST).texture("#side").end()
+                .end();
+    }
+
+    protected BlockModelBuilder makeWallSideModel(int length, int height, String name, ModelBuilder.FaceRotation faceRotation, int u1, int u2) {
+        return models().withExistingParent(name, mcLoc("block/block"))
+                .element()
+                .from(5.0F, 0.0F, 0.0F)
+                .to(11.0F, (float) height, (float) length)
+                .face(Direction.DOWN).texture("#top").rotation(faceRotation).uvs((float) u1, 5.0F, (float) u2, 11.0F).cullface(Direction.DOWN).end()
+                .face(Direction.UP).texture("#top").rotation(faceRotation).uvs((float) u1, 5.0F, (float) u2, 11.0F).end()
+                .face(Direction.NORTH).texture("#side").cullface(Direction.NORTH).end()
+                .face(Direction.SOUTH).texture("#side").end()
+                .face(Direction.WEST).texture("#side").end()
+                .face(Direction.EAST).texture("#side").end()
+                .end();
+    }
+
+    public void logWallBlock(WallBlock block, Block baseBlock, String location, String modid, boolean postTop,
+                             ModelFile post, ModelFile postBig, ModelFile postBigTall,
+                             ModelFile side, ModelFile sideAlt, ModelFile sideTall, ModelFile sideTallAlt,
+                             ModelFile sidePost, ModelFile sideAltPost, ModelFile sideTallPost, ModelFile sideTallAltPost) {
+        logWallBlockInternal(
+                block,
+                name(block),
+                Identifier.fromNamespaceAndPath(modid, "block/" + location + name(baseBlock)),
+                Identifier.fromNamespaceAndPath(modid, "block/" + location + name(baseBlock) + "_top"),
+                postTop, post, postBig, postBigTall,
+                side, sideAlt, sideTall, sideTallAlt,
+                sidePost, sideAltPost, sideTallPost, sideTallAltPost
+        );
+    }
+
+    public void logWallBlockTop(WallBlock block, Block baseBlock, Block topBlock, String location, String modid, boolean postTop,
+                                ModelFile post, ModelFile postBig, ModelFile postBigTall,
+                                ModelFile side, ModelFile sideAlt, ModelFile sideTall, ModelFile sideTallAlt,
+                                ModelFile sidePost, ModelFile sideAltPost, ModelFile sideTallPost, ModelFile sideTallAltPost) {
+        logWallBlockInternal(
+                block,
+                name(block),
+                Identifier.fromNamespaceAndPath(modid, "block/" + location + name(baseBlock)),
+                Identifier.fromNamespaceAndPath(modid, "block/" + location + name(topBlock) + "_top"),
+                postTop, post, postBig, postBigTall,
+                side, sideAlt, sideTall, sideTallAlt,
+                sidePost, sideAltPost, sideTallPost, sideTallAltPost
+        );
+    }
+
+    private void logWallBlockInternal(WallBlock block, String baseName, Identifier texture, Identifier topTexture, boolean postTop,
+                                      ModelFile post, ModelFile postBig, ModelFile postBigTall,
+                                      ModelFile side, ModelFile sideAlt, ModelFile sideTall, ModelFile sideTallAlt,
+                                      ModelFile sidePost, ModelFile sideAltPost, ModelFile sideTallPost, ModelFile sideTallAltPost) {
+        logWallBlock(
+                getMultipartBuilder(block),
+                models().getBuilder(baseName + "_post_short").parent(postBig).texture("particle", texture).texture("top", texture).texture("side", texture),
+                models().getBuilder(baseName + "_post_tall").parent(postBigTall).texture("particle", texture).texture("top", texture).texture("side", texture),
+                models().getBuilder(baseName + "_side").parent(side).texture("particle", texture).texture("top", texture).texture("side", texture),
+                models().getBuilder(baseName + "_side_alt").parent(sideAlt).texture("particle", texture).texture("top", texture).texture("side", texture),
+                models().getBuilder(baseName + "_side_tall").parent(sideTall).texture("particle", texture).texture("top", texture).texture("side", texture),
+                models().getBuilder(baseName + "_side_tall_alt").parent(sideTallAlt).texture("particle", texture).texture("top", texture).texture("side", texture)
+        );
+        logWallBlockWithPost(
+                getMultipartBuilder(block),
+                models().getBuilder(baseName + "_post").parent(post).texture("particle", texture).texture("top", postTop ? topTexture.toString() : texture.toString()).texture("side", texture),
+                models().getBuilder(baseName + "_side_short").parent(sidePost).texture("particle", texture).texture("top", texture).texture("side", texture),
+                models().getBuilder(baseName + "_side_alt_short").parent(sideAltPost).texture("particle", texture).texture("top", texture).texture("side", texture),
+                models().getBuilder(baseName + "_side_tall_short").parent(sideTallPost).texture("particle", texture).texture("top", texture).texture("side", texture),
+                models().getBuilder(baseName + "_side_tall_alt_short").parent(sideTallAltPost).texture("particle", texture).texture("top", texture).texture("side", texture)
+        );
+    }
+
+    public void logWallBlock(MultiPartBlockStateBuilder builder, ModelFile model, ModelFile modelTall,
+                             ModelFile side, ModelFile sideAlt, ModelFile sideTall, ModelFile sideTallAlt) {
+        builder.part().modelFile(model).addModel()
+                .nestedGroup().condition(WallBlock.UP, false).condition(WallBlock.EAST, WallSide.LOW).condition(WallBlock.WEST, WallSide.LOW).end().end()
+                .part().modelFile(modelTall).addModel()
+                .nestedGroup().condition(WallBlock.UP, false).condition(WallBlock.EAST, WallSide.TALL).condition(WallBlock.WEST, WallSide.TALL).end().end()
+                .part().modelFile(model).rotationY(90).addModel()
+                .nestedGroup().condition(WallBlock.UP, false).condition(WallBlock.EAST, WallSide.NONE).condition(WallBlock.NORTH, WallSide.LOW).condition(WallBlock.WEST, WallSide.NONE).condition(WallBlock.SOUTH, WallSide.LOW).end().end()
+                .part().modelFile(modelTall).rotationY(90).addModel()
+                .nestedGroup().condition(WallBlock.UP, false).condition(WallBlock.EAST, WallSide.NONE).condition(WallBlock.NORTH, WallSide.TALL).condition(WallBlock.WEST, WallSide.NONE).condition(WallBlock.SOUTH, WallSide.TALL).end().end();
+        WALL_PROPS.entrySet().stream().filter(e -> e.getKey().getAxis().isHorizontal()).forEach(entry -> {
+            logWallSidePart(builder, side, sideAlt, entry, WallSide.LOW, false);
+            logWallSidePart(builder, sideTall, sideTallAlt, entry, WallSide.TALL, false);
+        });
+    }
+
+    public void logWallBlockWithPost(MultiPartBlockStateBuilder builder, ModelFile post,
+                                     ModelFile side, ModelFile sideAlt, ModelFile sideTall, ModelFile sideTallAlt) {
+        builder.part().modelFile(post).addModel().condition(WallBlock.UP, true).end();
+        WALL_PROPS.entrySet().stream().filter(e -> e.getKey().getAxis().isHorizontal()).forEach(entry -> {
+            logWallSidePart(builder, side, sideAlt, entry, WallSide.LOW, true);
+            logWallSidePart(builder, sideTall, sideTallAlt, entry, WallSide.TALL, true);
+        });
+    }
+
+    private void logWallSidePart(MultiPartBlockStateBuilder builder, ModelFile model, ModelFile modelAlt,
+                                 Map.Entry<Direction, Property<WallSide>> entry, WallSide height, boolean hasPost) {
+        int rotation = ((int) entry.getKey().toYRot() + 180) % 360;
+        builder.part()
+                .modelFile(rotation < 180 ? model : modelAlt)
+                .rotationY(rotation)
+                .addModel()
+                .condition(entry.getValue(), height)
+                .condition(WallBlock.UP, hasPost);
+    }
+
+    public void stairs(StairBlock block, Block baseBlock, String location) {
+        stairsBlock(block, texture(name(baseBlock), location));
+    }
+
+    public void translucentSlab(Block block, Block baseBlock, String location) {
+        Identifier texture = texture(name(baseBlock), location);
+        translucentSlabBlock(
+                block,
+                models().slab(name(block), texture, texture, texture).renderType(Identifier.withDefaultNamespace("translucent")),
+                models().slabTop(name(block) + "_top", texture, texture, texture).renderType(Identifier.withDefaultNamespace("translucent")),
+                models().getExistingFile(texture(name(baseBlock)))
+        );
+    }
+
+    public void translucentSlabBlock(Block block, ModelFile bottom, ModelFile top, ModelFile doubleSlab) {
+        getVariantBuilder(block)
+                .partialState().with(SlabBlock.TYPE, SlabType.BOTTOM).addModels(new ConfiguredModel(bottom))
+                .partialState().with(SlabBlock.TYPE, SlabType.TOP).addModels(new ConfiguredModel(top))
+                .partialState().with(SlabBlock.TYPE, SlabType.DOUBLE).addModels(new ConfiguredModel(doubleSlab));
+    }
+
+    public void slab(SlabBlock block, Block baseBlock, String location) {
+        slabBlock(block, texture(name(baseBlock)), texture(name(baseBlock), location));
+    }
+
+    public void bookshelf(Block block, Block endBlock) {
+        ModelFile model = models().cubeColumn(
+                name(block),
+                texture(name(block), "construction/"),
+                texture(name(endBlock), "construction/")
+        );
+        getVariantBuilder(block).partialState().addModels(new ConfiguredModel(model));
+    }
+
+    public ModelFile cubeAll(Block block, String location) {
+        return models().cubeAll(name(block), texture(name(block), location));
+    }
+
+    public ModelFile cubeAllTranslucent(Block block, String location) {
+        return models().cubeAll(name(block), texture(name(block), location))
+                .renderType(Identifier.withDefaultNamespace("translucent"));
+    }
+
+    public ModelFile cubeBottomTop(String block, Identifier side, Identifier bottom, Identifier top) {
+        return models().cubeBottomTop(block, side, bottom, top);
+    }
+
+    public void craftingTable(Block block, Block bottomBlock, String location, String modid) {
+        Identifier bottom = Identifier.fromNamespaceAndPath(modid, "block/" + location + name(bottomBlock));
+        ModelFile model = models().cube(
+                name(block),
+                bottom,
+                extend(texture(name(block), "utility/"), "_top"),
+                extend(texture(name(block), "utility/"), "_front"),
+                extend(texture(name(block), "utility/"), "_side"),
+                extend(texture(name(block), "utility/"), "_front"),
+                extend(texture(name(block), "utility/"), "_side")
+        ).texture("particle", extend(texture(name(block), "utility/"), "_front"));
+        getVariantBuilder(block).partialState().addModels(new ConfiguredModel(model));
+    }
+
+    public void furnace(Block block) {
+        String baseName = name(block);
+        Identifier side = extend(texture(baseName, "utility/"), "_side");
+        Identifier frontOn = extend(texture(baseName, "utility/"), "_front_on");
+        Identifier front = extend(texture(baseName, "utility/"), "_front");
+        Identifier top = extend(texture(baseName, "utility/"), "_top");
+        ModelFile normal = models().orientable(baseName, side, front, top);
+        ModelFile lit = models().orientable(baseName + "_on", side, frontOn, top);
+        getVariantBuilder(block).forAllStatesExcept(state ->
+                rotateModel(
+                        state.getValue(AbstractFurnaceBlock.FACING),
+                        state.getValue(AbstractFurnaceBlock.LIT) ? lit : normal
+                )
+        );
+    }
+
+    public ConfiguredModel[] rotateModel(Direction facing, ModelFile model) {
+        return switch (facing) {
+            case NORTH -> ConfiguredModel.builder().modelFile(model).build();
+            case SOUTH -> ConfiguredModel.builder().modelFile(model).rotationY(180).build();
+            case WEST -> ConfiguredModel.builder().modelFile(model).rotationY(270).build();
+            case EAST -> ConfiguredModel.builder().modelFile(model).rotationY(90).build();
+            default -> ConfiguredModel.builder().build();
+        };
+    }
+
+    public void ladder(LadderBlock block) {
+        Identifier location = texture(name(block), "construction/");
+        ModelFile model = models().withExistingParent(name(block), mcLoc("block/block"))
+                .renderType(Identifier.withDefaultNamespace("cutout"))
+                .ao(false)
+                .texture("particle", location)
+                .texture("texture", location)
+                .element()
+                .from(0.0F, 0.0F, 15.2F)
+                .to(16.0F, 16.0F, 15.2F)
+                .shade(false)
+                .face(Direction.NORTH).uvs(0.0F, 0.0F, 16.0F, 16.0F).texture("#texture").end()
+                .face(Direction.SOUTH).uvs(16.0F, 0.0F, 0.0F, 16.0F).texture("#texture").end()
+                .end();
+        getVariantBuilder(block).forAllStatesExcept(
+                state -> ConfiguredModel.builder()
+                        .modelFile(model)
+                        .rotationY(((int) state.getValue(LadderBlock.FACING).toYRot() + 180) % 360)
+                        .build(),
+                LadderBlock.WATERLOGGED
+        );
+    }
+}

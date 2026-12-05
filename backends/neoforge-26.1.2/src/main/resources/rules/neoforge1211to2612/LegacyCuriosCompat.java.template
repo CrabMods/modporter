@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.client.resources.language.I18n;
+import net.minecraft.network.chat.Component;
+import top.theillusivec4.curios.common.inventory.CurioSlot;
+
+/** 1.21.1 Curios CurioSlot#getSlotName bridge on Curios 15.0.0+. */
+public final class LegacyCuriosCompat {
+    private LegacyCuriosCompat() {}
+
+    public static String getSlotName(CurioSlot slot) {
+        List<Component> tooltip = slot.getSlotTooltip();
+        if (!tooltip.isEmpty()) {
+            return tooltip.get(0).getString();
+        }
+        String id = slot.getIdentifier();
+        String key = "curios.identifier." + id;
+        String base = I18n.exists(key)
+                ? I18n.get(key)
+                : (id.isEmpty() ? "" : Character.toUpperCase(id.charAt(0)) + id.substring(1));
+        return slot.isCosmetic() ? I18n.get("curios.cosmetic") + " " + base : base;
+    }
+}

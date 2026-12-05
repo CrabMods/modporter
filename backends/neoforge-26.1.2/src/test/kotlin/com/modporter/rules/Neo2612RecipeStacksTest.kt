@@ -21,7 +21,7 @@ class Neo2612RecipeStacksTest {
         val project = temp.resolve("project").createDirectories()
         put(project, "gradle.properties", "mod_id=example\n")
         val api = temp.resolve("api")
-        put(api, "com/mojang/serialization/Codec.java", "package com.mojang.serialization; public class Codec<T> { public Object decode(Object ops,Object input){return input;} public Object parse(Object ops,Object input){return input;} }")
+        put(api, "com/mojang/serialization/Codec.java", "package com.mojang.serialization; public class Codec<T> { public Object decode(Object ops,Object input){return input;} public Object parse(Object ops,Object input){return input;} public Object fieldOf(String name){return this;} public Object optionalFieldOf(String name){return this;} }")
         put(api, "net/minecraft/world/item/ItemStack.java", """
             package net.minecraft.world.item;
             public class ItemStack { public static final com.mojang.serialization.Codec<ItemStack> CODEC = new com.mojang.serialization.Codec<>(); }
@@ -63,6 +63,25 @@ class Neo2612RecipeStacksTest {
         val text = "package example; import net.minecraft.world.item.ItemStack; class Use { Object read(Object ops,Object input) { return ItemStack.CODEC.decode(ops,input); } }"
         val (output, files, mixins) = run(text)
         assertEquals(text, output); assertTrue(files.isEmpty()); assertTrue(mixins.registered(temp.resolve("project")).isEmpty())
+    }
+    @Test fun `recipe serializer fieldOf optionalFieldOf and list codec use binding fence codec`() {
+        val (output, files, _) = run("""
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            import static net.minecraft.world.item.ItemStack.CODEC;
+            class Use implements RecipeSerializer<Object> {
+                static Object codecOf(Object codec) { return codec; }
+                final Object result = ItemStack.CODEC.fieldOf("result");
+                final Object extra = CODEC.optionalFieldOf("extra");
+                final Object list = codecOf(ItemStack.CODEC);
+            }
+        """.trimIndent())
+        assertTrue(output.contains("$helper.CODEC.fieldOf(\"result\")"), output)
+        assertTrue(output.contains("$helper.CODEC.optionalFieldOf(\"extra\")"), output)
+        assertTrue(output.contains("codecOf($helper.CODEC)"), output)
+        assertTrue(output.contains("$helper.install()"), output)
+        assertEquals(1, files.size)
     }
     @Test fun `effectful static codec qualifier refuses before mutating source`() {
         val error = assertFailsWith<IllegalArgumentException> { run("""

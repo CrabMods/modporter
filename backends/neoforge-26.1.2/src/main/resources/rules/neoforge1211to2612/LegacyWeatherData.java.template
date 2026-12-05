@@ -51,7 +51,7 @@ public final class LegacyWeatherData {
             setClientRaining(data, value);
             return;
         }
-        // 1.21.1 DerivedLevelData#setRaining was empty and did not inspect its wrapped data.
+        @DATA_WEATHER_SETRAINING@// 1.21.1 DerivedLevelData#setRaining was empty and did not inspect its wrapped data.
         if (data.getClass() == DerivedLevelData.class) {
             return;
         }
@@ -75,7 +75,7 @@ public final class LegacyWeatherData {
             }
             throw new IllegalStateException("1.21.1 PrimaryLevelData#" + member + " receiver is not the current server primary data");
         }
-        if (data.getClass() == DerivedLevelData.class) {
+        if (data.getClass() == DerivedLevelData.class@DATA_WEATHER_DERIVED_TYPES@) {
             if (!(data instanceof @ACCESS@ access)) {
                 throw new IllegalStateException("Generated DerivedLevelData weather accessor was not applied");
             }

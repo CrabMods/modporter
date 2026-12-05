@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.reflect.Method;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.state.BlockState;
+
+/**
+ * Server-safe 1.21.1 BlockState#getRenderShape() lookup on 26.1.2.
+ *
+ * In 1.21.1, RenderShape included ENTITYBLOCK_ANIMATED (removed in 26.1.2) and BaseEntityBlock / ChestBlock /
+ * BedBlock / ShulkerBoxBlock / ConduitBlock returned INVISIBLE or ENTITYBLOCK_ANIMATED instead of 26.1.2 MODEL.
+ */
+public final class LegacyBlockRenderShapes {
+    private static final Map<String, String> VANILLA_SHAPES = Map.ofEntries(
+        @VANILLA_SHAPES@
+    );
+    private static final Map<String, String> VANILLA_CLASSES = Map.ofEntries(
+        @VANILLA_SHAPE_CLASSES@
+    );
+    private static final Set<String> ENTITY_BLOCK_ANIMATED = Set.of(@ENTITY_BLOCK_ANIMATED@);
+    private static final Map<String, Function<BlockState, String>> STATE_SHAPES = Map.ofEntries(
+        @STATE_RENDER_SHAPES@
+    );
+
+    private LegacyBlockRenderShapes() {}
+
+    public static String of(BlockState state) {
+        Block block = state.getBlock();
+        String invisible = state.getRenderShape() == RenderShape.INVISIBLE ? "INVISIBLE" : "MODEL";
+        Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+        if ("minecraft".equals(id.getNamespace())) return VANILLA_SHAPES.getOrDefault(id.toString(), invisible);
+        if (invisible.equals("INVISIBLE")) return invisible;
+        for (Class<?> type = block.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+            if (ENTITY_BLOCK_ANIMATED.contains(type.getName())) return "ENTITYBLOCK_ANIMATED";
+            String vanilla = VANILLA_CLASSES.get(type.getName());
+            if (vanilla != null) return vanilla;
+            if (type.getName().startsWith("net.minecraft.")) continue;
+            for (Method method : type.getDeclaredMethods()) {
+                if (method.getName().equals("getRenderShape") && method.getParameterCount() == 1 && method.getParameterTypes()[0] == BlockState.class) {
+                    Function<BlockState, String> shape = STATE_SHAPES.get(type.getName());
+                    if (shape != null) return shape.apply(state);
+                    return ENTITY_BLOCK_ANIMATED.contains(type.getName()) ? "ENTITYBLOCK_ANIMATED" : "MODEL";
+                }
+            }
+        }
+        return "MODEL";
+    }
+
+    public static boolean is(BlockState state, String expected) {
+        return of(state).equals(expected);
+    }
+}

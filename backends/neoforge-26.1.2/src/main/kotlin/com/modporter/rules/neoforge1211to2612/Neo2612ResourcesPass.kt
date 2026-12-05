@@ -53,7 +53,7 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
         fun update(file: Path, rawAfter: String, rule: String) {
             val after = itemRoots.definition(file, rawAfter)
             val before = if (file.exists()) file.readText() else ""
-            if (before == after) return
+            if (before == after || updates[file] == after) return
             updates[file] = after
             changes += Change(file, 1, "Update resource contract for ${context.target.platform}", before, after, if (rule.contains("predicate") || (rule == "neo2612-item-definition" && visuals != null && (visuals.hasColors || visuals.properties.isNotEmpty()))) Confidence.MEDIUM else Confidence.HIGH, rule)
         }
@@ -97,10 +97,17 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             legacyGeometry?.itemModel(project, roots, id, overridesTransported = true, reference = ::modelReference)?.let { return it }
             var parent: String? = id
             val seen = mutableSetOf<String>()
+            var currentFile: Path? = null
             while (parent != null && seen.add(parent)) {
                 if (parent in setOf("builtin/entity", "minecraft:builtin/entity")) {
                     val type = legacyItemModels?.type ?: throw IllegalArgumentException(
                         "Item override target $id reaches a special item renderer; its renderer needs a source-bound override transport")
+                    if (currentFile != null) {
+                        val doc = Json.parseToJsonElement(currentFile.readText()).jsonObject
+                        if ("parent" in doc) {
+                            update(currentFile, json.encodeToString(JsonObject.serializer(), JsonObject(doc - "parent")) + "\n", "neo2612-legacy-item-renderer-base")
+                        }
+                    }
                     // The existing renderer bridge dispatches the selected STACK's initializeClient extension, not an
                     // item inferred from this model's filename. A target model need not itself name a registered item.
                     // Requiring that extension on the stack prevents a silent fallback to empty geometry.
@@ -109,7 +116,10 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                 require(Neo2612VanillaBuiltinItemModels.lookup(parent) == null) {
                     "Item override target $id inherits a vanilla special item renderer; its parent resolution needs a source-bound override transport"
                 }
-                parent = Neo2612LegacyGeometryResources.model(roots, parent)?.get("parent")?.jsonPrimitive?.contentOrNull
+                val file = roots.map { it.resolve("assets/${parent!!.substringBefore(':')}/models/${parent!!.substringAfter(':')}.json") }
+                    .firstOrNull { it.isRegularFile() }
+                if (file != null) currentFile = file
+                parent = file?.let { Json.parseToJsonElement(it.readText()).jsonObject["parent"]?.jsonPrimitive?.contentOrNull }
                     ?.let(Neo2612LegacyGeometryResources::modelId)
             }
             return modelReference(id)
@@ -168,11 +178,11 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                                     // the same, with this model (minus the removed marker parent) as its base.
                                     val type = legacyItemModels?.type
                                         ?: throw IllegalArgumentException("Special item renderer requires an explicit target definition: $model")
-                                    require(overrides.isEmpty()) { "Special item renderer overrides need a source evaluation-order contract: $model" }
-                                    update(model, json.encodeToString(JsonObject.serializer(), JsonObject(content - "parent")) + "\n", "neo2612-legacy-item-renderer-base")
-                                    update(output, json.encodeToString(JsonObject.serializer(), buildJsonObject {
-                                        putJsonObject("model") { put("type", type); put("base", id) }
-                                    }) + "\n", "neo2612-legacy-item-renderer")
+                                    val baseModel = buildJsonObject { put("type", type); put("base", id) }
+                                    val selected = if (overrides.isEmpty()) baseModel else predicateDefinition(overrides.map { it.jsonObject }, baseModel, model)
+                                    update(model, json.encodeToString(JsonObject.serializer(), JsonObject(content - "parent" - "overrides")) + "\n", "neo2612-legacy-item-renderer-base")
+                                    update(output, json.encodeToString(JsonObject.serializer(), buildJsonObject { put("model", selected) }) + "\n",
+                                        if (overrides.isEmpty()) "neo2612-legacy-item-renderer" else "neo2612-item-predicate-source")
                                     return@modelLoop
                                 }
                                 // The parent chain: the project's own models, then the first model the project does not
@@ -183,9 +193,22 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                                     val ancestorId: String = ancestor
                                     val ancestorFile = roots.map { it.resolve("assets").resolve(ancestorId.substringBefore(':')).resolve("models").resolve(ancestorId.substringAfter(':') + ".json") }
                                         .firstOrNull { it.isRegularFile() } ?: break
-                                    val next = Json.parseToJsonElement(ancestorFile.readText()).jsonObject["parent"]?.jsonPrimitive?.content
-                                    require(next !in setOf("builtin/entity", "minecraft:builtin/entity")) {
-                                        "Item model inherits a special item renderer and needs its own target definition: $model"
+                                    val ancestorDoc = Json.parseToJsonElement(ancestorFile.readText()).jsonObject
+                                    val next = ancestorDoc["parent"]?.jsonPrimitive?.content
+                                    if (next in setOf("builtin/entity", "minecraft:builtin/entity")) {
+                                        val type = legacyItemModels?.type
+                                            ?: throw IllegalArgumentException("Item model inherits a special item renderer and needs its own target definition: $model")
+                                        val baseModel = buildJsonObject { put("type", type); put("base", id) }
+                                        val selected = if (overrides.isEmpty()) baseModel else predicateDefinition(overrides.map { it.jsonObject }, baseModel, model)
+                                        if (ancestorFile !in updates) {
+                                            update(ancestorFile, json.encodeToString(JsonObject.serializer(), JsonObject(ancestorDoc - "parent")) + "\n", "neo2612-legacy-item-renderer-base")
+                                        }
+                                        if (overrides.isNotEmpty()) {
+                                            update(model, json.encodeToString(JsonObject.serializer(), JsonObject(content - "overrides")) + "\n", "neo2612-item-predicate-source")
+                                        }
+                                        update(output, json.encodeToString(JsonObject.serializer(), buildJsonObject { put("model", selected) }) + "\n",
+                                            if (overrides.isEmpty()) "neo2612-legacy-item-renderer" else "neo2612-item-predicate-source")
+                                        return@modelLoop
                                     }
                                     ancestor = next?.let { if (':' in it) it else "minecraft:$it" }
                                 }
@@ -198,15 +221,18 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                                     require(vanilla.sameResolution) {
                                         "Item model inherits the 1.21.1 builtin/entity renderer through $ancestor, whose 26.1.2 model resolves other display transforms or textures: $model"
                                     }
-                                    require(overrides.isEmpty()) { "Special item renderer overrides need a source evaluation-order contract: $model" }
                                     val itemPath = relative.toString().replace('\\', '/').removeSuffix(".json")
                                     require(namespace.name == Neo2612ModMetadata.modIdOrNull(project) && itemPath in legacyItemModels?.customRendererItems.orEmpty()) {
                                         "Item model inherits the 1.21.1 builtin/entity renderer through $ancestor, and the custom renderer its item ran in 1.21.1 " +
                                             "cannot be identified: $model"
                                     }
-                                    update(output, json.encodeToString(JsonObject.serializer(), buildJsonObject {
-                                        putJsonObject("model") { put("type", type); put("base", id); put("custom_renderer_required", true) }
-                                    }) + "\n", "neo2612-legacy-item-renderer")
+                                    val baseModel = buildJsonObject { put("type", type); put("base", id); put("custom_renderer_required", true) }
+                                    val selected = if (overrides.isEmpty()) baseModel else predicateDefinition(overrides.map { it.jsonObject }, baseModel, model)
+                                    if (overrides.isNotEmpty()) {
+                                        update(model, json.encodeToString(JsonObject.serializer(), JsonObject(content - "overrides")) + "\n", "neo2612-item-predicate-source")
+                                    }
+                                    update(output, json.encodeToString(JsonObject.serializer(), buildJsonObject { put("model", selected) }) + "\n",
+                                        if (overrides.isEmpty()) "neo2612-legacy-item-renderer" else "neo2612-item-predicate-source")
                                     itemNotes += ReportNote("Item models", "`$id` reached builtin/entity in 1.21.1 through ${vanilla.chain.joinToString(" > ")}; its item " +
                                         "($itemPath, a replica custom-renderer item) draws through the generated custom renderer item model with this model as the base, whose " +
                                         "26.1.2 chain resolves the same display transforms, gui_light and textures; the item model fails if the rendered item has no custom " +
@@ -293,6 +319,23 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                                         Neo2612RandomPatches.support(project).forEach { (source, text) -> update(source, text, "neo2612-random-patch") }
                                     }
                                 }
+                            }
+                        }
+                        val noiseSettings = namespace.resolve("worldgen/noise_settings")
+                        if (noiseSettings.isDirectory()) Files.walk(noiseSettings).use { files ->
+                            files.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach noiseLoop@ { file ->
+                                val before = Json.parseToJsonElement(updates[file] ?: file.readText()).jsonObject
+                                val after = try {
+                                    Neo2612NoiseSettings.migrate(before, file.toString())
+                                } catch (failure: IllegalArgumentException) {
+                                    val relative = root.relativize(file).toString().replace('\\', '/')
+                                    val exclusion = Neo2612PublishedResources.exclusion(project, relative) ?: throw failure
+                                    dimensionNotes += ReportNote(Neo2612PublishedResources.SECTION, "$relative (${project.relativize(root).toString().replace('\\', '/')}) " +
+                                        "is carried unchanged: ${failure.message}; the published jar leaves it out ($exclusion), so only the project's own " +
+                                        "development runs load it, as they loaded the 1.21.1 file")
+                                    return@noiseLoop
+                                }
+                                if (after != before) update(file, json.encodeToString(JsonObject.serializer(), after) + "\n", Neo2612NoiseSettings.RULE)
                             }
                         }
                         val lootTables = namespace.resolve("loot_table")
@@ -398,7 +441,7 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
         }
         // Block state variants whose model reaches NeoForge 21.1 custom geometry bake through the legacy geometry type.
         if (errors.isEmpty() && legacyGeometry != null) try {
-            legacyGeometry.migrateBlockStates(project, roots, { file -> updates[file] ?: file.readText() }) { file, text -> update(file, text, Neo2612LegacyGeometryResources.RULE) }
+            legacyGeometry.migrateBlockStates(project, roots, { file -> updates[file] ?: file.readText() }, mixins) { file, text -> update(file, text, Neo2612LegacyGeometryResources.RULE) }
         } catch (error: IllegalArgumentException) {
             errors += "Cannot rewrite block states of 1.21.1 custom geometry: ${error.message}"
         }

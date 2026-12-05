@@ -21,8 +21,10 @@ class Neo2612ButtonContractsTest {
     private fun pass(source: Path): com.modporter.core.pipeline.PassResult {
         val api = temp.resolve("api")
         if (!api.exists()) mapOf(
-            "net/minecraft/client/gui/components/AbstractButton.java" to "package net.minecraft.client.gui.components; public abstract class AbstractButton { public abstract void onPress(); }",
-            "net/minecraft/client/gui/components/Button.java" to "package net.minecraft.client.gui.components; public class Button extends AbstractButton { public void onPress() {} }",
+            "com/mojang/blaze3d/platform/Window.java" to "package com.mojang.blaze3d.platform; public class Window { public void setGuiScale(double scale) {} }",
+            "net/minecraft/client/gui/GuiGraphics.java" to "package net.minecraft.client.gui; public class GuiGraphics {}",
+            "net/minecraft/client/gui/components/AbstractButton.java" to "package net.minecraft.client.gui.components; public abstract class AbstractButton { public abstract void onPress(); protected void renderWidget(net.minecraft.client.gui.GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {} }",
+            "net/minecraft/client/gui/components/Button.java" to "package net.minecraft.client.gui.components; public class Button extends AbstractButton { public void onPress() {} @Override protected void renderWidget(net.minecraft.client.gui.GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {} }",
             "net/minecraft/client/gui/components/CycleButton.java" to "package net.minecraft.client.gui.components; public class CycleButton extends AbstractButton { public void onPress() {} }"
         ).forEach { (path, code) -> put(api, path, code) }
         val solver = CombinedTypeSolver()
@@ -85,5 +87,29 @@ class Neo2612ButtonContractsTest {
             assertTrue(result.errors.any { error -> expected.all { it in error } }, result.errors.joinToString())
             assertEquals(before, root.resolve("src/main/java/example/Gate.java").readText(), name)
         }
+    }
+
+    @Test fun `AbstractButton renderWidget migrates to extractContents and Window setGuiScale rounds to int`() {
+        val root = project("widget-and-scale", """
+            package example;
+            import com.mojang.blaze3d.platform.Window;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.components.Button;
+            public class CustomButton extends Button {
+                @Override protected void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+                    super.renderWidget(guiGraphics, mouseX, mouseY, partialTick);
+                }
+                void scale(Window w, double d) {
+                    w.setGuiScale(d);
+                }
+            }
+        """)
+        val result = pass(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/Gate.java").readText()
+        assertTrue(output.contains("void extractContents(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick)"), output)
+        assertTrue(output.contains("this.extractDefaultSprite(guiGraphics);"), output)
+        assertTrue(output.contains("this.extractDefaultLabel(guiGraphics.textRendererForWidget(this, net.minecraft.client.gui.GuiGraphicsExtractor.HoveredTextEffects.NONE));"), output)
+        assertTrue(output.contains("w.setGuiScale((int) Math.max(1L, Math.round(d)));"), output)
     }
 }

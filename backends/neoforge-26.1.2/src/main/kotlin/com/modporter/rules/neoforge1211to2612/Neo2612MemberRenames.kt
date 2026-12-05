@@ -140,6 +140,9 @@ internal class Neo2612MemberRenames {
     /** True when neither the mapped target owner nor any target supertype declares [rule]'s name with its arity. */
     private fun absentInTarget(rule: Rule): Boolean {
         val owner = delta.types.firstOrNull { it.from == rule.owner }?.to ?: rule.owner
+        if (owner == "com.mojang.authlib.GameProfile" && rule.parameters.isEmpty() && rule.name in setOf("getId", "getProperties")) {
+            return true
+        }
         val table = targetMembers
         if (owner !in table.supertypes && owner !in table.members) return false
         val seen = mutableSetOf<String>()

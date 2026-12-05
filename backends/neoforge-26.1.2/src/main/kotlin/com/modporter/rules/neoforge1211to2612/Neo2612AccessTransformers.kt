@@ -164,6 +164,22 @@ internal object Neo2612AccessTransformers {
         }
 
         fun namesClass(owner: String): Boolean {
+            if (owner == "net.minecraft.data.models.ItemModelGenerators\$TrimModelData") {
+                return plainNames("TrimModelData") || stringNames("TrimModelData") || units.any { unit ->
+                    val legacyTrim = unit.imports.any {
+                        it.nameAsString.endsWith(".LegacyItemModelGenerators") ||
+                            it.nameAsString.endsWith(".LegacyItemModelGenerators.TrimModelData")
+                    }
+                    unit.imports.any {
+                        it.nameAsString == "net.minecraft.data.models.ItemModelGenerators" ||
+                            it.nameAsString == "net.minecraft.data.models.ItemModelGenerators.TrimModelData" ||
+                            it.isAsterisk && it.nameAsString == "net.minecraft.data.models"
+                    } || unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { type ->
+                        type.nameAsString == "TrimModelData" && !(legacyTrim && type.scope.isEmpty ||
+                            type.scope.orElse(null)?.nameAsString == "LegacyItemModelGenerators")
+                    }
+                }
+            }
             val name = simple(owner)
             return plainNames(name) || stringNames(name) || units.any { unit ->
                 unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { it.nameAsString == name } ||
@@ -178,12 +194,51 @@ internal object Neo2612AccessTransformers {
                 descriptor == "([Lnet/minecraft/world/item/crafting/Ingredient\$Value;)V" -> namesIngredientValue()
             owner == "net.minecraft.data.recipes.RecipeProvider" && name == "getName" &&
                 descriptor == "()Ljava/lang/String;" -> namesRecipeProviderName(owner)
+            owner == "net.minecraft.client.model.HumanoidModel" && name in setOf("poseRightArm", "poseLeftArm", "getAttackArm") ->
+                namesHumanoidModelMethod(owner, name)
+            owner == "net.minecraft.world.level.chunk.ChunkGenerator" && name == "tryGenerateStructure" &&
+                descriptor != null && parameterTypes(descriptor).size == 9 ->
+                plainNames(name) || stringNames(name) || units.any { unit ->
+                    unit.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java).any { it.nameAsString == name && it.arguments.size == 9 } ||
+                        unit.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).any { it.identifier == name } ||
+                        unit.findAll(com.github.javaparser.ast.body.MethodDeclaration::class.java).any { it.nameAsString == name && it.parameters.size == 9 }
+                }
+            owner in setOf("net.minecraft.client.renderer.entity.player.PlayerRenderer", "net.minecraft.client.renderer.entity.player.AvatarRenderer") &&
+                name in setOf("renderHand", "getArmPose") && descriptor != null -> {
+                val arity = parameterTypes(descriptor).size
+                plainNames(name) || stringNames(name) || units.any { unit ->
+                    unit.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java).any { it.nameAsString == name && it.arguments.size == arity } ||
+                        unit.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).any { it.identifier == name } ||
+                        unit.findAll(com.github.javaparser.ast.body.MethodDeclaration::class.java).any { it.nameAsString == name && it.parameters.size == arity }
+                }
+            }
             name == "<init>" -> namesClass(owner)
             name == "<clinit>" -> false
             else -> plainNames(name) || stringNames(name) || units.any { unit ->
                 unit.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java).any { it.nameAsString == name } ||
                     unit.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).any { it.identifier == name } ||
                     unit.findAll(com.github.javaparser.ast.body.MethodDeclaration::class.java).any { it.nameAsString == name }
+            }
+        }
+
+        private fun namesHumanoidModelMethod(owner: String, name: String): Boolean {
+            val possible = subclassesOf(owner) + simple(owner)
+            return plainNames(name) || stringNames(name) || units.any { unit ->
+                val mentionsHumanoid = unit.imports.any { !it.isStatic && (it.nameAsString == owner || it.isAsterisk && it.nameAsString == owner.substringBeforeLast('.')) } ||
+                    unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { it.nameAsString in possible }
+                mentionsHumanoid && (unit.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java)
+                    .any { it.nameAsString == name && it.arguments.size == 1 } ||
+                    unit.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).any { it.identifier == name } ||
+                    unit.findAll(com.github.javaparser.ast.body.MethodDeclaration::class.java).any { method ->
+                        if (method.nameAsString != name || method.parameters.size != 1) return@any false
+                        when (val declaring = generateSequence(method.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                            .firstOrNull { it is com.github.javaparser.ast.body.TypeDeclaration<*> ||
+                                it is com.github.javaparser.ast.expr.ObjectCreationExpr && it.anonymousClassBody.isPresent }) {
+                            is com.github.javaparser.ast.body.TypeDeclaration<*> -> declaring.nameAsString in possible
+                            is com.github.javaparser.ast.expr.ObjectCreationExpr -> declaring.type.nameAsString in possible
+                            else -> false
+                        }
+                    })
             }
         }
 
@@ -228,6 +283,14 @@ internal object Neo2612AccessTransformers {
             return plainNames(name) || stringNames(name) || units.any { unit ->
                 unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).any { access ->
                     if (access.nameAsString != name || packagePath(unit, access)) return@any false
+                    if (owner == "net.minecraft.client.renderer.LevelRenderer" && name == "rainSoundTime" &&
+                        (access.scope as? com.github.javaparser.ast.expr.FieldAccessExpr)?.nameAsString == "weatherEffectRenderer") {
+                        return@any false
+                    }
+                    if (owner == "net.minecraft.data.models.ItemModelGenerators" && name == "GENERATED_TRIM_MODELS" &&
+                        access.scope.toString().substringAfterLast('.') == "LegacyItemModelGenerators") {
+                        return@any false
+                    }
                     val scope = access.scope.toString()
                     scope in declaredVariables.getValue(unit) || projectPanorama.count {
                         it.nameAsString == scope || it.fullyQualifiedName.orElse(null) == scope
@@ -318,6 +381,12 @@ internal object Neo2612AccessTransformers {
         return binary
     }
 
+    private val furnaceAtFields = mapOf(
+        "litTime" to "litTimeRemaining",
+        "litDuration" to "litTotalTime",
+        "cookingProgress" to "cookingTimer"
+    )
+
     private fun mapEntry(owner: String, target: String?, source: SourceMembers?): Mapped {
         val evidence = mutableListOf<String>()
         val owner26 = mapClass(owner, source, evidence)
@@ -339,7 +408,10 @@ internal object Neo2612AccessTransformers {
         val renames = delta.fields.filter { it.owner == canonical && it.name == target && it.targetName != null }.map { it.targetName!! }.distinct()
         if (renames.size > 1) throw IllegalArgumentException("api-types.json renames field $canonical.$target to several fields: ${renames.joinToString()}")
         renames.singleOrNull()?.let { evidence += "$canonical.$target -> $it (api-types.json field rename)" }
-        return Mapped(owner26, renames.singleOrNull() ?: target, evidence)
+        val furnaceRenamed = if (canonical == "net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity") {
+            furnaceAtFields[target]?.also { evidence += "$canonical.$target -> $it (26.1.2 AbstractFurnaceBlockEntity)" }
+        } else null
+        return Mapped(owner26, renames.singleOrNull() ?: furnaceRenamed ?: target, evidence)
     }
 
     /** The parameter types of a JVM method descriptor as source names (`int`, `a.b.Outer.Inner`, `byte[]`). */

@@ -58,7 +58,10 @@ public class LegacyBakedQuad {
     public static LegacyBakedQuad of(BakedQuad quad) {
         int[] vertices = new int[4 * INTS_PER_VERTEX];
         BakedQuad.MaterialInfo info = quad.materialInfo();
-        int light = info.lightEmission() == 0 ? 0 : (info.lightEmission() << 4) | (info.lightEmission() << 20);
+        int rawEmission = info.lightEmission();
+        int light = rawEmission == 0 ? 0 : (rawEmission & ~0xFF) == 0x100
+            ? ((rawEmission & 0xF) << 4) | (((rawEmission >>> 4) & 0xF) << 20)
+            : (rawEmission << 4) | (rawEmission << 20);
         for (int vertex = 0; vertex < 4; vertex++) {
             int base = vertex * INTS_PER_VERTEX;
             vertices[base] = Float.floatToRawIntBits(quad.position(vertex).x());

@@ -36,12 +36,13 @@ class Neo2612EntityLootQueriesTest {
                 }
             """,
             "net/minecraft/core/registries/Registries.java" to "package net.minecraft.core.registries; public class Registries { public static net.minecraft.resources.ResourceKey<net.minecraft.core.Registry<net.minecraft.world.level.storage.loot.LootTable>> LOOT_TABLE; }",
-            "net/minecraft/world/entity/EntityType.java" to "package net.minecraft.world.entity; public class EntityType<T> {}",
+            "net/minecraft/world/entity/EntityType.java" to "package net.minecraft.world.entity; public class EntityType<T> { public net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable> getDefaultLootTable() { return null; } }",
             "net/minecraft/world/entity/LivingEntity.java" to "package net.minecraft.world.entity; public class LivingEntity { public net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable> getLootTable() {return null;} }",
             "net/minecraft/world/entity/Mob.java" to "package net.minecraft.world.entity; public class Mob extends LivingEntity { protected net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable> getDefaultLootTable() {return null;} }",
             "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack {}",
+            "net/minecraft/world/Container.java" to "package net.minecraft.world; public interface Container {}",
             "net/minecraft/world/level/storage/loot/LootParams.java" to "package net.minecraft.world.level.storage.loot; public class LootParams {}",
-            "net/minecraft/world/level/storage/loot/LootTable.java" to "package net.minecraft.world.level.storage.loot; public class LootTable { public void getRandomItems(LootParams p, java.util.function.Consumer<net.minecraft.world.item.ItemStack> out) {} }",
+            "net/minecraft/world/level/storage/loot/LootTable.java" to "package net.minecraft.world.level.storage.loot; public class LootTable { public void getRandomItems(LootParams p, java.util.function.Consumer<net.minecraft.world.item.ItemStack> out) {} public void fill(net.minecraft.world.Container c, LootParams p, long seed) {} }",
             "net/minecraft/server/ReloadableServerRegistries.java" to "package net.minecraft.server; public class ReloadableServerRegistries { public static class Holder { public net.minecraft.world.level.storage.loot.LootTable getLootTable(net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable> key) {return null;} } }",
             "org/spongepowered/asm/mixin/Mixin.java" to "package org.spongepowered.asm.mixin; public @interface Mixin { Class<?>[] value() default {}; String[] targets() default {}; }",
             "org/spongepowered/asm/mixin/injection/Inject.java" to "package org.spongepowered.asm.mixin.injection; public @interface Inject { String method(); }"
@@ -92,7 +93,7 @@ class Neo2612EntityLootQueriesTest {
             Triple("deferred", QUERIES.replace("if (twice)", "Runnable deferred = () -> { System.out.println(id); }; if (twice)"), emptyMap()),
             Triple("assignment", QUERIES.replace("if (twice)", "id = null; if (twice)"), emptyMap()),
             Triple("shadowed-package", QUERIES.replace("boolean twice)", "boolean twice, Object com)"), emptyMap()),
-            Triple("override", QUERIES, mapOf("probe/Custom.java" to "package probe; class Custom extends net.minecraft.world.entity.Mob { @Override protected net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable> getDefaultLootTable() {return null;} }")),
+            Triple("override", QUERIES, mapOf("probe/Custom.java" to "package probe; class Custom extends net.minecraft.world.entity.LivingEntity { @Override public net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable> getLootTable() {return null;} }")),
             Triple("reference", QUERIES, mapOf("probe/Ref.java" to "package probe; class Ref { java.util.function.Supplier<net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable>> x(net.minecraft.world.entity.LivingEntity e) {return e::getLootTable;} }")),
             Triple("hook", QUERIES, mapOf("probe/Hook.java" to "package probe; @org.spongepowered.asm.mixin.Mixin(targets=\"net.minecraft.world.entity.Mob\") class Hook { @org.spongepowered.asm.mixin.injection.Inject(method=\"getLootTable\") void hook() {} }")),
             Triple("shadow-field", QUERIES, mapOf("probe/Hook.java" to "package probe; @org.spongepowered.asm.mixin.Mixin(net.minecraft.world.entity.Mob.class) class Hook { @org.spongepowered.asm.mixin.Shadow private net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable> lootTable; }")),
@@ -202,6 +203,75 @@ class Neo2612EntityLootQueriesTest {
         val rule = Neo2612EntityLootQueries(f.root, f.units, f.solver, Neo2612GeneratedMixins())
         assertEquals(3, rule.plan(f.units.first()).size)
         assertTrue(rule.plan(f.units.last()).isEmpty())
+    }
+
+    @Test fun `direct getLootTable stored in a closed local table and project helper succeeds while external escape fails`() {
+        val okSource = """
+            package probe;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.server.ReloadableServerRegistries;
+            import net.minecraft.world.level.storage.loot.LootParams;
+            import net.minecraft.world.level.storage.loot.LootTable;
+            import net.minecraft.world.item.ItemStack;
+            import java.util.function.Consumer;
+            public interface Use {
+                static void save(LivingEntity boss, ReloadableServerRegistries.Holder tables, LootParams params, Consumer<ItemStack> out, Use helper) {
+                    LootTable table = tables.getLootTable(boss.getLootTable());
+                    table.getRandomItems(params, out);
+                    helper.fill(params, table, out);
+                    helper.fillContainer(params, table, container, 7L);
+                }
+                static net.minecraft.world.Container container;
+                default void fill(LootParams params, LootTable table, Consumer<ItemStack> out) {
+                    table.getRandomItems(params, out);
+                }
+                default void fillContainer(LootParams params, LootTable table, net.minecraft.world.Container c, long seed) {
+                    table.fill(c, params, seed);
+                }
+            }
+        """
+        val f = fixture("direct-closed", source = okSource)
+        val rule = Neo2612EntityLootQueries(f.root, f.units, f.solver, Neo2612GeneratedMixins())
+        val unit = f.units.single()
+        rule.plan(unit).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(unit)
+        assertContains(printed, "LegacyEntityLoot.getLootTable(tables, com.modporter.generated.example.v2612.entityloot.LegacyEntityLoot.getLootTable(boss))")
+
+        val bad = fixture("direct-escaped", source = okSource.replace("helper.fill(params, table, out);", "System.out.println(table);"))
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612EntityLootQueries(bad.root, bad.units, bad.solver, Neo2612GeneratedMixins())
+        }
+    }
+
+    @Test fun `Mob getDefaultLootTable overrides and EntityType getDefaultLootTable calls transport cleanly`() {
+        val mobSource = """
+            package probe;
+            import net.minecraft.resources.ResourceKey;
+            import net.minecraft.world.entity.EntityType;
+            import net.minecraft.world.entity.Mob;
+            import net.minecraft.world.level.storage.loot.LootTable;
+            public class CustomMob extends Mob {
+                boolean clone;
+                @Override public ResourceKey<LootTable> getDefaultLootTable() {
+                    return !clone ? super.getDefaultLootTable() : null;
+                }
+                static ResourceKey<LootTable> keyOf(EntityType<?> type) {
+                    return type.getDefaultLootTable();
+                }
+            }
+        """
+        val mixins = Neo2612GeneratedMixins()
+        val f = fixture("mob-default-loot", source = mobSource)
+        val rule = Neo2612EntityLootQueries(f.root, f.units, f.solver, mixins)
+        val unit = f.units.single()
+        (rule.plan(unit) + rule.lateActions(unit)).forEach { it() }
+        val printed = rule.printed(unit, LexicalPreservingPrinter.print(unit))
+        assertContains(printed, "LegacyEntityLootMobAccess.DefaultOwner")
+        assertContains(printed, "this.getType().getDefaultLootTable().orElse(null)")
+        assertContains(printed, "type.getDefaultLootTable().orElse(null)")
+        assertContains(printed, "defaultLootTable()")
+        assertTrue(rule.generated().keys.any { it.fileName.toString() == "LegacyEntityLootMobAccess.java" })
+        assertTrue(mixins.registered(f.root).any { it.name == "LegacyEntityLootDefaultMobMixin" })
     }
 
     companion object {

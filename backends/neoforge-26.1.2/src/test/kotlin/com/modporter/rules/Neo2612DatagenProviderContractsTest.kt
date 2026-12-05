@@ -897,6 +897,61 @@ class Neo2612DatagenProviderContractsTest {
         assertTrue(text.contains(".save(consumer, net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.RECIPE, prefix(untypedKey(result.get()))))"), text)
     }
 
+    @Test fun `external library recipe id calls route through overloaded LegacyRecipeIds`() {
+        val source = temp.resolve("external-recipe-id").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("external-recipe-id-api")
+        common.forEach { (path, value) -> put(api, path, value) }
+        put(api, "net/minecraft/data/recipes/RecipeProvider.java", """
+            package net.minecraft.data.recipes;
+            public abstract class RecipeProvider {
+                public RecipeProvider(net.minecraft.data.PackOutput output, java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> registry) {}
+                protected abstract void buildRecipes(RecipeOutput output);
+            }
+        """)
+        put(api, "com/example/lib/LibRecipeProvider.java", """
+            package com.example.lib;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.data.recipes.RecipeProvider;
+            import net.minecraft.resources.ResourceLocation;
+            import java.util.concurrent.CompletableFuture;
+            public abstract class LibRecipeProvider extends RecipeProvider {
+                protected LibRecipeProvider(PackOutput output, CompletableFuture<net.minecraft.core.HolderLookup.Provider> registries) { super(output, registries); }
+                protected ResourceLocation name(String id) { return ResourceLocation.parse(id); }
+            }
+        """)
+        val recipes = put(source, "src/main/java/example/LibConsumer.java", """
+            package example;
+            import com.example.lib.LibRecipeProvider;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.data.recipes.RecipeCategory;
+            import net.minecraft.data.recipes.RecipeOutput;
+            import net.minecraft.data.recipes.SimpleCookingRecipeBuilder;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.minecraft.world.level.ItemLike;
+            import java.util.concurrent.CompletableFuture;
+            abstract class LibConsumer extends LibRecipeProvider {
+                LibConsumer(PackOutput output, CompletableFuture<net.minecraft.core.HolderLookup.Provider> lookup) { super(output, lookup); }
+                ResourceLocation localName(String s) { return ResourceLocation.parse(s); }
+                protected final void add(ItemLike item, RecipeOutput consumer) {
+                    SimpleCookingRecipeBuilder.smoking(new Ingredient(), RecipeCategory.MISC, item, 0.1F, 100).save(consumer, this.name("ext"));
+                    SimpleCookingRecipeBuilder.smoking(new Ingredient(), RecipeCategory.MISC, item, 0.1F, 100).save(consumer, localName("loc"));
+                }
+            }
+        """)
+        val result = run(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = recipes.readText()
+        assertTrue(text.contains(".save(consumer, com.modporter.generated.example.v2612.recipes.LegacyRecipeIds.recipeKey(this.name(\"ext\")))"), text)
+        assertTrue(text.contains(".save(consumer, net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.RECIPE, localName(\"loc\")))"), text)
+        val helper = source.resolve("src/main/java/com/modporter/generated/example/v2612/recipes/LegacyRecipeIds.java")
+        assertTrue(helper.exists(), "LegacyRecipeIds.java should be emitted")
+        val helperText = helper.readText()
+        assertTrue(helperText.contains("public static ResourceKey<Recipe<?>> recipeKey(Identifier id)"), helperText)
+        assertTrue(helperText.contains("public static ResourceKey<Recipe<?>> recipeKey(ResourceKey<Recipe<?>> key)"), helperText)
+    }
+
     @Test fun `existing-file resource types and the location gson adapter move to generated shims and their creations reprint`() {
         val source = temp.resolve("resource-types").createDirectories()
         put(source, "gradle.properties", "mod_id=example\n")
@@ -1492,5 +1547,315 @@ class Neo2612DatagenProviderContractsTest {
         """)
         val refused = run(source, api)
         assertTrue(refused.errors.any { "is constructed in a level" in it && "not proven defined" in it }, refused.errors.joinToString())
+    }
+
+    @Test fun `air item stacks in datagen constructors and curried dual-callable stack helpers compile cleanly`() {
+        val source = temp.resolve("air-and-curried").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("air-api")
+        common.forEach { (path, value) -> put(api, path, value) }
+        put(api, "net/minecraft/world/item/Item.java", "package net.minecraft.world.item; public class Item implements net.minecraft.world.level.ItemLike {}")
+        put(api, "net/minecraft/world/item/Items.java", """
+            package net.minecraft.world.item;
+            public final class Items {
+                public static final Item AIR = null;
+                public static final Item BLACK_BANNER = null;
+            }
+        """)
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack {
+                public ItemStack(net.minecraft.world.level.ItemLike item) {}
+                public ItemStack(net.minecraft.world.level.ItemLike item, int count) {}
+                public static boolean isSameItemSameComponents(ItemStack a, ItemStack b) { return false; }
+            }
+        """)
+        put(api, "net/minecraft/core/RegistryAccess.java", """
+            package net.minecraft.core;
+            public interface RegistryAccess extends HolderLookup.Provider {}
+        """)
+        put(api, "net/neoforged/neoforge/common/data/AdvancementProvider.java", """
+            package net.neoforged.neoforge.common.data;
+            public class AdvancementProvider {
+                public interface AdvancementGenerator {
+                    void generate(net.minecraft.core.HolderLookup.Provider registries, java.util.function.Consumer<Object> saver, ExistingFileHelper helper);
+                }
+            }
+        """)
+        put(api, "net/neoforged/neoforge/common/data/ExistingFileHelper.java", "package net.neoforged.neoforge.common.data; public class ExistingFileHelper {}")
+        put(api, "example/lib/MenuRegistry.java", """
+            package example.lib;
+            public class MenuRegistry {
+                public static void register(java.util.function.Function<net.minecraft.core.RegistryAccess, java.util.function.Predicate<net.minecraft.world.item.ItemStack>> fn, String key) {}
+            }
+        """)
+        put(api, "example/lib/RuntimeHook.java", """
+            package example.lib;
+            public interface RuntimeHook {
+                void onClient();
+            }
+        """)
+        val airRecipe = put(source, "src/main/java/example/AirRecipe.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            public class AirRecipe {
+                public final ItemStack empty;
+                public AirRecipe(int count) { this.empty = new ItemStack(Items.AIR, count); }
+                public static AirRecipe fromRef(java.util.function.IntFunction<AirRecipe> fn) { return fn.apply(1); }
+                public static AirRecipe make() { return fromRef(AirRecipe::new); }
+            }
+        """)
+        val helper = put(source, "src/main/java/example/HelperItems.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            public class HelperItems {
+                public static ItemStack makeBanner(Object lookup) {
+                    return new ItemStack(Items.BLACK_BANNER);
+                }
+            }
+        """)
+        val client = put(source, "src/main/java/example/ClientHooks.java", """
+            package example;
+            public class ClientHooks implements example.lib.RuntimeHook {
+                private static void init() {
+                    example.lib.MenuRegistry.register(reg -> stack -> net.minecraft.world.item.ItemStack.isSameItemSameComponents(stack, HelperItems.makeBanner(reg)), "k");
+                }
+                @Override public void onClient() {
+                    init();
+                    HelperItems.makeBanner("plain");
+                }
+            }
+        """)
+        val adv = put(source, "src/main/java/example/AdvData.java", """
+            package example;
+            public class AdvData implements net.neoforged.neoforge.common.data.AdvancementProvider.AdvancementGenerator {
+                @Override public void generate(net.minecraft.core.HolderLookup.Provider registries, java.util.function.Consumer<Object> saver,
+                        net.neoforged.neoforge.common.data.ExistingFileHelper helper) {
+                    AirRecipe.make();
+                    HelperItems.makeBanner(null);
+                }
+            }
+        """)
+        val accepted = run(source, api)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        assertTrue(airRecipe.readText().contains("AirRecipe::new"), airRecipe.readText())
+        assertFalse(airRecipe.readText().contains("HolderLookup.Provider"), airRecipe.readText())
+        val helperText = helper.readText()
+        assertTrue(helperText.contains("makeBanner(net.minecraft.core.HolderLookup.Provider modporterItems, Object lookup)"), helperText)
+        assertTrue(helperText.contains("LegacyDatagenDefaults.stack(modporterItems, Items.BLACK_BANNER, 1)"), helperText)
+        assertTrue(helperText.contains("return makeBanner((net.minecraft.core.HolderLookup.Provider) null, lookup);"), helperText)
+        val clientText = client.readText()
+        assertFalse(clientText.contains("HolderLookup.Provider"), clientText)
+        assertTrue(clientText.contains("HelperItems.makeBanner(reg)"), clientText)
+        assertTrue(clientText.contains("HelperItems.makeBanner(\"plain\")"), clientText)
+        assertTrue(adv.readText().contains("HelperItems.makeBanner(registries, null)"), adv.readText())
+    }
+
+    @Test fun `datagen stacks in override methods of data-only recipe builders thread through constructors into a final field`() {
+        val source = temp.resolve("override-builder").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("override-builder-api")
+        common.forEach { (path, value) -> put(api, path, value) }
+        put(api, "net/minecraft/world/item/Item.java", "package net.minecraft.world.item; public class Item implements net.minecraft.world.level.ItemLike {}")
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack {
+                public ItemStack(net.minecraft.world.level.ItemLike item) {}
+            }
+        """)
+        val builder = put(source, "src/main/java/example/CustomCookingBuilder.java", """
+            package example;
+            import net.minecraft.data.recipes.RecipeBuilder;
+            import net.minecraft.data.recipes.RecipeOutput;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.ItemLike;
+            public class CustomCookingBuilder implements RecipeBuilder {
+                private final Item result;
+                public CustomCookingBuilder(ItemLike result) { this.result = (Item) result; }
+                public static CustomCookingBuilder generic(ItemLike result) { return new CustomCookingBuilder(result); }
+                @Override public RecipeBuilder unlockedBy(String name, net.minecraft.advancements.Criterion<?> criterion) { return this; }
+                @Override public void save(RecipeOutput output, ResourceLocation id) {
+                    ItemStack stack = new ItemStack(this.result);
+                    output.accept(id, null, null);
+                }
+            }
+        """)
+        val recipes = put(source, "src/main/java/example/Recipes.java", """
+            package example;
+            import net.minecraft.data.recipes.*;
+            class Recipes extends RecipeProvider {
+                Recipes(net.minecraft.data.PackOutput output, java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> registries) { super(output, registries); }
+                @Override protected void buildRecipes(RecipeOutput output) {
+                    CustomCookingBuilder.generic(null).save(output);
+                }
+            }
+        """)
+        val accepted = run(source, api)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        val builderText = builder.readText()
+        assertTrue(builderText.contains("private final net.minecraft.core.HolderLookup.Provider modporterRegistries;"), builderText)
+        assertTrue(builderText.contains("public CustomCookingBuilder(net.minecraft.core.HolderLookup.Provider modporterRegistries, ItemLike result)"), builderText)
+        assertTrue(builderText.contains("this.modporterRegistries = modporterRegistries;"), builderText)
+        assertTrue(builderText.contains("generic(net.minecraft.core.HolderLookup.Provider modporterItems, ItemLike result)"), builderText)
+        assertTrue(builderText.contains("@Override public void save(RecipeOutput output, Identifier id)"), builderText)
+        assertTrue(builderText.contains("LegacyDatagenDefaults.stack(this.modporterRegistries, this.result, 1)"), builderText)
+        assertTrue(recipes.readText().contains("CustomCookingBuilder.generic(this.registries, null).save(output)"), recipes.readText())
+    }
+
+    @Test fun `model builders generate element rotation, face rotation, transforms, and face light mixins on emissivity`() {
+        val source = temp.resolve("emissive-builders").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("emissive-api")
+        common.forEach { (path, value) -> put(api, path, value) }
+        mapOf(
+            "net/minecraft/core/Direction.java" to "package net.minecraft.core; public enum Direction { NORTH, SOUTH, EAST, WEST, UP, DOWN; public enum Axis { X, Y, Z } }",
+            "net/minecraft/world/level/block/Block.java" to "package net.minecraft.world.level.block; public class Block {}",
+            "net/neoforged/neoforge/common/data/ExistingFileHelper.java" to "package net.neoforged.neoforge.common.data; public class ExistingFileHelper {}",
+            "net/neoforged/neoforge/client/model/generators/ModelFile.java" to "package net.neoforged.neoforge.client.model.generators; public abstract class ModelFile {}",
+            "net/neoforged/neoforge/client/model/generators/ModelBuilder.java" to """
+                package net.neoforged.neoforge.client.model.generators;
+                public class ModelBuilder<T extends ModelBuilder<T>> extends ModelFile {
+                    public enum FaceRotation { ZERO, CLOCKWISE_90, UPSIDE_DOWN, COUNTERCLOCKWISE_90 }
+                    public ElementBuilder element() { return null; }
+                    public class ElementBuilder {
+                        public ElementBuilder from(float x, float y, float z) { return this; }
+                        public ElementBuilder to(float x, float y, float z) { return this; }
+                        public ElementBuilder emissivity(int b, int s) { return this; }
+                        public ElementBuilder allFaces(java.util.function.BiConsumer<net.minecraft.core.Direction, FaceBuilder> a) { return this; }
+                        public T end() { return null; }
+                        public class FaceBuilder {
+                            public FaceBuilder texture(String t) { return this; }
+                            public FaceBuilder rotation(FaceRotation r) { return this; }
+                            public FaceBuilder emissivity(int b, int s) { return this; }
+                            public ElementBuilder end() { return ElementBuilder.this; }
+                        }
+                    }
+                }
+            """,
+            "net/neoforged/neoforge/client/model/generators/BlockModelBuilder.java" to """
+                package net.neoforged.neoforge.client.model.generators;
+                public class BlockModelBuilder extends ModelBuilder<BlockModelBuilder> {}
+            """,
+            "net/neoforged/neoforge/client/model/generators/BlockModelProvider.java" to """
+                package net.neoforged.neoforge.client.model.generators;
+                public abstract class BlockModelProvider {
+                    public BlockModelBuilder getBuilder(String name) { return null; }
+                }
+            """,
+            "net/neoforged/neoforge/client/model/generators/BlockStateProvider.java" to """
+                package net.neoforged.neoforge.client.model.generators;
+                public abstract class BlockStateProvider implements net.minecraft.data.DataProvider {
+                    public BlockStateProvider(net.minecraft.data.PackOutput output, String modid, net.neoforged.neoforge.common.data.ExistingFileHelper helper) {}
+                    protected abstract void registerStatesAndModels();
+                    public BlockModelProvider models() { return null; }
+                }
+            """
+        ).forEach { (path, value) -> put(api, path, value) }
+        put(source, "src/main/java/example/EmissiveStates.java", """
+            package example;
+            import net.minecraft.data.PackOutput;
+            import net.neoforged.neoforge.client.model.generators.BlockStateProvider;
+            import net.neoforged.neoforge.client.model.generators.ModelBuilder;
+            import net.neoforged.neoforge.common.data.ExistingFileHelper;
+            class EmissiveStates extends BlockStateProvider {
+                EmissiveStates(PackOutput output, ExistingFileHelper helper) { super(output, "example", helper); }
+                @Override protected void registerStatesAndModels() {
+                    models().getBuilder("glow").element().from(0, 0, 0).to(16, 16, 16)
+                        .allFaces((dir, f) -> f.texture("#all").rotation(ModelBuilder.FaceRotation.CLOCKWISE_90).emissivity(10, 0))
+                        .end();
+                }
+            }
+        """)
+        val accepted = run(source, api)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        val datagenDir = source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen")
+        val elementText = datagenDir.resolve("ElementBuilder.java").readText()
+        assertTrue(elementText.contains("private static final boolean FACE_LIGHT_MIXINS = true;"), elementText)
+        assertTrue(elementText.contains("modporter_block_light"), elementText)
+        assertTrue(elementText.contains("public ElementBuilder<T> allFaces("), elementText)
+        assertTrue(elementText.contains("public FaceBuilder rotation(ModelBuilder.FaceRotation rot)"), elementText)
+        val modelBuilderText = datagenDir.resolve("ModelBuilder.java").readText()
+        assertTrue(modelBuilderText.contains("public enum FaceRotation"), modelBuilderText)
+        assertTrue(modelBuilderText.contains("public TransformsBuilder transforms()"), modelBuilderText)
+        val mixinDir = source.resolve("src/main/java/com/modporter/generated/example/v2612/mixin")
+        assertTrue(mixinDir.resolve("LegacyQuadLightMixin.java").exists())
+        assertTrue(mixinDir.resolve("LegacyCuboidFaceLightMixin.java").exists())
+        assertTrue(mixinDir.resolve("LegacyElementFaceLightMixin.java").exists())
+        assertTrue(mixinDir.resolve("LegacyItemLayerFaceLightMixin.java").exists())
+    }
+
+    @Test fun `item layer builder renderType activates force_translucent mixin and flag`() {
+        val source = temp.resolve("item-layer-rt-datagen").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        put(source, "src/main/resources/META-INF/neoforge.mods.toml", """
+            modLoader="javafml"
+            loaderVersion="[4,)"
+            license="MIT"
+            [[mods]]
+            modId="example"
+            version="1.0"
+        """.trimIndent())
+        val api = temp.resolve("item-layer-rt-datagen-api")
+        common.forEach { (path, value) -> put(api, path, value) }
+        mapOf(
+            "net/neoforged/neoforge/common/data/ExistingFileHelper.java" to "package net.neoforged.neoforge.common.data; public class ExistingFileHelper {}",
+            "net/neoforged/neoforge/client/model/generators/ModelFile.java" to "package net.neoforged.neoforge.client.model.generators; public abstract class ModelFile {}",
+            "net/neoforged/neoforge/client/model/generators/ModelBuilder.java" to """
+                package net.neoforged.neoforge.client.model.generators;
+                public class ModelBuilder<T extends ModelBuilder<T>> extends ModelFile {
+                    public net.neoforged.neoforge.client.model.generators.loaders.ItemLayerModelBuilder<T> customLoader(
+                        java.util.function.BiFunction<T, net.neoforged.neoforge.common.data.ExistingFileHelper,
+                            net.neoforged.neoforge.client.model.generators.loaders.ItemLayerModelBuilder<T>> factory) { return null; }
+                }
+            """,
+            "net/neoforged/neoforge/client/model/generators/ItemModelBuilder.java" to """
+                package net.neoforged.neoforge.client.model.generators;
+                public class ItemModelBuilder extends ModelBuilder<ItemModelBuilder> {}
+            """,
+            "net/neoforged/neoforge/client/model/generators/ItemModelProvider.java" to """
+                package net.neoforged.neoforge.client.model.generators;
+                public abstract class ItemModelProvider implements net.minecraft.data.DataProvider {
+                    public ItemModelProvider(net.minecraft.data.PackOutput output, String modid, net.neoforged.neoforge.common.data.ExistingFileHelper helper) {}
+                    protected abstract void registerModels();
+                    public ItemModelBuilder basicItem(net.minecraft.resources.ResourceLocation item) { return null; }
+                }
+            """,
+            "net/neoforged/neoforge/client/model/generators/loaders/ItemLayerModelBuilder.java" to """
+                package net.neoforged.neoforge.client.model.generators.loaders;
+                public class ItemLayerModelBuilder<T extends net.neoforged.neoforge.client.model.generators.ModelBuilder<T>> {
+                    public ItemLayerModelBuilder<T> renderType(String renderType, int... layers) { return this; }
+                    public T end() { return null; }
+                }
+            """
+        ).forEach { (path, value) -> put(api, path, value) }
+        put(source, "src/main/java/example/GlowItems.java", """
+            package example;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.resources.ResourceLocation;
+            import net.neoforged.neoforge.client.model.generators.ItemModelProvider;
+            import net.neoforged.neoforge.client.model.generators.loaders.ItemLayerModelBuilder;
+            import net.neoforged.neoforge.common.data.ExistingFileHelper;
+            class GlowItems extends ItemModelProvider {
+                GlowItems(PackOutput output, ExistingFileHelper helper) { super(output, "example", helper); }
+                @Override protected void registerModels() {
+                    basicItem(ResourceLocation.parse("example:glow"))
+                        .customLoader((b, h) -> null)
+                        .renderType("minecraft:translucent", 0)
+                        .end();
+                }
+            }
+        """)
+        val accepted = run(source, api)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        val builderText = source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/ItemLayerModelBuilder.java").readText()
+        assertTrue(builderText.contains("private static final boolean ITEM_LAYER_TRANSLUCENT_MIXIN = true;"), builderText)
+        assertTrue(builderText.contains("material.addProperty(\"force_translucent\", true);"), builderText)
+        val mixinFile = source.resolve("src/main/java/com/modporter/generated/example/v2612/mixin/LegacyItemLayerForceTranslucentMixin.java")
+        assertTrue(mixinFile.exists())
+        assertTrue(mixinFile.readText().contains("material.forceTranslucent()"))
     }
 }

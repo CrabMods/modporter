@@ -4,13 +4,13 @@ package @PACKAGE@;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 
-public final class LegacyEntityAuthority {
+public final class LegacyEntityAuthority {@OVERRIDE_INTERFACE@
     private static final String LEGACY_LOCAL_PLAYER = "net.minecraft.client.player.LocalPlayer";
     private static final ThreadLocal<Frame> ACTIVE = new ThreadLocal<>();
 
     private LegacyEntityAuthority() {}
 
-    public static boolean isControlledByLocalInstance(Entity entity) {
+    public static boolean isControlledByLocalInstance(Entity entity) {@OVERRIDE_BRANCH@
         if (entity.getControllingPassenger() instanceof Player player) {
             return player.isLocalPlayer();
         }

@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.invoke.VarHandle;
+import java.util.Map;
+import java.util.Objects;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityFluidInteraction;
+import net.neoforged.neoforge.fluids.FluidType;
+
+public final class LegacyEntityFluidInteraction {
+    private static volatile Handles handles;
+
+    private record Handles(MethodHandle getTrackerFor, VarHandle height, VarHandle eyesInside, VarHandle idleTicks) {
+    }
+
+    private LegacyEntityFluidInteraction() {
+    }
+
+    public static void setFluidTypeHeight(Entity entity, FluidType type, double height) {
+        Objects.requireNonNull(entity, "entity");
+        Objects.requireNonNull(type, "type");
+        Object interaction = entity.getFluidInteraction();
+        if (!(interaction instanceof LegacyEntityFluidInteractionAccess access)) {
+            throw new IllegalStateException("Generated EntityFluidInteraction accessor was not applied");
+        }
+        access.modporter$setFluidTypeHeight(type, height);
+    }
+
+    public static FluidType getEyeFluidType(Entity entity) {
+        Objects.requireNonNull(entity, "entity");
+        return entity.getFluidInteraction().getFirstEyeInFluid();
+    }
+
+    public static FluidType setEyeFluidType(Entity entity, FluidType type) {
+        Objects.requireNonNull(entity, "entity");
+        Object interaction = entity.getFluidInteraction();
+        if (!(interaction instanceof LegacyEntityFluidInteractionAccess access)) {
+            throw new IllegalStateException("Generated EntityFluidInteraction accessor was not applied");
+        }
+        return access.modporter$setEyeFluidType(type);
+    }
+
+    public static void applyHeight(
+        EntityFluidInteraction interaction,
+        Map<FluidType, Object> trackerByFluid,
+        MethodHandles.Lookup lookup,
+        FluidType type,
+        double height
+    ) {
+        try {
+            Handles resolved = handles(lookup);
+            Object tracker = trackerByFluid.get(type);
+            if (tracker == null) {
+                if (height <= 0.0D) {
+                    return;
+                }
+                tracker = resolved.getTrackerFor.invoke(interaction, type);
+            }
+            resolved.height.set(tracker, height);
+            if (height > 0.0D) {
+                resolved.idleTicks.set(tracker, 0);
+            }
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Failed updating 26.1.2 EntityFluidInteraction tracker height", failure);
+        }
+    }
+
+    public static FluidType applyEyeFluid(
+        EntityFluidInteraction interaction,
+        Map<FluidType, Object> trackerByFluid,
+        MethodHandles.Lookup lookup,
+        FluidType type
+    ) {
+        try {
+            Handles resolved = handles(lookup);
+            for (Object existing : trackerByFluid.values()) {
+                resolved.eyesInside.set(existing, false);
+            }
+            if (type != null && !type.isAir()) {
+                Object tracker = trackerByFluid.get(type);
+                if (tracker == null) {
+                    tracker = resolved.getTrackerFor.invoke(interaction, type);
+                }
+                resolved.eyesInside.set(tracker, true);
+                resolved.idleTicks.set(tracker, 0);
+            }
+            return type;
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Failed updating 26.1.2 EntityFluidInteraction eye fluid", failure);
+        }
+    }
+
+    private static Handles handles(MethodHandles.Lookup lookup) throws ReflectiveOperationException {
+        Handles current = handles;
+        if (current != null) {
+            return current;
+        }
+        Class<?> trackerClass = Class.forName(
+            "net.minecraft.world.entity.EntityFluidInteraction$Tracker",
+            false,
+            EntityFluidInteraction.class.getClassLoader()
+        );
+        Handles created = new Handles(
+            lookup.findVirtual(EntityFluidInteraction.class, "getTrackerFor", MethodType.methodType(trackerClass, FluidType.class)),
+            lookup.findVarHandle(trackerClass, "height", double.class),
+            lookup.findVarHandle(trackerClass, "eyesInside", boolean.class),
+            lookup.findVarHandle(trackerClass, "idleTicks", int.class)
+        );
+        handles = created;
+        return created;
+    }
+}

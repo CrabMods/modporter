@@ -23,10 +23,11 @@ import kotlin.io.path.*
  * 00249fcec8455ff24a4972336a32b3ec08667590b28b32acdc19f4406806a050.
  */
 internal class Neo2612DatagenRegistries(private val project: Path, units: List<CompilationUnit>) {
-    private val bootstraps = listOfNotNull(
+    private val staticRegistries = Neo2612StaticDatapackRegistriesDatagen(project, units)
+    private val bootstraps = (listOfNotNull(
         Neo2612JukeboxDatagen(project, units).bootstrap(),
         Neo2612TrimPatternDatagen(project, units).bootstrap()
-    ).sortedBy { it.registry }
+    ) + staticRegistries.bootstraps()).sortedBy { it.registry }
     private val module = GradleModLayout.modModule(project)
     private val pkg by lazy {
         val id = requireNotNull(Neo2612ModMetadata.modIdOrNull(project)) {
@@ -52,7 +53,15 @@ internal class Neo2612DatagenRegistries(private val project: Path, units: List<C
     fun plan(unit: CompilationUnit): List<() -> Unit> = plans[unit].orEmpty()
 
     fun generated(): Map<Path, String> {
-        if (bootstraps.isEmpty()) return emptyMap()
+        val result = linkedMapOf<Path, String>()
+        staticRegistries.preservedResources().forEach { (preservedPath, content) ->
+            if (preservedPath.exists()) require(preservedPath.readText() == content) {
+                "Preserved datapack resource collides with different content: $preservedPath"
+            } else {
+                result[preservedPath] = content
+            }
+        }
+        if (bootstraps.isEmpty()) return result
         val path = module.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyDatagenRegistries.java")
         val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyDatagenRegistries.java.template"))
             .bufferedReader().use { it.readText() }
@@ -64,8 +73,11 @@ internal class Neo2612DatagenRegistries(private val project: Path, units: List<C
         if (path.exists()) require(path.readText() == source) {
             "Generated datagen registry support collides with different source: $path"
         }
-        return mapOf(path to source)
+        result[path] = source
+        return result
     }
+
+    fun retiredFiles(): Map<Path, String> = staticRegistries.retiredFiles()
 
     fun notes(): List<ReportNote> = if (bootstraps.isEmpty()) emptyList() else
         bootstraps.flatMap { it.notes } + ReportNote("Shared datagen registry lookup",

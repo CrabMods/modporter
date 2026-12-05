@@ -23,9 +23,9 @@ internal class Neo2612CreateSourceSnapshot {
         if (Files.list(src).use { sets -> sets.anyMatch { it.fileName.toString() != "main" && Files.isDirectory(it.resolve("java")) } }) {
             return@runCatching false
         }
-        val files = Files.walk(source).use { tree -> tree.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".java") }
-            .toList().sortedBy { source.relativize(it).toString().replace('\\', '/') } }
-        if (files.size != SOURCE_FILES) return@runCatching false
+        val rawFiles = Files.walk(source).use { tree -> tree.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".java") }.toList() }
+        if (rawFiles.size != SOURCE_FILES) return@runCatching false
+        val files = rawFiles.sortedBy { source.relativize(it).toString().replace('\\', '/') }
         val digest = MessageDigest.getInstance("SHA-256")
         val fileDigest = MessageDigest.getInstance("SHA-256")
         for (file in files) {

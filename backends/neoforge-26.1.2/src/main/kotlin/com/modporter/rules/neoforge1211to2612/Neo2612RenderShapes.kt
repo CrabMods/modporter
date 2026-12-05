@@ -14,6 +14,7 @@ import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.stmt.Statement
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 
 /**
  * 1.21.1 `getRenderShape(BlockState)` bodies choosing ENTITYBLOCK_ANIMATED by state, which 26.1.2 removed (its
@@ -290,5 +291,116 @@ class Neo2612InheritedRenderShapes(units: List<com.github.javaparser.ast.Compila
         com.modporter.core.pipeline.ReportNote("Block render shapes", "`$name` in `${fileOf(unit)}` inherited the 1.21.1 render shape ${inherited.second} from " +
             "${inherited.first}; 26.1.2 BaseEntityBlock declares no getRenderShape (its subclasses inherit BlockBehaviour's MODEL), so `$name` now " +
             "declares the 1.21.1 shape (section meshing, falling block, shadow and sprint particle checks read it as in 1.21.1)")
+    }
+}
+
+/**
+ * Rewrites direct 1.21.1 `state.getRenderShape() == RenderShape.<CONST>` (and `!=`) comparisons into server-safe
+ * calls to `LegacyBlockRenderShapes.is(state, "<CONST>")` so vanilla blocks whose 26.1.2 render shape changed (such as
+ * `ChestBlock`, `BedBlock`, `ShulkerBoxBlock`, and `BaseEntityBlock` subclasses) and ported `ENTITYBLOCK_ANIMATED`
+ * blocks preserve their 1.21.1 comparison results on 26.1.2.
+ */
+class Neo2612RenderShapeQueries(
+    private val project: java.nio.file.Path,
+    private val types: com.github.javaparser.resolution.TypeSolver,
+    private val layers: Neo2612BlockLayers
+) {
+    private var used = false
+    private val rewritten = mutableListOf<com.github.javaparser.ast.CompilationUnit>()
+
+    private val supportPkg by lazy {
+        val owner = requireNotNull(Neo2612ModMetadata.supportOwner(project)) {
+            "Block render shape query helper requires an owning mod id or root project name: $project"
+        }
+        "com.modporter.generated.$owner.v2612.block"
+    }
+
+    fun plan(unit: com.github.javaparser.ast.CompilationUnit): List<() -> Unit> {
+        val matches = mutableListOf<Triple<BinaryExpr, MethodCallExpr, String>>()
+        for (expr in unit.findAll(BinaryExpr::class.java)) {
+            if (expr.operator != BinaryExpr.Operator.EQUALS && expr.operator != BinaryExpr.Operator.NOT_EQUALS) continue
+            val enclosing = expr.findAncestor(MethodDeclaration::class.java).orElse(null)
+            if (enclosing != null && Neo2612RenderShapeTwins.renderShape(enclosing)) continue
+            val leftShape = Neo2612RenderShapeTwins.shape(expr.left)
+            val rightShape = Neo2612RenderShapeTwins.shape(expr.right)
+            val (call, shape) = when {
+                rightShape != null && isGetRenderShapeCall(expr.left) -> (expr.left as MethodCallExpr) to rightShape
+                leftShape != null && isGetRenderShapeCall(expr.right) -> (expr.right as MethodCallExpr) to leftShape
+                else -> continue
+            }
+            if (call.scope.isEmpty) continue
+            matches += Triple(expr, call, shape)
+        }
+        if (matches.isEmpty()) return emptyList()
+        used = true
+        rewritten += unit
+        val helper = "$supportPkg.LegacyBlockRenderShapes"
+        return listOf({
+            for ((expr, call, shape) in matches) {
+                val scope = call.scope.orElseThrow().clone()
+                val invocation = MethodCallExpr(StaticJavaParser.parseExpression(helper), "is").apply {
+                    addArgument(scope)
+                    addArgument(StringLiteralExpr(shape))
+                }
+                val replacement: Expression = if (expr.operator == BinaryExpr.Operator.NOT_EQUALS) {
+                    UnaryExpr(invocation, UnaryExpr.Operator.LOGICAL_COMPLEMENT)
+                } else {
+                    invocation
+                }
+                val placeholder = NullLiteralExpr()
+                check(expr.replace(placeholder))
+                check(placeholder.replace(replacement))
+            }
+            if (unit.findAll(NameExpr::class.java).none { it.nameAsString == "RenderShape" } &&
+                unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "RenderShape" }) {
+                unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == RENDER_SHAPE }.toList().forEach { it.remove() }
+            }
+        })
+    }
+
+    private fun isGetRenderShapeCall(expression: Expression): Boolean {
+        val call = expression as? MethodCallExpr ?: return false
+        if (call.nameAsString != "getRenderShape" || call.arguments.isNotEmpty()) return false
+        val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() ?: return false
+        return owner == BLOCK_STATE_BASE || owner == BLOCK_STATE
+    }
+
+    fun generated(): Map<java.nio.file.Path, String> {
+        if (!used) return emptyMap()
+        val shapes = requireNotNull(javaClass.getResourceAsStream(TABLE)).bufferedReader().use {
+            kotlinx.serialization.json.Json.parseToJsonElement(it.readText()) as kotlinx.serialization.json.JsonObject
+        }
+        fun entries(key: String) = (shapes.getValue(key) as kotlinx.serialization.json.JsonObject).entries.joinToString(",\n        ") { (k, v) ->
+            "Map.entry(\"$k\", \"${(v as kotlinx.serialization.json.JsonPrimitive).content}\")"
+        }
+        val text = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyBlockRenderShapes.java.template"))
+            .bufferedReader().use { it.readText() }
+            .replace("@PACKAGE@", supportPkg)
+            .replace("@VANILLA_SHAPES@", entries("shapes"))
+            .replace("@VANILLA_SHAPE_CLASSES@", entries("classes"))
+            .replace("@ENTITY_BLOCK_ANIMATED@", layers.animatedEntries())
+            .replace("@STATE_RENDER_SHAPES@", layers.stateShapeEntries())
+        return mapOf(project.resolve("src/main/java/${supportPkg.replace('.', '/')}/LegacyBlockRenderShapes.java") to text)
+    }
+
+    fun notes(): List<com.modporter.core.pipeline.ReportNote> = if (!used) emptyList() else listOf(
+        com.modporter.core.pipeline.ReportNote("Block render shapes", "Replaced ${rewritten.size} compilation unit(s) comparing " +
+            "`BlockState#getRenderShape()` with `RenderShape` constants by `LegacyBlockRenderShapes.is(...)` to preserve 1.21.1 " +
+            "render-shape classification (including removed `ENTITYBLOCK_ANIMATED` and changed vanilla block defaults)")
+    )
+
+    companion object {
+        private const val TABLE = "/rules/neoforge1211to2612/vanilla-block-render-shapes.json"
+        private const val RENDER_SHAPE = "net.minecraft.world.level.block.RenderShape"
+        private const val BLOCK_STATE_BASE = "net.minecraft.world.level.block.state.BlockBehaviour.BlockStateBase"
+        private const val BLOCK_STATE = "net.minecraft.world.level.block.state.BlockState"
+
+        /** True when [expression] is directly compared to a 0-argument `getRenderShape()` call with `==` or `!=`. */
+        fun isComparisonOperand(expression: Expression): Boolean {
+            val parent = expression.parentNode.orElse(null) as? BinaryExpr ?: return false
+            if (parent.operator != BinaryExpr.Operator.EQUALS && parent.operator != BinaryExpr.Operator.NOT_EQUALS) return false
+            val other = if (parent.left === expression) parent.right else parent.left
+            return other is MethodCallExpr && other.nameAsString == "getRenderShape" && other.arguments.isEmpty() && other.scope.isPresent
+        }
     }
 }

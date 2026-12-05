@@ -140,8 +140,9 @@ function Resolve-RouteRuntimeDependencies {
     }
     $dependencies = [Collections.Generic.List[string]]::new()
     foreach ($mod in $needed) {
-        $entry = if ($null -ne $legacy) { $legacy.mods.$mod } else { $null }
-        $resolved = if ($null -ne $port) { @($port.resolutions | Where-Object { $_.modId -ceq $mod }) } else { @() }
+        $entry = if ($null -ne $legacy -and ($legacy.PSObject.Properties.Name -contains 'mods') -and $null -ne $legacy.mods -and
+            ($legacy.mods.PSObject.Properties.Name -contains $mod)) { $legacy.mods.$mod } else { $null }
+        $resolved = @(if ($null -ne $port) { $port.resolutions | Where-Object { $_.modId -ceq $mod } })
         if ($null -ne $entry -and $resolved.Count -gt 0) { throw "Required runtime mod $mod is pinned by both the dependency catalog and the port catalog" }
         if ($null -ne $entry) {
             if ($entry.PSObject.Properties.Name -contains 'coordinate') {
@@ -230,9 +231,9 @@ function Get-CandidateArchive([string]$ExportPath, [string]$ModuleRoot, [string]
     }
     if ((Get-Sha256 $archive) -cne [string]$record.archive.sha256) { throw "Archive changed after the build recorded it: $archive" }
     if ($null -eq $record.PSObject.Properties['excludedLintTasks']) { throw 'Archive record does not list the excluded lint tasks' }
-    $inherited = if ($null -eq $record.PSObject.Properties['inheritedExcludedTasks']) { @() } else {
-        @($record.inheritedExcludedTasks | ForEach-Object { [ordered]@{ path = [string]$_.path; type = [string]$_.type } })
-    }
+    $inherited = @(if ($null -ne $record.PSObject.Properties['inheritedExcludedTasks']) {
+        $record.inheritedExcludedTasks | ForEach-Object { [ordered]@{ path = [string]$_.path; type = [string]$_.type } }
+    })
     return [ordered]@{ path = $archive; task = [string]$record.archiveTask
         excludedLintTasks = @($record.excludedLintTasks | ForEach-Object { [ordered]@{ path = [string]$_.path; type = [string]$_.type } })
         inheritedExcludedTasks = $inherited }

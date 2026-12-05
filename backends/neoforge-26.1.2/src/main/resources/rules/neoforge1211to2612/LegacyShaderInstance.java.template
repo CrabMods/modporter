@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceProvider;
+import org.jspecify.annotations.Nullable;
+
+/** 1.21.1 {@code ShaderInstance} facade backed by 26.1.2 immediate render pipelines. */
+public class LegacyShaderInstance {
+    private static volatile @Nullable LegacyShaderInstance currentShader;
+    private final Map<String, LegacyUniform> uniforms = new ConcurrentHashMap<>();
+
+    public LegacyShaderInstance(ResourceProvider provider, Identifier shaderLocation, VertexFormat vertexFormat) throws IOException {
+    }
+
+    public @Nullable LegacyUniform getUniform(String name) {
+        return uniforms.computeIfAbsent(name, LegacyUniform::new);
+    }
+
+    public void apply() {
+    }
+
+    public void clear() {
+    }
+
+    public static @Nullable LegacyShaderInstance current() {
+        return currentShader;
+    }
+
+    public static void setCurrent(Supplier<? extends @Nullable LegacyShaderInstance> supplier) {
+        currentShader = supplier == null ? null : supplier.get();
+    }
+
+    public static void drawMesh(MeshData mesh) {
+        if (mesh.drawState().format() == DefaultVertexFormat.POSITION_COLOR) {
+            LegacyWorldGeometry.drawPositionColorQuads(mesh);
+            return;
+        }
+        try (mesh) {
+        }
+    }
+}

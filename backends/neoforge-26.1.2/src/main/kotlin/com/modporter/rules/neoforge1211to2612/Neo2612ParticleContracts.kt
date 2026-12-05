@@ -116,7 +116,12 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
          * 1.21.1 meaning: the 1.21.1 constructor body (size 0.01, gravity 0.06, fluid) is the 26.1.2 one, and the layer
          * (PARTICLE_SHEET_OPAQUE, 26.1.2 OPAQUE), tick and fluid getter are inherited unchanged.
          */
-        val SPRITE_BASES = mapOf("net.minecraft.client.particle.DripParticle" to 5)
+        val SPRITE_BASES = mapOf(
+            "net.minecraft.client.particle.DripParticle" to 5,
+            "net.minecraft.client.particle.WaterDropParticle" to 4,
+            "net.minecraft.client.particle.SuspendedTownParticle" to 7,
+            "net.minecraft.client.particle.PortalParticle" to 7
+        )
     }
 
     /**
@@ -274,30 +279,38 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
             }
             val value = (method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
                 ?: throw IllegalArgumentException("Particle layer getter must return a source constant without effects: $method")
-            val field = when (value) { is NameExpr -> value.resolve(); is FieldAccessExpr -> value.resolve(); else -> null }
-            val custom = customField(field)
-            customKey(field)?.let { quadKeys += it }
-            val sdkLayer = field?.isField == true && field.asField().declaringType().qualifiedName == data.renderOwner
-            val spriteLayer = if (sdkLayer) data.spriteAtlasLayers[field!!.name] else null
-            require(custom || (sdkLayer && (field!!.name in data.layers || spriteLayer != null))) {
-                "Particle layer needs a source-bound target pipeline: $method"
+            fun planBranch(expr: Expression): (() -> Unit)? {
+                val field = when (expr) { is NameExpr -> expr.resolve(); is FieldAccessExpr -> expr.resolve(); else -> null }
+                val custom = customField(field)
+                customKey(field)?.let { quadKeys += it }
+                val sdkLayer = field?.isField == true && field.asField().declaringType().qualifiedName == data.renderOwner
+                val spriteLayer = if (sdkLayer) data.spriteAtlasLayers[field!!.name] else null
+                require(custom || (sdkLayer && (field!!.name in data.layers || spriteLayer != null))) {
+                    "Particle layer needs a source-bound target pipeline: $method"
+                }
+                // The sprite-atlas layer is a generated base method; a source member of that name would shadow it.
+                require(spriteLayer == null || generateSequence(type) { child -> owned.values.firstOrNull { parent ->
+                        child.extendedTypes.any { it.nameAsString == parent.nameAsString } } }.none { it.getMethodsByName(spriteLayer).isNotEmpty() }) {
+                    "Particle sprite layer helper collides with a source method: ${type.nameAsString}.$spriteLayer"
+                }
+                allowedValues += expr
+                spriteLayer?.let { spriteLayers += it }
+                return when {
+                    custom -> null
+                    spriteLayer != null -> { { check(expr.replace(StaticJavaParser.parseExpression("$spriteLayer()"))) } }
+                    else -> { { check(expr.replace(StaticJavaParser.parseExpression("${data.targetQuad}.Layer.${data.layers.getValue(requireNotNull(field).name)}"))) } }
+                }
             }
-            // The sprite-atlas layer is a generated base method; a source member of that name would shadow it.
-            require(spriteLayer == null || generateSequence(type) { child -> owned.values.firstOrNull { parent ->
-                    child.extendedTypes.any { it.nameAsString == parent.nameAsString } } }.none { it.getMethodsByName(spriteLayer).isNotEmpty() }) {
-                "Particle sprite layer helper collides with a source method: ${type.nameAsString}.$spriteLayer"
+            val branchEdits: List<() -> Unit> = if (value is ConditionalExpr) {
+                listOfNotNull(planBranch(value.thenExpr), planBranch(value.elseExpr))
+            } else {
+                listOfNotNull(planBranch(value))
             }
             require(!JavaParserFactory.getContext(method, types).solveSymbol("net").isSolved) { "Particle layer target package is shadowed by a source value: $method" }
-            allowedTypes += method.type.asClassOrInterfaceType(); allowedValues += value
-            spriteLayer?.let { spriteLayers += it }
+            allowedTypes += method.type.asClassOrInterfaceType()
             actions.getOrPut(unit) { mutableListOf() } += {
                 method.setName("getLayer").setType("${data.targetQuad}.Layer")
-                // A project constant was itself rebound to its target layer above.
-                when {
-                    custom -> Unit
-                    spriteLayer != null -> value.replace(StaticJavaParser.parseExpression("$spriteLayer()"))
-                    else -> value.replace(StaticJavaParser.parseExpression("${data.targetQuad}.Layer.${data.layers.getValue(requireNotNull(field).name)}"))
-                }
+                branchEdits.forEach { it() }
             }
         }
         // Direct project subclasses of the 1.21.1 Particle (not sprite quads) that return a project render type draw their own
@@ -427,11 +440,20 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
                 }
             }
         }
-        for ((unit, factory) in sourceTypes) {
-            val provider = factory.implementedTypes.singleOrNull { it.nameAsString == data.providerOwner.substringAfterLast('.') && it.resolve().asReferenceType().qualifiedName == data.providerOwner } ?: continue
+        val providerCandidates = sourceTypes.map { (unit, factory) ->
+            Triple(unit, factory as com.github.javaparser.ast.body.TypeDeclaration<*>, factory.implementedTypes)
+        } + units.flatMap { unit ->
+            unit.findAll(com.github.javaparser.ast.body.RecordDeclaration::class.java).map { factory ->
+                Triple(unit, factory as com.github.javaparser.ast.body.TypeDeclaration<*>, factory.implementedTypes)
+            }
+        }
+        for ((unit, factory, implemented) in providerCandidates) {
+            val provider = implemented.singleOrNull { it.nameAsString == data.providerOwner.substringAfterLast('.') && it.resolve().asReferenceType().qualifiedName == data.providerOwner } ?: continue
             if (provider.resolve().asReferenceType().typeDeclaration.orElseThrow().declaredMethods.none {
                     it.name == "createParticle" && it.numberOfParams == 8 }) continue
-            require(!factory.isInterface && factory.extendedTypes.isEmpty()) { "Particle provider superclass dispatch is not bound: ${factory.nameAsString}" }
+            if (factory is ClassOrInterfaceDeclaration) {
+                require(!factory.isInterface && factory.extendedTypes.isEmpty()) { "Particle provider superclass dispatch is not bound: ${factory.nameAsString}" }
+            }
             val create = factory.getMethodsByName("createParticle").singleOrNull { it.parameters.size == 8 && !it.isStatic && it.isPublic && it.body.isPresent }
                 ?: throw IllegalArgumentException("Particle provider needs one source creation method: ${factory.nameAsString}")
             require(create.parameters.drop(1).map { it.type.resolve().describe() } == listOf("net.minecraft.client.multiplayer.ClientLevel") + List(6) { "double" }) {
@@ -441,8 +463,60 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
                 "Particle provider target entry point collides with a source overload: ${factory.nameAsString}"
             }
             val option = provider.typeArguments.orElseThrow().single().toString()
-            actions.getOrPut(unit) { mutableListOf() } += { factory.addImplementedType("$pkg.LegacyParticleProvider<$option>") }
+            actions.getOrPut(unit) { mutableListOf() } += {
+                if (factory is ClassOrInterfaceDeclaration) factory.addImplementedType("$pkg.LegacyParticleProvider<$option>")
+                else (factory as com.github.javaparser.ast.body.RecordDeclaration).addImplementedType("$pkg.LegacyParticleProvider<$option>")
+            }
             providers = true
+        }
+        for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
+            val ev = method.parameters.firstOrNull { param ->
+                runCatching { param.type.resolve().describe() }.getOrNull() == "net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent"
+            } ?: continue
+            for (call in method.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "register" || call.arguments.size != 2 || call.scope.isEmpty) continue
+                val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
+                val targetName = if (resolved != null) {
+                    if (resolved.declaringType().qualifiedName != "net.minecraft.client.particle.ParticleEngine") continue
+                    when (runCatching { resolved.getParam(1).type.erasure().describe() }.getOrNull()) {
+                        "net.minecraft.client.particle.ParticleEngine.SpriteParticleRegistration" -> "registerSpriteSet"
+                        "net.minecraft.client.particle.ParticleProvider" -> "registerSpecial"
+                        else -> continue
+                    }
+                } else {
+                    val receiverType = runCatching {
+                        Neo2612Resolution.type(call.scope.orElseThrow(), types).asReferenceType().qualifiedName
+                    }.getOrNull()
+                    if (receiverType != "net.minecraft.client.particle.ParticleEngine") continue
+                    when (val arg1 = call.getArgument(1)) {
+                        is com.github.javaparser.ast.expr.MethodReferenceExpr -> {
+                            if (arg1.identifier != "new") continue
+                            val refDecl = runCatching {
+                                Neo2612Resolution.referenceScope(arg1.scope, types).asReferenceType().typeDeclaration.orElse(null)
+                            }.getOrNull() ?: continue
+                            val hasSpriteCtor = refDecl.constructors.any { ctor ->
+                                ctor.numberOfParams == 1 && runCatching {
+                                    ctor.getParam(0).type.erasure().describe()
+                                }.getOrNull() == "net.minecraft.client.particle.SpriteSet"
+                            }
+                            if (hasSpriteCtor) "registerSpriteSet"
+                            else if (refDecl.constructors.any { it.numberOfParams == 0 } &&
+                                refDecl.allAncestors.any { it.qualifiedName == "net.minecraft.client.particle.ParticleProvider" }
+                            ) "registerSpecial" else continue
+                        }
+                        is com.github.javaparser.ast.expr.LambdaExpr -> when (arg1.parameters.size) {
+                            1 -> "registerSpriteSet"
+                            8 -> "registerSpecial"
+                            else -> continue
+                        }
+                        else -> continue
+                    }
+                }
+                actions.getOrPut(unit) { mutableListOf() } += {
+                    call.setScope(NameExpr(ev.nameAsString))
+                    call.setName(targetName)
+                }
+            }
         }
         if (groups.isNotEmpty()) for (renderer in data.sceneRenderers) sceneMixin(renderer)?.let { sceneMixins += it }
     }

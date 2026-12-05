@@ -4,6 +4,7 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
@@ -12,6 +13,7 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
+import com.github.javaparser.resolution.TypeSolver
 import java.nio.file.Path
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -33,12 +35,15 @@ class Neo2612LegacyItemModels {
     @Volatile var customRendererItems: Set<String> = emptySet()
 }
 
-class Neo2612BlockEntityRenderers(private val project: Path, units: List<CompilationUnit>) {
+class Neo2612BlockEntityRenderers(private val project: Path, units: List<CompilationUnit>, private val types: TypeSolver? = null) {
     private var renderers = false
     private var items = false
     private var itemModels = false
     private val dispatch = linkedSetOf<String>()
+    private val anonymousDispatchOwners = sortedSetOf<String>()
+    val customRendererItemNames = linkedSetOf<String>()
     private val blockExtensionDispatch = sortedSetOf<String>()
+    private val genericBlockExtensionDispatch = mutableListOf<String>()
     /** Set when legacy item renderers are bound to a generated target item model type. */
     val legacyItemModelType: String? get() = if (itemModels) "${Neo2612Datagen().modId(project)}:modporter_legacy_item_renderer" else null
     /** Set when LegacyBlockEntityRenderer (and its submission Buffers) is generated. */
@@ -170,20 +175,40 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
             runCatching { method.parameters.map { it.type.resolve().describe() } }.getOrNull() == listOf("net.minecraft.world.item.ItemStack",
                 "net.minecraft.world.item.ItemDisplayContext", "com.mojang.blaze3d.vertex.PoseStack", BUFFERS, "int", "int")
         // Items that supplied client extensions through the removed Item.initializeClient.
+        val anonymousRendererCreations = Collections.newSetFromMap(IdentityHashMap<ObjectCreationExpr, Boolean>())
         for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.nameAsString != "initializeClient" || method.parameters.size != 1 || method.isStatic) continue
-            val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
-            if (owner.resolve().allAncestors.none { it.qualifiedName == ITEM }) continue
-            require(method.getParameter(0).type.resolve().describe() == "java.util.function.Consumer<$CLIENT_ITEM_EXTENSIONS>") {
-                "Item client extension hook needs a target registration contract: ${owner.nameAsString}.${method.declarationAsString}"
-            }
-            val chain = generateSequence(owner) { it.parentNode.orElse(null) as? ClassOrInterfaceDeclaration }.toList()
-            require(method.isPublic && chain.all { it.isPublic } && chain.dropLast(1).all { it.isStatic } &&
-                    chain.last().parentNode.orElse(null) is CompilationUnit) {
-                "Item client extension hook is not reachable from the target registration event: ${owner.nameAsString}"
-            }
-            itemModels = true
-            dispatch += owner.resolve().qualifiedName
+            val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+            val creation = method.parentNode.orElse(null) as? ObjectCreationExpr
+            if (owner != null) {
+                if (owner.resolve().allAncestors.none { it.qualifiedName == ITEM }) continue
+                require(method.getParameter(0).type.resolve().describe() == "java.util.function.Consumer<$CLIENT_ITEM_EXTENSIONS>") {
+                    "Item client extension hook needs a target registration contract: ${owner.nameAsString}.${method.declarationAsString}"
+                }
+                val chain = generateSequence(owner) { it.parentNode.orElse(null) as? ClassOrInterfaceDeclaration }.toList()
+                require(method.isPublic && chain.all { it.isPublic } && chain.dropLast(1).all { it.isStatic } &&
+                        chain.last().parentNode.orElse(null) is CompilationUnit) {
+                    "Item client extension hook is not reachable from the target registration event: ${owner.nameAsString}"
+                }
+                itemModels = true
+                dispatch += owner.resolve().qualifiedName
+            } else if (creation != null && creation.anonymousClassBody.orElse(null)?.any { it === method } == true) {
+                val baseType = runCatching { creation.type.resolve().asReferenceType() }.getOrNull() ?: continue
+                if (baseType.qualifiedName != ITEM && baseType.allAncestors.none { it.qualifiedName == ITEM }) continue
+                require(method.getParameter(0).type.resolve().describe() == "java.util.function.Consumer<$CLIENT_ITEM_EXTENSIONS>") {
+                    "Item client extension hook needs a target registration contract: $creation.${method.declarationAsString}"
+                }
+                val enclosing = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val chain = generateSequence(enclosing) { it.parentNode.orElse(null) as? ClassOrInterfaceDeclaration }.toList()
+                require(method.isPublic && chain.isNotEmpty() && chain.last().parentNode.orElse(null) is CompilationUnit) {
+                    "Anonymous item client extension hook is not reachable from the target registration event: ${creation.type}"
+                }
+                val pkgName = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+                val simpleChain = chain.asReversed().joinToString("$") { it.nameAsString }
+                anonymousDispatchOwners += if (pkgName.isEmpty()) simpleChain else "$pkgName.$simpleChain"
+                anonymousRendererCreations += creation
+                itemModels = true
+            } else continue
             val unitActions = actions.getOrPut(unit) { mutableListOf() }
             method.annotations.filter { it.nameAsString in setOf("Override", "java.lang.Override") }.forEach { annotation -> unitActions += { annotation.remove() } }
             for (statement in method.body.map { it.statements.toList() }.orElse(emptyList())) {
@@ -193,6 +218,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 if (call.resolve().declaringType().qualifiedName == ITEM) unitActions += { statement.remove() }
             }
         }
+        collectCustomRendererItemNames(units, anonymousRendererCreations)
         // Item extensions answering the removed custom-renderer query keep it on a target-side interface.
         for (unit in units) {
             val unitActions = actions.getOrPut(unit) { mutableListOf() }
@@ -221,6 +247,8 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
             bindCreateBlockExtensions(units)
             bindCreateCustomRenderedItems(units)
             bindCreateValueBoxItem(units)
+        } else {
+            bindGenericBlockExtensions(units)
         }
         val createMethods = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
         createBuffers.mapTo(createMethods) { it.parentNode.orElseThrow() }
@@ -351,6 +379,34 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 }
             }
             if (rewrittenItemRenderer && !retainedItemRenderer) unit.imports.filter { it.nameAsString == ITEM_RENDERER }.forEach { imported -> unitActions += { imported.remove() } }
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString == "getBlockEntityRenderDispatcher" && call.arguments.isEmpty()) {
+                    val owner = runCatching {
+                        if (types != null) Neo2612Resolution.method(call, types).declaringType().qualifiedName
+                        else call.resolve().declaringType().qualifiedName
+                    }.getOrNull()
+                    if (owner == "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider.Context") {
+                        unitActions += { call.setName("blockEntityRenderDispatcher") }
+                    }
+                }
+            }
+            for (access in unit.findAll(FieldAccessExpr::class.java)) {
+                if (access.nameAsString != "camera") continue
+                val scope = access.scope
+                if (scope !is NameExpr &&
+                    !(scope is FieldAccessExpr && scope.scope.isThisExpr) &&
+                    !(scope is MethodCallExpr && scope.nameAsString in setOf("getBlockEntityRenderDispatcher", "blockEntityRenderDispatcher") && scope.arguments.isEmpty())
+                ) continue
+                val scopeType = runCatching {
+                    if (types != null) Neo2612Resolution.type(scope, types).asReferenceType().qualifiedName
+                    else scope.calculateResolvedType().asReferenceType().qualifiedName
+                }.getOrNull()
+                if (scopeType == DISPATCHER) {
+                    unitActions += {
+                        check(access.replace(StaticJavaParser.parseExpression("net.minecraft.client.Minecraft.getInstance().gameRenderer.getMainCamera()")))
+                    }
+                }
+            }
         }
         bindCreateSandpaperSubmission(units)
     }
@@ -418,6 +474,42 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
             }
         }
         blockExtensionDispatch.addAll(names)
+    }
+
+    /** Non-Create 1.21.1 blocks overriding initializeClient(Consumer<IClientBlockExtensions>). */
+    private fun bindGenericBlockExtensions(units: List<CompilationUnit>) {
+        val hooks = mutableListOf<Triple<Int, String, MethodDeclaration>>()
+        for (unit in units) {
+            if (Neo2612EntityRendering.isMixinUnit(unit)) continue
+            for (type in unit.types.filterIsInstance<ClassOrInterfaceDeclaration>()) {
+                if (!type.isPublic) continue
+                val initMethods = type.getMethodsByName("initializeClient")
+                if (initMethods.isEmpty()) continue
+                val resolved = runCatching { type.resolve() }.getOrNull() ?: continue
+                val ancestors = runCatching { resolved.allAncestors }.getOrDefault(emptyList())
+                if (ancestors.none { it.qualifiedName == BLOCK }) continue
+                for (method in initMethods) {
+                    if (method.isStatic || !method.type.isVoidType || !method.body.isPresent) continue
+                    if (method.parameters.size != 1) continue
+                    if (runCatching { method.getParameter(0).type.resolve().describe() }.getOrNull() != CLIENT_BLOCK_EXTENSIONS) continue
+                    hooks += Triple(ancestors.size, resolved.qualifiedName, method)
+                }
+            }
+        }
+        if (hooks.isEmpty()) return
+        val seen = sortedSetOf<String>()
+        val orderedNames = mutableListOf<String>()
+        for ((_, fqn, method) in hooks.sortedWith(compareByDescending<Triple<Int, String, MethodDeclaration>> { it.first }.thenBy { it.second })) {
+            if (seen.add(fqn)) orderedNames += fqn
+            val unit = method.findCompilationUnit().orElseThrow()
+            actions.getOrPut(unit) { mutableListOf() } += {
+                method.annotations.removeIf { it.nameAsString.endsWith("Override") }
+                method.removeModifier(Modifier.Keyword.PROTECTED)
+                method.removeModifier(Modifier.Keyword.PRIVATE)
+                if (!method.isPublic) method.addModifier(Modifier.Keyword.PUBLIC)
+            }
+        }
+        genericBlockExtensionDispatch.addAll(orderedNames)
     }
 
     /**
@@ -551,6 +643,18 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 val declaring = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
                 if (declaring != RENDERER || call === virtual?.immediateCall) continue
                 val scope = call.scope.orElse(null)
+                if (call.nameAsString == "render" && call.arguments.size == 6 && scope != null && scope !is ThisExpr && scope !is SuperExpr) {
+                    renderers = true
+                    virtualBlockEntities = true
+                    actions.getOrPut(unit) { mutableListOf() } += {
+                        val arguments = call.arguments.toList()
+                        val replacement = MethodCallExpr(StaticJavaParser.parseExpression("$pkg.LegacyBlockEntityRenderer"), "render")
+                        call.replace(replacement)
+                        replacement.addArgument(scope)
+                        arguments.forEach { replacement.addArgument(it) }
+                    }
+                    continue
+                }
                 require((scope == null || scope is ThisExpr || scope is SuperExpr) && inside(call)) {
                     "A 1.21.1 BlockEntityRenderer member called on a renderer value has no 26.1.2 counterpart: $call"
                 }
@@ -660,19 +764,46 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
 
     fun generated(): Map<Path, String> {
         val names = (if (renderers || items || itemModels) listOf("LegacyBlockEntityRenderer") else emptyList()) +
-            (if (virtualBlockEntities) listOf("LegacyVirtualBlockEntities") else emptyList()) +
+            (if (virtualBlockEntities || renderers || items || itemModels) listOf("LegacyVirtualBlockEntities") else emptyList()) +
             (if (items) listOf("LegacyItemRenderer") else emptyList()) +
             (if (itemModels) listOf("LegacyItemStackRenderer", "LegacyClientItemExtensions", "LegacyItemRendererModel") else emptyList()) +
-            if (blockExtensionDispatch.isNotEmpty()) listOf("LegacyBlockClientExtensions") else emptyList()
+            if (blockExtensionDispatch.isNotEmpty() || genericBlockExtensionDispatch.isNotEmpty()) listOf("LegacyBlockClientExtensions") else emptyList()
         val calls = dispatch.joinToString("\n") { owner ->
             "            if (item instanceof $owner source) {\n" +
                 "                source.initializeClient(extensions -> event.registerItem(extensions, item));\n" +
                 "                continue;\n" +
                 "            }"
         }
-        val blockCalls = blockExtensionDispatch.joinToString("\n") { owner ->
-            "            if (block instanceof $owner source) {\n" +
-                "                source.initializeClient(extensions -> event.registerBlock(extensions, block));\n" +
+        val blockCalls = if (genericBlockExtensionDispatch.isNotEmpty()) {
+            genericBlockExtensionDispatch.joinToString("\n") { owner ->
+                "            if (block instanceof $owner source) {\n" +
+                    "                source.initializeClient(extensions -> event.registerBlock(extensions, block));\n" +
+                    "                continue;\n" +
+                    "            }"
+            }
+        } else {
+            blockExtensionDispatch.joinToString("\n") { owner ->
+                "            if (block instanceof $owner source) {\n" +
+                    "                source.initializeClient(extensions -> event.registerBlock(extensions, block));\n" +
+                    "            }"
+            }
+        }
+        val anonymousOwners = if (anonymousDispatchOwners.isEmpty()) "" else {
+            val literals = anonymousDispatchOwners.joinToString(", ") { "\"${it.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+            "    private static final java.util.Set<String> ANONYMOUS_OWNERS = java.util.Set.of($literals);\n\n"
+        }
+        val anonymousCalls = if (anonymousDispatchOwners.isEmpty()) "" else {
+            "\n            Class<?> itemClass = item.getClass();\n" +
+                "            if (itemClass.isAnonymousClass() && itemClass.getEnclosingClass() != null\n" +
+                "                    && ANONYMOUS_OWNERS.contains(itemClass.getEnclosingClass().getName())) {\n" +
+                "                try {\n" +
+                "                    java.lang.reflect.Method init = itemClass.getDeclaredMethod(\"initializeClient\", Consumer.class);\n" +
+                "                    init.setAccessible(true);\n" +
+                "                    init.invoke(item, (Consumer<net.neoforged.neoforge.client.extensions.common.IClientItemExtensions>) extensions -> event.registerItem(extensions, item));\n" +
+                "                } catch (NoSuchMethodException ignored) {\n" +
+                "                } catch (ReflectiveOperationException exception) {\n" +
+                "                    throw new IllegalStateException(exception);\n" +
+                "                }\n" +
                 "            }"
         }
         return names.associate { name ->
@@ -680,7 +811,79 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
                 .replace("@ENTITY_PACKAGE@", "${pkg.substringBeforeLast('.')}.entity")
                 .replace("@MODID@", Neo2612Datagen().modId(project)).replace("@DISPATCH@", calls).replace("@BLOCK_DISPATCH@", blockCalls)
+                .replace("@ANONYMOUS_OWNERS@", anonymousOwners)
+                .replace("\n@ANONYMOUS_DISPATCH@", anonymousCalls)
             project.resolve("src/main/java/${pkg.replace('.', '/')}/$name.java") to text
+        }
+    }
+
+    private fun collectCustomRendererItemNames(units: List<CompilationUnit>, anonymousCreations: Set<ObjectCreationExpr>) {
+        if (dispatch.isEmpty() && anonymousCreations.isEmpty()) return
+        fun isCustomItemType(type: com.github.javaparser.resolution.types.ResolvedType?): Boolean {
+            val ref = type?.takeIf { it.isReferenceType }?.asReferenceType() ?: return false
+            return ref.qualifiedName in dispatch || ref.allAncestors.any { it.qualifiedName in dispatch }
+        }
+        fun isDeferredRegisterCall(call: MethodCallExpr): Boolean {
+            if (call.nameAsString !in setOf("register", "registerItem") || call.arguments.size < 2) return false
+            val scopeType = runCatching { call.scope.orElse(null)?.calculateResolvedType()?.asReferenceType()?.qualifiedName }.getOrNull()
+            return scopeType != null && scopeType.startsWith("net.neoforged.neoforge.registries.DeferredRegister")
+        }
+        fun registrationCallOf(node: Node): MethodCallExpr? {
+            var child: Node = node
+            var parent = node.parentNode.orElse(null)
+            while (parent != null && parent !is MethodDeclaration && parent !is ClassOrInterfaceDeclaration) {
+                if (parent is MethodCallExpr && parent.arguments.drop(1).any { it === child } && isDeferredRegisterCall(parent)) {
+                    return parent
+                }
+                child = parent
+                parent = parent.parentNode.orElse(null)
+            }
+            return null
+        }
+        fun recordRegisteredName(regCall: MethodCallExpr) {
+            val arg0 = regCall.getArgument(0)
+            if (arg0 is StringLiteralExpr) {
+                customRendererItemNames += arg0.asString()
+                return
+            }
+            val paramName = (arg0 as? NameExpr)?.nameAsString ?: return
+            val enclosing = regCall.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return
+            val paramIdx = enclosing.parameters.indexOfFirst { it.nameAsString == paramName }
+            if (paramIdx < 0) return
+            val expectedSig = runCatching { enclosing.resolve().qualifiedSignature }.getOrNull()
+            for (u in units) for (caller in u.findAll(MethodCallExpr::class.java)) {
+                if (caller.nameAsString != enclosing.nameAsString || caller.arguments.size != enclosing.parameters.size) continue
+                if (expectedSig != null && runCatching { caller.resolve().qualifiedSignature }.getOrNull() != expectedSig) continue
+                (caller.getArgument(paramIdx) as? StringLiteralExpr)?.let { customRendererItemNames += it.asString() }
+            }
+        }
+        val sources = mutableListOf<Node>()
+        for (unit in units) {
+            for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+                if (creation in anonymousCreations || isCustomItemType(runCatching { creation.type.resolve() }.getOrNull())) {
+                    sources += creation
+                }
+            }
+            for (ref in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == "new" }) {
+                val scopeType = (ref.scope as? TypeExpr)?.type
+                if (scopeType != null && isCustomItemType(runCatching { scopeType.resolve() }.getOrNull())) {
+                    sources += ref
+                }
+            }
+        }
+        for (source in sources) {
+            val direct = registrationCallOf(source)
+            if (direct != null) {
+                recordRegisteredName(direct)
+                continue
+            }
+            val helper = source.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            val expectedSig = runCatching { helper.resolve().qualifiedSignature }.getOrNull()
+            for (u in units) for (helperCall in u.findAll(MethodCallExpr::class.java)) {
+                if (helperCall.nameAsString != helper.nameAsString || helperCall.arguments.size != helper.parameters.size) continue
+                if (expectedSig != null && runCatching { helperCall.resolve().qualifiedSignature }.getOrNull() != expectedSig) continue
+                registrationCallOf(helperCall)?.let(::recordRegisteredName)
+            }
         }
     }
 }

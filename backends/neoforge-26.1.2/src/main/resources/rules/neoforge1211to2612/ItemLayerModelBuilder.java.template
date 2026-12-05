@@ -28,6 +28,8 @@ import net.minecraft.server.packs.resources.ResourceManager;
  * are rejected when the model is written.
  */
 public final class ItemLayerModelBuilder<T extends ModelBuilder<T>> {
+    private static final boolean FACE_LIGHT_MIXINS = @FACE_LIGHT_MIXINS@;
+    private static final boolean ITEM_LAYER_TRANSLUCENT_MIXIN = @ITEM_LAYER_TRANSLUCENT_MIXIN@;
     private final T parent;
     private final ResourceManager resources;
     private final Map<Integer, int[]> lights = new TreeMap<>();
@@ -91,18 +93,26 @@ public final class ItemLayerModelBuilder<T extends ModelBuilder<T>> {
                     throw new IllegalStateException("Item layer render type " + renderType + " of model " + model + " has no 26.1.2 item model contract");
                 }
                 if (!translucent(Identifier.parse(texture.getAsString()))) {
-                    throw new IllegalStateException("Translucent item layer " + layer + " of model " + model + " uses texture " + texture.getAsString()
-                            + " without translucent texels, which 26.1.2 draws with the cutout item sheet");
+                    if (!ITEM_LAYER_TRANSLUCENT_MIXIN) {
+                        throw new IllegalStateException("Translucent item layer " + layer + " of model " + model + " uses texture " + texture.getAsString()
+                                + " without translucent texels, which 26.1.2 draws with the cutout item sheet");
+                    }
+                    material.addProperty("force_translucent", true);
                 }
             }
             int[] light = lights.get(layer);
             if (light != null && (light[0] != 0 || light[1] != 0)) {
-                if (light[0] != light[1] || light[0] < 0 || light[0] > 15) {
+                if (light[0] < 0 || light[0] > 15 || light[1] < 0 || light[1] > 15 || (light[0] != light[1] && !FACE_LIGHT_MIXINS)) {
                     throw new IllegalStateException("Item layer " + layer + " of model " + model + " has block light " + light[0] + " and sky light "
                             + light[1] + ": only equal lights within 0-15 have an exact 26.1.2 light_emission");
                 }
                 JsonObject data = new JsonObject();
-                data.addProperty("light_emission", light[0]);
+                if (light[0] == light[1]) {
+                    data.addProperty("light_emission", light[0]);
+                } else {
+                    data.addProperty("modporter_block_light", light[0]);
+                    data.addProperty("modporter_sky_light", light[1]);
+                }
                 material.add("neoforge_data", data);
             }
             textures.add(key, material);

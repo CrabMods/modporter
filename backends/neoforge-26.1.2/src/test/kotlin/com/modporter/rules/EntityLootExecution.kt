@@ -301,6 +301,7 @@ internal object EntityLootExecution {
             import net.minecraft.resources.Identifier;
             import net.minecraft.world.item.ItemStack;
             public class LootTable implements $PKG.LegacyEntityLootTableAccess {
+                public static final LootTable EMPTY = new LootTable("empty", true, List.of());
                 public static final DirectCodec DIRECT_CODEC = new DirectCodec();
                 private final List<LootPool> pools;
                 private final String codecValue;

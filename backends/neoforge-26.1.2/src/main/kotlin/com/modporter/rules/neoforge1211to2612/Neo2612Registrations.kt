@@ -37,6 +37,8 @@ internal object Neo2612Registrations {
         private val helperReferences = Collections.newSetFromMap(IdentityHashMap<MethodReferenceExpr, Boolean>())
         private val wrappers = mutableMapOf<Pair<String, Int>, String>()
         private val helperRegistries = mutableMapOf<String, String>()
+        private val higherOrderHelpers = linkedMapOf<String, MethodDeclaration>()
+        private val higherOrderRefs = Collections.newSetFromMap(IdentityHashMap<MethodReferenceExpr, Boolean>())
 
         fun plan(): List<() -> Unit> {
             for (call in allCalls.filter { it.nameAsString == "register" && it.arguments.size == 2 && it.scope.isPresent }) {
@@ -52,6 +54,14 @@ internal object Neo2612Registrations {
                 }
                 require(unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == entry.first.nameAsString && it !in helperReferences }) {
                     "Registry helper method reference needs explicit identity capture: $signature"
+                }
+            }
+            for ((signature, helper) in higherOrderHelpers) {
+                require(callsTo(helper).isEmpty()) {
+                    "Higher-order registry helper also escapes the registration call graph: $signature"
+                }
+                require(unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == helper.nameAsString && it !in higherOrderRefs }) {
+                    "Higher-order registry helper method reference escapes its wrapper contract: $signature"
                 }
             }
             return actions
@@ -89,6 +99,10 @@ internal object Neo2612Registrations {
             visitedFactories[expression] = registry
             if (expression is NameExpr) {
                 wrapper(expression, registry)
+                return
+            }
+            if (expression is MethodCallExpr && expression.nameAsString == "apply" && expression.arguments.size == 1 && expression.scope.orElse(null) is NameExpr) {
+                higherOrderWrapper(expression.scope.orElseThrow() as NameExpr, registry)
                 return
             }
             if (expression is MethodReferenceExpr && expression.identifier == "new") {
@@ -171,25 +185,38 @@ internal object Neo2612Registrations {
             val method = expression.findAncestor(MethodDeclaration::class.java).orElseThrow {
                 IllegalArgumentException("Registry supplier is not a source helper parameter: $expression")
             }
+            val index = method.parameters.indexOfFirst { it.nameAsString == expression.nameAsString }
+            require(index >= 0) { "Registry supplier is not a source helper parameter: $expression" }
+            wrapperParameter(method, index, registry)
+        }
+
+        private fun wrapperParameter(method: MethodDeclaration, index: Int, registry: String) {
             require(method.isStatic && method.parameters.none { it.isVarArgs } && (method.isPrivate || unitOwned(method))) {
                 "Registry supplier wrapper needs private static source ownership: $method"
             }
-            val index = method.parameters.indexOfFirst { it.nameAsString == expression.nameAsString }
-            require(index >= 0) { "Registry supplier is not a source helper parameter: $expression" }
             val parameter = method.getParameter(index)
             require(parameter.type.resolve().asReferenceType().qualifiedName == "java.util.function.Supplier") {
                 "Registry supplier wrapper has an unsupported functional contract: $parameter"
             }
-            require(method.body.orElseThrow().findAll(NameExpr::class.java)
-                .filter { it.nameAsString == parameter.nameAsString }.all { use ->
-                    val parent = use.parentNode.orElse(null) as? MethodCallExpr
-                    parent != null && parent.nameAsString == "register" && parent.arguments.size == 2 &&
-                        parent.getArgument(1) === use && parent.scope.isPresent && registryKind(parent.scope.orElseThrow()) == registry
-                }) { "Registry supplier parameter escapes its registration-only contract: $parameter" }
             val signature = method.resolve().qualifiedSignature
             val wrapperKey = signature to index
             wrappers[wrapperKey]?.let { require(it == registry); return }
             wrappers[wrapperKey] = registry
+            require(method.body.orElseThrow().findAll(NameExpr::class.java)
+                .filter { it.nameAsString == parameter.nameAsString }.all { use ->
+                    val parent = use.parentNode.orElse(null) as? MethodCallExpr ?: return@all false
+                    if (parent.nameAsString == "register" && parent.arguments.size == 2 &&
+                        parent.getArgument(1) === use && parent.scope.isPresent && registryKind(parent.scope.orElseThrow()) == registry) {
+                        true
+                    } else {
+                        val argIndex = parent.arguments.indexOfFirst { it === use }
+                        val target = if (argIndex >= 0) bindMethod(parent) else null
+                        if (target != null) {
+                            wrapperParameter(target, argIndex, registry)
+                            true
+                        } else false
+                    }
+                }) { "Registry supplier parameter escapes its registration-only contract: $parameter" }
             val result = parameter.type.asClassOrInterfaceType().typeArguments.orElseThrow().single()
             actions += { parameter.setType(StaticJavaParser.parseType("java.util.function.Function<net.minecraft.resources.Identifier, $result>")) }
             val callers = callsTo(method)
@@ -199,6 +226,95 @@ internal object Neo2612Registrations {
                 "Registry supplier wrapper has no source callers: $signature"
             }
             for (caller in callers) factory(caller.getArgument(index), registry)
+        }
+
+        private fun higherOrderWrapper(fnName: NameExpr, registry: String) {
+            val method = fnName.findAncestor(MethodDeclaration::class.java).orElseThrow {
+                IllegalArgumentException("Registry higher-order factory is not a source helper parameter: $fnName")
+            }
+            require(method.isStatic && method.parameters.none { it.isVarArgs } && (method.isPrivate || unitOwned(method))) {
+                "Registry higher-order wrapper needs private static source ownership: $method"
+            }
+            val fnIndex = method.parameters.indexOfFirst { it.nameAsString == fnName.nameAsString }
+            require(fnIndex >= 0) { "Registry higher-order factory is not a source helper parameter: $fnName" }
+            val fnParam = method.getParameter(fnIndex)
+            val fnType = fnParam.type as? com.github.javaparser.ast.type.ClassOrInterfaceType
+            val fnTypeArgs = fnType?.takeIf {
+                runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == "java.util.function.Function"
+            }?.typeArguments?.orElse(null)?.takeIf { it.size == 2 }
+                ?: throw IllegalArgumentException("Registry higher-order wrapper has an unsupported functional contract: $fnParam")
+            val argType = fnTypeArgs[0]
+            val supplierType = fnTypeArgs[1] as? com.github.javaparser.ast.type.ClassOrInterfaceType
+            val innerResult = supplierType?.takeIf {
+                runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == "java.util.function.Supplier"
+            }?.typeArguments?.orElse(null)?.singleOrNull()
+                ?: throw IllegalArgumentException("Registry higher-order wrapper has an unsupported functional contract: $fnParam")
+            val signature = method.resolve().qualifiedSignature
+            val wrapperKey = signature to fnIndex
+            wrappers[wrapperKey]?.let { require(it == registry); return }
+            wrappers[wrapperKey] = registry
+            require(method.body.orElseThrow().findAll(NameExpr::class.java)
+                .filter { it.nameAsString == fnParam.nameAsString }.all { use ->
+                    val applyCall = use.parentNode.orElse(null) as? MethodCallExpr
+                    val registerCall = applyCall?.parentNode?.orElse(null) as? MethodCallExpr
+                    applyCall != null && applyCall.nameAsString == "apply" && applyCall.arguments.size == 1 &&
+                        applyCall.scope.orElse(null) === use && registerCall != null &&
+                        registerCall.nameAsString == "register" && registerCall.arguments.size == 2 &&
+                        registerCall.getArgument(1) === applyCall && registerCall.scope.isPresent &&
+                        registryKind(registerCall.scope.orElseThrow()) == registry
+                }) { "Registry higher-order parameter escapes its registration-only contract: $fnParam" }
+            actions += {
+                fnParam.setType(StaticJavaParser.parseType("java.util.function.Function<$argType, java.util.function.Function<net.minecraft.resources.Identifier, $innerResult>>"))
+            }
+            val callers = callsTo(method)
+            require(callers.isNotEmpty() || unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == method.nameAsString }) {
+                "Registry supplier wrapper has no source callers: $signature"
+            }
+            for (caller in callers) higherOrderArgument(caller.getArgument(fnIndex), registry)
+        }
+
+        private fun higherOrderArgument(argument: Expression, registry: String) {
+            if (argument is LambdaExpr && argument.parameters.size == 1) {
+                val returns = if (argument.body is ExpressionStmt) listOf((argument.body as ExpressionStmt).expression)
+                else argument.body.findAll(ReturnStmt::class.java).filter {
+                    it.findAncestor(LambdaExpr::class.java).orElse(null) === argument
+                }.map { it.expression.orElseThrow() }
+                require(returns.isNotEmpty()) { "Higher-order registry lambda has no explicit return: $argument" }
+                returns.forEach { factory(it, registry) }
+                return
+            }
+            require(argument is MethodReferenceExpr && argument.scope.isTypeExpr) {
+                "Higher-order registry factory needs an explicit lambda or static method reference: $argument"
+            }
+            val scope = argument.scope.asTypeExpr().type
+            val text = scope.toString()
+            require(!JavaParserFactory.getContext(argument.scope, types).solveSymbol(text.substringBefore('.')).isSolved) {
+                "Higher-order registry method reference scope is a value: $argument"
+            }
+            val qualified = scope.resolve().asReferenceType().qualifiedName
+            val owner = unit.findAll(ClassOrInterfaceDeclaration::class.java).singleOrNull { it.fullyQualifiedName.orElse(null) == qualified }
+                ?: throw IllegalArgumentException("Higher-order registry method reference lacks source ownership in this unit: $argument")
+            val helperMethod = owner.methods.singleOrNull {
+                it.nameAsString == argument.identifier && it.parameters.size == 1 && it.isPrivate && it.isStatic && it.body.isPresent
+            } ?: throw IllegalArgumentException("Higher-order registry method reference needs a unique private static one-argument source method: $argument")
+            val retType = helperMethod.type as? com.github.javaparser.ast.type.ClassOrInterfaceType
+            val retInner = retType?.takeIf {
+                runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == "java.util.function.Supplier"
+            }?.typeArguments?.orElse(null)?.singleOrNull()
+                ?: throw IllegalArgumentException("Higher-order registry helper must return Supplier<...>: $helperMethod")
+            higherOrderRefs += argument
+            val helperSignature = helperMethod.resolve().qualifiedSignature
+            if (higherOrderHelpers.containsKey(helperSignature)) return
+            higherOrderHelpers[helperSignature] = helperMethod
+            actions += {
+                helperMethod.setType(StaticJavaParser.parseType("java.util.function.Function<net.minecraft.resources.Identifier, $retInner>"))
+            }
+            val returns = helperMethod.body.orElseThrow().findAll(ReturnStmt::class.java).filter {
+                it.findAncestor(MethodDeclaration::class.java).orElse(null) === helperMethod &&
+                    it.findAncestor(LambdaExpr::class.java).isEmpty
+            }
+            require(returns.isNotEmpty()) { "Higher-order registry helper has no explicit return: $helperMethod" }
+            returns.forEach { factory(it.expression.orElseThrow(), registry) }
         }
 
         /**

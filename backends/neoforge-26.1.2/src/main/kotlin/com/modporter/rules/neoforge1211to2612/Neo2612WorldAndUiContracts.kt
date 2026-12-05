@@ -48,6 +48,17 @@ internal object Neo2612WorldAndUiContracts {
     private const val FLOWING_FLUID = "net.minecraft.world.level.material.FlowingFluid"
     private const val BUCKET_PICKUP = "net.minecraft.world.level.block.BucketPickup"
     private const val BUCKET_ITEM = "net.minecraft.world.item.BucketItem"
+    private const val LIQUID_BLOCK_CONTAINER = "net.minecraft.world.level.block.LiquidBlockContainer"
+    private const val CAULDRON_INTERACTION = "net.minecraft.core.cauldron.CauldronInteraction"
+    private const val CAULDRON_INTERACTIONS = "net.minecraft.core.cauldron.CauldronInteractions"
+    private const val BANNER_PATTERN_ITEM = "net.minecraft.world.item.BannerPatternItem"
+    private const val DATA_COMPONENTS = "net.minecraft.core.component.DataComponents"
+    private const val MOB = "net.minecraft.world.entity.Mob"
+    private const val BLOCK_BEHAVIOUR = "net.minecraft.world.level.block.state.BlockBehaviour"
+    private const val I_BLOCK_EXTENSION = "net.neoforged.neoforge.common.extensions.IBlockExtension"
+    private const val BLOCK_GETTER = "net.minecraft.world.level.BlockGetter"
+    private const val LEVEL_READER = "net.minecraft.world.level.LevelReader"
+    private const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
     private const val DIMENSION_TYPE = "net.minecraft.world.level.dimension.DimensionType"
     private const val ENTITY = "net.minecraft.world.entity.Entity"
     private const val I_ENTITY_EXTENSION = "net.neoforged.neoforge.common.extensions.IEntityExtension"
@@ -129,7 +140,30 @@ internal object Neo2612WorldAndUiContracts {
         CREATE_CAPABILITY_PROVIDER,
         "getFluidIngredients",
         "manageSource",
-        "provideHandler"
+        "provideHandler",
+        "net.minecraft.world.level.FoliageColor",
+        "getDefaultColor",
+        "getEvergreenColor",
+        "getBirchColor",
+        "getMangroveColor",
+        LIQUID_BLOCK_CONTAINER,
+        "canPlaceLiquid",
+        "addParticle",
+        CAULDRON_INTERACTION,
+        "DYED_ITEM",
+        BANNER_PATTERN_ITEM,
+        "customServerAiStep",
+        "pickUpItem",
+        "isInvulnerableTo",
+        "shouldDropLoot",
+        "causeFallDamage",
+        "getOcclusionShape",
+        "getLightBlock",
+        "getEnchantPowerBonus",
+        "onDestroyedByPlayer",
+        "clientLevel",
+        "setColor",
+        "guiOverlay"
     )
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
@@ -148,7 +182,78 @@ internal object Neo2612WorldAndUiContracts {
         entityMixinHooks(unit, types, actions)
         chunkMapInvokers(unit, types, actions)
         createPortInterop(unit, types, actions)
+        foliageColors(unit, types, actions)
+        addParticleCalls(unit, types, actions)
+        cauldronInteractions(unit, types, actions)
+        bannerPatternItems(unit, actions)
+        entityAndBlockOverrideSignatures(unit, types, actions)
+        clientParticleAndLevelContracts(unit, types, actions)
         return actions
+    }
+
+    private fun clientParticleAndLevelContracts(
+        unit: CompilationUnit,
+        types: TypeSolver,
+        actions: MutableList<Pair<Node, () -> Unit>>
+    ) {
+        for (access in unit.findAll(FieldAccessExpr::class.java)) {
+            if (access.nameAsString != "clientLevel") continue
+            val resolved = runCatching { access.resolve() }.getOrNull() ?: continue
+            if (!resolved.isField || resolved.asField().declaringType().qualifiedName !in setOf(
+                    "net.minecraft.client.player.LocalPlayer",
+                    "net.minecraft.client.player.AbstractClientPlayer"
+                )) continue
+            actions += access to {
+                val scope = access.scope.clone()
+                access.replace(
+                    CastExpr(
+                        StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.multiplayer.ClientLevel"),
+                        MethodCallExpr(scope, "level")
+                    )
+                )
+            }
+        }
+        val removedRenderTypeUses = mutableListOf<MethodCallExpr>()
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            when (call.nameAsString) {
+                "setColor" -> {
+                    if (call.arguments.size != 3 || call.scope.isEmpty) continue
+                    val stmt = call.parentNode.orElse(null) as? ExpressionStmt ?: continue
+                    val scope = call.scope.get()
+                    if (scope !is NameExpr && scope !is FieldAccessExpr) continue
+                    val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() ?: continue
+                    if (owner != "net.minecraft.client.particle.Particle") continue
+                    val varName = uniqueName(usedNames(stmt), "modporterQuad")
+                    actions += stmt to {
+                        val jp = com.github.javaparser.JavaParser(
+                            com.github.javaparser.ParserConfiguration().setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_21)
+                        )
+                        val ifStmt = jp.parseStatement("if (${scope.clone()} instanceof net.minecraft.client.particle.SingleQuadParticle $varName) ;").result.orElseThrow().asIfStmt()
+                        val bodyCall = MethodCallExpr(NameExpr(varName), "setColor", com.github.javaparser.ast.NodeList(call.arguments.map { it.clone() }))
+                        ifStmt.setThenStmt(ExpressionStmt(bodyCall))
+                        stmt.replace(ifStmt)
+                    }
+                }
+                "fill" -> {
+                    if (call.arguments.size != 6) continue
+                    val arg0 = call.getArgument(0) as? MethodCallExpr ?: continue
+                    if (arg0.nameAsString != "guiOverlay" || arg0.arguments.isNotEmpty()) continue
+                    val guiOwner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() ?: continue
+                    if (guiOwner != GUI_GRAPHICS && guiOwner != GUI_GRAPHICS_EXTRACTOR) continue
+                    val rtOwner = runCatching { Neo2612Resolution.method(arg0, types).declaringType().qualifiedName }.getOrNull()
+                    if (rtOwner != null && rtOwner != "net.minecraft.client.renderer.RenderType") continue
+                    removedRenderTypeUses += arg0
+                    actions += call to {
+                        call.getArgument(0).remove()
+                        if (unit.findAll(NameExpr::class.java).none { it.nameAsString == "RenderType" } &&
+                            unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "RenderType" }
+                        ) {
+                            unit.imports.removeIf { !it.isStatic && it.nameAsString == "net.minecraft.client.renderer.RenderType" }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private data class ReloadSpec(val source: String, val target: String, val callName: String)
@@ -163,6 +268,8 @@ internal object Neo2612WorldAndUiContracts {
         if (ownerFqn in CREATE_RELOAD_OWNERS) return
         val modId = Neo2612ModMetadata.supportOwner(project) ?: "modporter"
         val replacedEventTypes = mutableSetOf<String>()
+        val extraEventTypeEdits = mutableListOf<Pair<ClassOrInterfaceType, (ClassOrInterfaceType) -> com.github.javaparser.ast.type.Type>>()
+        val methodOwnedParams = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Parameter, Boolean>())
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.parameters.size != 1) continue
             val parameter = method.getParameter(0)
@@ -192,7 +299,45 @@ internal object Neo2612WorldAndUiContracts {
             val hasSingleImport = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == spec.source }
             fun idExpr(slug: String) = "net.minecraft.resources.Identifier.fromNamespaceAndPath(\"$modId\", \"$slug\")"
             calls.zip(slugs).forEach { (call, slug) ->
+                val lambda = call.getArgument(0) as? com.github.javaparser.ast.expr.LambdaExpr
                 actions += call to {
+                    if (lambda != null && lambda.parameters.size == 6) {
+                        val barrierName = lambda.getParameter(0).nameAsString
+                        val rmName = lambda.getParameter(1).nameAsString
+                        val bgExecName = lambda.getParameter(4).nameAsString
+                        val gameExecName = lambda.getParameter(5).nameAsString
+                        val used = lambda.findAll(NameExpr::class.java).map { it.nameAsString }.toSet() +
+                            lambda.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).map { it.nameAsString }
+                        var sharedName = "modporterSharedState"
+                        var suffix = 2
+                        while (sharedName in used) sharedName = "modporterSharedState${suffix++}"
+                        lambda.setParameters(
+                            com.github.javaparser.ast.NodeList(
+                                Parameter(com.github.javaparser.ast.type.UnknownType(), sharedName),
+                                Parameter(com.github.javaparser.ast.type.UnknownType(), bgExecName),
+                                Parameter(com.github.javaparser.ast.type.UnknownType(), barrierName),
+                                Parameter(com.github.javaparser.ast.type.UnknownType(), gameExecName)
+                            )
+                        )
+                        lambda.setEnclosingParameters(true)
+                        if (lambda.body !is BlockStmt) {
+                            val expr = (lambda.body as? ExpressionStmt)?.expression?.clone()
+                                ?: StaticJavaParser.parseExpression(lambda.body.toString())
+                            lambda.setBody(BlockStmt(com.github.javaparser.ast.NodeList(com.github.javaparser.ast.stmt.ReturnStmt(expr))))
+                        }
+                        val block = lambda.body as BlockStmt
+                        for (w in block.findAll(MethodCallExpr::class.java)) {
+                            if (w.nameAsString == "wait" && w.arguments.size == 1 && w.getArgument(0).isNullLiteralExpr &&
+                                (w.scope.orElse(null) as? NameExpr)?.nameAsString == barrierName) {
+                                w.setTypeArguments(com.github.javaparser.ast.NodeList(StaticJavaParser.parseType("Void")))
+                            }
+                        }
+                        if (block.findAll(NameExpr::class.java).any { it.nameAsString == rmName }) {
+                            block.statements.addFirst(
+                                StaticJavaParser.parseStatement("final net.minecraft.server.packs.resources.ResourceManager $rmName = $sharedName.resourceManager();")
+                            )
+                        }
+                    }
                     call.setName("addListener")
                     call.arguments.addFirst(StaticJavaParser.parseExpression(idExpr(slug)))
                 }
@@ -207,6 +352,19 @@ internal object Neo2612WorldAndUiContracts {
                     }
                 }
             }
+            methodOwnedParams += parameter
+        }
+        // Rewrite remaining references (e.g. Consumer<AddReloadListenerEvent> casts or type args) not already rewritten on a listener method parameter.
+        for (cit in unit.findAll(ClassOrInterfaceType::class.java)) {
+            val parentParam = cit.parentNode.orElse(null) as? Parameter
+            if (parentParam != null && parentParam in methodOwnedParams) continue
+            val fqn = runCatching { cit.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
+            val spec = RELOAD_SPECS.singleOrNull { it.source == fqn } ?: continue
+            replacedEventTypes += spec.source
+            extraEventTypeEdits += cit to { _ -> StaticJavaParser.parseClassOrInterfaceType(spec.target.substringAfterLast('.')) }
+        }
+        if (extraEventTypeEdits.isNotEmpty()) {
+            actions += Neo2612SafeTypeRewriter.planTypeReplacements(unit, extraEventTypeEdits)
         }
         if (replacedEventTypes.isNotEmpty()) actions += unit to {
             for (source in replacedEventTypes) {
@@ -376,16 +534,17 @@ internal object Neo2612WorldAndUiContracts {
 
     private fun bucketUsers(unit: CompilationUnit, actions: MutableList<Pair<Node, () -> Unit>>) {
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
-            if (type.isInterface) continue
             val decl = runCatching { type.resolve() }.getOrNull() ?: continue
             val isPickup = implementsOrExtends(decl, BUCKET_PICKUP)
             val isBucket = implementsOrExtends(decl, BUCKET_ITEM)
-            if (!isPickup && !isBucket) continue
+            val isLiquidContainer = implementsOrExtends(decl, LIQUID_BLOCK_CONTAINER)
+            if (!isPickup && !isBucket && !isLiquidContainer) continue
             for (method in type.methods.filter { !it.isStatic }) {
                 val match = when (method.nameAsString) {
                     "pickupBlock" -> isPickup && method.parameters.size == 4
-                    "emptyContents" -> isBucket && method.parameters.size in 4..5
-                    "playEmptySound" -> isBucket && method.parameters.size == 3
+                    "emptyContents" -> !type.isInterface && isBucket && method.parameters.size in 4..5
+                    "playEmptySound" -> !type.isInterface && isBucket && method.parameters.size == 3
+                    "canPlaceLiquid" -> isLiquidContainer && method.parameters.size == 5 && !method.body.isPresent
                     else -> false
                 }
                 if (match && describe(method.getParameter(0).type) == PLAYER) {
@@ -855,4 +1014,375 @@ internal object Neo2612WorldAndUiContracts {
         while ("$base$idx" in used) idx++
         return "$base$idx"
     }
+
+    private fun foliageColors(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
+        val getters = mapOf(
+            "getDefaultColor" to "FOLIAGE_DEFAULT",
+            "getEvergreenColor" to "FOLIAGE_EVERGREEN",
+            "getBirchColor" to "FOLIAGE_BIRCH",
+            "getMangroveColor" to "FOLIAGE_MANGROVE"
+        )
+        val owner = "net.minecraft.world.level.FoliageColor"
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            val constant = getters[call.nameAsString] ?: continue
+            if (call.arguments.isNotEmpty()) continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (resolved.declaringType().qualifiedName != owner) continue
+            val scope = call.scope.orElse(null)
+            require(scope == null || scope.toString() in setOf("FoliageColor", owner)) {
+                "Static FoliageColor#${call.nameAsString}() call with instance scope needs explicit evaluation order: $call"
+            }
+            actions += call to {
+                val target = if (scope != null) FieldAccessExpr(scope.clone(), constant) else StaticJavaParser.parseExpression("$owner.$constant")
+                call.replace(target)
+            }
+        }
+        for (reference in unit.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java)) {
+            val constant = getters[reference.identifier] ?: continue
+            val resolved = runCatching { reference.resolve() }.getOrNull() ?: continue
+            if (resolved.declaringType().qualifiedName != owner) continue
+            actions += reference to {
+                reference.replace(StaticJavaParser.parseExpression("() -> $owner.$constant"))
+            }
+        }
+    }
+
+    private fun addParticleCalls(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "addParticle" || call.arguments.size != 8) continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (resolved.declaringType().qualifiedName != LEVEL) continue
+            if (runCatching { resolved.getParam(1).type.describe() }.getOrNull() != "boolean") continue
+            actions += call to {
+                call.arguments.add(2, com.github.javaparser.ast.expr.BooleanLiteralExpr(false))
+            }
+        }
+    }
+
+    private fun cauldronInteractions(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
+        val dispatchers = setOf("EMPTY", "WATER", "LAVA", "POWDER_SNOW")
+        val methodFields = mapOf(
+            "DYED_ITEM" to "dyedItemIteration",
+            "BANNER" to "bannerInteraction",
+            "SHULKER_BOX" to "shulkerBoxInteraction",
+            "FILL_WATER" to "fillWaterInteraction",
+            "FILL_LAVA" to "fillLavaInteraction",
+            "FILL_POWDER_SNOW" to "fillPowderSnowInteraction"
+        )
+        val staticMethods = mapOf(
+            "fillBucket" to "fillBucket",
+            "emptyBucket" to "emptyBucket",
+            "bootStrap" to "bootStrap",
+            "newInteractionMap" to "newDispatcher"
+        )
+        val skipped = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Node, Boolean>())
+
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString == "map" && call.arguments.isEmpty()) {
+                val fieldAccess = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                if (fieldAccess.nameAsString !in dispatchers) continue
+                val resolved = runCatching { fieldAccess.resolve() }.getOrNull() ?: continue
+                if (!resolved.isField || resolved.asField().declaringType().qualifiedName != CAULDRON_INTERACTION) continue
+                skipped.add(fieldAccess)
+                val replacement = "$CAULDRON_INTERACTIONS.${fieldAccess.nameAsString}"
+                actions += call to { call.replace(StaticJavaParser.parseExpression(replacement)) }
+                continue
+            }
+            val renamed = staticMethods[call.nameAsString] ?: continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (!resolved.isStatic || resolved.declaringType().qualifiedName != CAULDRON_INTERACTION) continue
+            actions += call to {
+                if (renamed != call.nameAsString) call.setName(renamed)
+                call.setScope(StaticJavaParser.parseExpression(CAULDRON_INTERACTIONS))
+            }
+        }
+
+        for (access in unit.findAll(FieldAccessExpr::class.java)) {
+            if (access in skipped) continue
+            val name = access.nameAsString
+            val resolved = runCatching { access.resolve() }.getOrNull() ?: continue
+            if (!resolved.isField || resolved.asField().declaringType().qualifiedName != CAULDRON_INTERACTION) continue
+            when {
+                name in dispatchers -> {
+                    actions += access to { access.replace(StaticJavaParser.parseExpression("$CAULDRON_INTERACTIONS.$name")) }
+                }
+                name in methodFields -> {
+                    val targetMethod = methodFields.getValue(name)
+                    actions += access to { access.replace(StaticJavaParser.parseExpression("$CAULDRON_INTERACTIONS::$targetMethod")) }
+                }
+            }
+        }
+    }
+
+    private fun bannerPatternItems(unit: CompilationUnit, actions: MutableList<Pair<Node, () -> Unit>>) {
+        for (imp in unit.imports) {
+            if (imp.nameAsString == BANNER_PATTERN_ITEM) {
+                actions += imp to { imp.remove() }
+            }
+        }
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.arguments.size != 2 || creation.anonymousClassBody.isPresent) continue
+            val fqn = runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
+            if (fqn != BANNER_PATTERN_ITEM) continue
+            val tagArg = creation.getArgument(0)
+            val propsArg = creation.getArgument(1)
+            val ctxName = uniqueName(usedNames(creation), "modporterCtx")
+            actions += creation to {
+                val delayedCall = MethodCallExpr(
+                    null,
+                    "delayedComponent",
+                    com.github.javaparser.ast.NodeList(
+                        StaticJavaParser.parseExpression("$DATA_COMPONENTS.PROVIDES_BANNER_PATTERNS"),
+                        StaticJavaParser.parseExpression("$ctxName -> $ctxName.getOrThrow(${tagArg.clone()})")
+                    )
+                )
+                creation.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.item.Item"))
+                creation.arguments.removeAt(0)
+                creation.setArgument(0, delayedCall)
+                delayedCall.setScope(EnclosedExpr(propsArg))
+            }
+        }
+    }
+
+    private fun entityAndBlockOverrideSignatures(
+        unit: CompilationUnit,
+        types: TypeSolver,
+        actions: MutableList<Pair<Node, () -> Unit>>
+    ) {
+        val isMixin = unit.findAll(ClassOrInterfaceDeclaration::class.java).any { cls ->
+            cls.annotations.any { it.nameAsString == "Mixin" }
+        }
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (type.isInterface) continue
+            val decl = runCatching { type.resolve() }.getOrNull() ?: continue
+            val isEntity = implementsOrExtends(decl, ENTITY)
+            val isLiving = implementsOrExtends(decl, LIVING_ENTITY)
+            val isMob = implementsOrExtends(decl, MOB)
+            val isBlock = implementsOrExtends(decl, BLOCK_BEHAVIOUR) || implementsOrExtends(decl, I_BLOCK_EXTENSION)
+            if (!isEntity && !isBlock) continue
+
+            for (method in type.methods.filter { !it.isStatic }) {
+                if (method.annotations.any { it.nameAsString in setOf("Inject", "Redirect", "ModifyVariable", "ModifyArg", "ModifyArgs", "WrapOperation") }) {
+                    continue
+                }
+                val name = method.nameAsString
+                val pCount = method.parameters.size
+                when {
+                    !isMixin && isMob && name == "customServerAiStep" && pCount == 0 -> {
+                        val levelName = uniqueName(usedNames(method), "modporterLevel")
+                        actions += method to {
+                            method.addParameter(SERVER_LEVEL, levelName)
+                            rewriteSuperCalls(method, "customServerAiStep", 0) { call ->
+                                call.addArgument(NameExpr(levelName))
+                            }
+                        }
+                    }
+                    !isMixin && isMob && name == "pickUpItem" && pCount == 1 &&
+                        describe(method.getParameter(0).type) == "net.minecraft.world.entity.item.ItemEntity" -> {
+                        val levelName = uniqueName(usedNames(method), "modporterLevel")
+                        actions += method to {
+                            method.parameters.addFirst(Parameter(StaticJavaParser.parseType(SERVER_LEVEL), levelName))
+                            rewriteSuperCalls(method, "pickUpItem", 1) { call ->
+                                call.arguments.addFirst(NameExpr(levelName))
+                            }
+                        }
+                    }
+                    !isMixin && isLiving && name == "isInvulnerableTo" && pCount == 1 &&
+                        describe(method.getParameter(0).type) == "net.minecraft.world.damagesource.DamageSource" -> {
+                        val levelName = uniqueName(usedNames(method), "modporterLevel")
+                        actions += method to {
+                            method.parameters.addFirst(Parameter(StaticJavaParser.parseType(SERVER_LEVEL), levelName))
+                            rewriteSuperCalls(method, "isInvulnerableTo", 1) { call ->
+                                call.arguments.addFirst(NameExpr(levelName))
+                            }
+                        }
+                    }
+                    !isMixin && isLiving && name == "shouldDropLoot" && pCount == 0 -> {
+                        val levelName = uniqueName(usedNames(method), "modporterLevel")
+                        actions += method to {
+                            method.addParameter(SERVER_LEVEL, levelName)
+                            rewriteSuperCalls(method, "shouldDropLoot", 0) { call ->
+                                call.addArgument(NameExpr(levelName))
+                            }
+                        }
+                    }
+                    !isMixin && isEntity && name == "causeFallDamage" && pCount == 3 &&
+                        method.getParameter(0).typeAsString == "float" &&
+                        method.getParameter(1).typeAsString == "float" &&
+                        describe(method.getParameter(2).type) == "net.minecraft.world.damagesource.DamageSource" -> {
+                        val param = method.getParameter(0)
+                        val origName = param.nameAsString
+                        val body = method.body.orElse(null)
+                        val doubleParam = uniqueName(usedNames(method), "modporterFallDistance")
+                        actions += method to {
+                            param.setType("double")
+                            param.setName(doubleParam)
+                            val nonSuperUses = body?.findAll(NameExpr::class.java)?.filter { use ->
+                                use.nameAsString == origName && !isDirectSuperArg(use, "causeFallDamage")
+                            }.orEmpty()
+                            rewriteSuperCalls(method, "causeFallDamage", 3) { call ->
+                                val arg0 = call.getArgument(0)
+                                if (arg0 is NameExpr && arg0.nameAsString == origName) {
+                                    call.setArgument(0, NameExpr(doubleParam))
+                                }
+                            }
+                            if (nonSuperUses.isNotEmpty() && body != null) {
+                                body.statements.add(0, StaticJavaParser.parseStatement(
+                                    "final float $origName = (float) $doubleParam;"))
+                            }
+                        }
+                    }
+                    isBlock && name == "getOcclusionShape" && pCount == 3 &&
+                        describe(method.getParameter(0).type) == BLOCK_STATE &&
+                        describe(method.getParameter(1).type) == BLOCK_GETTER &&
+                        describe(method.getParameter(2).type) == BLOCK_POS -> {
+                        val p1 = method.getParameter(1)
+                        val p2 = method.getParameter(2)
+                        val body = method.body.orElse(null)
+                        if (body == null || (onlyUsedInSuper(body, p1, "getOcclusionShape") && onlyUsedInSuper(body, p2, "getOcclusionShape"))) {
+                            actions += method to {
+                                p2.remove()
+                                p1.remove()
+                                rewriteSuperCalls(method, "getOcclusionShape", 3) { call ->
+                                    call.getArgument(2).remove()
+                                    call.getArgument(1).remove()
+                                }
+                            }
+                        } else {
+                            actions += method to {
+                                method.annotations.removeIf { it.nameAsString.endsWith("Override") }
+                            }
+                        }
+                    }
+                    isBlock && name == "getLightBlock" && pCount == 3 &&
+                        describe(method.getParameter(0).type) == BLOCK_STATE &&
+                        describe(method.getParameter(1).type) == BLOCK_GETTER &&
+                        describe(method.getParameter(2).type) == BLOCK_POS -> {
+                        val p1 = method.getParameter(1)
+                        val p2 = method.getParameter(2)
+                        val body = method.body.orElse(null)
+                        if (body == null || (onlyUsedInSuper(body, p1, "getLightBlock") && onlyUsedInSuper(body, p2, "getLightBlock"))) {
+                            actions += method to {
+                                method.setName("getLightDampening")
+                                p2.remove()
+                                p1.remove()
+                                rewriteSuperCalls(method, "getLightBlock", 3) { call ->
+                                    call.setName("getLightDampening")
+                                    call.getArgument(2).remove()
+                                    call.getArgument(1).remove()
+                                }
+                            }
+                        }
+                    }
+                    isBlock && name == "getEnchantPowerBonus" && pCount == 3 &&
+                        describe(method.getParameter(0).type) == BLOCK_STATE &&
+                        describe(method.getParameter(1).type) == LEVEL_READER &&
+                        describe(method.getParameter(2).type) == BLOCK_POS -> {
+                        val p1 = method.getParameter(1)
+                        val body = method.body.orElse(null)
+                        if (body == null || paramFitsBlockGetter(body, p1)) {
+                            actions += p1 to { p1.setType(StaticJavaParser.parseType(BLOCK_GETTER)) }
+                        }
+                    }
+                    isBlock && name == "onDestroyedByPlayer" && pCount == 6 &&
+                        describe(method.getParameter(0).type) == BLOCK_STATE &&
+                        describe(method.getParameter(1).type) == LEVEL &&
+                        describe(method.getParameter(2).type) == BLOCK_POS &&
+                        describe(method.getParameter(3).type) == PLAYER &&
+                        method.getParameter(4).typeAsString == "boolean" &&
+                        describe(method.getParameter(5).type) == "net.minecraft.world.level.material.FluidState" -> {
+                        val toolParamName = uniqueName(usedNames(method), "modporterToolStack")
+                        actions += method to {
+                            method.parameters.add(4, Parameter(StaticJavaParser.parseType(ITEM_STACK), toolParamName))
+                            rewriteSuperCalls(method, "onDestroyedByPlayer", 6) { call ->
+                                call.arguments.add(4, NameExpr(toolParamName))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // External / non-super 3-arg BlockBehaviour#getOcclusionShape(state, getter, pos) -> getOcclusionShape(state)
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "getOcclusionShape" || call.arguments.size != 3) continue
+            if (call.scope.orElse(null) is SuperExpr) continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            val owner = resolved.declaringType()
+            val ownerName = owner.qualifiedName
+            val isBlockOwner = ownerName == BLOCK_BEHAVIOUR ||
+                runCatching { owner.allAncestors.any { it.qualifiedName == BLOCK_BEHAVIOUR } }.getOrDefault(false)
+            if (!isBlockOwner) continue
+            val getterArg = call.getArgument(1)
+            val posArg = call.getArgument(2)
+            fun isPure(expr: com.github.javaparser.ast.expr.Expression): Boolean =
+                expr is NameExpr || expr is ThisExpr || expr is com.github.javaparser.ast.expr.FieldAccessExpr ||
+                    expr is com.github.javaparser.ast.expr.LiteralExpr
+            if (!isPure(getterArg) || !isPure(posArg)) continue
+            val ownerDecl = runCatching { resolved.toAst().orElse(null) }.getOrNull() as? MethodDeclaration
+            if (ownerDecl != null) {
+                val p1 = ownerDecl.getParameter(1)
+                val p2 = ownerDecl.getParameter(2)
+                val ownerBody = ownerDecl.body.orElse(null)
+                if (ownerBody != null && (!onlyUsedInSuper(ownerBody, p1, "getOcclusionShape") || !onlyUsedInSuper(ownerBody, p2, "getOcclusionShape"))) {
+                    continue
+                }
+            }
+            actions += call to {
+                call.getArgument(2).remove()
+                call.getArgument(1).remove()
+            }
+        }
+
+        // External 6-arg Block#onDestroyedByPlayer(state, level, pos, player, willHarvest, fluid)
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "onDestroyedByPlayer" || call.arguments.size != 6) continue
+            if (call.scope.orElse(null) is SuperExpr) continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            val owner = resolved.declaringType().qualifiedName
+            if (owner != I_BLOCK_EXTENSION && owner != BLOCK_BEHAVIOUR) continue
+            val playerArg = call.getArgument(3)
+            if (playerArg !is NameExpr && playerArg !is FieldAccessExpr) continue
+            actions += call to {
+                call.arguments.add(4, MethodCallExpr(playerArg.clone(), "getMainHandItem"))
+            }
+        }
+    }
+
+    private fun rewriteSuperCalls(
+        method: MethodDeclaration,
+        methodName: String,
+        argCount: Int,
+        transform: (MethodCallExpr) -> Unit
+    ) {
+        val body = method.body.orElse(null) ?: return
+        for (call in body.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString == methodName && call.arguments.size == argCount && call.scope.orElse(null) is SuperExpr) {
+                transform(call)
+            }
+        }
+    }
+
+    private fun isDirectSuperArg(use: NameExpr, superName: String): Boolean {
+        val parent = use.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        return parent.nameAsString == superName && parent.scope.orElse(null) is SuperExpr
+    }
+
+    private fun onlyUsedInSuper(body: BlockStmt, param: Parameter, superName: String): Boolean =
+        body.findAll(NameExpr::class.java).none { use ->
+            use.nameAsString == param.nameAsString &&
+                runCatching { use.resolve().toAst().orElse(null) }.getOrNull() === param &&
+                !isDirectSuperArg(use, superName)
+        }
+
+    private fun paramFitsBlockGetter(body: BlockStmt, param: Parameter): Boolean =
+        body.findAll(NameExpr::class.java).none { use ->
+            if (use.nameAsString != param.nameAsString) return@none false
+            if (runCatching { use.resolve().toAst().orElse(null) }.getOrNull() !== param) return@none false
+            if (isDirectSuperArg(use, "getEnchantPowerBonus")) return@none false
+            val parent = use.parentNode.orElse(null) as? MethodCallExpr ?: return@none true
+            val resolved = runCatching { parent.resolve() }.getOrNull() ?: return@none true
+            val owner = resolved.declaringType().qualifiedName
+            owner != BLOCK_GETTER && owner != "java.lang.Object"
+        }
 }

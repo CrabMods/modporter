@@ -364,6 +364,63 @@ public final class LegacyServerApis {
     }
 
     /**
+     * 1.21.1 {@code Sheep#getOffspringColor(Animal, Animal)}: mixes parent dye colours in crafting recipes or picks one at random.
+     */
+    public static net.minecraft.world.item.DyeColor offspringColor(
+            net.minecraft.world.entity.animal.Animal first,
+            net.minecraft.world.entity.animal.Animal second) {
+        if (!(first.level() instanceof ServerLevel serverLevel)) {
+            throw new IllegalStateException("1.21.1 Sheep#getOffspringColor requires a ServerLevel: " + first.level());
+        }
+        return net.minecraft.world.item.DyeColor.getMixedColor(
+            serverLevel,
+            ((net.minecraft.world.entity.animal.sheep.Sheep) first).getColor(),
+            ((net.minecraft.world.entity.animal.sheep.Sheep) second).getColor());
+    }
+
+    /** Overload for explicit receiver calls that preserves receiver evaluation before the 26.1.2 colour mix. */
+    public static net.minecraft.world.item.DyeColor offspringColor(
+            net.minecraft.world.entity.animal.sheep.Sheep receiver,
+            net.minecraft.world.entity.animal.Animal first,
+            net.minecraft.world.entity.animal.Animal second) {
+        java.util.Objects.requireNonNull(receiver);
+        return offspringColor(first, second);
+    }
+
+    /**
+     * 1.21.1 {@code LivingEntity#isDamageSourceBlocked(DamageSource)}: pure query matching 26.1.2
+     * {@code LivingEntity#applyItemBlocking} without durability or cooldown side effects.
+     */
+    public static boolean damageSourceBlocked(
+            net.minecraft.world.entity.LivingEntity entity,
+            net.minecraft.world.damagesource.DamageSource source) {
+        net.minecraft.world.item.ItemStack blocking = entity.getItemBlockingWith();
+        if (blocking == null) {
+            return false;
+        }
+        net.minecraft.world.item.component.BlocksAttacks blocksAttacks =
+            blocking.get(net.minecraft.core.component.DataComponents.BLOCKS_ATTACKS);
+        if (blocksAttacks == null || blocksAttacks.bypassedBy().map(set -> set.contains(source.typeHolder())).orElse(false)) {
+            return false;
+        }
+        if (source.getDirectEntity() instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow
+                && arrow.getPierceLevel() > 0) {
+            return false;
+        }
+        net.minecraft.world.phys.Vec3 sourcePos = source.getSourcePosition();
+        double angle;
+        if (sourcePos != null) {
+            net.minecraft.world.phys.Vec3 view = entity.calculateViewVector(0.0F, entity.getYHeadRot());
+            net.minecraft.world.phys.Vec3 delta = sourcePos.subtract(entity.position());
+            delta = new net.minecraft.world.phys.Vec3(delta.x, 0.0D, delta.z).normalize();
+            angle = Math.acos(delta.dot(view));
+        } else {
+            angle = Math.PI;
+        }
+        return blocksAttacks.resolveBlockedDamage(source, 1.0F, angle) > 0.0F;
+    }
+
+    /**
      * 1.21.1 {@code BorderChangeListener.DelegateBorderChangeListener} (BorderChangeListener.java:18-56): every change of the
      * observed border is applied to {@code worldBorder} through the same setter.
      */

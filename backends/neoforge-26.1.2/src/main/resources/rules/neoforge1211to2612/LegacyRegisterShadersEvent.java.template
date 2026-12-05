@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.Consumer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.server.packs.resources.ResourceProvider;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.Event;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.ModList;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.event.IModBusEvent;
+import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+
+/** 1.21.1 {@code RegisterShadersEvent} facade dispatched during {@code FMLClientSetupEvent}. */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyRegisterShadersEvent extends Event implements IModBusEvent {
+    private final ResourceProvider resourceProvider;
+
+    public LegacyRegisterShadersEvent(ResourceProvider resourceProvider) {
+        this.resourceProvider = resourceProvider;
+    }
+
+    public ResourceProvider getResourceProvider() {
+        return resourceProvider;
+    }
+
+    public void registerShader(LegacyShaderInstance shader, Consumer<LegacyShaderInstance> onLoaded) {
+        if (onLoaded != null) {
+            onLoaded.accept(shader);
+        }
+    }
+
+    @SubscribeEvent
+    public static void dispatch(FMLClientSetupEvent event) {
+        event.enqueueWork(() -> ModList.get().getModContainerById("@MODID@").ifPresent(container -> {
+            IEventBus bus = container.getEventBus();
+            if (bus != null) {
+                bus.post(new LegacyRegisterShadersEvent(Minecraft.getInstance().getResourceManager()));
+            }
+        }));
+    }
+}

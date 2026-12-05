@@ -73,6 +73,12 @@ public final class LegacyFluidModels {
         return texture == null ? MISSING : texture;
     }
 
+    private static @Nullable Identifier presentOverlay(@Nullable Identifier overlay) {
+        if (overlay == null || MISSING.equals(overlay)) return overlay;
+        Identifier resource = Identifier.fromNamespaceAndPath(overlay.getNamespace(), "textures/" + overlay.getPath() + ".png");
+        return net.minecraft.client.Minecraft.getInstance().getResourceManager().getResource(resource).isPresent() ? overlay : null;
+    }
+
     @SubscribeEvent
     static void registerFluidModels(RegisterFluidModelsEvent event) {
         TEXTURES.clear();
@@ -87,7 +93,7 @@ public final class LegacyFluidModels {
             }
             Identifier still = texture(legacy.getStillTexture());
             Identifier flowing = texture(legacy.getFlowingTexture());
-            Identifier overlay = legacy.getOverlayTexture();
+            Identifier overlay = presentOverlay(legacy.getOverlayTexture());
             event.register(new FluidModel.Unbaked(new Material(still), new Material(flowing), overlay == null ? null : new Material(overlay),
                 LegacyClientFluidTypeExtensions.tint(legacy), LegacyClientFluidTypeExtensions.renderer(legacy)), fluid);
             TEXTURES.put(fluid, new Identifier[] { still, flowing, overlay });

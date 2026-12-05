@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.network.packet.SyncLevelPacket (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import java.util.function.Supplier;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.player.Player;
+import net.neoforged.neoforge.attachment.AttachmentType;
+import org.apache.commons.lang3.tuple.Triple;
+
+public abstract class @CLASS@<T extends @INBT_SYNCHABLE@> extends @SYNC_PACKET@ {
+    public @CLASS@(Triple<String, @INBT_SYNCHABLE@.Type, Object> values) {
+        super(values);
+    }
+
+    public @CLASS@(String key, @INBT_SYNCHABLE@.Type type, Object value) {
+        super(key, type, value);
+    }
+
+    public static <T extends @INBT_SYNCHABLE@> void execute(@CLASS@<T> packet, Player player) {
+        if (player != null && player.level().getServer() != null && packet.value != null) {
+            @ATTACHMENT_UTIL@.syncLevelCapability(packet, player, packet.key, packet.value, false);
+        } else if (packet.value != null && ClientSide.ready()) {
+            @ATTACHMENT_UTIL@.syncLevelCapability(packet, player, packet.key, packet.value, true);
+        }
+    }
+
+    public abstract Supplier<AttachmentType<T>> getAttachment();
+
+    private static final class ClientSide {
+        static boolean ready() {
+            Minecraft mc = Minecraft.getInstance();
+            return mc.player != null && mc.level != null;
+        }
+    }
+}

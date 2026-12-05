@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.reflect.Field;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.StringSplitter;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.core.ClientAsset;
+import net.minecraft.network.chat.FormattedText;
+import net.minecraft.network.chat.Style;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.level.biome.Biome;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+import org.jspecify.annotations.Nullable;
+
+/** 1.21.1 {@code StringSplitter#componentStyleAtWidth}, {@code KeyMapping.Category}, screen/skin/inventory helpers on 26.1.2. */
+public final class LegacyClientUiCompat {
+    private static final ConcurrentHashMap<String, net.minecraft.client.KeyMapping.Category> KEY_CATEGORIES = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Class<?>, Field> SLIM_FIELDS = new ConcurrentHashMap<>();
+
+    private LegacyClientUiCompat() {}
+
+    public static net.minecraft.client.KeyMapping.Category keyCategory(String defaultNamespace, String category) {
+        return switch (category) {
+            case "key.categories.movement" -> net.minecraft.client.KeyMapping.Category.MOVEMENT;
+            case "key.categories.misc" -> net.minecraft.client.KeyMapping.Category.MISC;
+            case "key.categories.multiplayer" -> net.minecraft.client.KeyMapping.Category.MULTIPLAYER;
+            case "key.categories.gameplay" -> net.minecraft.client.KeyMapping.Category.GAMEPLAY;
+            case "key.categories.inventory" -> net.minecraft.client.KeyMapping.Category.INVENTORY;
+            case "key.categories.creative" -> net.minecraft.client.KeyMapping.Category.CREATIVE;
+            case "key.categories.spectator" -> net.minecraft.client.KeyMapping.Category.SPECTATOR;
+            case "key.categories.debug" -> net.minecraft.client.KeyMapping.Category.DEBUG;
+            default -> KEY_CATEGORIES.computeIfAbsent(category, key -> {
+                String clean = key.startsWith("key.categories.") ? key.substring("key.categories.".length())
+                    : (key.startsWith("key.") ? key.substring("key.".length()) : key);
+                String ns = defaultNamespace;
+                String path = clean;
+                int dot = clean.indexOf('.');
+                if (dot > 0 && dot < clean.length() - 1) {
+                    ns = clean.substring(0, dot);
+                    path = clean.substring(dot + 1);
+                }
+                ns = ns.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9_.-]", "_");
+                path = path.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9/._-]", "_");
+                if (ns.isEmpty()) ns = "mod";
+                if (path.isEmpty()) path = "general";
+                net.minecraft.resources.Identifier id = net.minecraft.resources.Identifier.fromNamespaceAndPath(ns, path);
+                try {
+                    return net.minecraft.client.KeyMapping.Category.register(id);
+                } catch (IllegalArgumentException ignored) {
+                    return new net.minecraft.client.KeyMapping.Category(id);
+                }
+            });
+        };
+    }
+
+    public static @Nullable Style componentStyleAtWidth(StringSplitter splitter, FormattedText text, int maxWidth) {
+        if (maxWidth < 0) {
+            return null;
+        }
+        final float[] width = { 0.0F };
+        Optional<Style> found = text.visit((style, part) -> {
+            int len = part.length();
+            for (int i = 0; i < len; ) {
+                int cp = part.codePointAt(i);
+                String ch = new String(Character.toChars(cp));
+                width[0] += splitter.stringWidth(FormattedText.of(ch, style));
+                if (width[0] > maxWidth) {
+                    return Optional.of(style);
+                }
+                i += Character.charCount(cp);
+            }
+            return Optional.empty();
+        }, Style.EMPTY);
+        return found.orElse(null);
+    }
+
+    public static void forceSetScreen(Minecraft mc, @Nullable Screen screen) {
+        if (screen == null) {
+            mc.setScreen(null);
+        } else {
+            mc.setScreenAndShow(screen);
+        }
+    }
+
+    public static double getClearColorScale(ClientLevel.ClientLevelData data) {
+        float r = data.voidDarknessOnsetRange();
+        return r <= 0.0F ? 1.0D : (double) (1.0F / r);
+    }
+
+    public static int getFogColor(Biome biome) {
+        Integer color = biome.getAttributes().applyModifier(EnvironmentAttributes.FOG_COLOR, 0xC0D8FF);
+        return color == null ? 0xC0D8FF : color;
+    }
+
+    public static void renderEntityInInventory(
+        GuiGraphicsExtractor graphics,
+        float x,
+        float y,
+        float scale,
+        Vector3f translation,
+        Quaternionf pose,
+        @Nullable Quaternionf cameraOrientation,
+        LivingEntity entity
+    ) {
+        EntityRenderState state = Minecraft.getInstance().getEntityRenderDispatcher().extractEntity(entity, 1.0F);
+        state.lightCoords = 15728880;
+        state.shadowPieces.clear();
+        state.shadowRadius = 0.0F;
+        int cx = Math.round(x);
+        int cy = Math.round(y);
+        int half = Math.max(64, Math.round(scale * 3.0F));
+        graphics.entity(state, scale, translation, pose, cameraOrientation, cx - half, cy - half, cx + half, cy + half);
+    }
+
+    public static ClientAsset.@Nullable Texture skinTexture(@Nullable Identifier id) {
+        return id == null ? null : new ClientAsset.ResourceTexture(id);
+    }
+
+    public static boolean isSlimModel(@Nullable Object model) {
+        if (model == null) {
+            return false;
+        }
+        Field field = SLIM_FIELDS.computeIfAbsent(model.getClass(), cls -> {
+            Class<?> cur = cls;
+            while (cur != null) {
+                try {
+                    Field f = cur.getDeclaredField("slim");
+                    f.setAccessible(true);
+                    return f;
+                } catch (NoSuchFieldException ignored) {
+                    cur = cur.getSuperclass();
+                }
+            }
+            return null;
+        });
+        if (field == null) {
+            return false;
+        }
+        try {
+            return field.getBoolean(model);
+        } catch (IllegalAccessException e) {
+            return false;
+        }
+    }
+}

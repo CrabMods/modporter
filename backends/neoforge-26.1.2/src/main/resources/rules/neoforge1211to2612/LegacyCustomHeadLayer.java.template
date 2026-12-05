@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
+import java.util.function.Function;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.HeadedModel;
+import net.minecraft.client.model.geom.EntityModelSet;
+import net.minecraft.client.model.object.skull.SkullModelBase;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.blockentity.SkullBlockRenderer;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.util.Util;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.monster.zombie.ZombieVillager;
+import net.minecraft.world.entity.npc.villager.Villager;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ResolvableProfile;
+import net.minecraft.world.level.block.AbstractSkullBlock;
+import net.minecraft.world.level.block.SkullBlock;
+
+/** 1.21.1 CustomHeadLayer for legacy living renderers whose model implements HeadedModel. */
+public class LegacyCustomHeadLayer<T extends LivingEntity, M extends LegacyEntityModel<T> & HeadedModel> extends LegacyRenderLayer<T, M> {
+    private final float scaleX;
+    private final float scaleY;
+    private final float scaleZ;
+    private final Function<SkullBlock.Type, SkullModelBase> skullModels;
+
+    public LegacyCustomHeadLayer(LegacyRenderLayerParent<T, M> renderer, EntityModelSet modelSet) {
+        this(renderer, modelSet, 1.0F, 1.0F, 1.0F);
+    }
+
+    public LegacyCustomHeadLayer(LegacyRenderLayerParent<T, M> renderer, EntityModelSet modelSet,
+                                 float scaleX, float scaleY, float scaleZ) {
+        super(renderer);
+        this.scaleX = scaleX;
+        this.scaleY = scaleY;
+        this.scaleZ = scaleZ;
+        this.skullModels = Util.memoize(type -> SkullBlockRenderer.createModel(modelSet, type));
+    }
+
+    @Override
+    public void render(PoseStack poseStack, MultiBufferSource buffer, int packedLight, T entity,
+                       float limbSwing, float limbSwingAmount, float partialTicks, float ageInTicks,
+                       float netHeadYaw, float headPitch) {
+        ItemStack stack = entity.getItemBySlot(EquipmentSlot.HEAD);
+        if (stack.isEmpty()) {
+            return;
+        }
+        Item item = stack.getItem();
+        poseStack.pushPose();
+        poseStack.scale(this.scaleX, this.scaleY, this.scaleZ);
+        boolean villager = entity instanceof Villager || entity instanceof ZombieVillager;
+        if (entity.isBaby() && !(entity instanceof Villager)) {
+            poseStack.translate(0.0F, 0.03125F, 0.0F);
+            poseStack.scale(0.7F, 0.7F, 0.7F);
+            poseStack.translate(0.0F, 1.0F, 0.0F);
+        }
+        this.getParentModel().getHead().translateAndRotate(poseStack);
+        if (item instanceof BlockItem blockItem && blockItem.getBlock() instanceof AbstractSkullBlock skullBlock) {
+            poseStack.scale(1.1875F, -1.1875F, -1.1875F);
+            if (villager) {
+                poseStack.translate(0.0F, 0.0625F, 0.0F);
+            }
+            if (!(buffer instanceof LegacyEntityBuffers submission)) {
+                poseStack.popPose();
+                throw new IllegalStateException("Legacy custom head rendering needs the buffers of a legacy entity submission");
+            }
+            SkullBlock.Type type = skullBlock.getType();
+            SkullModelBase skullModel = this.skullModels.apply(type);
+            RenderType renderType = resolveSkullRenderType(stack, type);
+            poseStack.translate(-0.5D, 0.0D, -0.5D);
+            SkullBlockRenderer.submitSkull(limbSwing, poseStack, submission.collector(), packedLight,
+                skullModel, renderType, submission.outlineColor(), null);
+        } else if (!isLegacyEquippableHead(stack)) {
+            translateToHead(poseStack, villager);
+            if (!(entity instanceof ArmorStand armorStand) || !armorStand.isSmall()) {
+                LegacyEntityItemRenderer.instance().renderStatic(
+                    entity, stack, ItemDisplayContext.HEAD, false, poseStack, buffer, entity.level(),
+                    packedLight, OverlayTexture.NO_OVERLAY, entity.getId());
+            }
+        }
+        poseStack.popPose();
+    }
+
+    private static boolean isLegacyEquippableHead(ItemStack stack) {
+        var equippable = stack.get(DataComponents.EQUIPPABLE);
+        return equippable != null && equippable.slot() == EquipmentSlot.HEAD;
+    }
+
+    private static RenderType resolveSkullRenderType(ItemStack stack, SkullBlock.Type type) {
+        if (type == SkullBlock.Types.PLAYER) {
+            ResolvableProfile profile = stack.get(DataComponents.PROFILE);
+            if (profile != null) {
+                return Minecraft.getInstance().playerSkinRenderCache().getOrDefault(profile).renderType();
+            }
+        }
+        return SkullBlockRenderer.getSkullRenderType(type, null);
+    }
+
+    public static void translateToHead(PoseStack poseStack, boolean isVillager) {
+        poseStack.translate(0.0F, -0.25F, 0.0F);
+        poseStack.mulPose(Axis.YP.rotationDegrees(180.0F));
+        poseStack.scale(0.625F, -0.625F, -0.625F);
+        if (isVillager) {
+            poseStack.translate(0.0F, 0.1875F, 0.0F);
+        }
+    }
+}

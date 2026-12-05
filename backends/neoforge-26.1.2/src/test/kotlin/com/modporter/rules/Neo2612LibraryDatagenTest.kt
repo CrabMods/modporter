@@ -510,4 +510,38 @@ class Neo2612LibraryDatagenTest {
         val result = run(source, stubs)
         assertTrue(result.errors.any { "is compared with BuiltInLootTables.EMPTY (absent in 26.1.2) but its receiver has no proven type" in it }, result.errors.joinToString())
     }
+
+    @Test fun `instance methods in external RecipeProvider subclasses rewrite static helpers with this registries`() {
+        val source = temp.resolve("ext-sub").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val stubs = temp.resolve("ext-api")
+        api.forEach { (path, value) -> put(stubs, path, value) }
+        put(stubs, "lib/ExtRecipeBase.java", """
+            package lib;
+            public abstract class ExtRecipeBase extends net.minecraft.data.recipes.RecipeProvider {
+                protected net.minecraft.data.recipes.RecipeOutput output;
+                public ExtRecipeBase(net.minecraft.data.PackOutput out, java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> reg) { super(out, reg); }
+                protected static void woodFromLogs(net.minecraft.data.recipes.RecipeOutput out, net.minecraft.world.level.ItemLike wood, net.minecraft.world.level.ItemLike log) {}
+            }
+        """)
+        val mod = put(source, "src/main/java/example/ModRecipes.java", """
+            package example;
+            import java.util.concurrent.CompletableFuture;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.data.recipes.RecipeOutput;
+            import net.minecraft.world.level.ItemLike;
+            class ModRecipes extends lib.ExtRecipeBase {
+                ModRecipes(PackOutput out, CompletableFuture<HolderLookup.Provider> reg) { super(out, reg); }
+                @Override protected void buildRecipes(RecipeOutput out) {
+                    net.minecraft.data.recipes.RecipeProvider.twoByTwoPacker(out, net.minecraft.data.recipes.RecipeCategory.BUILDING_BLOCKS, (ItemLike) null, (ItemLike) null);
+                }
+            }
+        """)
+        val result = run(source, stubs)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = mod.readText()
+        assertTrue(text.contains("new com.modporter.generated.example.v2612.datagen.LegacyRecipeHelpers(this.registries, out).twoByTwoPacker("), text)
+        assertTrue(text.contains("protected void buildRecipes("), text)
+    }
 }

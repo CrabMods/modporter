@@ -422,16 +422,16 @@ try {
     if ($Lane -eq 'client' -and $noItemRegistrations) {
         $auditArguments.NoItemRegistrations = $true
     }
+    if (-not [string]::IsNullOrWhiteSpace($InputRoot)) {
+        $auditArguments.InputModuleRoot = if ($SourceModule) {
+            Join-Path $InputRoot $SourceModule.Replace('/', '\')
+        } else {
+            $InputRoot
+        }
+    }
     if ($Lane -eq 'client') {
         if (-not [string]::IsNullOrWhiteSpace($AcceptedClientLog)) {
             $auditArguments.AcceptedClientLog = $AcceptedClientLog
-        }
-        if (-not [string]::IsNullOrWhiteSpace($InputRoot)) {
-            $auditArguments.InputModuleRoot = if ($SourceModule) {
-                Join-Path $InputRoot $SourceModule.Replace('/', '\')
-            } else {
-                $InputRoot
-            }
         }
         if (-not [string]::IsNullOrWhiteSpace($PortCatalog)) {
             $auditArguments.PortCatalog = $PortCatalog

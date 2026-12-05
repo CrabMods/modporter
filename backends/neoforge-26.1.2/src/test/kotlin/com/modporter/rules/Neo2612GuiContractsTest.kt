@@ -43,7 +43,8 @@ class Neo2612GuiContractsTest {
                 public void pushPose() {} public void popPose() {}
                 public void translate(float x, float y, float z) {} public void translate(double x, double y, double z) {}
                 public void scale(float x, float y, float z) {} public void mulPose(Object rotation) {}
-                public Object last() { return null; }
+                public Pose last() { return new Pose(); }
+                public static class Pose { public Object pose() { return null; } }
             }
         """,
         "com/mojang/math/Axis.java" to """
@@ -55,7 +56,7 @@ class Neo2612GuiContractsTest {
                 default Object rotationDegrees(float angle) { return this.rotation(angle * (float) (Math.PI / 180.0)); }
             }
         """,
-        "com/mojang/blaze3d/systems/RenderSystem.java" to "package com.mojang.blaze3d.systems; public class RenderSystem { public static void enableDepthTest() {} public static void disableDepthTest() {} }",
+        "com/mojang/blaze3d/systems/RenderSystem.java" to "package com.mojang.blaze3d.systems; public class RenderSystem { public static void enableDepthTest() {} public static void disableDepthTest() {} public static Object getModelViewMatrix() { return null; } }",
         "net/minecraft/client/gui/GuiGraphics.java" to """
             package net.minecraft.client.gui;
             public class GuiGraphics {
@@ -543,5 +544,32 @@ class Neo2612GuiContractsTest {
         refuses("guioffset", "Screens.java", screens.replace("int color =", "graphics.renderItem(stack, x, y, 0, 100); int color ="),
             "raises the item model by its guiOffset")
         refuses("nooverlay", "Screens.java", screens.replace("graphics.renderFakeItem(stack, x, y);", ""), "raises GUI geometry by 200.0 in z")
+    }
+
+    @Test fun `dead local PoseStack reading GUI pose matrix is removed`() {
+        val deadPose = """
+            package example;
+            import com.mojang.blaze3d.systems.RenderSystem;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.gui.GuiGraphics;
+            public class DeadPose {
+                void draw(GuiGraphics graphics) {
+                    PoseStack modelView = new PoseStack();
+                    modelView.mulPose(RenderSystem.getModelViewMatrix());
+                    modelView.pushPose();
+                    modelView.mulPose(graphics.pose().last().pose());
+                    renderEntity();
+                    modelView.popPose();
+                }
+                void renderEntity() {}
+            }
+        """.trimIndent()
+        val root = project("dead-pose", mapOf("DeadPose.java" to deadPose))
+        val result = pass(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = root.resolve("src/main/java/example/DeadPose.java").readText()
+        assertFalse(out.contains("modelView"), out)
+        assertFalse(out.contains("graphics.pose()"), out)
+        assertTrue(out.contains("renderEntity();"), out)
     }
 }

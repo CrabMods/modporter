@@ -91,6 +91,10 @@ RULES = {
         'The exact generated LegacyAirLootItem registers its native singleton codec and emits new ItemStack(Items.AIR), '
         'as the source LootItem did. Only the AIR entry discriminator/name change; weight, quality, conditions, '
         'functions and containing pools are retained. The generated source must equal the reviewed template.'),
+    'loot-empty-nested-table': (
+        '1.21.1 NestedLootTable.lootTableReference(BuiltInLootTables.EMPTY) writes {"type": "minecraft:loot_table", '
+        '"value": "minecraft:empty"} and 26.1.2 EmptyLootItem.emptyItem() writes {"type": "minecraft:empty"}; '
+        'both emit zero items while retaining weight, quality, conditions and functions (BuiltInLootTables.EMPTY was removed in 26.1.2).'),
 }
 
 
@@ -260,6 +264,14 @@ def normalize_recipe(recipe, where, applied, trim_patterns=None):
                 result[name] = ingredient(recipe[name], f'{where}#{name}', applied)
         if json.dumps(result, sort_keys=True) != before:
             applied['recipe-ingredient-holder-set'] = applied.get('recipe-ingredient-holder-set', 0) + 1
+    elif (isinstance(recipe.get('pattern'), list) and recipe['pattern'] and
+          all(isinstance(row, str) for row in recipe['pattern']) and
+          isinstance(recipe.get('key'), dict) and recipe['key'] and
+          all(isinstance(k, str) and len(k) == 1 and isinstance(v, (dict, list)) for k, v in recipe['key'].items())):
+        before = json.dumps(result, sort_keys=True)
+        result['key'] = {key: ingredient(value, f'{where}#key.{key}', applied) for key, value in recipe['key'].items()}
+        if json.dumps(result, sort_keys=True) != before:
+            applied['recipe-ingredient-holder-set'] = applied.get('recipe-ingredient-holder-set', 0) + 1
     result = create_processing_inputs(result, where, applied, source=True)
     if kind == 'minecraft:smithing_trim':
         template = result.get('template')
@@ -303,12 +315,18 @@ def normalize(kind, value, where, applied, air_type=None, trim_patterns=None):
                 walk(child)
         elif isinstance(node, dict):
             for key, children in node.items():
-                if air_type and key in ('entries', 'children') and isinstance(children, list):
+                if key in ('entries', 'children') and isinstance(children, list):
                     for entry in children:
-                        if isinstance(entry, dict) and entry.get('type') in ('item', 'minecraft:item') and entry.get('name') in ('air', 'minecraft:air'):
+                        if not isinstance(entry, dict):
+                            continue
+                        if air_type and entry.get('type') in ('item', 'minecraft:item') and entry.get('name') in ('air', 'minecraft:air'):
                             entry['type'] = air_type
                             del entry['name']
                             applied['loot-air-native-entry'] = applied.get('loot-air-native-entry', 0) + 1
+                        elif entry.get('type') in ('loot_table', 'minecraft:loot_table') and entry.get('value') in ('empty', 'minecraft:empty'):
+                            entry['type'] = 'minecraft:empty'
+                            del entry['value']
+                            applied['loot-empty-nested-table'] = applied.get('loot-empty-nested-table', 0) + 1
                 walk(children)
     walk(result)
     return result

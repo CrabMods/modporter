@@ -248,6 +248,42 @@ class Neo2612DependencyPolicyTest {
         assertTrue(result.errors.any { it.contains("Property ponder_version must change") && it.contains("build.gradle:") }, result.errors.joinToString())
     }
 
+    @Test fun `managed property mismatch in multi-placeholder segment literalizes segment without mutating properties`() {
+        val root = project("managed-segment", "    implementation \"example.lib:helper:${'$'}{minecraft_version}-${'$'}{helper_version}\"",
+            "minecraft_version=1.21.1\nneo_version=21.1.228\nhelper_version=4.2.0\n")
+        put(root, "src/main/resources/META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"example\"\n[[dependencies.example]]\nmodId=\"helper\"\nversionRange=\"[${'$'}{minecraft_version}-${'$'}{helper_version},)\"\n")
+        val artifact = put(temp, "ports-managed/maven/org/example/ports/helper-port/4.2.0-26.1.2-modporter.1/helper-port-4.2.0-26.1.2-modporter.1.jar", "fixture")
+        val receipt = put(temp, "ports-managed/r.json", "{\"fixture\":true}")
+        fun sha(path: Path) = java.security.MessageDigest.getInstance("SHA-256").digest(path.readBytes()).joinToString("") { "%02x".format(it) }
+        val catalogFile = put(
+            temp,
+            "ports-managed/ports.json",
+            """{"schemaVersion":1,"candidates":[{"sourceModule":"example.lib:helper","targetPlatform":"neoforge@26.1.2","coordinate":"org.example.ports:helper-port:4.2.0-26.1.2-modporter.1","repository":"maven","sha256":"${sha(artifact)}","upstreamUrl":"https://example.invalid/helper","sourceRevision":"${"c".repeat(40)}","license":"MIT","packagePrefixes":["example.lib."],"validationReceipt":"r.json","validationReceiptSha256":"${sha(receipt)}"}]}"""
+        )
+        val catalog = PortCandidateCatalog.load(catalogFile)
+        val depRule = Neo2612Dependencies(context().target.coordinate, catalog)
+        val build = root.resolve("build.gradle")
+        val blocks: (String) -> List<IntRange> = { src ->
+            val code = SourceMask.mask(src)
+            Regex("""\bdependencies\s*\{""").findAll(code).map { it.range.first..matchingBrace(code, it.range.last) }.toList()
+        }
+        val plan = depRule.plan(root, listOf(root), root, blocks, emptyList(), mapOf("minecraft_version" to "26.1.2"))
+        assertTrue(plan.errors.isEmpty(), plan.errors.joinToString())
+        assertTrue(plan.propertyUpdates.isEmpty(), plan.propertyUpdates.toString())
+        val migrated = depRule.migrate(build.readText(), blocks(build.readText()), false, plan)
+        assertTrue(migrated.contains("org.example.ports:helper-port:4.2.0-26.1.2-modporter.1"), migrated)
+    }
+
+    private fun matchingBrace(code: String, open: Int): Int {
+        var depth = 1
+        var index = open + 1
+        while (depth != 0 && index < code.length) {
+            if (code[index] == '{') depth++ else if (code[index] == '}') depth--
+            index++
+        }
+        return index - 1
+    }
+
     @Test fun `jarJar version constraints follow the pinned version`() {
         val root = project("jarjar", """
             |    implementation "com.aetherteam.nitrogen:nitrogen_internals:1.21.1-1.1.25-neoforge"

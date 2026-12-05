@@ -85,7 +85,11 @@ public final class LegacyCompositeModel implements LegacyUnbakedGeometry<LegacyC
         if (!(modelGetter instanceof LegacyGeometries.Discovery discovery)) {
             throw new IllegalStateException("1.21.1 CompositeModel#resolveParents with a model getter other than the one ModelBakery handed resolveParents");
         }
-        for (Child child : this.children.values()) child.model().resolveDependencies(discovery.resolver());
+        for (Child child : this.children.values()) {
+            Identifier parent = child.model().parent();
+            if (parent != null) discovery.resolver().markDependency(parent);
+            child.model().resolveDependencies(discovery.resolver());
+        }
     }
 
     @Override

@@ -32,7 +32,8 @@ internal class Neo2612WeatherData(
     units: List<CompilationUnit>,
     private val types: TypeSolver,
     private val mixins: Neo2612GeneratedMixins,
-    private val claimedCall: (MethodCallExpr) -> Boolean = { false }
+    private val claimedCall: (MethodCallExpr) -> Boolean = { false },
+    private val legacyLevelData: Neo2612LegacyLevelData? = null
 ) {
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private var used = false
@@ -86,7 +87,8 @@ internal class Neo2612WeatherData(
                     throw IllegalArgumentException("Cannot classify possible LevelData weather call: $call", failure)
                 }
                 if (!legacySignature(resolved)) continue
-                require(resolved.declaringType().qualifiedName == LEVEL_DATA) {
+                require(resolved.declaringType().qualifiedName in VANILLA_WEATHER_OWNERS ||
+                    legacyLevelData?.isShape(resolved.declaringType()) == true) {
                     "Linked LevelData weather override needs an explicit virtual transport: $call"
                 }
                 val receiver = call.scope.orElse(null)
@@ -114,6 +116,7 @@ internal class Neo2612WeatherData(
             }
             if (!levelDataOwner(resolved.declaringType())) continue
             if (resolved.declaringType().qualifiedName == LEVEL_DATA) continue
+            if (method.nameAsString == "setRaining" && legacyLevelData?.isShape(resolved.declaringType()) == true) continue
             throw IllegalArgumentException(
                 "Source LevelData ${method.nameAsString} declaration is a removed virtual weather override and needs an explicit transport: " +
                     method.declarationAsString
@@ -149,14 +152,24 @@ internal class Neo2612WeatherData(
 
     fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()
 
-    fun generated(): Map<Path, String> = if (!used) emptyMap() else linkedMapOf(
-        project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyDerivedWeatherDataAccess.java") to
-            resource("LegacyDerivedWeatherDataAccess.java.template").replace("@PACKAGE@", pkg),
-        project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyWeatherData.java") to
-            resource("LegacyWeatherData.java.template")
-                .replace("@PACKAGE@", pkg)
-                .replace("@ACCESS@", access)
-    )
+    fun generated(): Map<Path, String> = if (!used) emptyMap() else run {
+        val shapes = legacyLevelData?.proven().orEmpty()
+        val setRainingShapes = shapes.joinToString("") { shape ->
+            if ("setRaining" in shape.setters) "if (data instanceof ${shape.name} legacy) {\n            legacy.setRaining(value);\n            return;\n        }\n        "
+            else "if (data instanceof ${shape.name}) {\n            return;\n        }\n        "
+        }
+        val derivedWeatherShapes = shapes.joinToString("") { " || data instanceof ${it.name}" }
+        linkedMapOf(
+            project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyDerivedWeatherDataAccess.java") to
+                resource("LegacyDerivedWeatherDataAccess.java.template").replace("@PACKAGE@", pkg),
+            project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyWeatherData.java") to
+                resource("LegacyWeatherData.java.template")
+                    .replace("@PACKAGE@", pkg)
+                    .replace("@ACCESS@", access)
+                    .replace("@DATA_WEATHER_SETRAINING@", setRainingShapes)
+                    .replace("@DATA_WEATHER_DERIVED_TYPES@", derivedWeatherShapes)
+        )
+    }
 
     fun notes(): List<ReportNote> = if (!used) emptyList() else listOf(
         ReportNote(
@@ -197,7 +210,9 @@ internal class Neo2612WeatherData(
 
     companion object {
         const val LEVEL_DATA = "net.minecraft.world.level.storage.LevelData"
+        const val PRIMARY_LEVEL_DATA = "net.minecraft.world.level.storage.PrimaryLevelData"
         const val DERIVED_LEVEL_DATA = "net.minecraft.world.level.storage.DerivedLevelData"
+        private val VANILLA_WEATHER_OWNERS = setOf(LEVEL_DATA, PRIMARY_LEVEL_DATA, DERIVED_LEVEL_DATA)
         const val CLIENT_PACKET_LISTENER = "net.minecraft.client.multiplayer.ClientPacketListener"
         private val ARITY = mapOf("isRaining" to 0, "isThundering" to 0, "setRaining" to 1)
         private val LEGACY_DECLARATIONS = ARITY.keys

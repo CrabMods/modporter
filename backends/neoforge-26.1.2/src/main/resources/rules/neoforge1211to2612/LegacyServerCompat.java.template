@@ -1,0 +1,601 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.UUID;
+import net.minecraft.DetectedVersion;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.metadata.pack.PackMetadataSection;
+import net.minecraft.util.InclusiveRange;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.DifficultyInstance;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityReference;
+import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.monster.piglin.PiglinAi;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.BlocksAttacks;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.ServerLevelAccessor;
+import net.minecraft.world.level.storage.LevelData;
+import net.neoforged.neoforge.event.EventHooks;
+import org.jspecify.annotations.Nullable;
+
+public final class LegacyServerCompat {
+    private LegacyServerCompat() {}
+
+    public static PackMetadataSection createPackMetadata(Component description, PackType packType) {
+        return new PackMetadataSection(description, new InclusiveRange<>(DetectedVersion.BUILT_IN.packVersion(packType)));
+    }
+
+    public static void setRespawnPosition(
+        ServerPlayer player,
+        ResourceKey<Level> dimension,
+        @Nullable BlockPos pos,
+        float angle,
+        boolean forced,
+        boolean sendMessage
+    ) {
+        ServerPlayer.RespawnConfig config = pos == null
+            ? null
+            : new ServerPlayer.RespawnConfig(LevelData.RespawnData.of(dimension, pos, angle, 0.0F), forced);
+        player.setRespawnPosition(config, sendMessage);
+    }
+
+    public static @Nullable BlockPos getRespawnPosition(ServerPlayer player) {
+        ServerPlayer.RespawnConfig config = player.getRespawnConfig();
+        return config == null ? null : config.respawnData().pos();
+    }
+
+    public static ResourceKey<Level> getRespawnDimension(ServerPlayer player) {
+        return ServerPlayer.RespawnConfig.getDimensionOrDefault(player.getRespawnConfig());
+    }
+
+    public static float getRespawnAngle(ServerPlayer player) {
+        ServerPlayer.RespawnConfig config = player.getRespawnConfig();
+        return config == null ? 0.0F : config.respawnData().yaw();
+    }
+
+    public static boolean isRespawnForced(ServerPlayer player) {
+        ServerPlayer.RespawnConfig config = player.getRespawnConfig();
+        return config != null && config.forced();
+    }
+
+    public static void kill(Entity entity) {
+        if (entity.level() instanceof ServerLevel sl) {
+            entity.kill(sl);
+        } else {
+            entity.discard();
+        }
+    }
+
+    public static DifficultyInstance getCurrentDifficultyAt(LevelReader level, BlockPos pos) {
+        if (level instanceof ServerLevelAccessor sla) {
+            return sla.getCurrentDifficultyAt(pos);
+        }
+        if (level instanceof Level lvl) {
+            return new DifficultyInstance(lvl.getDifficulty(), lvl.getOverworldClockTime(), 0L, 0.0F);
+        }
+        return new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
+    }
+
+    public static void setOwnerUUID(TamableAnimal animal, @Nullable UUID uuid) {
+        animal.setOwnerReference(uuid == null ? null : EntityReference.of(uuid));
+    }
+
+    public static void disableShield(Player player) {
+        if (player.level() instanceof ServerLevel sl) {
+            ItemStack blocking = player.getItemBlockingWith();
+            BlocksAttacks blocksAttacks = blocking != null ? blocking.get(DataComponents.BLOCKS_ATTACKS) : null;
+            if (blocksAttacks != null) {
+                blocksAttacks.disable(sl, player, 5.0F, blocking);
+                return;
+            }
+        }
+        player.getCooldowns().addCooldown(new ItemStack(Items.SHIELD), 100);
+        player.stopUsingItem();
+        player.level().broadcastEntityEvent(player, (byte) 30);
+    }
+
+    public static void angerNearbyPiglins(Player player, boolean angerOnlyIfCanSee) {
+        if (player.level() instanceof ServerLevel sl) {
+            PiglinAi.angerNearbyPiglins(sl, player, angerOnlyIfCanSee);
+        }
+    }
+
+    public static final java.util.concurrent.Executor MAIN_THREAD_EXECUTOR = Runnable::run;
+
+    public static boolean isProfileResolved(net.minecraft.world.item.component.ResolvableProfile profile) {
+        return profile instanceof net.minecraft.world.item.component.ResolvableProfile.Static;
+    }
+
+    public static java.util.concurrent.CompletableFuture<net.minecraft.world.item.component.ResolvableProfile> resolveProfile(
+        net.minecraft.world.item.component.ResolvableProfile profile
+    ) {
+        return java.util.concurrent.CompletableFuture.completedFuture(profile);
+    }
+
+    public static <T> java.util.function.Supplier<T> wrapThreadWithTaskName(String name, java.util.function.Supplier<T> task) {
+        return () -> {
+            Thread thread = Thread.currentThread();
+            String oldName = thread.getName();
+            thread.setName(name);
+            try {
+                return task.get();
+            } finally {
+                thread.setName(oldName);
+            }
+        };
+    }
+
+    public static Runnable wrapThreadWithTaskName(String name, Runnable task) {
+        return () -> {
+            Thread thread = Thread.currentThread();
+            String oldName = thread.getName();
+            thread.setName(name);
+            try {
+                task.run();
+            } finally {
+                thread.setName(oldName);
+            }
+        };
+    }
+
+    public static <T> net.minecraft.core.HolderSet<T> getOrCreateTag(
+        net.minecraft.core.Registry<T> registry,
+        net.minecraft.tags.TagKey<T> tag
+    ) {
+        return registry.get(tag)
+            .<net.minecraft.core.HolderSet<T>>map(named -> named)
+            .orElseGet(net.minecraft.core.HolderSet::empty);
+    }
+
+    public static boolean canEntityGrief(Level level, @Nullable Entity entity) {
+        return level instanceof ServerLevel serverLevel && EventHooks.canEntityGrief(serverLevel, entity);
+    }
+
+    public static java.util.List<com.mojang.authlib.GameProfile> toGameProfiles(
+        java.util.Collection<net.minecraft.server.players.NameAndId> entries
+    ) {
+        return entries.stream()
+            .map(entry -> new com.mojang.authlib.GameProfile(entry.id(), entry.name()))
+            .toList();
+    }
+
+    public static long[] toLongArray(java.util.List<Long> values) {
+        return values.stream().mapToLong(Long::longValue).toArray();
+    }
+
+    public static <T extends net.minecraft.world.entity.Mob> @Nullable T convertTo(
+        net.minecraft.world.entity.Mob mob,
+        net.minecraft.world.entity.EntityType<T> entityType,
+        boolean keepEquipment
+    ) {
+        return mob.convertTo(
+            entityType,
+            net.minecraft.world.entity.ConversionParams.single(mob, keepEquipment, keepEquipment),
+            converted -> {}
+        );
+    }
+
+    public static boolean killedEntity(
+        net.minecraft.world.entity.Entity killer,
+        ServerLevel level,
+        net.minecraft.world.entity.LivingEntity victim
+    ) {
+        return killer.killedEntity(level, victim, victim.damageSources().generic());
+    }
+
+    public static GameProfileCache getProfileCache(net.minecraft.server.MinecraftServer server) {
+        return new GameProfileCache(server.services().nameToIdCache());
+    }
+
+    public static final class GameProfileCache {
+        private final net.minecraft.server.players.UserNameToIdResolver resolver;
+
+        public GameProfileCache(net.minecraft.server.players.UserNameToIdResolver resolver) {
+            this.resolver = resolver;
+        }
+
+        public java.util.Optional<com.mojang.authlib.GameProfile> get(String name) {
+            return this.resolver.get(name).map(entry -> new com.mojang.authlib.GameProfile(entry.id(), entry.name()));
+        }
+
+        public java.util.Optional<com.mojang.authlib.GameProfile> get(UUID id) {
+            return this.resolver.get(id).map(entry -> new com.mojang.authlib.GameProfile(entry.id(), entry.name()));
+        }
+    }
+
+    public static java.util.List<Player> getNearbyPlayers(
+        net.minecraft.world.level.EntityGetter level,
+        net.minecraft.world.entity.ai.targeting.TargetingConditions conditions,
+        net.minecraft.world.entity.LivingEntity source,
+        net.minecraft.world.phys.AABB bb
+    ) {
+        if (level instanceof net.minecraft.server.level.ServerEntityGetter seg) {
+            return seg.getNearbyPlayers(conditions, source, bb);
+        }
+        return java.util.List.of();
+    }
+
+    public static net.minecraft.world.item.DyeItem dyeByColor(net.minecraft.world.item.DyeColor color) {
+        net.minecraft.world.item.Item item = switch (color) {
+            case WHITE -> Items.WHITE_DYE;
+            case ORANGE -> Items.ORANGE_DYE;
+            case MAGENTA -> Items.MAGENTA_DYE;
+            case LIGHT_BLUE -> Items.LIGHT_BLUE_DYE;
+            case YELLOW -> Items.YELLOW_DYE;
+            case LIME -> Items.LIME_DYE;
+            case PINK -> Items.PINK_DYE;
+            case GRAY -> Items.GRAY_DYE;
+            case LIGHT_GRAY -> Items.LIGHT_GRAY_DYE;
+            case CYAN -> Items.CYAN_DYE;
+            case PURPLE -> Items.PURPLE_DYE;
+            case BLUE -> Items.BLUE_DYE;
+            case BROWN -> Items.BROWN_DYE;
+            case GREEN -> Items.GREEN_DYE;
+            case RED -> Items.RED_DYE;
+            case BLACK -> Items.BLACK_DYE;
+        };
+        return (net.minecraft.world.item.DyeItem) item;
+    }
+
+    public static <T> T storeGossips(
+        net.minecraft.world.entity.ai.gossip.GossipContainer gossips,
+        com.mojang.serialization.DynamicOps<T> ops
+    ) {
+        return net.minecraft.world.entity.ai.gossip.GossipContainer.CODEC.encodeStart(ops, gossips).getOrThrow();
+    }
+
+    public static void saveToItem(
+        net.minecraft.world.level.block.entity.BlockEntity blockEntity,
+        ItemStack stack,
+        net.minecraft.core.HolderLookup.Provider registries
+    ) {
+        net.minecraft.util.ProblemReporter.Collector reporter = new net.minecraft.util.ProblemReporter.Collector(blockEntity.problemPath());
+        net.minecraft.world.level.storage.TagValueOutput output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(reporter, registries);
+        blockEntity.saveWithoutMetadata(output);
+        net.minecraft.world.item.BlockItem.setBlockEntityData(stack, blockEntity.getType(), output);
+    }
+
+    public static net.minecraft.network.chat.@Nullable FontDescription fontResource(net.minecraft.resources.@Nullable Identifier id) {
+        return id == null ? null : new net.minecraft.network.chat.FontDescription.Resource(id);
+    }
+
+    public static void setBlockEntityCustomData(ItemStack stack, net.minecraft.nbt.CompoundTag tag) {
+        if (tag == null || tag.isEmpty()) {
+            stack.remove(DataComponents.BLOCK_ENTITY_DATA);
+            return;
+        }
+        net.minecraft.world.level.block.entity.BlockEntityType<?> type = null;
+        String id = tag.getStringOr("id", "");
+        if (!id.isEmpty()) {
+            net.minecraft.resources.Identifier parsed = net.minecraft.resources.Identifier.tryParse(id);
+            if (parsed != null) {
+                type = net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE.getValue(parsed);
+            }
+        }
+        if (type == null && stack.getItem() instanceof net.minecraft.world.item.BlockItem blockItem
+                && blockItem.getBlock() instanceof net.minecraft.world.level.block.EntityBlock entityBlock) {
+            net.minecraft.world.level.block.entity.BlockEntity be = entityBlock.newBlockEntity(
+                BlockPos.ZERO, blockItem.getBlock().defaultBlockState());
+            if (be != null) {
+                type = be.getType();
+            }
+        }
+        if (type != null) {
+            stack.set(DataComponents.BLOCK_ENTITY_DATA, net.minecraft.world.item.component.TypedEntityData.of(type, tag));
+        }
+    }
+
+    public static void setBlockEntityData(ItemStack stack, net.minecraft.world.level.block.entity.BlockEntityType<?> type, net.minecraft.nbt.CompoundTag tag) {
+        if (tag == null || tag.isEmpty()) {
+            stack.remove(DataComponents.BLOCK_ENTITY_DATA);
+        } else {
+            stack.set(DataComponents.BLOCK_ENTITY_DATA, net.minecraft.world.item.component.TypedEntityData.of(type, tag));
+        }
+    }
+
+    public static int getProfilePermissions(net.minecraft.server.MinecraftServer server, com.mojang.authlib.GameProfile profile) {
+        return server.getProfilePermissions(new net.minecraft.server.players.NameAndId(profile)).level().id();
+    }
+
+    public static void setHandDropChance(net.minecraft.world.entity.Mob mob, int index, float chance) {
+        mob.setDropChance(index == 1 ? net.minecraft.world.entity.EquipmentSlot.OFFHAND : net.minecraft.world.entity.EquipmentSlot.MAINHAND, chance);
+    }
+
+    public static void dropHangingItem(net.minecraft.world.entity.decoration.HangingEntity entity, @Nullable Entity breaker) {
+        if (entity.level() instanceof ServerLevel sl) {
+            entity.dropItem(sl, breaker);
+        }
+    }
+
+    public static net.minecraft.world.entity.decoration.@Nullable ItemFrame legacyFrame(ItemStack stack) {
+        return null;
+    }
+
+    public static float getTimeOfDay(net.minecraft.world.level.Level level, float partialTick) {
+        long dayTime = level.dimensionType().defaultClock().isPresent()
+            ? level.getDefaultClockTime()
+            : (level.dimension() == net.minecraft.world.level.Level.NETHER ? 18000L : 6000L);
+        double d0 = net.minecraft.util.Mth.frac((double) dayTime / 24000.0D - 0.25D);
+        double d1 = 0.5D - Math.cos(d0 * Math.PI) / 2.0D;
+        return (float) (d0 * 2.0D + d1) / 3.0F;
+    }
+
+    public static float getTimeOfDay(net.minecraft.world.level.LevelReader level, float partialTick) {
+        if (level instanceof net.minecraft.world.level.Level l) {
+            return getTimeOfDay(l, partialTick);
+        }
+        long dayTime = level.dimensionType().defaultClock().isPresent() ? 0L : 6000L;
+        double d0 = net.minecraft.util.Mth.frac((double) dayTime / 24000.0D - 0.25D);
+        double d1 = 0.5D - Math.cos(d0 * Math.PI) / 2.0D;
+        return (float) (d0 * 2.0D + d1) / 3.0F;
+    }
+
+    public static boolean shouldRenderFace(
+        net.minecraft.world.level.block.state.BlockState state,
+        net.minecraft.world.level.BlockGetter level,
+        BlockPos pos,
+        net.minecraft.core.Direction face,
+        BlockPos neighbourPos
+    ) {
+        net.minecraft.world.level.block.state.BlockState neighbour = level.getBlockState(neighbourPos);
+        net.minecraft.core.Direction opposite = face.getOpposite();
+        if (state.skipRendering(neighbour, face)
+                || neighbour.hidesNeighborFace(level, neighbourPos, state, opposite) && state.supportsExternalFaceHiding()) {
+            return false;
+        }
+        if (!neighbour.canOcclude()) {
+            return true;
+        }
+        net.minecraft.world.phys.shapes.VoxelShape shape = state.getFaceOcclusionShape(face);
+        if (shape.isEmpty()) {
+            return true;
+        }
+        net.minecraft.world.phys.shapes.VoxelShape other = neighbour.getFaceOcclusionShape(opposite);
+        return other.isEmpty() || net.minecraft.world.phys.shapes.Shapes.joinIsNotEmpty(shape, other, net.minecraft.world.phys.shapes.BooleanOp.ONLY_FIRST);
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<java.nio.file.Path, java.nio.file.FileSystem> MOD_JAR_FILESYSTEMS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static java.nio.file.Path findModResource(net.neoforged.neoforgespi.locating.IModFile modFile, String... paths) {
+        java.nio.file.Path fallback = null;
+        for (java.nio.file.Path root : modFile.getContents().getContentRoots()) {
+            java.nio.file.Path candidate = null;
+            if (java.nio.file.Files.isDirectory(root)) {
+                candidate = root;
+                for (String p : paths) {
+                    candidate = candidate.resolve(p);
+                }
+            } else if (java.nio.file.Files.isRegularFile(root)) {
+                java.nio.file.FileSystem fs = MOD_JAR_FILESYSTEMS.computeIfAbsent(root.toAbsolutePath().normalize(), r -> {
+                    try {
+                        return java.nio.file.FileSystems.newFileSystem(r, (ClassLoader) null);
+                    } catch (java.io.IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                });
+                candidate = fs.getPath("/");
+                for (String p : paths) {
+                    candidate = candidate.resolve(p);
+                }
+            }
+            if (candidate != null) {
+                if (fallback == null) {
+                    fallback = candidate;
+                }
+                if (java.nio.file.Files.exists(candidate)) {
+                    return candidate;
+                }
+            }
+        }
+        return fallback != null ? fallback : modFile.getFilePath();
+    }
+
+    public static void checkSlowFallDistance(Entity entity) {
+        if (entity.getDeltaMovement().y > -0.5D && entity.fallDistance > 1.0D) {
+            entity.fallDistance = 1.0D;
+        }
+    }
+
+    public static net.minecraft.world.item.DyeColor getDyeColor(net.minecraft.world.item.DyeItem item) {
+        return item.components().getOrDefault(DataComponents.DYE, net.minecraft.world.item.DyeColor.WHITE);
+    }
+
+    public static @Nullable Player getNearestPlayer(
+        net.minecraft.world.level.EntityGetter level,
+        net.minecraft.world.entity.ai.targeting.TargetingConditions conditions,
+        net.minecraft.world.entity.@Nullable LivingEntity source
+    ) {
+        return level instanceof net.minecraft.server.level.ServerEntityGetter seg ? seg.getNearestPlayer(conditions, source) : null;
+    }
+
+    public static @Nullable Player getNearestPlayer(
+        net.minecraft.world.level.EntityGetter level,
+        net.minecraft.world.entity.ai.targeting.TargetingConditions conditions,
+        net.minecraft.world.entity.@Nullable LivingEntity source,
+        double x,
+        double y,
+        double z
+    ) {
+        return level instanceof net.minecraft.server.level.ServerEntityGetter seg ? seg.getNearestPlayer(conditions, source, x, y, z) : null;
+    }
+
+    public static @Nullable Player getNearestPlayer(
+        net.minecraft.world.level.EntityGetter level,
+        net.minecraft.world.entity.ai.targeting.TargetingConditions conditions,
+        double x,
+        double y,
+        double z
+    ) {
+        return level instanceof net.minecraft.server.level.ServerEntityGetter seg ? seg.getNearestPlayer(conditions, x, y, z) : null;
+    }
+
+    public static <T extends net.minecraft.world.entity.LivingEntity> @Nullable T getNearestEntity(
+        net.minecraft.world.level.EntityGetter level,
+        Class<? extends T> cls,
+        net.minecraft.world.entity.ai.targeting.TargetingConditions conditions,
+        net.minecraft.world.entity.@Nullable LivingEntity source,
+        double x,
+        double y,
+        double z,
+        net.minecraft.world.phys.AABB box
+    ) {
+        if (level instanceof net.minecraft.server.level.ServerEntityGetter seg) {
+            return seg.getNearestEntity(cls, conditions, source, x, y, z, box);
+        }
+        T nearest = null;
+        double bestDist = Double.MAX_VALUE;
+        for (T candidate : level.getEntitiesOfClass(cls, box)) {
+            if (candidate == source || !candidate.isAlive()) {
+                continue;
+            }
+            double d = candidate.distanceToSqr(x, y, z);
+            if (d < bestDist) {
+                bestDist = d;
+                nearest = candidate;
+            }
+        }
+        return nearest;
+    }
+
+    public static java.util.function.Predicate<Entity> mobCanWearArmor(ItemStack stack) {
+        return entity -> entity.isAlive() && entity instanceof net.minecraft.world.entity.LivingEntity living &&
+            (living instanceof Player || (living instanceof net.minecraft.world.entity.Mob mob
+                ? mob.canHoldItem(stack)
+                : living.getItemBySlot(living.getEquipmentSlotForItem(stack)).isEmpty()));
+    }
+
+    public static boolean onFarmlandTrample(
+        Level level,
+        BlockPos pos,
+        net.minecraft.world.level.block.state.BlockState state,
+        double fallDistance,
+        Entity entity
+    ) {
+        return level instanceof ServerLevel sl && net.neoforged.neoforge.common.CommonHooks.onFarmlandTrample(sl, pos, state, fallDistance, entity);
+    }
+
+    public static net.minecraft.util.Unit hideAdditionalTooltip(ItemStack stack) {
+        net.minecraft.world.item.component.TooltipDisplay current =
+            stack.getOrDefault(DataComponents.TOOLTIP_DISPLAY, net.minecraft.world.item.component.TooltipDisplay.DEFAULT);
+        stack.set(DataComponents.TOOLTIP_DISPLAY, current.withHidden(DataComponents.BANNER_PATTERNS, true));
+        return net.minecraft.util.Unit.INSTANCE;
+    }
+
+    public static net.minecraft.world.item.Item.Properties hideAdditionalTooltip(net.minecraft.world.item.Item.Properties properties) {
+        return properties.component(
+            DataComponents.TOOLTIP_DISPLAY,
+            net.minecraft.world.item.component.TooltipDisplay.DEFAULT.withHidden(DataComponents.BANNER_PATTERNS, true)
+        );
+    }
+
+    public static net.minecraft.world.level.block.state.BlockBehaviour.Properties lootFrom(
+        net.minecraft.world.level.block.state.BlockBehaviour.Properties properties,
+        java.util.function.Supplier<? extends net.minecraft.world.level.block.Block> blockSupplier
+    ) {
+        if (blockSupplier instanceof net.neoforged.neoforge.registries.DeferredHolder<?, ?> holder) {
+            return properties.overrideLootTable(java.util.Optional.of(net.minecraft.resources.ResourceKey.create(
+                net.minecraft.core.registries.Registries.LOOT_TABLE,
+                holder.getId().withPrefix("blocks/")
+            )));
+        }
+        return properties.overrideLootTable(blockSupplier.get().getLootTable());
+    }
+
+    public static net.minecraft.world.level.block.state.BlockBehaviour.Properties lootFrom(
+        net.minecraft.world.level.block.state.BlockBehaviour.Properties properties,
+        net.minecraft.world.level.block.Block block
+    ) {
+        return properties.overrideLootTable(block.getLootTable());
+    }
+
+    public static ItemStack toolAsStack(net.minecraft.world.item.@Nullable ItemInstance instance) {
+        if (instance == null) {
+            return ItemStack.EMPTY;
+        }
+        if (instance instanceof ItemStack s) {
+            return s;
+        }
+        if (instance instanceof net.minecraft.world.item.ItemStackTemplate tpl) {
+            return tpl.create();
+        }
+        return instance.count() <= 0 ? ItemStack.EMPTY : new ItemStack(instance.typeHolder(), instance.count());
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static boolean canBurnFurnace(
+        net.minecraft.core.RegistryAccess registryAccess,
+        net.minecraft.world.item.crafting.@Nullable RecipeHolder<?> recipe,
+        net.minecraft.core.NonNullList<ItemStack> stacks,
+        int maxStackSize,
+        net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity furnace
+    ) {
+        if (stacks.get(0).isEmpty() || recipe == null) {
+            return false;
+        }
+        ItemStack result = ((net.minecraft.world.item.crafting.Recipe) recipe.value())
+            .assemble(new net.minecraft.world.item.crafting.SingleRecipeInput(stacks.get(0)));
+        if (result.isEmpty()) {
+            return false;
+        }
+        ItemStack existing = stacks.get(2);
+        if (existing.isEmpty()) {
+            return true;
+        }
+        if (!ItemStack.isSameItemSameComponents(existing, result)) {
+            return false;
+        }
+        return existing.getCount() + result.getCount() <= maxStackSize && existing.getCount() + result.getCount() <= existing.getMaxStackSize();
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static int getTotalCookTimeFurnace(
+        Level level,
+        net.minecraft.world.item.crafting.RecipeManager.@Nullable CachedCheck<net.minecraft.world.item.crafting.SingleRecipeInput, ? extends net.minecraft.world.item.crafting.AbstractCookingRecipe> quickCheck,
+        net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity furnace
+    ) {
+        if (level instanceof ServerLevel sl) {
+            if (quickCheck != null) {
+                return quickCheck.getRecipeFor(new net.minecraft.world.item.crafting.SingleRecipeInput(furnace.getItem(0)), sl)
+                    .map(h -> h.value().cookingTime())
+                    .orElse(200);
+            }
+            for (net.minecraft.world.item.crafting.RecipeHolder<?> holder : sl.recipeAccess().getRecipes()) {
+                if (holder.value() instanceof net.minecraft.world.item.crafting.AbstractCookingRecipe cooking
+                    && ((net.minecraft.world.item.crafting.Recipe) cooking).matches(
+                        new net.minecraft.world.item.crafting.SingleRecipeInput(furnace.getItem(0)), sl)) {
+                    return cooking.cookingTime();
+                }
+            }
+        }
+        return 200;
+    }
+
+    public static int getBurnDurationFurnace(
+        net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity furnace,
+        ItemStack fuel
+    ) {
+        if (fuel.isEmpty() || furnace.getLevel() == null) {
+            return 0;
+        }
+        return fuel.getBurnTime(null, furnace.getLevel().fuelValues());
+    }
+
+    public static void hurtCurrentlyUsedShield(Player player, float damage) {
+        ItemStack useItem = player.getUseItem();
+        BlocksAttacks blocksAttacks = useItem.get(DataComponents.BLOCKS_ATTACKS);
+        if (blocksAttacks != null) {
+            blocksAttacks.hurtBlockingItem(player.level(), useItem, player, player.getUsedItemHand(), damage);
+        }
+    }
+}

@@ -329,15 +329,42 @@ class Neo2612InteractionResults {
             return if (scope.solveSymbol("InteractionResult").isSolved) OLD else "InteractionResult"
         }
 
-        /** The unique interaction level of the enclosing method; lambdas and local classes may run on another side. */
-        private fun levelSource(node: Node): LevelSource? {
+        private fun cauldronLambda(lambda: LambdaExpr): Parameter? {
+            if (lambda.parameters.size != 6) return null
+            val type = runCatching { lambda.calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }
+                ?.asReferenceType()?.qualifiedName
+            if (type != "net.minecraft.core.cauldron.CauldronInteraction") return null
+            val level = lambda.getParameter(1)
+            val unchanged = lambda.findAll(AssignExpr::class.java).none {
+                it.target is NameExpr && (it.target as NameExpr).nameAsString == level.nameAsString
+            } && lambda.findAll(UnaryExpr::class.java).none {
+                it.expression is NameExpr && (it.expression as NameExpr).nameAsString == level.nameAsString
+            }
+            return level.takeIf { unchanged }
+        }
+
+        private fun interactionScope(node: Node): Node? {
             var current: Node? = node.parentNode.orElse(null)
             while (current != null && current !is MethodDeclaration) {
-                if (current is LambdaExpr && !synchronous(current) || current is ObjectCreationExpr && current.anonymousClassBody.isPresent ||
-                    current is LocalClassDeclarationStmt || current is ConstructorDeclaration || current is TypeDeclaration<*>) return null
+                if (current is LambdaExpr) {
+                    if (cauldronLambda(current) != null) return current
+                    if (!synchronous(current)) return null
+                } else if (current is ObjectCreationExpr && current.anonymousClassBody.isPresent ||
+                    current is LocalClassDeclarationStmt || current is ConstructorDeclaration || current is TypeDeclaration<*>) {
+                    return null
+                }
                 current = current.parentNode.orElse(null)
             }
-            val method = current as? MethodDeclaration ?: return null
+            return current as? MethodDeclaration
+        }
+
+        /** The unique interaction level of the enclosing method or CauldronInteraction lambda; other lambdas may run on another side. */
+        private fun levelSource(node: Node): LevelSource? {
+            val scope = interactionScope(node) ?: return null
+            if (scope is LambdaExpr) {
+                return cauldronLambda(scope)?.let { LevelSource.LevelParameter(it.nameAsString) }
+            }
+            val method = scope as MethodDeclaration
             fun assignable(parameter: Parameter, target: String): Boolean {
                 val type = runCatching { parameter.type.resolve() }.getOrNull() ?: return false
                 if (!type.isReferenceType) return false
@@ -479,45 +506,53 @@ class Neo2612InteractionResults {
         }
 
         /** Whether [expression] is a level of the interaction's own side. */
-        private fun isLevel(expression: Expression, source: LevelSource, method: MethodDeclaration): Boolean {
+        private fun isLevel(expression: Expression, source: LevelSource, scope: Node): Boolean {
             val value = if (expression is EnclosedExpr) expression.inner else expression
             when (source) {
-                is LevelSource.LevelParameter -> if (value is NameExpr && value.nameAsString == source.name && !shadowed(value, source.name, method)) return true
+                is LevelSource.LevelParameter -> if (value is NameExpr && value.nameAsString == source.name && !shadowed(value, source.name, scope)) return true
                 is LevelSource.CapturedLevel -> if (value is NameExpr && value.nameAsString == source.name) return true
                 is LevelSource.EntityParameter -> if (value is MethodCallExpr && value.nameAsString == "level" && value.arguments.isEmpty() &&
-                    value.scope.orElse(null).let { it is NameExpr && it.nameAsString == source.name && !shadowed(it, source.name, method) }) return true
+                    value.scope.orElse(null).let { it is NameExpr && it.nameAsString == source.name && !shadowed(it, source.name, scope) }) return true
                 is LevelSource.ContextParameter -> if (value is MethodCallExpr && value.nameAsString == "getLevel" && value.arguments.isEmpty() &&
-                    value.scope.orElse(null).let { it is NameExpr && it.nameAsString == source.name && !shadowed(it, source.name, method) }) return true
+                    value.scope.orElse(null).let { it is NameExpr && it.nameAsString == source.name && !shadowed(it, source.name, scope) }) return true
                 LevelSource.ThisEntity -> if (value is MethodCallExpr && value.nameAsString == "level" && value.arguments.isEmpty() &&
                     value.scope.map { it is ThisExpr }.orElse(true)) return true
                 is LevelSource.BlockEntitySide -> return false
             }
             // An effectively final local initialized from the interaction level.
             if (value is NameExpr) {
-                val declaration = method.findAll(VariableDeclarator::class.java).filter { it.nameAsString == value.nameAsString }
+                val declaration = scope.findAll(VariableDeclarator::class.java).filter { it.nameAsString == value.nameAsString }
                 val local = declaration.singleOrNull() ?: return false
-                if (local.findAncestor(LambdaExpr::class.java).isPresent) return false
+                if (local.findAncestor(LambdaExpr::class.java).map { it !== scope && scope.isAncestorOf(it) }.orElse(false)) return false
                 val initializer = local.initializer.orElse(null) ?: return false
-                if (method.findAll(AssignExpr::class.java).any { it.target is NameExpr && (it.target as NameExpr).nameAsString == value.nameAsString }) return false
-                if (method.parameters.any { it.nameAsString == value.nameAsString }) return false
-                return isLevel(initializer, source, method)
+                if (scope.findAll(AssignExpr::class.java).any { it.target is NameExpr && (it.target as NameExpr).nameAsString == value.nameAsString }) return false
+                val params = when (scope) {
+                    is MethodDeclaration -> scope.parameters
+                    is LambdaExpr -> scope.parameters
+                    else -> emptyList<Parameter>()
+                }
+                if (params.any { it.nameAsString == value.nameAsString }) return false
+                return isLevel(initializer, source, scope)
             }
             return false
         }
 
-        private fun shadowed(name: NameExpr, identifier: String, method: MethodDeclaration) =
-            method.findAll(VariableDeclarator::class.java).any { it.nameAsString == identifier } ||
-                method.findAll(Parameter::class.java).count { it.nameAsString == identifier } > 1 ||
-                name.findAncestor(LambdaExpr::class.java).map { lambda -> lambda.parameters.any { it.nameAsString == identifier } }.orElse(false)
+        private fun shadowed(name: NameExpr, identifier: String, scope: Node) =
+            scope.findAll(VariableDeclarator::class.java).any { it.nameAsString == identifier } ||
+                (scope is MethodDeclaration && scope.findAll(Parameter::class.java).count { it.nameAsString == identifier } > 1) ||
+                (scope is LambdaExpr && scope.parameters.count { it.nameAsString == identifier } > 1) ||
+                name.findAncestor(LambdaExpr::class.java).map { lambda ->
+                    lambda !== scope && scope.isAncestorOf(lambda) && lambda.parameters.any { it.nameAsString == identifier }
+                }.orElse(false)
 
         /** Whether [expression] evaluates to the interaction level's client flag. */
         private fun isSide(expression: Expression, source: LevelSource, at: Node): Boolean {
-            val method = at.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+            val scope = interactionScope(at) ?: return false
             val value = if (expression is EnclosedExpr) expression.inner else expression
             if (source is LevelSource.BlockEntitySide) return value === source.original
             return when (value) {
-                is MethodCallExpr -> value.nameAsString == "isClientSide" && value.arguments.isEmpty() && value.scope.map { isLevel(it, source, method) }.orElse(false)
-                is FieldAccessExpr -> value.nameAsString == "isClientSide" && isLevel(value.scope, source, method) &&
+                is MethodCallExpr -> value.nameAsString == "isClientSide" && value.arguments.isEmpty() && value.scope.map { isLevel(it, source, scope) }.orElse(false)
+                is FieldAccessExpr -> value.nameAsString == "isClientSide" && isLevel(value.scope, source, scope) &&
                     value.resolve().let { it.isField && it.asField().declaringType().qualifiedName == "net.minecraft.world.level.Level" }
                 else -> false
             }
@@ -525,9 +560,10 @@ class Neo2612InteractionResults {
 
         /** The side implied by an enclosing branch or a preceding exiting guard on the interaction level. */
         private fun knownSide(node: Node, source: LevelSource): Side? {
+            val stop = interactionScope(node)
             var child: Node = node
             var parent: Node? = node.parentNode.orElse(null)
-            while (parent != null && parent !is MethodDeclaration) {
+            while (parent != null && parent !== stop && parent !is MethodDeclaration) {
                 when (parent) {
                     is IfStmt -> {
                         val inThen = parent.thenStmt === child

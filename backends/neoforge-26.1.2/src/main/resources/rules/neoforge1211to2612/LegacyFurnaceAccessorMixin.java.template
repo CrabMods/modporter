@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(AbstractFurnaceBlockEntity.class)
+public interface LegacyFurnaceAccessorMixin {
+    @Accessor("litTimeRemaining")
+    int modporter$getLitTimeRemaining();
+
+    @Accessor("litTimeRemaining")
+    void modporter$setLitTimeRemaining(int value);
+
+    @Accessor("litTotalTime")
+    int modporter$getLitTotalTime();
+
+    @Accessor("litTotalTime")
+    void modporter$setLitTotalTime(int value);
+
+    @Accessor("cookingTimer")
+    int modporter$getCookingTimer();
+
+    @Accessor("cookingTimer")
+    void modporter$setCookingTimer(int value);
+
+    @Accessor("cookingTotalTime")
+    int modporter$getCookingTotalTime();
+
+    @Accessor("cookingTotalTime")
+    void modporter$setCookingTotalTime(int value);
+}

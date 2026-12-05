@@ -46,13 +46,17 @@ class Neo2612ItemColorContractsTest {
         if (api.exists()) return@also
         mapOf(
             "net/minecraft/world/level/ItemLike.java" to "package net.minecraft.world.level; public interface ItemLike {}",
-            "net/minecraft/world/item/Item.java" to "package net.minecraft.world.item; public class Item implements net.minecraft.world.level.ItemLike {}",
-            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack {}",
-            "net/minecraft/world/level/block/Block.java" to "package net.minecraft.world.level.block; public class Block implements net.minecraft.world.level.ItemLike { public net.minecraft.world.level.block.state.BlockState defaultBlockState() { return null; } }",
+            "net/minecraft/world/item/Item.java" to "package net.minecraft.world.item; public class Item implements net.minecraft.world.level.ItemLike { public Item() {} public Item(Properties properties) {} public static class Properties {} }",
+            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack { public Item getItem() { return null; } public boolean isEmpty() { return false; } }",
+            "net/minecraft/world/level/block/state/BlockBehaviour.java" to "package net.minecraft.world.level.block.state; public class BlockBehaviour { public static class Properties { public static Properties of() { return new Properties(); } } }",
+            "net/minecraft/world/level/block/Block.java" to "package net.minecraft.world.level.block; public class Block implements net.minecraft.world.level.ItemLike { public Block() {} public Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties properties) {} public net.minecraft.world.level.block.state.BlockState defaultBlockState() { return null; } }",
             "net/minecraft/world/item/Items.java" to "package net.minecraft.world.item; public class Items { public static final Item AIR = new Item(); }",
-            "net/minecraft/world/item/BlockItem.java" to "package net.minecraft.world.item; public class BlockItem extends Item { public BlockItem(net.minecraft.world.level.block.Block block, Object properties) {} }",
+            "net/minecraft/world/item/BlockItem.java" to "package net.minecraft.world.item; public class BlockItem extends Item { public BlockItem(net.minecraft.world.level.block.Block block, Properties properties) { super(properties); } }",
+            "net/minecraft/world/item/DoubleHighBlockItem.java" to "package net.minecraft.world.item; public class DoubleHighBlockItem extends BlockItem { public DoubleHighBlockItem(net.minecraft.world.level.block.Block block, Properties properties) { super(block, properties); } }",
+            "net/minecraft/world/item/PlaceOnWaterBlockItem.java" to "package net.minecraft.world.item; public class PlaceOnWaterBlockItem extends BlockItem { public PlaceOnWaterBlockItem(net.minecraft.world.level.block.Block block, Properties properties) { super(block, properties); } }",
             "net/neoforged/bus/api/IEventBus.java" to "package net.neoforged.bus.api; public interface IEventBus {}",
             "net/neoforged/neoforge/registries/DeferredHolder.java" to "package net.neoforged.neoforge.registries; public class DeferredHolder<R, T extends R> { public T get() { return null; } }",
+            "net/neoforged/neoforge/registries/DeferredBlock.java" to "package net.neoforged.neoforge.registries; public class DeferredBlock<T extends net.minecraft.world.level.block.Block> extends DeferredHolder<net.minecraft.world.level.block.Block, T> {}",
             "net/neoforged/neoforge/registries/DeferredItem.java" to "package net.neoforged.neoforge.registries; public class DeferredItem<T extends net.minecraft.world.item.Item> extends DeferredHolder<net.minecraft.world.item.Item, T> {}",
             "external/mod/ExternalItems.java" to """
                 package external.mod;
@@ -71,6 +75,7 @@ class Neo2612ItemColorContractsTest {
                 }
             """,
             "net/minecraft/world/level/block/state/BlockState.java" to "package net.minecraft.world.level.block.state; public class BlockState {}",
+            "net/minecraft/world/level/block/Blocks.java" to "package net.minecraft.world.level.block; public class Blocks { public static final Block SHORT_GRASS = new Block(); }",
             "net/minecraft/client/color/item/ItemColor.java" to "package net.minecraft.client.color.item; public interface ItemColor { int getColor(net.minecraft.world.item.ItemStack stack, int layer); }",
             "net/minecraft/client/color/block/BlockColor.java" to "package net.minecraft.client.color.block; public interface BlockColor { int getColor(net.minecraft.world.level.block.state.BlockState state, Object level, Object pos, int layer); }",
             "net/minecraft/client/color/block/BlockColors.java" to "package net.minecraft.client.color.block; public class BlockColors { public int getColor(net.minecraft.world.level.block.state.BlockState state, Object level, Object pos, int layer) { return 0; } }",
@@ -178,6 +183,7 @@ class Neo2612ItemColorContractsTest {
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val helper = temp.resolve("air-mod/src/main/java/com/modporter/generated/example/v2612/client/LegacyItemVisuals.java").readText()
         assertTrue(helper.contains("public static void registerColor(ColorFunction function, ItemLike... items)") && helper.contains("if (item == Items.AIR)"), helper)
+        assertTrue(helper.contains("(color & 0xFF000000) == 0 ? (color | 0xFF000000) : color"), helper)
         // A block without a registered BlockItem resolved to AIR in 1.21.1, whose colour ran for empty stacks: fail closed.
         val cases = mapOf(
             "potted" to Pair(registration, colors("Registration.POTTED.get()")),
@@ -282,6 +288,8 @@ class Neo2612ItemColorContractsTest {
         val helper = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyBlockTints.java").readText()
         // tintindex 3 in a project model: four layers.
         assertTrue(helper.contains("public static final int LAYERS = 4;"), helper)
+        assertTrue(helper.contains("opaqueIfAlphaZero(function.getColor("), helper)
+        assertTrue(helper.contains("(color & 0xFF000000) == 0 ? (color | 0xFF000000) : color"), helper)
         // A handler that reads other block colours is not a registration.
         val reading = project("block-colours-read", true, mapOf("Tints.java" to handler.replace("event.register(new Constant(), BLOCK);", "event.register(new Constant(), BLOCK); event.hashCode();")))
         val before = snapshot(reading)
@@ -305,5 +313,155 @@ class Neo2612ItemColorContractsTest {
         val foreignBefore = snapshot(foreign)
         assertTrue(run(foreign).errors.any { "read other than as getColor" in it })
         assertEquals(foreignBefore, snapshot(foreign))
+    }
+
+    @Test fun `deferred BlockColor lambda calling BlockColors getColor passes`() {
+        val tints = "com.modporter.generated.example.v2612.client.LegacyBlockTints"
+        val src = """
+            package example;
+            import net.minecraft.client.color.block.BlockColors;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.Blocks;
+            import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+            public class Tints {
+                static final Block BLOCK = new Block();
+                static void register(RegisterColorHandlersEvent.Block event) {
+                    BlockColors colors = event.getBlockColors();
+                    event.register((state, level, pos, tint) -> colors.getColor(Blocks.SHORT_GRASS.defaultBlockState(), level, pos, tint), BLOCK);
+                }
+            }
+        """.trimIndent()
+        val root = project("block-colors-deferred", true, mapOf("Tints.java" to src))
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = root.resolve("src/main/java/example/Tints.java").readText()
+        assertTrue(out.contains("$tints.getColor(Blocks.SHORT_GRASS.defaultBlockState(), level, pos, tint)"), out)
+        val helper = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyBlockTints.java").readText()
+        assertTrue(helper.contains("BlockTintSource source"), helper)
+    }
+
+    @Test fun `item colour listener holding BlockColors in a local migrates reads across multiple registers`() {
+        val tints = "com.modporter.generated.example.v2612.client.LegacyBlockTints"
+        val src = """
+            package example;
+            import net.minecraft.client.color.block.BlockColors;
+            import net.minecraft.world.item.BlockItem;
+            import net.minecraft.world.item.Item;
+            import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+            public class ItemTints {
+                static final Item FIRST = new Item();
+                static final Item SECOND = new Item();
+                public static void registerItems(RegisterColorHandlersEvent.Item event) {
+                    BlockColors blockColors = event.getBlockColors();
+                    event.register((stack, tintIndex) -> stack.getItem() instanceof BlockItem bi
+                        ? blockColors.getColor(bi.getBlock().defaultBlockState(), null, null, tintIndex)
+                        : 0xFFFFFF, FIRST);
+                    event.register((stack, tintIndex) -> 0x112233, SECOND);
+                }
+            }
+        """.trimIndent()
+        val root = project("item-colors-local-blockcolors", true, mapOf("ItemTints.java" to src))
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = root.resolve("src/main/java/example/ItemTints.java").readText()
+        assertFalse(out.contains("getBlockColors"), out)
+        assertTrue(out.contains("$tints.color(bi.getBlock().defaultBlockState(), tintIndex)"), out)
+        assertEquals(2, Regex("LegacyItemVisuals\\.registerColor\\(").findAll(out).count(), out)
+        assertTrue(out.contains("registerItems(net.neoforged.fml.event.lifecycle.FMLClientSetupEvent event)"), out)
+    }
+
+    @Test fun `co-registration block helper across attached registers and air-inert potted block clear non-air gate`() {
+        val helpers = "com.modporter.generated.example.v2612.client.LegacyItemVisuals"
+        val sources = mapOf(
+            "ModMain.java" to """
+                package example;
+                import net.neoforged.bus.api.IEventBus;
+                public class ModMain {
+                    public ModMain(IEventBus bus) {
+                        ModBlocks.BLOCKS.register(bus);
+                        ModItems.ITEMS.register(bus);
+                    }
+                }
+            """.trimIndent(),
+            "ModItems.java" to """
+                package example;
+                import net.minecraft.world.item.Item;
+                import net.neoforged.neoforge.registries.DeferredRegister;
+                public class ModItems {
+                    public static final DeferredRegister<Item> ITEMS = new DeferredRegister<>();
+                }
+            """.trimIndent(),
+            "ModBlocks.java" to """
+                package example;
+                import java.util.function.Supplier;
+                import net.minecraft.world.item.BlockItem;
+                import net.minecraft.world.item.DoubleHighBlockItem;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.level.block.Block;
+                import net.minecraft.world.level.block.state.BlockBehaviour;
+                import net.neoforged.neoforge.registries.DeferredHolder;
+                import net.neoforged.neoforge.registries.DeferredRegister;
+                public class ModBlocks {
+                    public static final DeferredRegister<Block> BLOCKS = new DeferredRegister<>();
+                    public static final DeferredHolder<Block, Block> DOOR = registerDouble("door", () -> new Block(BlockBehaviour.Properties.of()));
+                    public static final DeferredHolder<Block, Block> CHEST = registerBewlr("chest", () -> new Block(BlockBehaviour.Properties.of()));
+                    public static final DeferredHolder<Block, Block> POTTED = BLOCKS.register("potted", () -> new Block(BlockBehaviour.Properties.of()));
+                    private static <T extends Block> DeferredHolder<Block, T> registerDouble(String name, Supplier<T> block) {
+                        DeferredHolder<Block, T> ret = BLOCKS.register(name, block);
+                        ModItems.ITEMS.register(name, () -> new DoubleHighBlockItem(ret.get(), new Item.Properties()));
+                        return ret;
+                    }
+                    private static <T extends Block> DeferredHolder<Block, T> registerBewlr(String name, Supplier<T> block) {
+                        DeferredHolder<Block, T> ret = BLOCKS.register(name, block);
+                        ModItems.ITEMS.register(name, () -> new BlockItem(ret.get(), new Item.Properties()) {
+                            public int marker() { return 1; }
+                        });
+                        return ret;
+                    }
+                }
+            """.trimIndent(),
+            "ItemTints.java" to """
+                package example;
+                import net.minecraft.world.item.BlockItem;
+                import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+                public class ItemTints {
+                    public static void registerItems(RegisterColorHandlersEvent.Item event) {
+                        event.register((stack, layer) -> 0x112233, ModBlocks.DOOR.get(), ModBlocks.CHEST.get());
+                        event.register((stack, layer) -> {
+                            if (stack.getItem() instanceof BlockItem bi) {
+                                return 0x445566;
+                            }
+                            return 0xFFFFFF;
+                        }, ModBlocks.DOOR.get(), ModBlocks.POTTED.get());
+                    }
+                }
+            """.trimIndent()
+        )
+        val root = project("item-colors-co-reg", true, sources)
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = root.resolve("src/main/java/example/ItemTints.java").readText()
+        assertTrue(out.contains("$helpers.registerColor("), out)
+        assertTrue(out.contains("$helpers.registerColorSkippingAir("), out)
+        val helper = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyItemVisuals.java").readText()
+        assertTrue(helper.contains("public static void registerColorSkippingAir("), helper)
+
+        // Constant (non-AIR-inert) colour on the potted block without BlockItem must still fail closed.
+        val unsafeRoot = project(
+            "item-colors-co-reg-unsafe",
+            true,
+            sources + ("ItemTints.java" to """
+                package example;
+                import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+                public class ItemTints {
+                    public static void registerItems(RegisterColorHandlersEvent.Item event) {
+                        event.register((stack, layer) -> 0x112233, ModBlocks.POTTED.get());
+                    }
+                }
+            """.trimIndent())
+        )
+        val failed = run(unsafeRoot)
+        assertFalse(failed.errors.isEmpty())
+        assertTrue(failed.errors.joinToString().contains("minecraft:air"), failed.errors.joinToString())
     }
 }

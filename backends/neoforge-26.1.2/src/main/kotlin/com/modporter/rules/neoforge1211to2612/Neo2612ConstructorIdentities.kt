@@ -381,11 +381,39 @@ internal class Neo2612ConstructorIdentities(private val units: Collection<Compil
      * inside it (a food builder moved into its Consumable, say) still apply to the printed target. A clone would leave
      * them on a detached copy whose lexical text the printer still reads, so the printed and planned targets differ.
      */
-    private fun identify(call: com.github.javaparser.ast.nodeTypes.NodeWithArguments<*>, index: Int, registry: String, id: String) {
-        val value = call.getArgument(index)
+    private fun isFreshItemProperties(expr: Expression): Boolean = when (expr) {
+        is ObjectCreationExpr -> expr.type.asString().endsWith("Properties") && expr.arguments.isEmpty()
+        is EnclosedExpr -> isFreshItemProperties(expr.inner)
+        is MethodCallExpr -> expr.scope.map(::isFreshItemProperties).orElse(false)
+        else -> false
+    }
+
+    private fun hasExplicitItemDescription(expr: Expression): Boolean = when (expr) {
+        is EnclosedExpr -> hasExplicitItemDescription(expr.inner)
+        is MethodCallExpr -> expr.nameAsString in setOf(
+            "overrideDescription", "useBlockDescriptionPrefix", "useItemDescriptionPrefix"
+        ) || expr.scope.map(::hasExplicitItemDescription).orElse(false)
+        else -> false
+    }
+
+    private fun identify(
+        call: com.github.javaparser.ast.nodeTypes.NodeWithArguments<*>,
+        index: Int,
+        registry: String,
+        id: String,
+        targetArg: Expression? = null
+    ) {
+        val actualIndex = if (targetArg != null) {
+            call.arguments.indexOfFirst { it === targetArg }.takeIf { it >= 0 }
+                ?: call.arguments.indexOfFirst { it.findAll(Expression::class.java).any { n -> n === targetArg } }.takeIf { it >= 0 }
+                ?: index.coerceAtMost(call.arguments.size - 1)
+        } else index
+        val value = call.getArgument(actualIndex)
+        val resetDescription = registry == "ITEM" && !isFreshItemProperties(value) && !hasExplicitItemDescription(value)
         val wrapper = MethodCallExpr(NameExpr("modporterIdentified"), "setId").addArgument(StaticJavaParser.parseExpression(
             "net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.$registry, $id)"))
-        call.setArgument(index, wrapper)
+        val outer = if (resetDescription) MethodCallExpr(wrapper, "useItemDescriptionPrefix") else wrapper
+        call.setArgument(actualIndex, outer)
         wrapper.setScope(value)
     }
 
@@ -519,7 +547,8 @@ internal class Neo2612ConstructorIdentities(private val units: Collection<Compil
         if (index != null) {
             // The vanilla shape: the id goes on the Properties at the registration site and the constructor stays as it is.
             if (source != null) sameObject(source, index, registry)
-            return { identify(creation, index, registry, id) }
+            val targetArg = creation.getArgument(index)
+            return { identify(creation, index, registry, id, targetArg) }
         }
         if (source == null) platformCreation(creation, registry, id)?.let { return it }
         require(source != null) { "Constructor properties need source ownership: $creation" }
@@ -592,11 +621,12 @@ internal class Neo2612ConstructorIdentities(private val units: Collection<Compil
             if (index != null) {
                 if (target != null) sameObject(target, index, registry)
                 info.terminal = true
+                val targetArg = invocation.getArgument(index)
                 add(source) {
                     require(invocation.findCompilationUnit().orElse(null) === source.findCompilationUnit().orElseThrow()) {
                         "Another API contract replaced the constructor property invocation"
                     }
-                    identify(invocation, index, registry, info.id)
+                    identify(invocation, index, registry, info.id, targetArg)
                 }
             } else {
                 require(target != null) { "Superclass properties lack source identity transport: $invocation" }

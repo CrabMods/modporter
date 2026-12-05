@@ -55,7 +55,7 @@ internal object Neo2612LegacyModelMaterialDefaults {
                 "Legacy material defaults require a source textures object: $sourceFile"
             }
             val loader = (modelObj["loader"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::normId)
-            if (loader != null && loader !in ALLOWED_LOADERS) return modelObj
+            if (loader != null && loader !in ALLOWED_LOADERS && !loader.endsWith(":${Neo2612LegacyGeometryResources.LEGACY_COMPOSITE}")) return modelObj
 
             val rawParent = (modelObj["parent"] as? JsonPrimitive)?.takeIf { it.isString }?.content
             val parentId = rawParent?.let(::normId)
@@ -106,6 +106,11 @@ internal object Neo2612LegacyModelMaterialDefaults {
                     changed = true
                 }
             }
+            val hasMissing = chain.any { node -> (node["textures"] as? JsonObject)?.containsKey("missing") == true }
+            if (!hasMissing && "missing" !in textures && chain.any(::referencesMissingSlot)) {
+                textures["missing"] = fallback
+                changed = true
+            }
 
             val children = modelObj["children"] as? JsonObject
             if (children != null) {
@@ -153,5 +158,15 @@ internal object Neo2612LegacyModelMaterialDefaults {
 
         for (entry in allEntries) visit(entry)
         for (file in changedFiles) update(file, json.encodeToString(JsonObject.serializer(), currentJson.getValue(file)) + "\n")
+    }
+
+    private fun referencesMissingSlot(node: JsonObject): Boolean {
+        val elements = node["elements"] as? JsonArray ?: return false
+        return elements.any { element ->
+            val faces = (element as? JsonObject)?.get("faces") as? JsonObject ?: return@any false
+            faces.values.any { face ->
+                ((face as? JsonObject)?.get("texture") as? JsonPrimitive)?.takeIf { it.isString }?.content == "#missing"
+            }
+        }
     }
 }

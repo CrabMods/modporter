@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+/** 1.21.1 VillagerHeadModel: toggles visibility of a villager-like head and hat. */
+public interface LegacyVillagerHeadModel {
+    void hatVisible(boolean visible);
+}

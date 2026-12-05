@@ -178,6 +178,71 @@ class Neo2612AccessTransformersTest {
         assertEquals(listOf("Access transformer field $arrow firedFromWeapon does not exist in 26.1.2"), merged.errors)
     }
 
+    @Test
+    fun `humanoid model hooks, chunk generator 9-arg, weather rainSoundTime and trim models retire once migrated`() {
+        val entries = """
+            public net.minecraft.client.model.HumanoidModel poseRightArm(Lnet/minecraft/world/entity/LivingEntity;)V
+            public net.minecraft.client.model.HumanoidModel poseLeftArm(Lnet/minecraft/world/entity/LivingEntity;)V
+            public net.minecraft.client.model.HumanoidModel getAttackArm(Lnet/minecraft/world/entity/LivingEntity;)Lnet/minecraft/world/entity/HumanoidArm;
+            public net.minecraft.world.level.chunk.ChunkGenerator tryGenerateStructure(Lnet/minecraft/world/level/levelgen/structure/StructureSet${'$'}StructureSelectionEntry;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/core/RegistryAccess;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;JLnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/core/SectionPos;)Z
+            public net.minecraft.client.renderer.LevelRenderer rainSoundTime
+            public net.minecraft.data.models.ItemModelGenerators GENERATED_TRIM_MODELS
+            public net.minecraft.data.models.ItemModelGenerators${'$'}TrimModelData
+        """.trimIndent()
+        val legacy = Neo2612AccessTransformers.SourceMembers(listOf(legacyJar(mapOf(
+            "net.minecraft.client.model.HumanoidModel" to listOf(
+                "poseRightArm(Lnet/minecraft/world/entity/LivingEntity;)V",
+                "poseLeftArm(Lnet/minecraft/world/entity/LivingEntity;)V",
+                "getAttackArm(Lnet/minecraft/world/entity/LivingEntity;)Lnet/minecraft/world/entity/HumanoidArm;"
+            ),
+            "net.minecraft.world.level.chunk.ChunkGenerator" to listOf(
+                "tryGenerateStructure(Lnet/minecraft/world/level/levelgen/structure/StructureSet\$StructureSelectionEntry;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/core/RegistryAccess;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;JLnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/core/SectionPos;)Z"
+            ),
+            "net.minecraft.client.renderer.LevelRenderer" to listOf("rainSoundTime:I"),
+            "net.minecraft.data.models.ItemModelGenerators" to listOf("GENERATED_TRIM_MODELS:Ljava/util/List;"),
+            "net.minecraft.data.models.ItemModelGenerators\$TrimModelData" to emptyList()
+        ))))
+        val migratedRefs = Neo2612AccessTransformers.ProjectReferences(listOf(
+            """
+            import com.modporter.generated.example.v2612.client.model.LegacyHumanoidModel;
+            import com.modporter.generated.example.v2612.datagen.LegacyItemModelGenerators;
+            class Migrated extends LegacyHumanoidModel<Object> {
+                @Override protected void poseRightArm(Object e) { super.poseRightArm(e); }
+                @Override protected void poseLeftArm(Object e) { super.poseLeftArm(e); }
+                @Override protected Object getAttackArm(Object e) { return super.getAttackArm(e); }
+                void gen(ChunkGenerator g, Object a, Object b, Object c, Object d, Object e, long f, Object h, Object i, Object j, Object k) {
+                    g.tryGenerateStructure(a, b, c, d, e, f, h, i, j, k);
+                }
+                void rain(LevelRenderer r) { r.weatherEffectRenderer.rainSoundTime++; }
+                Object trims() { return new LegacyItemModelGenerators.TrimModelData("a", null, java.util.Map.of()) != null ? LegacyItemModelGenerators.GENERATED_TRIM_MODELS : null; }
+            }
+            """.trimIndent()
+        ))
+        val retired = Neo2612AccessTransformers.migrate(entries, legacy, references = migratedRefs)
+        assertTrue(retired.errors.isEmpty(), retired.errors.toString())
+        assertEquals(7, retired.text.lines().size, retired.text)
+        retired.text.lines().forEach {
+            assertTrue(it.startsWith("# ModPorter 26.1.2: ") && it.endsWith("nothing is left to widen"), it)
+        }
+
+        val unmigratedRefs = Neo2612AccessTransformers.ProjectReferences(listOf(
+            """
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.data.models.ItemModelGenerators;
+            class Unmigrated extends HumanoidModel<Object> {
+                void arms(Object e) { poseRightArm(e); poseLeftArm(e); getAttackArm(e); }
+                void gen(ChunkGenerator g, Object a, Object b, Object c, Object d, Object e, long f, Object h, Object i, Object j) {
+                    g.tryGenerateStructure(a, b, c, d, e, f, h, i, j);
+                }
+                void rain(LevelRenderer r) { r.rainSoundTime = 0; }
+                Object trims(ItemModelGenerators.TrimModelData d) { return ItemModelGenerators.GENERATED_TRIM_MODELS; }
+            }
+            """.trimIndent()
+        ))
+        val kept = Neo2612AccessTransformers.migrate(entries, legacy, references = unmigratedRefs)
+        assertEquals(7, kept.errors.size, kept.errors.toString())
+    }
+
     /** A 1.21.1 source classpath JAR of [classes], each with its fields (`name:descriptor`) and methods (`name(descriptor)`). */
     private fun legacyJar(classes: Map<String, List<String>>): java.nio.file.Path {
         val jar = Files.createTempFile("source-classpath", ".jar")

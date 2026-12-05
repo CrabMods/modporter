@@ -327,6 +327,7 @@ class Neo2612RecordFactoryIdentitiesTest {
                     public Properties jukeboxPlayable(ResourceKey<JukeboxSong> key) {
                         song = key; example.Probe.event("jukebox:" + tag + ":" + key.path()); return this;
                     }
+                    public Properties useItemDescriptionPrefix() { return this; }
                 }
             }
         """)
