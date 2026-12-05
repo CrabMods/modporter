@@ -50,7 +50,7 @@ class Neo2612GeneralContracts {
         levelData.ownsWeatherCall(call, types)
 
     /** [replaced]: calls another contract replaces as a whole, which no rename binds. */
-    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver,
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, pinnedCreate: Boolean,
         replaced: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false },
         reprints: MutableList<com.github.javaparser.ast.expr.Expression> = mutableListOf()): List<() -> Unit> {
         val entityKinds = Neo2612EntityKinds.plan(unit)
@@ -60,7 +60,7 @@ class Neo2612GeneralContracts {
             levelData.plan(project, unit, types) + gson.plan(project, unit, types) + states.plan(project, unit, types) +
             entities.plan(project, unit, types) + Neo2612VillagerProfessions.plan(unit, types) + Neo2612HolderLookups.plan(unit, types) + Neo2612ContainerUsers.plan(unit) +
             reloadListeners.plan(project, unit, types) + handSlots.plan(project, unit, types) + jeiTooltips.plan(project, unit, types) + randomPatches.plan(project, unit, types) + Neo2612BlockTagRenames.plan(unit, types) + propertyCopies.plan(project, unit, types) +
-            weightedRandom.plan(project, unit, types) + lootAndWorldgen.plan(project, unit, types) + Neo2612WorldAndUiContracts.plan(project, unit, types) + serverAndDatagen.plan(project, unit, types, reprints) + batchA26ClientAndCompat.plan(project, unit, types, reprints)
+            weightedRandom.plan(project, unit, types) + lootAndWorldgen.plan(project, unit, types) + Neo2612WorldAndUiContracts.plan(project, unit, types) + serverAndDatagen.plan(project, unit, types, reprints) + batchA26ClientAndCompat.plan(project, unit, types, reprints, pinnedCreate)
         return planned.withIndex().sortedWith(compareByDescending<IndexedValue<Pair<Node, () -> Unit>>> { depth(it.value.first) }
             .thenBy { it.index }).map { it.value.second }
     }

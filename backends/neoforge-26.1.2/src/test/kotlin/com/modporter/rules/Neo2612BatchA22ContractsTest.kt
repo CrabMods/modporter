@@ -1,5 +1,6 @@
 package com.modporter.rules
 
+import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
@@ -7,6 +8,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612VillagerProfessions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -34,6 +36,32 @@ class Neo2612BatchA22ContractsTest {
         )
         val result = Neo2612ApiTypesPass(context, { config }, { solver }).apply(project)
         assertTrue(result.errors.isEmpty(), result.errors.toString())
+    }
+
+    @Test fun `an unresolved recipe-type comparison does not claim the villager getter`() {
+        val api = temp.resolve("api").createDirectories()
+        put(api, "net/minecraft/world/item/crafting/RecipeType.java", """
+            package net.minecraft.world.item.crafting;
+            public interface RecipeType<R> {}
+        """)
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(api), ReflectionTypeSolver())
+        val config = ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver))
+        val parser = JavaParser(config)
+        val source = """
+            package example;
+            import net.minecraft.world.item.crafting.RecipeType;
+            class Example {
+                boolean matches(ExternalPair pair, RecipeType<?> type) {
+                    return pair.getSecond().getType() == type;
+                }
+            }
+        """.trimIndent()
+
+        val recipe = parser.parse(source).result.orElseThrow()
+        assertTrue(Neo2612VillagerProfessions.plan(recipe, solver).isEmpty())
+
+        val unknown = parser.parse(source.replace("RecipeType<?> type", "Object type")).result.orElseThrow()
+        assertFailsWith<IllegalArgumentException> { Neo2612VillagerProfessions.plan(unknown, solver) }
     }
 
     @Test fun `batch A22 covers Registration shadowing, external EntityNbt invoker, kill, GameProfiles, ResolvableProfile, VillagerData, DyeItem, putLongArray, sendParticles, startRiding, killedEntity, and charTyped`() {

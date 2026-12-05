@@ -22,6 +22,7 @@ internal object Neo2612VillagerProfessions {
     private const val PROFESSION = "net.minecraft.world.entity.npc.VillagerProfession"
     private const val PROFESSION_NEW = "net.minecraft.world.entity.npc.villager.VillagerProfession"
     private const val VILLAGER_TYPE = "net.minecraft.world.entity.npc.VillagerType"
+    private const val RECIPE_TYPE = "net.minecraft.world.item.crafting.RecipeType"
     private const val REGISTRIES = "net.minecraft.core.registries.BuiltInRegistries"
     private val CONSTANTS = setOf("NONE", "ARMORER", "BUTCHER", "CARTOGRAPHER", "CLERIC", "FARMER", "FISHERMAN", "FLETCHER",
         "LEATHERWORKER", "LIBRARIAN", "MASON", "NITWIT", "SHEPHERD", "TOOLSMITH", "WEAPONSMITH")
@@ -85,6 +86,7 @@ internal object Neo2612VillagerProfessions {
                     val isProf = callName == "getProfession"
                     val resolved = try { Neo2612Resolution.method(call, types) } catch (failure: RuntimeException) {
                         if (Neo2612Resolution.cannotBeOwnedBy(call, setOf(DATA), types)) continue
+                        if (!isProf && comparedWithRecipeType(call, types)) continue
                         throw IllegalArgumentException("Cannot bind $call, whose 26.1.2 counterpart returns a holder: ${failure.message}")
                     }
                     if (resolved.declaringType().qualifiedName != DATA) continue
@@ -92,8 +94,8 @@ internal object Neo2612VillagerProfessions {
                     val holderMethod = if (isProf) "profession" else "type"
                     val constOwner = if (isProf) PROFESSION else VILLAGER_TYPE
                     val constSet = if (isProf) CONSTANTS else TYPE_CONSTANTS
-                    val comparison = call.parentNode.orElse(null) as? BinaryExpr
-                    val other = comparison?.takeIf { it.operator == BinaryExpr.Operator.EQUALS || it.operator == BinaryExpr.Operator.NOT_EQUALS }
+                    val comparison = referenceComparison(call)
+                    val other = comparison
                         ?.let { if (it.left === call) it.right else it.left }
                     if (comparison != null && other != null && constantOf(other, constOwner, constSet)) {
                         if (isProf) claimedProfConsts += other else claimedTypeConsts += other
@@ -177,5 +179,19 @@ internal object Neo2612VillagerProfessions {
             }
         }
         return actions
+    }
+
+    private fun referenceComparison(call: MethodCallExpr): BinaryExpr? =
+        (call.parentNode.orElse(null) as? BinaryExpr)?.takeIf {
+            (it.left === call || it.right === call) &&
+                (it.operator == BinaryExpr.Operator.EQUALS || it.operator == BinaryExpr.Operator.NOT_EQUALS)
+        }
+
+    /** On 1.21.1, the final VillagerType returned by VillagerData#getType does not implement RecipeType. */
+    private fun comparedWithRecipeType(call: MethodCallExpr, types: TypeSolver): Boolean {
+        val comparison = referenceComparison(call) ?: return false
+        val peer = if (comparison.left === call) comparison.right else comparison.left
+        val type = runCatching { Neo2612Resolution.type(peer, types) }.getOrNull() ?: return false
+        return type.isReferenceType && type.asReferenceType().qualifiedName == RECIPE_TYPE
     }
 }

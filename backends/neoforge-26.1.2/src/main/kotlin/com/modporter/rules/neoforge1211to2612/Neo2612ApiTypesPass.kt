@@ -757,7 +757,7 @@ class Neo2612ApiTypesPass(
                     actions += earlyRenderActions
                     actions += recipeBook.plan(unit, types())
                     // Plan the whole-expression families while every source node is still bound, before type deltas claim patterns.
-                    val generalActions = general.plan(project, unit, types(), itemRecipes::replaces, reprintExpressions)
+                    val generalActions = general.plan(project, unit, types(), pinnedCreate, itemRecipes::replaces, reprintExpressions)
                     val variableTypes = mutableListOf<VariableTypeProjection>()
                     val wildcardTypes = mutableListOf<WildcardTypeProjection>()
                     val mixinUnit = Neo2612EntityRendering.isMixinUnit(unit)
