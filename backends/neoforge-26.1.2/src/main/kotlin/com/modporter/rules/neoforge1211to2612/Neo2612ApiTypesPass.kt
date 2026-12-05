@@ -1396,9 +1396,11 @@ class Neo2612ApiTypesPass(
                     actions += createStationMarkers.plan(unit)
                     actions += Neo2612CreateBlueprintDirection.plan(unit, pinnedCreate)
                     actions += Neo2612CumulusCubeMap.plan(unit, projectUnits)
-                    actions += Neo2612BatchA26ClientAndCompatContracts.planLateOptionalSubscriberIsolation(unit)
-                    actions += Neo2612BatchA26ClientAndCompatContracts.planLateDatapackRecordItemStackCodecs(unit, projectUnits)
-                    actions += Neo2612BatchA26ClientAndCompatContracts.planLateCustomDataChildMutationWriteback(unit)
+                    if (!pinnedCreate) {
+                        actions += Neo2612BatchA26ClientAndCompatContracts.planLateOptionalSubscriberIsolation(unit)
+                        actions += Neo2612BatchA26ClientAndCompatContracts.planLateDatapackRecordItemStackCodecs(unit, projectUnits)
+                        actions += Neo2612BatchA26ClientAndCompatContracts.planLateCustomDataChildMutationWriteback(unit)
+                    }
                     val semanticTransport = earlyRenderActions.isNotEmpty() || actions.size > apiActionCount
                     boundUnits += BoundJavaUnit(file, before, unit, actions, reprintExpressions,
                         semanticTransport, visualActions.isNotEmpty())

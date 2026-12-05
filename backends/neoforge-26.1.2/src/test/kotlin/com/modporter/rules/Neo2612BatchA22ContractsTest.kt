@@ -8,6 +8,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612GeneralContracts
 import com.modporter.rules.neoforge1211to2612.Neo2612VillagerProfessions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -62,6 +63,40 @@ class Neo2612BatchA22ContractsTest {
 
         val unknown = parser.parse(source.replace("RecipeType<?> type", "Object type")).result.orElseThrow()
         assertFailsWith<IllegalArgumentException> { Neo2612VillagerProfessions.plan(unknown, solver) }
+    }
+
+    @Test fun `the audited Create profile leaves ingredient calls to its recipe adapters`() {
+        val project = temp.resolve("profile").createDirectories()
+        put(project, "gradle.properties", "mod_id=example")
+        val api = temp.resolve("recipe-api").createDirectories()
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack {}
+        """)
+        put(api, "net/minecraft/world/item/crafting/Ingredient.java", """
+            package net.minecraft.world.item.crafting;
+            import net.minecraft.world.item.ItemStack;
+            public class Ingredient {
+                public ItemStack[] getItems() { return new ItemStack[0]; }
+            }
+        """)
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(api), ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver)))
+        val source = """
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.Ingredient;
+            class Preview {
+                ItemStack[] render(Ingredient ingredient) { return ingredient.getItems(); }
+            }
+        """.trimIndent()
+
+        val generic = parser.parse(source).result.orElseThrow()
+        Neo2612GeneralContracts().plan(project, generic, solver, pinnedCreate = false).forEach { it() }
+        assertContains(generic.toString(), "getItems(ingredient)")
+
+        val pinned = parser.parse(source).result.orElseThrow()
+        assertTrue(Neo2612GeneralContracts().plan(project, pinned, solver, pinnedCreate = true).isEmpty())
+        assertContains(pinned.toString(), "ingredient.getItems()")
     }
 
     @Test fun `batch A22 covers Registration shadowing, external EntityNbt invoker, kill, GameProfiles, ResolvableProfile, VillagerData, DyeItem, putLongArray, sendParticles, startRiding, killedEntity, and charTyped`() {

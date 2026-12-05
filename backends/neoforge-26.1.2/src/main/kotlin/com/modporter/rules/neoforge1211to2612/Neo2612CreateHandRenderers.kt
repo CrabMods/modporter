@@ -88,6 +88,7 @@ internal class Neo2612CreateHandRenderers(project: Path, units: List<Compilation
         val shader = texture.parentNode.orElseThrow() as ExpressionStmt
         val redundantSkinPlayer = if (extendo) method.findAll(VariableDeclarator::class.java).single { it.nameAsString == "abstractclientplayerentity" }
             .findAncestor(ExpressionStmt::class.java).orElseThrow() else null
+        claims += cast
         nativeListeners += method
         return {
             renderer.setType(AVATAR)
@@ -116,6 +117,7 @@ internal class Neo2612CreateHandRenderers(project: Path, units: List<Compilation
         }
         val local = model.findAncestor(VariableDeclarator::class.java).orElseThrow()
         require(local.nameAsString == "model" && local.typeAsString == "PlayerModel<AbstractClientPlayer>")
+        claims += test
         claims += model
         return {
             val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25))

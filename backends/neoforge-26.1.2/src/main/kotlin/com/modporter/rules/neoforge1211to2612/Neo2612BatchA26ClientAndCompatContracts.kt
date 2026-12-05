@@ -132,8 +132,7 @@ class Neo2612BatchA26ClientAndCompatContracts {
         project: Path,
         unit: CompilationUnit,
         types: TypeSolver,
-        reprints: MutableList<Expression>,
-        pinnedCreate: Boolean
+        reprints: MutableList<Expression>
     ): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
 
@@ -615,8 +614,6 @@ class Neo2612BatchA26ClientAndCompatContracts {
             if (oce.anonymousClassBody.isPresent || oce.arguments.size < 3 || oce.type.nameAsString != "KeyMapping") continue
             val createdFqn = resolveTypeFqn(oce.type) ?: if (hasKeyMappingImport || oce.type.toString() == KEY_MAPPING) KEY_MAPPING else null
             if (createdFqn != KEY_MAPPING) continue
-            val encFqn = oce.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse(null)
-            if (pinnedCreate && encFqn == "com.simibubi.create.AllKeys") continue
             val lastArg = oce.arguments.last() ?: continue
             val isCategoryConstant = when (lastArg) {
                 is FieldAccessExpr -> lastArg.nameAsString.startsWith("CATEGORY_") &&
@@ -639,7 +636,7 @@ class Neo2612BatchA26ClientAndCompatContracts {
             }
         }
         // 7. Batch A27.4B Client UI, Models, JEI/Cumulus Compat, & Client Mixins
-        planBatchA27ClientAndMixinContracts(project, unit, types, actions, reprints, trackedFluidCreations, pinnedCreate)
+        planBatchA27ClientAndMixinContracts(project, unit, types, actions, reprints, trackedFluidCreations)
         return actions
     }
 
@@ -649,12 +646,11 @@ class Neo2612BatchA26ClientAndCompatContracts {
         types: TypeSolver,
         actions: MutableList<Pair<Node, () -> Unit>>,
         reprints: MutableList<Expression>,
-        trackedFluidCreations: Set<ObjectCreationExpr>,
-        pinnedCreate: Boolean
+        trackedFluidCreations: Set<ObjectCreationExpr>
     ) {
         val hasInputImport = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == CLIENT_INPUT_OLD }
         val hasReceivingImport = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == RECEIVING_LEVEL_SCREEN }
-        val hasPanoramaImport = !pinnedCreate && unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == PANORAMA_RENDERER }
+        val hasPanoramaImport = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == PANORAMA_RENDERER }
         val hasElytraLayerImport = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == ELYTRA_LAYER }
         val hasCumulusImport = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString.startsWith("com.aetherteam.cumulus.") }
         val hasArmorTrimImport = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString in setOf(ARMOR_TRIM_OLD, ARMOR_TRIM_NEW) }
@@ -701,7 +697,7 @@ class Neo2612BatchA26ClientAndCompatContracts {
                         actions += imp to { imp.setName(LEVEL_LOADING_SCREEN) }
                     }
                 }
-                PANORAMA_RENDERER -> if (!pinnedCreate) {
+                PANORAMA_RENDERER -> {
                     actions += imp to { imp.setName(PANORAMA_NEW) }
                 }
                 ELYTRA_LAYER -> {
@@ -732,7 +728,7 @@ class Neo2612BatchA26ClientAndCompatContracts {
                         t.setName("LevelLoadingScreen")
                     }
                 }
-                !pinnedCreate && t.nameAsString == "PanoramaRenderer" && (qn == PANORAMA_RENDERER || (qn == null && hasPanoramaImport)) -> {
+                t.nameAsString == "PanoramaRenderer" && (qn == PANORAMA_RENDERER || (qn == null && hasPanoramaImport)) -> {
                     actions += t to {
                         if (t.scope.isPresent) t.setScope(StaticJavaParser.parseClassOrInterfaceType(PANORAMA_NEW.substringBeforeLast('.')))
                         t.setName("Panorama")
@@ -1040,7 +1036,7 @@ class Neo2612BatchA26ClientAndCompatContracts {
                         }
                     }
                 }
-                "render" -> if (!pinnedCreate && call.arguments.size == 5 && call.scope.isPresent) {
+                "render" -> if (call.arguments.size == 5 && call.scope.isPresent) {
                     val owner = resolveMethodOwner(call) ?: resolveExprFqn(call.scope.get())
                     if (owner == PANORAMA_RENDERER || owner == PANORAMA_NEW) {
                         actions += call to {
@@ -1078,7 +1074,7 @@ class Neo2612BatchA26ClientAndCompatContracts {
                     }
                 }
             }
-            if (!pinnedCreate && targetFqns.any { it == PANORAMA_RENDERER || it == PANORAMA_NEW || it == "PanoramaRenderer" || it == "Panorama" }) {
+            if (targetFqns.any { it == PANORAMA_RENDERER || it == PANORAMA_NEW || it == "PanoramaRenderer" || it == "Panorama" }) {
                 for (m in cls.methods) {
                     val inject = m.annotations.firstOrNull { it.nameAsString.endsWith("Inject") } as? com.github.javaparser.ast.expr.NormalAnnotationExpr ?: continue
                     val methodPair = inject.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
