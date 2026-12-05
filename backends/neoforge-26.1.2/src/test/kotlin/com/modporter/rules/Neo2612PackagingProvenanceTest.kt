@@ -17,6 +17,32 @@ class Neo2612PackagingProvenanceTest {
     private fun context() = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value) }
 
+    @Test fun `ModDev packages JarJar without its legacy ForgeGradle finalizer`() {
+        val build = put(temp, "build.gradle", """
+            plugins { id("net.neoforged.moddev") version "2.0.140" }
+            dependencies {
+                jarJar("example:embedded:1.0")
+            }
+            tasks.jarJar.finalizedBy('reobfJarJar')
+            tasks.jarJar.finalizedBy("reobfJarJar"); // keep the explanation
+            tasks.jarJar.finalizedBy('signJar')
+            tasks.otherArchive.finalizedBy('reobfJarJar')
+            // tasks.jarJar.finalizedBy('reobfJarJar')
+            build {
+                dependsOn 'jarJar'
+            }
+        """.trimIndent())
+        val pass = Neo2612BuildPass(context())
+        val first = pass.apply(temp)
+        assertTrue(first.errors.isEmpty(), first.errors.joinToString())
+        val output = build.readText()
+        assertFalse(output.lineSequence().any { it.startsWith("tasks.jarJar.finalizedBy") && "reobfJarJar" in it }, output)
+        assertTrue("jarJar(\"example:embedded:1.0\")" in output && "dependsOn 'jarJar'" in output, output)
+        assertTrue("tasks.jarJar.finalizedBy('signJar')" in output && "tasks.otherArchive.finalizedBy('reobfJarJar')" in output, output)
+        assertTrue("// keep the explanation" in output && "// tasks.jarJar.finalizedBy('reobfJarJar')" in output, output)
+        assertEquals(0, pass.apply(temp).changeCount)
+    }
+
     @Test fun `archive profile rewrites only the root game-version label and leaves nested settings and documentation intact`() {
         for (kotlin in listOf(false, true)) {
             val root = temp.resolve(if (kotlin) "kotlin" else "groovy").createDirectories()
