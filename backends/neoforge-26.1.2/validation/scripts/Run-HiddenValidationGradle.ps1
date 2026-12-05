@@ -56,6 +56,7 @@ $arguments = @(
     "-PmodporterRuntimeDirectory=$runtimeDirectory"
 )
 if ($RuntimeGroup) { $arguments += "-PvalidationRuntimeGroup=$RuntimeGroup" }
+if ($env:EXACT_JAR_VALIDATION_OFFLINE -ceq 'true') { $arguments += '--offline' }
 if ($Lane -eq 'gametest') {
     # Smoke unless the lane derived upstream tests; the build re-validates both values.
     $mode = if ([string]::IsNullOrWhiteSpace($env:EXACT_JAR_VALIDATION_GAMETEST_MODE)) { 'smoke' } else { $env:EXACT_JAR_VALIDATION_GAMETEST_MODE }

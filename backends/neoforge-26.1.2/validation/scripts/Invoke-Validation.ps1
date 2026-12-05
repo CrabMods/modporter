@@ -26,7 +26,9 @@ param(
     [string]$PortCatalog = '',
 
     [ValidatePattern('(?-i)^(?:[a-z0-9][a-z0-9._-]{0,38})?$')]
-    [string]$RuntimeGroup = ''
+    [string]$RuntimeGroup = '',
+
+    [switch]$Offline
 )
 
 Set-StrictMode -Version Latest
@@ -364,6 +366,7 @@ $oldHarnessReceipt = $env:EXACT_JAR_VALIDATION_HARNESS_RECEIPT
 $oldBaselineReceipt = $env:EXACT_JAR_VALIDATION_BASELINE_RECEIPT
 $oldGameTestMode = $env:EXACT_JAR_VALIDATION_GAMETEST_MODE
 $oldGameTestNamespace = $env:EXACT_JAR_VALIDATION_GAMETEST_NAMESPACE
+$oldOffline = $env:EXACT_JAR_VALIDATION_OFFLINE
 $sessionStartedUtc = [DateTime]::UtcNow
 try {
     $env:EXACT_JAR_VALIDATION_LANE = $Lane
@@ -373,6 +376,7 @@ try {
     $env:EXACT_JAR_VALIDATION_BASELINE_RECEIPT = $baselineReceipt
     $env:EXACT_JAR_VALIDATION_GAMETEST_MODE = if ($Lane -eq 'gametest') { $gameTestMode } else { $null }
     $env:EXACT_JAR_VALIDATION_GAMETEST_NAMESPACE = if ($Lane -eq 'gametest' -and $gameTestMode -eq 'upstream') { $gameTestNamespace } else { $null }
+    $env:EXACT_JAR_VALIDATION_OFFLINE = if ($Offline) { 'true' } else { $null }
     & $pwsh `
         -NoProfile `
         -File $runtimeSessionRunner `
@@ -396,6 +400,7 @@ try {
     $env:EXACT_JAR_VALIDATION_BASELINE_RECEIPT = $oldBaselineReceipt
     $env:EXACT_JAR_VALIDATION_GAMETEST_MODE = $oldGameTestMode
     $env:EXACT_JAR_VALIDATION_GAMETEST_NAMESPACE = $oldGameTestNamespace
+    $env:EXACT_JAR_VALIDATION_OFFLINE = $oldOffline
 }
 
 $auditExitCode = 0

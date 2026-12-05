@@ -93,18 +93,23 @@ param(
     [ValidatePattern('^[1-9][0-9]{0,4}[MG]$')]
     [string]$MaxHeap = '4G',
 
-    [string]$Verifier = ''
+    [string]$Verifier = '',
+
+    # Resolve Gradle dependencies from the populated cache for every candidate gate.
+    [switch]$Offline
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $validationRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$cacheArguments = @(if ($Offline) { '--offline' })
 $evidenceRoot = Join-Path $validationRoot "build\route-candidates\$RunId"
 $ledgerPath = Join-Path $evidenceRoot 'route-candidate.json'
 $ledger = [ordered]@{
     schema = 'modporter.neo2612-route-candidate.v1'
     runId = $RunId
+    offline = [bool]$Offline
     startedAtUtc = [DateTime]::UtcNow.ToString('o')
     steps = [ordered]@{}
     passed = $false
@@ -208,7 +213,7 @@ function Invoke-DatagenControlRun([string]$Run, [string]$Task, [string]$Candidat
         '--init-script', (Join-Path $PSScriptRoot 'route-datagen.init.gradle'),
         '--project-prop', "modporterRuntimeDirectory=$(Get-PortablePath $runtime)",
         '--project-prop', "modporterDataRun=$Run", '--project-prop', "modporterDataMaxHeap=$MaxHeap",
-        '--console=plain', '--no-daemon') }
+        '--console=plain', '--no-daemon') + $cacheArguments }
     $saved = @{}
     $environment = Get-BuildEnvironment
     $environment.EXACT_ROUTE_COMMAND_JSON = ($command | ConvertTo-Json -Compress -Depth 5)
@@ -456,7 +461,7 @@ Invoke-Step 'datagen' {
     $command.arguments += @('--init-script', (Join-Path $PSScriptRoot 'route-datagen.init.gradle'),
         '--project-prop', "modporterRuntimeDirectory=$(Get-PortablePath $runtime)",
         '--project-prop', "modporterDataRun=$run", '--project-prop', "modporterDataMaxHeap=$MaxHeap",
-        '--console=plain', '--no-daemon')
+        '--console=plain', '--no-daemon') + $cacheArguments
     $saved = @{}
     $environment = Get-BuildEnvironment
     $environment.EXACT_ROUTE_COMMAND_JSON = ($command | ConvertTo-Json -Compress -Depth 5)
@@ -613,7 +618,7 @@ $jar = if ($LibraryGate) {
         $entry = Join-Path $ProjectRoot 'mod-build.ps1'
         $tasks = @('modporterLibraryGate', '--init-script', (Join-Path $PSScriptRoot 'library-gate.init.gradle'),
             '--project-prop', "modporterLibraryGateDirectory=$(Get-PortablePath $libraryGateDirectory)",
-            '--no-configuration-cache', '--no-daemon', '--console=plain')
+            '--no-configuration-cache', '--no-daemon', '--console=plain') + $cacheArguments
         $exit = if (Test-Path -LiteralPath $entry -PathType Leaf) {
             $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
             Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry, 'gradle') + $tasks) $ProjectRoot $buildLog (Get-BuildEnvironment)
@@ -641,6 +646,7 @@ $jar = if ($LibraryGate) {
         (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     } else { $null }
     function Invoke-CandidateGradle([string[]]$GradleArgs, [string]$OutLog) {
+        $GradleArgs += $cacheArguments
         if ($pwshPath) {
             return Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry) + $GradleArgs) $ProjectRoot $OutLog (Get-BuildEnvironment)
         } else {
@@ -690,13 +696,13 @@ $jar = if ($LibraryGate) {
             TMP = $env:TMP
         }
         $inheritedAssembleLog = Join-Path $evidenceRoot 'inherited-1211-assemble.log'
-        $assembleExit = Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') @('assemble', '--no-daemon', '--console=plain') `
+        $assembleExit = Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') (@('assemble', '--no-daemon', '--console=plain') + $cacheArguments) `
             $inputProbeDir $inheritedAssembleLog $inputEnv
         if ($assembleExit -ne 0) {
             throw "1.21.1 input assemble failed ($assembleExit), so candidate failure cannot be proven inherited; see $inheritedAssembleLog"
         }
         $inheritedTasksLog = Join-Path $evidenceRoot 'inherited-1211-tasks.log'
-        [void](Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') ($failedTasks + @('--continue', '--no-daemon', '--console=plain')) `
+        [void](Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') ($failedTasks + @('--continue', '--no-daemon', '--console=plain') + $cacheArguments) `
             $inputProbeDir $inheritedTasksLog $inputEnv)
         $inheritedTasksText = Get-Content -Raw -LiteralPath $inheritedTasksLog
         $unreproduced = @($failedTasks | Where-Object {
@@ -836,7 +842,7 @@ foreach ($lane in @('server', 'gametest', 'client')) {
         try {
             $outcome = & (Join-Path $PSScriptRoot 'Invoke-Validation.ps1') -Lane $lane -TargetConfig $targetConfig -OriginalSourceRoot $OriginalSourceRoot -SourceModule $SourceModule `
                 -AcceptedGameTestLog $AcceptedGameTestLog -AcceptedGameTestSourceRoot $AcceptedGameTestSourceRoot -AcceptedClientLog $AcceptedClientLog `
-                -InputRoot $InputRoot -PortCatalog $PortCatalog -RuntimeGroup $RuntimeGroup
+                -InputRoot $InputRoot -PortCatalog $PortCatalog -RuntimeGroup $RuntimeGroup -Offline:$Offline
         } catch {
             $attempt = @(Get-ChildItem -LiteralPath (Join-Path $validationRoot 'build\validation-evidence') -Directory -Filter "$lane-*" |
                 Where-Object { $_.CreationTimeUtc -ge $laneStarted.AddSeconds(-1) } | Sort-Object CreationTimeUtc | Select-Object -Last 1)
