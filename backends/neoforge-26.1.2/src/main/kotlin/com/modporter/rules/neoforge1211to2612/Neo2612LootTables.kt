@@ -15,7 +15,8 @@ import java.nio.file.Path
  * leaves existing state untouched; only a LongTag is a seed. The new loader clears state and accepts other numbers.
  * Source RandomizableContainer.java sha256: 1491e695bbc27914168ac7dc136fff8791352915618be5ed076b63688a601475.
  */
-internal class Neo2612LootTables(private val project: Path, private val units: List<CompilationUnit>, private val types: TypeSolver) {
+internal class Neo2612LootTables(private val project: Path, private val units: List<CompilationUnit>, private val types: TypeSolver,
+                                 private val mixins: Neo2612GeneratedMixins = Neo2612GeneratedMixins()) {
     private val owner = "net.minecraft.world.RandomizableContainer"
     private val tag = "net.minecraft.nbt.CompoundTag"
     private val names = setOf("tryLoadLootTable", "trySaveLootTable")
@@ -23,6 +24,30 @@ internal class Neo2612LootTables(private val project: Path, private val units: L
     private var used = false
     private var blockEntityProviderUsed = false
     private var checked = false
+    private val blockLootProvider = "net.minecraft.data.loot.BlockLootSubProvider"
+    private val blockLootTools = mapOf("HAS_SILK_TOUCH" to "hasSilkTouch", "HAS_SHEARS_OR_SILK_TOUCH" to "hasShearsOrSilkTouch")
+    private data class LootAccessor(val owner: String, val declaration: MethodDeclaration, val annotation: AnnotationExpr, val target: String)
+    private val lootAccessors by lazy {
+        units.flatMap { unit -> unit.findAll(ClassOrInterfaceDeclaration::class.java) }.flatMap { type ->
+            val mixin = type.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Mixin" } ?: return@flatMap emptyList()
+            val target = mixin.findAll(ClassExpr::class.java).singleOrNull()
+            if (!type.isInterface || target?.type?.let { runCatching { it.resolve().describe() }.getOrNull() } != blockLootProvider) return@flatMap emptyList()
+            val ownerName = type.fullyQualifiedName.orElseThrow()
+            type.methods.mapNotNull { method ->
+                val accessor = method.annotations.filterIsInstance<SingleMemberAnnotationExpr>().singleOrNull {
+                    it.nameAsString.substringAfterLast('.') == "Accessor"
+                } ?: return@mapNotNull null
+                val field = (accessor.memberValue as? StringLiteralExpr)?.asString() ?: return@mapNotNull null
+                val destination = blockLootTools[field] ?: return@mapNotNull null
+                require(method.isStatic && method.parameters.isEmpty() &&
+                    method.type.resolve().describe() == "net.minecraft.world.level.storage.loot.predicates.LootItemCondition.Builder" &&
+                    method.body.orElseThrow().statements.singleOrNull()?.toString() == "throw new AssertionError();") {
+                    "Block loot condition accessor does not match the original static builder field: $method"
+                }
+                LootAccessor(ownerName, method, accessor, destination)
+            }
+        }.groupBy { it.declaration.nameAsString }
+    }
     private fun sourceMethod(method: com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration) =
         method.name in names && method.numberOfParams == 1 && method.getParam(0).type.describe() == tag &&
             (method.declaringType().qualifiedName == owner || method.declaringType().allAncestors.any { it.qualifiedName == owner })
@@ -39,6 +64,8 @@ internal class Neo2612LootTables(private val project: Path, private val units: L
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         bindBlockEntityProvider(unit, actions)
+        bindBlockLootTools(unit, actions)
+        registerAetherLootContext(unit)
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString !in names || call.arguments.size != 1) continue
             val method = Neo2612Resolution.method(call, types)
@@ -69,6 +96,60 @@ internal class Neo2612LootTables(private val project: Path, private val units: L
             require(!sourceMethod(reference.resolve())) { "Loot-table method reference needs captured-receiver transport: $reference" }
         }
         return actions
+    }
+
+    private fun registerAetherLootContext(unit: CompilationUnit) {
+        if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) != "com.aetherteam.aether.loot.AetherLootContexts") return
+        val call = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "callRegister" }
+        require(call.arguments.size == 2 && (call.getArgument(0) as? StringLiteralExpr)?.asString() == "aether:stripping" &&
+            Neo2612Resolution.method(call, types).declaringType().qualifiedName ==
+            "com.aetherteam.aether.mixin.mixins.common.accessor.LootContextParamSetsAccessor") {
+            "The Aether stripping loot context does not match its authored identifier"
+        }
+        val name = "AetherLootContextIdMixin"
+        val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
+            .bufferedReader().use { it.readText() }
+        mixins.register(project, Neo2612GeneratedMixins.Mixin(name, source,
+            "net.minecraft.world.level.storage.loot.parameters.LootContextParamSets",
+            "net/minecraft/world/level/storage/loot/parameters/LootContextParamSets.java",
+            "cd087b3cd5a65f8e73bc6df72a745b14f1ba9901140e00d3179e7adc9c5be7c7",
+            family = "Aether stripping loot context identifier"))
+    }
+
+    private fun bindBlockLootTools(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        if (lootAccessors.isEmpty()) return
+        for (accessor in lootAccessors.values.flatten().filter { it.declaration.findCompilationUnit().orElse(null) === unit }) {
+            actions += {
+                check(accessor.annotation.replace(StaticJavaParser.parseAnnotation(
+                    "@org.spongepowered.asm.mixin.gen.Invoker(\"${accessor.target}\")"
+                )))
+                accessor.declaration.setStatic(false).setBody(null)
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in lootAccessors }) {
+            val resolved = Neo2612Resolution.method(call, types)
+            val accessor = lootAccessors.getValue(call.nameAsString).singleOrNull { it.owner == resolved.declaringType().qualifiedName }
+                ?: continue
+            val sourceScope = call.scope.orElse(null)
+            val sourceName = sourceScope?.toString()
+            val simple = accessor.owner.substringAfterLast('.')
+            val context = sourceScope?.let { JavaParserFactory.getContext(it, types) }
+            val provider = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow().resolve()
+            val anonymous = generateSequence(call.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                .takeWhile { it !is ClassOrInterfaceDeclaration }.any { it is ObjectCreationExpr && it.anonymousClassBody.isPresent }
+            val instanceMethod = call.findAncestor(MethodDeclaration::class.java).map { !it.isStatic }.orElse(false)
+            require(call.arguments.isEmpty() && sourceName != null && sourceName in setOf(simple, accessor.owner) &&
+                context?.solveSymbol(sourceName.substringBefore('.'))?.isSolved == false && !anonymous && instanceMethod &&
+                provider.allAncestors.any { it.qualifiedName == blockLootProvider }) {
+                "The removed block loot field needs its enclosing BlockLootSubProvider receiver: $call"
+            }
+            actions += { call.setScope(StaticJavaParser.parseExpression("((${accessor.owner}) (Object) this)")) }
+        }
+        for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier in lootAccessors }) {
+            require(lootAccessors.getValue(reference.identifier).none { it.owner == reference.resolve().declaringType().qualifiedName }) {
+                "Block loot condition method reference needs a captured provider: $reference"
+            }
+        }
     }
 
     /** The target inline codec still constructs the block-entity getter with the source NBT contract. */

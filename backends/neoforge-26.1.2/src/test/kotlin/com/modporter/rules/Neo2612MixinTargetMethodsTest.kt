@@ -110,8 +110,9 @@ class Neo2612MixinTargetMethodsTest {
         assertPrintMatches(unit, printed)
         assertContains(printed, "hurtServer(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z")
         assertContains(printed, "return power > 0;")
-        assertContains(printed, "travelInFluid(Lnet/minecraft/world/phys/Vec3;)V")
-        assertContains(printed, "ordinal = 0")
+        assertContains(printed, "travelInLava(Lnet/minecraft/world/phys/Vec3;DZD)V")
+        assertContains(printed, "getFluidJumpThreshold()D")
+        assertContains(printed, "shift = At.Shift.AFTER")
         assertTrue(Neo2612MixinTargetMethods().plan(unit).isEmpty())
     }
 

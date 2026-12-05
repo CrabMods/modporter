@@ -132,7 +132,7 @@ class Neo2612MixinTargetMethods {
                 member(at, "shift")?.toString() in setOf("At.Shift.AFTER", "$AT.Shift.AFTER")) {
                 "${method.nameAsString} must inject immediately after the legacy lava threshold"
             }
-            "travelInFluid$TRAVEL_VECTOR"
+            "travelInLava(Lnet/minecraft/world/phys/Vec3;DZD)V"
         } else {
             require(qualified(annotation) in setOf("com.llamalad7.mixinextras.injector.WrapWithCondition", "com.llamalad7.mixinextras.injector.v2.WrapWithCondition") &&
                 method.type.asString() == "boolean" && !method.isStatic &&
@@ -141,12 +141,9 @@ class Neo2612MixinTargetMethods {
             }
             "hurtServer(Lnet/minecraft/server/level/ServerLevel;${DAMAGE_SOURCE}F)Z"
         }
-        val site = if (lava) "source 2266 → target 2588 (lava, before the vehicle check at 2612)" else "source 1253 → target 1289"
+        val site = if (lava) "source 2266 → target 2588 in travelInLava" else "source 1253 → target 1289"
         notes += ReportNote("Mixin handler retargeted", "${method.nameAsString}: $site in LivingEntity.java. Source SHA-256 $LIVING_SOURCE_SHA. Target SHA-256 $LIVING_TARGET_SHA.")
-        return {
-            selector.setValue(replacement)
-            if (lava) at.addPair("ordinal", IntegerLiteralExpr("0"))
-        }
+        return { selector.setValue(replacement) }
     }
 
     /** Keep the original redirect body and adapt the receiver of the creative check's single invocation. */

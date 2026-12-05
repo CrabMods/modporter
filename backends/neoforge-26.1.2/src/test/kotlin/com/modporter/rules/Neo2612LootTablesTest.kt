@@ -7,6 +7,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612LootTables
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.net.URLClassLoader
@@ -18,6 +19,60 @@ import kotlin.test.*
 class Neo2612LootTablesTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, name: String, text: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(text.trimIndent()) }
+
+    @Test fun `removed static block loot conditions bind the provider instance while live accessors stay static`() {
+        val fixture = blockMigrationFixture(temp, "block-loot-access", mapOf(
+            "net/minecraft/data/loot/BlockLootSubProvider.java" to """
+                package net.minecraft.data.loot;
+                public abstract class BlockLootSubProvider {}
+            """,
+            "net/minecraft/world/level/storage/loot/predicates/LootItemCondition.java" to """
+                package net.minecraft.world.level.storage.loot.predicates;
+                public interface LootItemCondition { interface Builder {} }
+            """,
+            "org/spongepowered/asm/mixin/gen/Accessor.java" to """
+                package org.spongepowered.asm.mixin.gen;
+                public @interface Accessor { String value(); }
+            """,
+            "example/LootAccess.java" to """
+                package example;
+                import net.minecraft.data.loot.BlockLootSubProvider;
+                import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.gen.Accessor;
+                @Mixin(BlockLootSubProvider.class)
+                public interface LootAccess {
+                    @Accessor("HAS_SILK_TOUCH")
+                    static LootItemCondition.Builder silk() { throw new AssertionError(); }
+                    @Accessor("HAS_SHEARS_OR_SILK_TOUCH")
+                    static LootItemCondition.Builder shearsOrSilk() { throw new AssertionError(); }
+                    @Accessor("NORMAL_LEAVES_SAPLING_CHANCES")
+                    static float[] chances() { throw new AssertionError(); }
+                }
+            """,
+            "example/LootProvider.java" to """
+                package example;
+                import net.minecraft.data.loot.BlockLootSubProvider;
+                final class LootProvider extends BlockLootSubProvider {
+                    Object silk() { return LootAccess.silk(); }
+                    Object combined() { return LootAccess.shearsOrSilk(); }
+                    float[] chances() { return LootAccess.chances(); }
+                }
+            """))
+        val rule = Neo2612LootTables(fixture.root, fixture.units, fixture.solver)
+        fixture.units.flatMap(rule::plan).forEach { it() }
+        val printed = fixture.printed()
+        fixture.units.zip(printed).forEach { (unit, source) -> assertPrintMatches(unit, source) }
+        val accessor = printed.single { "interface LootAccess" in it }
+        assertContains(accessor, "@org.spongepowered.asm.mixin.gen.Invoker(\"hasSilkTouch\")")
+        assertContains(accessor, "LootItemCondition.Builder silk();")
+        assertContains(accessor, "@org.spongepowered.asm.mixin.gen.Invoker(\"hasShearsOrSilkTouch\")")
+        assertContains(accessor, "static float[] chances()")
+        val provider = printed.single { "class LootProvider" in it }
+        assertContains(provider, "((example.LootAccess) (Object) this).silk()")
+        assertContains(provider, "((example.LootAccess) (Object) this).shearsOrSilk()")
+        assertContains(provider, "return LootAccess.chances();")
+    }
     private fun pass(root: Path, api: Path): com.modporter.core.pipeline.PassResult {
         val solver = CombinedTypeSolver()
         val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+@Mixin(LootContextParamSets.class)
+abstract class AetherLootContextIdMixin {
+    @WrapOperation(method = "register(Ljava/lang/String;Ljava/util/function/Consumer;)Lnet/minecraft/util/context/ContextKeySet;",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/resources/Identifier;withDefaultNamespace(Ljava/lang/String;)Lnet/minecraft/resources/Identifier;"), require = 1)
+    private static Identifier modporter$parseStrippingId(String name, Operation<Identifier> original) {
+        // Aether's generated stripping tables name the context with its authored namespace.
+        return name.equals("aether:stripping") ? Identifier.parse(name) : original.call(name);
+    }
+}
