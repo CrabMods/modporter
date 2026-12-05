@@ -1218,9 +1218,9 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             } || source.findAll(NameExpr::class.java).any { it.nameAsString == fieldName && fieldOfOwner(it) }
         }) { "Loot stack field $fieldName has a source consumer outside the proven codec and loot uses" }
 
-        // Keep the source-facing ItemStack constructor for providers and Java callers. The codec resolves
-        // the overload that stores a template. Only the loot callback materializes a fresh mutable stack.
-        add(unit) {
+        // Copy the already migrated constructor so its other parameters match their target types.
+        // Providers keep their ItemStack constructor; only the loot callback materializes the decoded template.
+        late.getOrPut(unit) { mutableListOf() } += {
             val bridge = constructor.clone()
             bridge.removeComment()
             val forwarding = ExplicitConstructorInvocationStmt().setThis(true)
