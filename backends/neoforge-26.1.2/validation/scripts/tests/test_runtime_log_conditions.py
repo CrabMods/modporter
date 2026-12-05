@@ -519,6 +519,31 @@ class RuntimeLogConditionTests(unittest.TestCase):
         self.assertEqual(j_audit['allowedConditions'][0]['evidence']['origin'], 'targetJarJar')
         self.assertEqual(j_audit['allowedConditions'][0]['evidence']['nestedSha256'], dep_sha)
 
+        # FML also exposes the extracted JarJar dependency in the runtime inventory.
+        jarjar_harness['target']['runtimeModJarInventory'] = [
+            dict(modId='extlib', path=str(dep_jar), sha256=dep_sha, regularJar=True)
+        ]
+        duplicate_res, duplicate_audit = self.run_audit(
+            'gametest', GAMETEST_MARKERS + [refmap_line], harness_extra=jarjar_harness, game_log=jarjar_game
+        )
+        self.assertEqual(duplicate_res.returncode, 0, duplicate_res.stdout + duplicate_res.stderr)
+        self.assertEqual(len(duplicate_audit['allowedConditions']), 1)
+        self.assertEqual(duplicate_audit['allowedConditions'][0]['evidence']['origin'], 'targetJarJar')
+
+        # A different archive byte stream claiming the same config is still ambiguous.
+        other_bytes = jar_bytes({
+            'META-INF/neoforge.mods.toml': b'[[mods]]\nmodId="extlib"\n[[mixins]]\nconfig="extlib.mixins.json"\n',
+            'extlib.mixins.json': b'{"refmap":"extlib.refmap.json"}',
+        })
+        other_jar = self.root / 'other-extlib.jar'
+        other_jar.write_bytes(other_bytes)
+        jarjar_harness['target']['runtimeModJarInventory'][0].update(path=str(other_jar), sha256=sha(other_bytes))
+        conflict_res, conflict_audit = self.run_audit(
+            'gametest', GAMETEST_MARKERS + [refmap_line], harness_extra=jarjar_harness, game_log=jarjar_game
+        )
+        self.assertNotEqual(conflict_res.returncode, 0)
+        self.assertIn('ambiguous external dependency owners', ' '.join(conflict_audit['findings'][0]['refusedBecause']))
+
         # Case 3: candidate ships the mixin config itself -> refused!
         bad_cand = self.root / 'cand-own.jar'
         bad_cand.write_bytes(jar_bytes({

@@ -172,6 +172,38 @@ class Neo2612SpecialRecipeContractsTest {
         java.net.URLClassLoader(arrayOf(classes.toUri().toURL()), javaClass.classLoader).use { it.loadClass("example.Probe").getMethod("verify").invoke(null) }
     }
 
+    @Test fun `recipes used only as policies require no crafting grid placement`() {
+        val source = """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.Recipe;
+            abstract class BaseRecipe implements Recipe<Input> {
+                @Override public boolean matches(Input input, Level level) { return false; }
+                @Override public boolean canCraftInDimensions(int width, int height) { return false; }
+                @Override public ItemStack assemble(Input input, HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                @Override public ItemStack getResultItem(HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                public boolean blocks(int input) { return input == 7; }
+            }
+        """.trimIndent()
+        for (craftingSubtype in listOf(false, true)) {
+            val subtype = if (craftingSubtype) """
+                package example;
+                abstract class SampleRecipe extends BaseRecipe {
+                    @Override public boolean matches(Input input, net.minecraft.world.level.Level level) { return true; }
+                }
+            """ else "package example; abstract class SampleRecipe extends BaseRecipe {}"
+            val (root, api) = fixture("non-crafting-$craftingSubtype", source, subtype)
+            val result = run(root, api)
+            assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+            val migrated = root.resolve("src/main/java/example/BaseRecipe.java").readText()
+            assertEquals(!craftingSubtype, "boolean isSpecial()" in migrated, migrated)
+            assertEquals(craftingSubtype, "PlacementInfo.createFromOptionals" in migrated, migrated)
+            assertContains(migrated, "return input == 7;")
+        }
+    }
+
     @Test fun `a registry context only passed to project parameters nothing reads becomes null in the one-argument assembly`() {
         val passing = recipe.replace("calls++; return output.copy();", "calls++; return getResultItem(registries).copy();")
         val (root, api) = fixture("passed-on", recipeText = passing)

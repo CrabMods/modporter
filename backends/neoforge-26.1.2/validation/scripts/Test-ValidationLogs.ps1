@@ -360,7 +360,7 @@ function Resolve-ExternalDevMixinRefmap([object[]]$GroupEntries) {
                                         $nestedZip = [IO.Compression.ZipArchive]::new($ms, [IO.Compression.ZipArchiveMode]::Read)
                                         try {
                                             if (Test-ArchiveExternalMixinMissingRefmap $nestedZip $mId $cfgName $refmapName) {
-                                                $dedup = "targetJarJar|$mId|$nestedSha"
+                                                $dedup = "$mId|$nestedSha"
                                                 if ($seenKeys.Add($dedup)) {
                                                     $matched.Add(@{
                                                         origin = 'targetJarJar'
@@ -391,7 +391,8 @@ function Resolve-ExternalDevMixinRefmap([object[]]$GroupEntries) {
                     $depZip = [IO.Compression.ZipFile]::OpenRead($invPath)
                     try {
                         if (Test-ArchiveExternalMixinMissingRefmap $depZip $invId $cfgName $refmapName) {
-                            $dedup = "runtimeModJarInventory|$invId|$invSha"
+                            # FML's nested archive and its extracted inventory path can name the same bytes.
+                            $dedup = "$invId|$invSha"
                             if ($seenKeys.Add($dedup)) {
                                 $matched.Add(@{
                                     origin = 'runtimeModJarInventory'

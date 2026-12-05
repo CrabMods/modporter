@@ -4,6 +4,8 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.ReturnStmt
 import java.nio.file.Path
@@ -47,6 +49,40 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
             (listOf(declared) + overrides).all { ignored(it, position, depth + 1, visited) }
         }
     }
+    private fun neverCrafts(
+        root: TypeDeclaration<*>,
+        inputType: String,
+        subtypes: Collection<TypeDeclaration<*>>
+    ): Boolean {
+        if (root is ClassOrInterfaceDeclaration && root.extendedTypes.isNotEmpty()) return false
+        val registry = "net.minecraft.core.HolderLookup.Provider"
+        val signatures = mapOf(
+            "matches" to listOf(inputType, "net.minecraft.world.level.Level"),
+            "canCraftInDimensions" to listOf("int", "int"),
+            "assemble" to listOf(inputType, registry),
+            "getResultItem" to listOf(registry)
+        )
+        val shapes = signatures.mapValues { (_, parameters) -> parameters.size }
+        val additionalShapes = mapOf("getIngredients" to 0, "isSpecial" to 0, "placementInfo" to 0, "assemble" to 1)
+        fun MethodDeclaration.hasShape(signatures: Map<String, Int>) = signatures[nameAsString] == parameters.size
+        if (root.methods.any { it.hasShape(additionalShapes) }) return false
+        if (subtypes.any { it.methods.any { method -> method.hasShape(shapes) || method.hasShape(additionalShapes) } }) return false
+
+        return signatures.all { (name, parameters) ->
+            val method = root.getMethodsByName(name).singleOrNull { method ->
+                !method.isStatic && method.parameters.size == parameters.size &&
+                    runCatching { method.parameters.map { it.type.resolve().describe() } }.getOrNull() == parameters
+            } ?: return@all false
+            val statement = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return@all false
+            val value = statement.expression.orElse(null) ?: return@all false
+            when (name) {
+                "matches", "canCraftInDimensions" -> value.isBooleanLiteralExpr && !value.asBooleanLiteralExpr().value
+                else -> value is FieldAccessExpr && value.nameAsString == "EMPTY" &&
+                    runCatching { value.resolve().asField().declaringType().qualifiedName }.getOrNull() == "net.minecraft.world.item.ItemStack"
+            }
+        }
+    }
+
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private var used = false
     private val bridge by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.recipes.LegacySpecialRecipe" }
@@ -278,8 +314,17 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                 }
             }
             if (isRoot) {
+                val subtypes = plainOwned.values.map { it.second }.filter { subtype ->
+                    subtype !== type &&
+                        runCatching { subtype.resolve().allAncestors.any { it.qualifiedName == qn } }.getOrDefault(true)
+                }
+                val nonCraftingPolicy = neverCrafts(type, inputDesc, subtypes)
                 plan += {
-                    if (type.methods.none { it.nameAsString == "placementInfo" && it.parameters.isEmpty() }) {
+                    // The 26.1.2 recipe manager exempts special recipes from crafting-grid placement.
+                    // Source recipes that never match or craft can keep their other behavior without a grid.
+                    if (nonCraftingPolicy) {
+                        type.addMember(StaticJavaParser.parseMethodDeclaration("@Override public boolean isSpecial() { return true; }"))
+                    } else if (type.methods.none { it.nameAsString == "placementInfo" && it.parameters.isEmpty() }) {
                         val placement = StaticJavaParser.parseMethodDeclaration(
                             "@Override public net.minecraft.world.item.crafting.PlacementInfo placementInfo() { " +
                                 "return net.minecraft.world.item.crafting.PlacementInfo.createFromOptionals(" +
