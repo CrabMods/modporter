@@ -1154,6 +1154,97 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         }
     }
 
+    /** Loot codec results are parsed before modded Item prototype components are available on reload. */
+    private fun lootStackTemplate(unit: CompilationUnit, type: ClassOrInterfaceDeclaration) {
+        val entries = type.findAll(MethodCallExpr::class.java).filter { fieldOf ->
+            if (fieldOf.nameAsString != "fieldOf" || fieldOf.arguments.size != 1 || !fieldOf.getArgument(0).isStringLiteralExpr)
+                return@filter false
+            val codec = fieldOf.scope.orElse(null) as? FieldAccessExpr ?: return@filter false
+            codec.nameAsString == "CODEC" && codec.scope.toString() in setOf("ItemStack", ITEM_STACK) &&
+                runCatching { codec.resolve().asField().declaringType().qualifiedName }.getOrNull() == ITEM_STACK
+        }
+        if (entries.isEmpty()) return
+        require(entries.size == 1) { "Multiple item-stack codec fields require an explicit loot template contract: $type" }
+        val codecField = entries.single()
+        val getter = codecField.parentNode.orElse(null) as? MethodCallExpr
+        val callback = getter?.arguments?.singleOrNull() as? LambdaExpr
+        val read = callback?.expressionBody?.orElse(null) as? FieldAccessExpr
+        val group = getter?.parentNode?.orElse(null) as? MethodCallExpr
+        require(getter?.nameAsString == "forGetter" && getter.scope.orElse(null) === codecField && read != null &&
+            read.scope.toString() == callback?.parameters?.singleOrNull()?.nameAsString &&
+            group?.nameAsString == "and" && group.arguments.singleOrNull() === getter && codecStart(group.scope.orElse(null))) {
+            "Cannot bind the loot stack codec to an immutable modifier field: $codecField"
+        }
+        val fieldName = read.nameAsString
+        val field = type.fields.filter { it.isFinal && !it.isStatic && it.variables.size == 1 }.flatMap { it.variables }
+            .singleOrNull { it.nameAsString == fieldName && it.initializer.isEmpty && it.type.resolve().describe() == ITEM_STACK }
+            ?: throw IllegalArgumentException("Loot stack codec must bind a final ItemStack field: $codecField")
+        val constructor = type.constructors.singleOrNull()
+            ?: throw IllegalArgumentException("Loot stack field $fieldName needs one source constructor")
+        val assignment = constructor.body.findAll(AssignExpr::class.java).singleOrNull { assign ->
+            val lhs = assign.target as? FieldAccessExpr
+            assign.operator == AssignExpr.Operator.ASSIGN && lhs?.scope?.isThisExpr == true && lhs.nameAsString == fieldName
+        } ?: throw IllegalArgumentException("Loot stack field $fieldName is not directly assigned")
+        val parameter = constructor.parameters.singleOrNull {
+            it.nameAsString == (assignment.value as? NameExpr)?.nameAsString && it.type.resolve().describe() == ITEM_STACK
+        } ?: throw IllegalArgumentException("Loot stack field $fieldName does not take a constructor ItemStack")
+        require(constructor.body.findAll(NameExpr::class.java).none { it !== assignment.value && it.nameAsString == parameter.nameAsString }) {
+            "Loot stack parameter has another use: $parameter"
+        }
+        val itemReads = type.findAll(FieldAccessExpr::class.java).filter { ref ->
+            ref.scope.isThisExpr && ref.nameAsString == fieldName && ref !== assignment.target
+        }.map { ref ->
+            val call = ref.parentNode.orElse(null) as? MethodCallExpr
+            require(call != null && call.scope.orElse(null) === ref && call.arguments.isEmpty() && call.nameAsString in setOf("copy", "getItem")) {
+                "Loot stack template is read outside materialization or item identity: $ref"
+            }
+            call
+        }
+
+        val owner = type.resolve().qualifiedName
+        fun fieldOfOwner(expr: Expression): Boolean = runCatching {
+            val resolved = when (expr) {
+                is FieldAccessExpr -> expr.resolve()
+                is NameExpr -> expr.resolve()
+                else -> return@runCatching false
+            }
+            resolved.isField && resolved.asField().declaringType().qualifiedName == owner
+        }.getOrDefault(false)
+        val readScopes = itemReads.map { it.scope.orElseThrow() }
+        require(units.none { source ->
+            source.findAll(FieldAccessExpr::class.java).any { ref ->
+                ref.nameAsString == fieldName && ref !== read && ref !== assignment.target &&
+                    readScopes.none { it === ref } && fieldOfOwner(ref)
+            } || source.findAll(NameExpr::class.java).any { it.nameAsString == fieldName && fieldOfOwner(it) }
+        }) { "Loot stack field $fieldName has a source consumer outside the proven codec and loot uses" }
+
+        // Keep the source-facing ItemStack constructor for providers and Java callers. The codec resolves
+        // the overload that stores a template. Only the loot callback materializes a fresh mutable stack.
+        add(unit) {
+            val bridge = constructor.clone()
+            bridge.removeComment()
+            val forwarding = ExplicitConstructorInvocationStmt().setThis(true)
+            for (part in constructor.parameters) {
+                val arg = NameExpr(part.nameAsString)
+                forwarding.addArgument(if (part === parameter)
+                    MethodCallExpr(StaticJavaParser.parseExpression(ITEM_STACK_TEMPLATE), "fromNonEmptyStack").addArgument(arg)
+                else arg)
+            }
+            bridge.setBody(BlockStmt().addStatement(forwarding))
+            field.setType(ITEM_STACK_TEMPLATE)
+            parameter.setType(ITEM_STACK_TEMPLATE)
+            codecField.setScope(StaticJavaParser.parseExpression("$ITEM_STACK_TEMPLATE.CODEC"))
+            itemReads.forEach { call ->
+                if (call.nameAsString == "copy") call.setName("create")
+                else {
+                    call.setScope(MethodCallExpr(call.scope.orElseThrow().clone(), "item"))
+                    call.setName("value")
+                }
+            }
+            type.addMember(bridge)
+        }
+    }
+
     private fun lootModifiers(units: List<CompilationUnit>) {
         val declarations = units.flatMap { unit -> unit.findAll(ClassOrInterfaceDeclaration::class.java).map { unit to it } }
         val modifiers = declarations.filter { (_, type) -> type.extendedTypes.any {
@@ -1185,6 +1276,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                     invocation.addArgument(NameExpr(parameter))
                 }
             }
+            lootStackTemplate(unit, type)
         }
         val glmPriorities = Neo2612GlobalLootResources.selectionPriorities(project)
         val modId = Neo2612ModMetadata.modIdOrNull(project)

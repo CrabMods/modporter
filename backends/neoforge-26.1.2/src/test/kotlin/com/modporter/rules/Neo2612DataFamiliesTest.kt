@@ -20,6 +20,25 @@ class Neo2612DataFamiliesTest {
     private val mixins = Neo2612GeneratedMixins()
     private fun put(root: Path, name: String, source: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(source) }
 
+    @Test fun `Curios equip function checks target attachment and resolves its type when run`() {
+        val main = temp.resolve("resources")
+        val file = put(main, "data/example/function/dev/equip.mcfunction",
+            "# preserve this line\r\n" +
+                "execute unless data entity @p ForgeCaps.\"curios:inventory\".Curios[{Identifier:\"example_gloves\"}].StacksHandler.Stacks.Items[0] run curios replace example_gloves 0 @p with example:gloves[minecraft:unbreakable={}]\r\n")
+        val plan = mutableMapOf<Path, String>()
+        val notes = com.modporter.rules.neoforge1211to2612.Neo2612CuriosFunctions.migrate(main, { it.readText() }) { path, text -> plan[path] = text }
+        val helper = main.resolve("data/example/function/modporter/curios/dev/equip/2.mcfunction")
+        assertEquals(1, notes.size)
+        assertEquals("\$curios replace \$(slot) 0 @p with example:gloves[minecraft:unbreakable={}]\n", plan[helper])
+        val path = "\"neoforge:attachments\".\"curios:inventory\".Curios[].\"example_gloves\".Stacks"
+        assertEquals("# preserve this line\r\nexecute if data entity @p $path unless data entity @p $path.Items[{Slot:0b}] " +
+            "run function example:modporter/curios/dev/equip/2 {slot:\"example_gloves\"}\r\n", plan[file])
+        plan.forEach { (output, text) -> output.parent.createDirectories(); output.writeText(text) }
+        assertTrue(com.modporter.rules.neoforge1211to2612.Neo2612CuriosFunctions.migrate(main, { it.readText() }) { _, _ ->
+            error("A second migration must leave the function tree unchanged")
+        }.isEmpty())
+    }
+
     private fun fixture(base: Path = temp): Pair<Path, Path> {
         val source = base.resolve("input").createDirectories()
         put(source, "gradle.properties", "mod_id=example\n")

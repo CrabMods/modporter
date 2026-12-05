@@ -1160,6 +1160,43 @@ class Neo2612ItemRecipeContractsTest {
         assertTrue(provider.readText().contains("new Drops(new net.minecraft.world.level.storage.loot.predicates.LootItemCondition[0], net.neoforged.neoforge.common.loot.IGlobalLootModifier.DEFAULT_PRIORITY, \"x\")"), provider.readText())
     }
 
+    @Test fun `loot codecs store stack templates and materialize only during loot application`() {
+        val (source, api) = fixture("loot-stack")
+        val stack = api.resolve("net/minecraft/world/item/ItemStack.java")
+        stack.writeText(stack.readText().replace("public static final ItemStack EMPTY",
+            "public static final com.mojang.serialization.Codec<ItemStack> CODEC = null; public static final ItemStack EMPTY"))
+        put(api, "com/mojang/serialization/Codec.java", "package com.mojang.serialization; public class Codec<A> { public MapCodec<A> fieldOf(String name) { return null; } }")
+        put(api, "com/mojang/serialization/MapCodec.java", """
+            package com.mojang.serialization;
+            public class MapCodec<A> { public <O> Object forGetter(java.util.function.Function<O, A> getter) { return null; } }
+        """)
+        val modifier = put(source, "src/main/java/example/Drops.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import net.neoforged.neoforge.common.loot.LootModifier;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            public class Drops extends LootModifier {
+                static Object codec(RecordCodecBuilder.Instance<Drops> inst) {
+                    return codecStart(inst).and(ItemStack.CODEC.fieldOf("item").forGetter((Drops m) -> m.item)).apply(inst, Drops::new);
+                }
+                public final ItemStack item;
+                public Drops(LootItemCondition[] conditions, ItemStack item) { super(conditions); this.item = item; }
+                public ItemStack drop() { return this.item.copy(); }
+                public Item identity() { return this.item.getItem(); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = modifier.readText()
+        assertContains(output, "ItemStackTemplate.CODEC.fieldOf(\"item\")")
+        assertContains(output, "ItemStackTemplate item")
+        assertContains(output, "this.item.create()")
+        assertContains(output, "this.item.item().value()")
+        assertContains(output, "this(conditions, modporterPriority, net.minecraft.world.item.ItemStackTemplate.fromNonEmptyStack(item))")
+    }
+
     @Test fun `unproven item and recipe shapes refuse atomically`() {
         val cases = listOf(
             "Craft.java" to """

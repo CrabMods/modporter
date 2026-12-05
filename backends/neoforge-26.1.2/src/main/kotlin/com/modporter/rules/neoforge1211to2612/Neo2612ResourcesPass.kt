@@ -304,6 +304,13 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                 } catch (error: IllegalArgumentException) {
                     errors += error.message ?: "Unsupported game rule command in $root"
                 }
+                try {
+                    functionNotes += Neo2612CuriosFunctions.migrate(root, { file -> updates[file] ?: file.readText() }) { file, text ->
+                        update(file, text, "neo2612-curios-function")
+                    }
+                } catch (error: IllegalArgumentException) {
+                    errors += error.message ?: "Unsupported Curios command in $root"
+                }
                 // The project's own recipe types: ingredient keys bound to their serializer sources.
                 val recipeFields = if (data.isDirectory()) Neo2612RecipeJsonFields(project) else null
                 if (data.isDirectory()) Files.list(data).use { namespaces ->
