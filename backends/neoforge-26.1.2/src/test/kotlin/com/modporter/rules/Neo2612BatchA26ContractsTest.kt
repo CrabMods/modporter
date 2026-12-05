@@ -642,6 +642,13 @@ class Neo2612BatchA26ContractsTest {
                     DatapackBuiltinEntriesProvider dp = new MyDatapackProvider(output, provider);
                     generator.addProvider(true, dp);
                 }
+                public static void gatherInline(GatherDataEvent event) {
+                    DataGenerator generator = event.getGenerator();
+                    PackOutput output = generator.getPackOutput();
+                    CompletableFuture<HolderLookup.Provider> provider = event.getLookupProvider();
+                    generator.addProvider(true, new MyDatapackProvider(output, provider));
+                    generator.addProvider(true, new EarlyProvider(output, provider));
+                }
             }
         """)
 
@@ -653,6 +660,10 @@ class Neo2612BatchA26ContractsTest {
         assertTrue(text.contains("new MyDatapackProvider(output, provider)"), text)
         assertTrue(text.contains("dp.getRegistryProvider().whenComplete("), text)
         assertTrue(text.contains("modporterDatapackLookup.complete(modporterProvider)"), text)
+        assertTrue(text.contains("var modporterDatapackEntries = new MyDatapackProvider(output, provider);"), text)
+        assertTrue(text.contains("generator.addProvider(true, modporterDatapackEntries);"), text)
+        assertTrue(text.contains("var modporterDatapackLookup = modporterDatapackEntries.getRegistryProvider();"), text)
+        assertTrue(text.contains("generator.addProvider(true, new EarlyProvider(output, modporterDatapackLookup));"), text)
     }
 
     @Test

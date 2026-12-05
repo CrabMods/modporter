@@ -2228,18 +2228,16 @@ class Neo2612Datagen {
                 }
             }
             if (providerIdx < 0 || providerStmt == null || providerVarName == null) continue
+            val binding = providerStmt.asExpressionStmt().expression.asVariableDeclarationExpr().variables.single()
+            if (planInlineDatapackLookup(project, method, eventParam, binding, providerIdx, actions)) continue
 
-            if (bootstrapStackSites.isNotEmpty()) {
-                bootstrapStacksUsed = true
-                val defaultsClass = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyDatagenDefaults"
-                actions += {
+            actions += {
+                if (bootstrapStackSites.isNotEmpty() || defaultsRequired) {
                     val pIdx = body.statements.indexOf(providerStmt)
-                    if (pIdx >= 0) {
-                        body.statements.add(
-                            pIdx + 1,
-                            StaticJavaParser.parseStatement("$defaultsClass.registerFallback($providerVarName);")
-                        )
-                    }
+                    require(pIdx >= 0) { "Cannot locate the shared datagen lookup before registering stack defaults" }
+                    val defaultsClass = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyDatagenDefaults"
+                    body.statements.add(pIdx + 1, StaticJavaParser.parseStatement("$defaultsClass.registerFallback($providerVarName);"))
+                    bootstrapStacksUsed = true
                 }
             }
 
@@ -2316,6 +2314,56 @@ class Neo2612Datagen {
                 }
             }
         }
+    }
+
+    /** An inline registry provider must share its completed registry patch with providers registered after it. */
+    private fun planInlineDatapackLookup(project: Path, method: MethodDeclaration, event: Parameter,
+                                         binding: com.github.javaparser.ast.body.VariableDeclarator, index: Int,
+                                         actions: MutableList<() -> Unit>): Boolean {
+        val body = method.body.orElseThrow()
+        val dpBase = "net.neoforged.neoforge.common.data.DatapackBuiltinEntriesProvider"
+        val declaration = binding.parentNode.orElseThrow()
+        fun isLookupName(ref: NameExpr): Boolean = ref.nameAsString == binding.nameAsString &&
+            runCatching { ref.resolve().toAst().orElse(null) }.getOrNull().let { it === binding || it === declaration }
+        for (i in (index + 1) until body.statements.size) {
+            val statement = body.statements[i]
+            val registration = (statement as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression as? MethodCallExpr ?: continue
+            if (registration.nameAsString != "addProvider" || registration.arguments.size != 2) continue
+            val generator = registration.scope.orElse(null) as? NameExpr ?: continue
+            if (runCatching { generator.calculateResolvedType().describe() }.getOrNull() != "net.minecraft.data.DataGenerator") continue
+            val creation = registration.getArgument(1) as? ObjectCreationExpr ?: continue
+            if (creation.anonymousClassBody.isPresent || creation.arguments.filterIsInstance<NameExpr>().none(::isLookupName)) continue
+            val provider = runCatching { creation.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: continue
+            if (provider.qualifiedName != dpBase && provider.allAncestors.none { it.qualifiedName == dpBase }) continue
+            val enabled = registration.getArgument(0)
+            if (enabled !is BooleanLiteralExpr && enabled.toString() != "${event.nameAsString}.includeServer()") continue
+            val laterReads = body.statements.drop(i + 1).flatMap { it.findAll(NameExpr::class.java) }.filter(::isLookupName)
+            if (laterReads.isEmpty()) continue
+            require(laterReads.none { (it.parentNode.orElse(null) as? AssignExpr)?.target === it }) {
+                "Inline datapack lookup is reassigned later in ${method.nameAsString}"
+            }
+            val names = method.findAll(SimpleName::class.java).mapTo(mutableSetOf()) { it.identifier }
+            fun fresh(base: String): String = generateSequence(base) { "${it}_" }.first(names::add)
+            val entriesName = fresh("modporterDatapackEntries")
+            val lookupName = fresh("modporterDatapackLookup")
+            actions += {
+                registration.setArgument(1, NameExpr(entriesName))
+                val entry = com.github.javaparser.ast.body.VariableDeclarator(com.github.javaparser.ast.type.VarType(), entriesName, creation)
+                val entryStatement = com.github.javaparser.ast.stmt.ExpressionStmt(VariableDeclarationExpr(entry))
+                val at = body.statements.indexOf(statement)
+                require(at >= 0) { "Inline datapack provider moved in ${method.nameAsString}" }
+                body.statements.add(at, entryStatement)
+                body.statements.add(at + 2, StaticJavaParser.parseStatement("var $lookupName = $entriesName.getRegistryProvider();"))
+                laterReads.forEach { it.setName(lookupName) }
+                if (bootstrapStackSites.isNotEmpty() || defaultsRequired) {
+                    val defaults = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyDatagenDefaults"
+                    body.statements.add(at + 3, StaticJavaParser.parseStatement("$defaults.registerFallback($lookupName);"))
+                    bootstrapStacksUsed = true
+                }
+            }
+            return true
+        }
+        return false
     }
 
     private fun analyzeBootstrapStacks(

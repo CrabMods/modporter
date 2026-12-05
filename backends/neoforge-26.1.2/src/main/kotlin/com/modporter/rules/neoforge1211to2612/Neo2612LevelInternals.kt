@@ -176,7 +176,8 @@ internal class Neo2612LevelInternals(
     fun levelDataProof(): String? = levelProof()
 
     private var timelineScan: List<Neo2612DimensionTypes.Companion.FixedTimeline>? = null
-    private var timelineSets = false
+    internal var timelineSets = false
+        private set
     private var timelinesPackage: String? = null
     private val customEffectsScan by lazy { Neo2612DimensionTypes.scanCustomEffects(units) }
     private fun customEffects() = customEffectsScan

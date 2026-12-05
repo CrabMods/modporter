@@ -1437,6 +1437,9 @@ class Neo2612ApiTypesPass(
         try { constructorIds.validate() } catch (failure: Exception) {
             errors += "Cannot prove registry constructor identities: ${failure.message}"
         }
+        // Every source unit has planned its recipe compatibility calls now. Its datagen lookup
+        // registration must be decided before those planned edits are applied.
+        if (errors.isEmpty() && general.usesRecipeCompat(project)) datagen.requireDefaults()
         // Bind the complete project before mutating any unit. Cross-file source
         // contracts can now refer to the same canonical AST nodes as local ones.
         if (errors.isEmpty()) for (bound in boundUnits) {
@@ -1558,7 +1561,6 @@ class Neo2612ApiTypesPass(
         if (errors.isEmpty() && blockEntityRenderers.submissionBuffers) entityRendering.requireSubmissions()
         if (errors.isEmpty() && general.usesRecipeCompat(project)) {
             emptyIngredients.requireEmpty()
-            datagen.requireDefaults()
         }
         if (errors.isEmpty()) {
             datagen.legacyItemRendererType = blockEntityRenderers.legacyItemModelType

@@ -471,7 +471,7 @@ internal class Neo2612LegacyClock(private val units: List<CompilationUnit>, priv
     // ---- generated ----
 
     /** Generated classes and data of the project's legacy clocks, keyed by output path. */
-    fun generated(project: Path, serverPackage: String, template: (String) -> String): Map<Path, String> {
+    fun generated(project: Path, serverPackage: String, hasRegistryBootstrap: Boolean, template: (String) -> String): Map<Path, String> {
         val clocks = clocks(project)
         if (clocks.isEmpty()) return emptyMap()
         val output = linkedMapOf<Path, String>()
@@ -516,10 +516,11 @@ internal class Neo2612LegacyClock(private val units: List<CompilationUnit>, priv
         val clientPackage = "com.modporter.generated.${Neo2612ModMetadata.modIdOrNull(project) ?: Neo2612Datagen().modId(project)}.v2612.client"
         output[project.resolve("src/main/java/${clientPackage.replace('.', '/')}/LegacyClientClocks.java")] = template("LegacyClientClocks")
             .replace("@PACKAGE@", clientPackage).replace("@CLOCK_IDS@", ids)
+        val resourceRoot = resourceRoot(project, hasRegistryBootstrap)
         for (clock in clocks) {
             val namespace = clock.id.substringBefore(':')
             val path = clock.id.substringAfter(':')
-            fun put(relative: String, json: JsonElement) { output[project.resolve("src/main/resources/data/$namespace/$relative.json")] = pretty.encodeToString(JsonElement.serializer(), json) + "\n" }
+            fun put(relative: String, json: JsonElement) { output[resourceRoot.resolve("data/$namespace/$relative.json")] = pretty.encodeToString(JsonElement.serializer(), json) + "\n" }
             put("world_clock/$path", JsonObject(emptyMap()))
             for (m in clock.multipliers.sorted()) {
                 put("timeline/$path/day_x$m", scaled(vanilla.getValue("minecraft:day"), clock.id, m, markers = false))
@@ -533,6 +534,20 @@ internal class Neo2612LegacyClock(private val units: List<CompilationUnit>, priv
             })))
         }
         return output
+    }
+
+    private fun resourceRoot(project: Path, hasRegistryBootstrap: Boolean): Path {
+        // The Groovy run and main source set explicitly share this directory. Seed the same files the
+        // registry provider writes so processResources has one copy before and after a data run.
+        val build = project.resolve("build.gradle")
+        if (hasRegistryBootstrap && Files.isRegularFile(build)) {
+            val script = Files.readString(build)
+            if ("'--output', file('src/generated/resources/').getAbsolutePath()" in script &&
+                script.lineSequence().any { it.trim() == "srcDir 'src/generated/resources'" }) {
+                return project.resolve("src/generated/resources")
+            }
+        }
+        return project.resolve("src/main/resources")
     }
 
     /** The generated mixins of the project's legacy clocks. */

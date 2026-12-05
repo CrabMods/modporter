@@ -230,6 +230,56 @@ class Neo2612DatagenProviderContractsTest {
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyDatagenDefaults.java").isRegularFile())
     }
 
+    @Test fun `recipe ingredient migration keeps the datagen context of its original stack argument`() {
+        val (source, api) = stackProject("ingredient-stack-context")
+        put(api, "net/minecraft/world/item/crafting/Ingredient.java", """
+            package net.minecraft.world.item.crafting;
+            public class Ingredient {
+                public static Ingredient of(net.minecraft.world.item.ItemStack... stacks) { return null; }
+            }
+        """)
+        put(api, "net/neoforged/neoforge/data/event/GatherDataEvent.java", """
+            package net.neoforged.neoforge.data.event;
+            public class GatherDataEvent {
+                public java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider() { return null; }
+                public static class Client extends GatherDataEvent {}
+            }
+        """)
+        val gather = put(source, "src/main/java/example/Gather.java", """
+            package example;
+            import java.util.concurrent.CompletableFuture;
+            import net.minecraft.core.HolderLookup;
+            import net.neoforged.neoforge.data.event.GatherDataEvent.Client;
+            class Gather {
+                static void setup(Client event) {
+                    CompletableFuture<HolderLookup.Provider> lookup = event.getLookupProvider();
+                }
+            }
+        """)
+        val provider = put(source, "src/main/java/example/Recipes.java", """
+            package example;
+            import java.util.concurrent.CompletableFuture;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.data.recipes.*;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.minecraft.world.level.ItemLike;
+            class Recipes extends RecipeProvider {
+                Recipes(PackOutput output, CompletableFuture<HolderLookup.Provider> registries) { super(output, registries); }
+                protected Ingredient repair(ItemLike item) { return Ingredient.of(new ItemStack(item, 1)); }
+                protected void buildRecipes(RecipeOutput output) { this.repair(null); }
+            }
+        """)
+        val result = run(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val migrated = provider.readText()
+        assertContains(migrated, "LegacyRecipeCompat.ingredientOfStacks(")
+        assertContains(migrated, "LegacyDatagenDefaults.stack(this.registries, item, 1)")
+        assertFalse(migrated.contains("new ItemStack(item, 1)"), migrated)
+        assertContains(gather.readText(), "LegacyDatagenDefaults.registerFallback(lookup);")
+    }
+
     @Test fun `a data builder also reached by an external runtime callback refuses before every source write`() {
         val (source, api) = stackProject("mixed-stacks", runtime = true)
         val files = listOf("Builder", "Recipes", "Runtime").associate { name -> source.resolve("src/main/java/example/$name.java").let { it to it.readText() } }

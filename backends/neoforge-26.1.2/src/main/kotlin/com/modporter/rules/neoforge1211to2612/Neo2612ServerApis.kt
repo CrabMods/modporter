@@ -312,7 +312,7 @@ internal class Neo2612ServerApis(
         val pkg = serverPackage(project)
         // Round 14 design D: the legacy day time clocks' classes and data.
         val timelines = levels.generatedTimelines().mapKeys { project.resolve("src/main/java/${it.key}") } + mirror.generated(project) { template(it, project) } +
-            levels.legacyClock.generated(project, pkg) { template(it, project) }
+            levels.legacyClock.generated(project, pkg, levels.timelineSets) { template(it, project) }
         if (key(project) !in used) return timelines
         // The project's own 1.21.1 natural flags for LegacyServerApis.natural (Neo2612LevelInternals.naturalReads).
         val flags = Neo2612LevelInternals.declaredNaturalFlags(project)

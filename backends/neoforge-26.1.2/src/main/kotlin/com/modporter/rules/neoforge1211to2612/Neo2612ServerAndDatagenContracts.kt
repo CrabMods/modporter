@@ -449,9 +449,9 @@ internal class Neo2612ServerAndDatagenContracts {
                     if (argDesc == ITEM_STACK || argDesc == "$ITEM_STACK[]" || argDesc == "java.util.stream.Stream<$ITEM_STACK>") {
                         val compat = markRecipe(project)
                         actions += call to {
-                            call.replace(
-                                MethodCallExpr(StaticJavaParser.parseExpression(compat), "ingredientOfStacks", NodeList<Expression>(call.arguments.map { it.clone() }))
-                            )
+                            // Datagen still has to migrate stack allocations inside the original arguments.
+                            call.setScope(StaticJavaParser.parseExpression(compat))
+                            call.setName("ingredientOfStacks")
                         }
                     }
                 }
