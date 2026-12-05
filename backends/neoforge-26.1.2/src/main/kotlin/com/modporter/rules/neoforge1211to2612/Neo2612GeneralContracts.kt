@@ -55,12 +55,14 @@ class Neo2612GeneralContracts {
         reprints: MutableList<com.github.javaparser.ast.expr.Expression> = mutableListOf()): List<() -> Unit> {
         val entityKinds = Neo2612EntityKinds.plan(unit)
         entityKinds.mapNotNull { it.first as? com.github.javaparser.ast.expr.InstanceOfExpr }.forEach { kindPatterns += it }
+        val weights = if (pinnedCreate && Neo2612CreatePersistence.ownsSpawnerWeights(unit)) emptyList()
+            else weightedRandom.plan(project, unit, types)
         val shared = renames.plan(unit, types, replaced) + entityKinds + Neo2612ChunkContracts.plan(unit, types) +
             Neo2612LoaderContracts.plan(unit, types) + payloads.plan(project, unit, types) + nbt.plan(project, unit, types) + catnipNbt.plan(project, unit, types) +
             levelData.plan(project, unit, types) + gson.plan(project, unit, types) + states.plan(project, unit, types) +
             entities.plan(project, unit, types) + Neo2612VillagerProfessions.plan(unit, types) + Neo2612HolderLookups.plan(unit, types) + Neo2612ContainerUsers.plan(unit) +
             reloadListeners.plan(project, unit, types) + handSlots.plan(project, unit, types) + jeiTooltips.plan(project, unit, types) + randomPatches.plan(project, unit, types) + Neo2612BlockTagRenames.plan(unit, types) + propertyCopies.plan(project, unit, types) +
-            weightedRandom.plan(project, unit, types) + lootAndWorldgen.plan(project, unit, types)
+            weights + lootAndWorldgen.plan(project, unit, types)
         // The audited Create source tree has dedicated world, recipe/datagen and client adapters.
         // Those adapters bind whole source expressions and statements, so the generic alternatives
         // must not claim the same source before the dedicated rules can transport it.

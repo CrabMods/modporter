@@ -404,14 +404,6 @@ internal class Neo2612CreateWorldHooks(private val enabled: Boolean) {
                 // The five registered sliding door blocks all use the same origin-independent callback.
                 actions += { notice.setArgument(3, NullLiteralExpr()) }
             }
-            "GantryShaftBlock" -> {
-                val notice = calls.single { it.nameAsString == "neighborChanged" }
-                val method = owner.getMethodsByName("neighborChanged").single()
-                require(notice.scope.isEmpty && notice.arguments.map { it.toString() } ==
-                    listOf("world.getBlockState(pos)", "world", "pos", "state.getBlock()", "pos", "false") &&
-                    !reads(method, method.getParameter(4).nameAsString)) { "Create's gantry self update depends on the old origin" }
-                actions += { notice.setArgument(4, NullLiteralExpr()) }
-            }
             "BlueprintEntity", "PackageEntity" -> {
                 val method = owner.getMethodsByName("getPickedResult").single()
                 val ignored = method.parameters.single()

@@ -26,7 +26,7 @@ internal class Neo2612CreatePersistence(private val project: Path, private val e
             "$CREATE.trains.entity.Carriage" -> listOf(restoreEntity(owner, "serialisedEntity", "level"))
             "$CREATE.schematics.cannon.LaunchedItem" -> listOf(restoreEntity(owner, "deferredTag", "world"))
             "$CREATE.schematics.SchematicProcessor" -> listOf(schematicEntity(owner))
-            "$CREATE.processing.burner.BlazeBurnerBlockItem" -> listOf(spawnData(unit, owner))
+            SPAWNER_CAPTURE_ITEM -> listOf(spawnData(unit, owner))
             else -> emptyList()
         }
     }
@@ -124,9 +124,14 @@ internal class Neo2612CreatePersistence(private val project: Path, private val e
         }
     }
 
-    private companion object {
-        const val CREATE = "com.simibubi.create.content"
-        val ITEM_DATA_WRITERS = setOf(
+    companion object {
+        private const val CREATE = "com.simibubi.create.content"
+        private const val SPAWNER_CAPTURE_ITEM = "$CREATE.processing.burner.BlazeBurnerBlockItem"
+
+        fun ownsSpawnerWeights(unit: CompilationUnit): Boolean =
+            unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) == SPAWNER_CAPTURE_ITEM
+
+        private val ITEM_DATA_WRITERS = setOf(
             "$CREATE.logistics.redstoneRequester.RedstoneRequesterBlock",
             "$CREATE.logistics.packagerLink.LogisticallyLinkedBlockItem",
             "$CREATE.logistics.factoryBoard.FactoryPanelBlockItem",
