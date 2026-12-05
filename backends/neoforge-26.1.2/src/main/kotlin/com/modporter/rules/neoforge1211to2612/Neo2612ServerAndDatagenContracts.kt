@@ -704,8 +704,12 @@ internal class Neo2612ServerAndDatagenContracts {
             } else if (imp.isAsterisk && imp.nameAsString == "net.minecraft.advancements.critereon") {
                 actions += imp to { imp.setName("net.minecraft.advancements.criterion") }
             } else if (!imp.isAsterisk && imp.nameAsString.startsWith("net.minecraft.advancements.critereon.")) {
-                val next = "net.minecraft.advancements.criterion." + imp.nameAsString.removePrefix("net.minecraft.advancements.critereon.")
-                actions += imp to { imp.setName(next) }
+                val sourceName = imp.nameAsString
+                val next = "net.minecraft.advancements.criterion." + sourceName.removePrefix("net.minecraft.advancements.critereon.")
+                actions += imp to {
+                    // Exact type moves run first and may move this import to a different package.
+                    if (imp.parentNode.orElse(null) === unit && imp.nameAsString == sourceName) imp.setName(next)
+                }
             }
         }
         for (cit in unit.findAll(ClassOrInterfaceType::class.java)) {

@@ -99,6 +99,27 @@ class Neo2612BatchA22ContractsTest {
         assertContains(pinned.toString(), "ingredient.getItems()")
     }
 
+    @Test fun `the criterion package move preserves the exact validator import`() {
+        val project = temp.resolve("criteria").createDirectories()
+        put(project, "gradle.properties", "mod_id=example")
+        val source = put(project, "src/main/java/example/Trigger.java", """
+            package example;
+            import net.minecraft.advancements.critereon.CriterionValidator;
+            public class Trigger {
+                public void validate(CriterionValidator validator) {}
+            }
+        """)
+        runPass(project, mapOf(
+            "net/minecraft/advancements/critereon/CriterionValidator.java" to
+                "package net.minecraft.advancements.critereon; public class CriterionValidator {}"
+        ))
+
+        val migrated = source.readText()
+        assertContains(migrated, "import net.minecraft.world.level.storage.loot.ValidationContextSource;")
+        assertContains(migrated, "validate(ValidationContextSource validator)")
+        assertFalse(migrated.contains("CriterionValidator"))
+    }
+
     @Test fun `batch A22 covers Registration shadowing, external EntityNbt invoker, kill, GameProfiles, ResolvableProfile, VillagerData, DyeItem, putLongArray, sendParticles, startRiding, killedEntity, and charTyped`() {
         val project = temp.resolve("proj-a22").createDirectories()
         put(project, "gradle.properties", "mod_id=example\n")
