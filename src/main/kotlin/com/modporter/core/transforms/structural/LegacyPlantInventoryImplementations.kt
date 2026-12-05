@@ -123,6 +123,8 @@ internal object LegacyPlantMetadataTransportFailureClassifier {
         Regex("""^\s*>\s+Could not resolve (?!all files for configuration)(.+)$""")
     private val repositoryFailure =
         Regex("""^\s*>\s+Failed to list versions for (.+)$""")
+    private val disabledRepository =
+        Regex("""^\s*>\s+Repository .+ is disabled due to earlier error below:\s*$""")
     private val request = Regex("""Could not (?:GET|HEAD) '([^']+)'""")
     private val status =
         Regex("""(?:status|response) code\s*:?\s*([0-9]{3})""", RegexOption.IGNORE_CASE)
@@ -176,9 +178,12 @@ internal object LegacyPlantMetadataTransportFailureClassifier {
             dependencyFailure.find(lines[it]) != null
         }
         if (failureStarts.isEmpty()) return null
+        val transportFailures = mutableSetOf<List<String>>()
         for ((position, start) in failureStarts.withIndex()) {
             val end = failureStarts.getOrNull(position + 1) ?: lines.size
             val block = lines.subList(start, end)
+            val module = dependencyFailure.matchEntire(block.first())?.groupValues?.get(1)
+                ?.split(':', limit = 3)?.takeIf { it.size == 3 }?.take(2)
             if (block.drop(1).any {
                     "> Could not " in it &&
                         "Could not resolve all files for configuration" !in it &&
@@ -188,7 +193,15 @@ internal object LegacyPlantMetadataTransportFailureClassifier {
             val repositoryStarts = block.indices.filter {
                 repositoryFailure.find(block[it]) != null
             }
-            if (repositoryStarts.isEmpty()) return null
+            if (repositoryStarts.isEmpty()) {
+                // Gradle can report the same module twice for two constraints. The second failure
+                // only says that it disabled the repository after the first metadata request.
+                val reasons = block.drop(1).takeWhile { it.isNotBlank() }.filter { it.trimStart().startsWith(">") }
+                if (module == null || module !in transportFailures || reasons.size != 1 ||
+                    !disabledRepository.matches(reasons.single())
+                ) return null
+                continue
+            }
             val causes = repositoryStarts.flatMapIndexed { repositoryPosition, repositoryStart ->
                 val repositoryEnd =
                     repositoryStarts.getOrNull(repositoryPosition + 1) ?: block.size
@@ -221,6 +234,7 @@ internal object LegacyPlantMetadataTransportFailureClassifier {
                     !isTransportCause(it.url, it.text, createPkixPaths)
                 }
             ) return null
+            if (module != null) transportFailures += module
         }
         return REASON
     }
@@ -296,9 +310,8 @@ internal class ManagedLegacyPlantGradleResolver(
         fun invoke(offline: Boolean, log: Path): Int? =
             commandExecutor.execute(
                 LegacyPlantManagedCommand(
-                    command = commandPrefix +
-                        (if (offline) listOf("--offline") else emptyList()) +
-                        taskArguments,
+                    command = commandPrefix + taskArguments +
+                        (if (offline) listOf("--offline") else emptyList()),
                     workingDirectory = repositoryRoot,
                     environment = environment,
                     log = log

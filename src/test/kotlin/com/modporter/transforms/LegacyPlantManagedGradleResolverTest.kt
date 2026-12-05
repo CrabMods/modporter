@@ -95,7 +95,8 @@ class LegacyPlantManagedGradleResolverTest {
         assertEquals(2, executor.invocations.size)
         assertFalse("--offline" in executor.invocations[0].command)
         val offline = executor.invocations[1].command
-        assertEquals(offline.indexOf("gradle") + 1, offline.indexOf("--offline"))
+        assertEquals(offline.lastIndex, offline.indexOf("--offline"))
+        assertEquals("modporterLegacyPlantResolve", offline[offline.indexOf("gradle") + 1])
         assertTrue(executor.invocations[0].log.exists())
         assertTrue(executor.invocations[1].log.exists())
         assertEquals(offlineText, executor.invocations[1].log.readText())
@@ -277,6 +278,34 @@ class LegacyPlantManagedGradleResolverTest {
                 "wrapper exception\n$full\ncaused by wrapper\n$full"
             )
         )
+    }
+
+    @Test
+    fun `a disabled repository duplicate must name the same module as a proven metadata failure`() {
+        val full = """
+            Execution failed for task ':modporterLegacyPlantResolve'.
+            > Could not resolve all files for configuration ':runtimeClasspath'.
+               > Could not resolve example:flywheel:{strictly [1.0,2.0); prefer 1.0.6}.
+                 Required by:
+                     root project :
+                  > Failed to list versions for example:flywheel.
+                     > Unable to load Maven meta-data from https://repo.example/example/flywheel/maven-metadata.xml.
+                        > Could not GET 'https://repo.example/example/flywheel/maven-metadata.xml'. Received status code 502 from server: Bad Gateway
+               > Could not resolve example:flywheel:[1.0,2.0).
+                 Required by:
+                     root project :
+                  > Repository maven2 is disabled due to earlier error below:
+
+            * Try:
+            > Run with --stacktrace option to get the stack trace.
+        """.trimIndent()
+        assertEquals("dependency-metadata-transport-failure", LegacyPlantMetadataTransportFailureClassifier.classify(full))
+        assertNull(LegacyPlantMetadataTransportFailureClassifier.classify(full.replace(
+            "Could not resolve example:flywheel:[1.0,2.0)", "Could not resolve example:unrelated:[1.0,2.0)"
+        )))
+        assertNull(LegacyPlantMetadataTransportFailureClassifier.classify(full.replace(
+            "due to earlier error below:", "due to earlier error below:\n      > Unexplained version selection rejection"
+        )))
     }
 
     @Test
