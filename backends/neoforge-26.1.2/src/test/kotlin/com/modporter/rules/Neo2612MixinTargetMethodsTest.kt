@@ -74,6 +74,47 @@ class Neo2612MixinTargetMethodsTest {
         assertEquals(before, fixture.printed().single())
     }
 
+    @Test fun `living entity knockback and lava callbacks keep their invocation in the extracted methods`() {
+        val fixture = blockMigrationFixture(temp, "living-hooks", mapOf(
+            "com/llamalad7/mixinextras/injector/WrapWithCondition.java" to """
+                package com.llamalad7.mixinextras.injector;
+                import org.spongepowered.asm.mixin.injection.At;
+                public @interface WrapWithCondition { String method(); At at(); }
+            """.trimIndent(),
+            "example/LivingMixin.java" to """
+                package example;
+                import com.llamalad7.mixinextras.injector.WrapWithCondition;
+                import net.minecraft.world.entity.LivingEntity;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.At;
+                import org.spongepowered.asm.mixin.injection.Inject;
+                import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                @Mixin(LivingEntity.class)
+                abstract class LivingMixin {
+                    @WrapWithCondition(method = "hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+                        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;knockback(DDD)V"))
+                    private boolean guard(LivingEntity entity, double power, double x, double z) {
+                        return power > 0;
+                    }
+                    @Inject(method = "travel(Lnet/minecraft/world/phys/Vec3;)V",
+                        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;getFluidJumpThreshold()D", shift = At.Shift.AFTER))
+                    private void boost(CallbackInfo ci) {}
+                }
+            """.trimIndent()))
+        val unit = fixture.units.single { it.primaryType.orElseThrow().nameAsString == "LivingMixin" }
+        val planner = Neo2612MixinTargetMethods()
+
+        planner.plan(unit).forEach { it() }
+
+        val printed = fixture.printed().single { "abstract class LivingMixin" in it }
+        assertPrintMatches(unit, printed)
+        assertContains(printed, "hurtServer(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z")
+        assertContains(printed, "return power > 0;")
+        assertContains(printed, "travelInFluid(Lnet/minecraft/world/phys/Vec3;)V")
+        assertContains(printed, "ordinal = 0")
+        assertTrue(Neo2612MixinTargetMethods().plan(unit).isEmpty())
+    }
+
     @Test fun `creative slot redirect takes the new invocation receiver and keeps the original handler body`() {
         val fixture = blockMigrationFixture(temp, "creative", linkedMapOf(
             "net/minecraft/server/network/ServerGamePacketListenerImpl.java" to """

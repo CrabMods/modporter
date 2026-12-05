@@ -516,7 +516,7 @@ class Neo2612ApiTypesPass(
         val serverCommands = Neo2612ServerCommandContracts(mixins, widenings,
             delta.methods.map { "${it.owner}#${it.name}" }.toSet() + delta.fields.map { "${it.owner}.${it.name}" },
             sourceUnits.values.map { it.second }, gameRuleFunctions)
-        val renderContracts = Neo2612RenderContracts(project, sourceUnits.values.map { it.second }, types(), widenings) { unit ->
+        val renderContracts = Neo2612RenderContracts(project, sourceUnits.values.map { it.second }, types(), widenings, mixins) { unit ->
             serverCommands.ownsMirrorEffects(unit, types())
         }
         val weatherData = try { Neo2612WeatherData(project, sourceUnits.values.map { it.second }, types(), mixins,

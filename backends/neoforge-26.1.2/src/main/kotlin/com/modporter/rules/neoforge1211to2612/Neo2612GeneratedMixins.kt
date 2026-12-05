@@ -74,6 +74,23 @@ class Neo2612GeneratedMixins {
         retired.getOrPut(key(project)) { linkedMapOf() }.getOrPut(configuration) { linkedSetOf() }.add(member)
     }
 
+    internal fun retireMainRegistration(project: Path, qualifiedName: String): Boolean {
+        val resources = project.resolve("src/main/resources")
+        if (!resources.isDirectory()) return false
+        var retiredEntry = false
+        for (configuration in resources.listDirectoryEntries("*.mixins.json").filter { it.isRegularFile() }.sorted()) {
+            val model = Json.parseToJsonElement(configuration.readText()).jsonObject
+            val pkg = model["package"]?.jsonPrimitive?.contentOrNull ?: continue
+            if (!qualifiedName.startsWith("$pkg.")) continue
+            val member = qualifiedName.removePrefix("$pkg.")
+            if (Side.entries.any { side -> (model[side.array] as? JsonArray)?.contains(JsonPrimitive(member)) == true }) {
+                retire(project, configuration.name, member)
+                retiredEntry = true
+            }
+        }
+        return retiredEntry
+    }
+
     fun retired(project: Path): Map<String, Set<String>> = retired[key(project)].orEmpty()
 
     /**

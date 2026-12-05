@@ -41,6 +41,7 @@ internal class Neo2612RenderContracts(
     private val units: Collection<CompilationUnit>,
     private val types: TypeSolver,
     private val widenings: Neo2612AccessWidenings = Neo2612AccessWidenings(),
+    private val mixins: Neo2612GeneratedMixins = Neo2612GeneratedMixins(),
     private val claimedMirrorEffects: (CompilationUnit) -> Boolean = { false }
 ) {
     companion object {
@@ -2238,8 +2239,17 @@ internal class Neo2612RenderContracts(
             if (ifaceTouched) {
                 vboUsed = true; skyCloudsUsed = true; touchedUnits += unit
                 actions += {
+                    // Mixin classifies an interface with no accessor methods as an interface mixin.
+                    // All of this interface's hooks now run through the static renderer adapter.
+                    if (iface.members.isEmpty() && iface.extendedTypes.isEmpty() &&
+                        iface.fullyQualifiedName.map { mixins.retireMainRegistration(project, it) }.orElse(false)) {
+                        check(mixin.remove())
+                    }
                     val remainingAnns = unit.findAll(com.github.javaparser.ast.expr.AnnotationExpr::class.java)
                         .map { it.nameAsString.substringAfterLast('.') }.toSet()
+                    if ("Mixin" !in remainingAnns) {
+                        unit.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == "org.spongepowered.asm.mixin.Mixin" }
+                    }
                     if ("Accessor" !in remainingAnns) {
                         unit.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == "org.spongepowered.asm.mixin.gen.Accessor" }
                     }

@@ -10,6 +10,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -33,7 +34,7 @@ class Neo2612BatchA27ContractsTest {
         return project to api
     }
 
-    private fun run(source: Path, api: Path): PassResult {
+    private fun run(source: Path, api: Path, mixins: Neo2612GeneratedMixins = Neo2612GeneratedMixins()): PassResult {
         val solver = CombinedTypeSolver()
         val config = ParserConfiguration()
             .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
@@ -48,7 +49,7 @@ class Neo2612BatchA27ContractsTest {
             ),
             allowExperimental = true
         )
-        return Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+        return Neo2612ApiTypesPass(context, { config }, { solver }, mixins = mixins).apply(source)
     }
 
     @Test
@@ -1045,8 +1046,12 @@ class Neo2612BatchA27ContractsTest {
                 MeshData callBuildClouds(Tesselator tesselator, double x, double y, double z, Vec3 color);
             }
         """)
+        put(project, "src/main/resources/example.mixins.json", """
+            {"package":"example","client":["LevelRendererAcc","OtherMixin"]}
+        """)
 
-        val result = run(project, api)
+        val mixins = Neo2612GeneratedMixins()
+        val result = run(project, api, mixins)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
 
         val skyOut = skyFile.readText()
@@ -1080,5 +1085,7 @@ class Neo2612BatchA27ContractsTest {
         assertFalse(lrAccOut.contains("callBuildClouds"), lrAccOut)
         assertFalse(lrAccOut.contains("@Accessor"), lrAccOut)
         assertFalse(lrAccOut.contains("@Invoker"), lrAccOut)
+        assertFalse(lrAccOut.contains("@Mixin"), lrAccOut)
+        assertTrue(mixins.retired(project) == mapOf("example.mixins.json" to setOf("LevelRendererAcc")))
     }
 }

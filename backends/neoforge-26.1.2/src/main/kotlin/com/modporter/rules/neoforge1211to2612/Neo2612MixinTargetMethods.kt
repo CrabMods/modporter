@@ -35,6 +35,12 @@ class Neo2612MixinTargetMethods {
         private const val INJECT = "org.spongepowered.asm.mixin.injection.Inject"
         private const val REDIRECT = "org.spongepowered.asm.mixin.injection.Redirect"
         private const val AT = "org.spongepowered.asm.mixin.injection.At"
+        private const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
+        private const val LIVING_DESCRIPTOR = "Lnet/minecraft/world/entity/LivingEntity;"
+        private const val DAMAGE_SOURCE = "Lnet/minecraft/world/damagesource/DamageSource;"
+        private const val TRAVEL_VECTOR = "(Lnet/minecraft/world/phys/Vec3;)V"
+        private const val LIVING_SOURCE_SHA = "bdbca87d4e5d1eabf45597214c4027de319973d0b08e8d2041d147b36ac1bc26"
+        private const val LIVING_TARGET_SHA = "5d7c1918f6471c88535d518b1406330f3f11be6a75678b83052ff5cd5c714357"
         private const val FLOWING_FLUID = "net.minecraft.world.level.material.FlowingFluid"
         private const val FLOWING_FLUID_CAN_PASS_THROUGH_SOURCE =
             "canPassThrough(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/world/level/material/Fluid;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/Direction;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/material/FluidState;)Z"
@@ -106,6 +112,41 @@ class Neo2612MixinTargetMethods {
         null -> emptyList()
         is ArrayInitializerExpr -> expression.values.toList()
         else -> listOf(expression)
+    }
+
+    /** Preserve the source invocation within the server damage and lava travel bodies. */
+    private fun livingEntityInvocation(method: MethodDeclaration, annotation: AnnotationExpr, targets: List<String>): (() -> Unit)? {
+        val selector = member(annotation, "method") as? StringLiteralExpr ?: return null
+        val at = member(annotation, "at") as? NormalAnnotationExpr ?: return null
+        val invocation = (member(at, "target") as? StringLiteralExpr)?.asString() ?: return null
+        val lava = selector.asString() == "travel$TRAVEL_VECTOR" && invocation == "${LIVING_DESCRIPTOR}getFluidJumpThreshold()D"
+        val damage = selector.asString() == "hurt(${DAMAGE_SOURCE}F)Z" && invocation == "${LIVING_DESCRIPTOR}knockback(DDD)V"
+        if (!lava && !damage) return null
+        require(targets == listOf(LIVING_ENTITY) && qualified(at) == AT &&
+            (member(at, "value") as? StringLiteralExpr)?.asString() == "INVOKE") {
+            "${method.nameAsString} needs one proven LivingEntity invocation target"
+        }
+        val replacement = if (lava) {
+            require(qualified(annotation) == INJECT && method.type.isVoidType && !method.isStatic &&
+                at.pairs.map { it.nameAsString }.toSet() == setOf("value", "target", "shift") &&
+                member(at, "shift")?.toString() in setOf("At.Shift.AFTER", "$AT.Shift.AFTER")) {
+                "${method.nameAsString} must inject immediately after the legacy lava threshold"
+            }
+            "travelInFluid$TRAVEL_VECTOR"
+        } else {
+            require(qualified(annotation) in setOf("com.llamalad7.mixinextras.injector.WrapWithCondition", "com.llamalad7.mixinextras.injector.v2.WrapWithCondition") &&
+                method.type.asString() == "boolean" && !method.isStatic &&
+                at.pairs.map { it.nameAsString }.toSet() == setOf("value", "target")) {
+                "${method.nameAsString} must guard the unique LivingEntity damage knockback invocation"
+            }
+            "hurtServer(Lnet/minecraft/server/level/ServerLevel;${DAMAGE_SOURCE}F)Z"
+        }
+        val site = if (lava) "source 2266 → target 2588 (lava, before the vehicle check at 2612)" else "source 1253 → target 1289"
+        notes += ReportNote("Mixin handler retargeted", "${method.nameAsString}: $site in LivingEntity.java. Source SHA-256 $LIVING_SOURCE_SHA. Target SHA-256 $LIVING_TARGET_SHA.")
+        return {
+            selector.setValue(replacement)
+            if (lava) at.addPair("ordinal", IntegerLiteralExpr("0"))
+        }
     }
 
     /** Keep the original redirect body and adapt the receiver of the creative check's single invocation. */
@@ -211,9 +252,11 @@ class Neo2612MixinTargetMethods {
             val changes = CHANGES.filter { it.owner in targets }
             val creative = CREATIVE_REDIRECTS.any { it.owner in targets }
             val flowingFluid = FLOWING_FLUID in targets
-            if (changes.isEmpty() && !creative && !flowingFluid) continue
+            val living = LIVING_ENTITY in targets
+            if (changes.isEmpty() && !creative && !flowingFluid && !living) continue
             for (method in type.methods) {
                 for (annotation in method.annotations) {
+                    if (living) livingEntityInvocation(method, annotation, targets)?.let(actions::add)
                     if (creative && annotation.nameAsString.substringAfterLast('.') == "Redirect") {
                         creativeRedirect(method, annotation, targets)?.let(actions::add)
                     }
