@@ -1,11 +1,12 @@
 # Versioned migration paths: target research and architecture proposal
 
-Status: architecture foundation implemented on `codex/versioned-migrations`,
-2026-11-16. See [ARCHITECTURE.md](ARCHITECTURE.md) for implemented boundaries.
-The published v0.4.0 remains unchanged. The 26.1.2 route is now experimental on
-`codex/neoforge-26.1.2`: its independent backend contains initial SDK, source-bound
-Java, and resource rules. Target compilation and native strict acceptance remain
-in progress; composition execution is still future work.
+Status: architecture foundation and `neoforge@1.21.1 -> neoforge@26.1.2` backend
+implemented and landed on `main` for `0.5.0`, 2026-12-06. See
+[ARCHITECTURE.md](ARCHITECTURE.md) for implemented boundaries. Both active single-edge
+routes (`forge@1.20.1 -> neoforge@1.21.1` and `neoforge@1.21.1 -> neoforge@26.1.2`)
+pass all 11 strict benchmark targets, and sequential two-hop chaining passed on
+ConstructionWand. Automatic multi-edge composition inside a single `port`
+invocation remains future work.
 Generated ModPorter ports supply source fixtures and explicit dependency candidates
 when original-author target artifacts are absent; see [PORT_CANDIDATES.md](PORT_CANDIDATES.md).
 
@@ -90,9 +91,8 @@ modporter port --src ./mod --out ./mod-neoforge-1.21.1 \
   --from forge@1.20.1 --to neoforge@1.21.1
 ```
 
-These commands are implemented in the architecture branch for registered routes.
-The 26.1.2 example remains planning-only until its rules are implemented.
-`forge2neo` is a deprecated alias for the
+These commands are implemented on `main`. The 26.1.2 route keeps `--experimental`
+while single-invocation composition remains future work. `forge2neo` is a deprecated alias for the
 exact old path; its meaning must never change to a new target. A source can
 be auto-detected when evidence is unambiguous. A destination must be supplied.
 An explicit source conflicting with detected SDK/build facts is an error.

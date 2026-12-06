@@ -733,6 +733,10 @@ class InheritedExcludedBuildTaskTests(unittest.TestCase):
             export = {"inheritedExcludedTasks": [{"path": ":customCheck", "type": "org.gradle.api.DefaultTask"}]}
             records = audit.inherited_excluded_build_tasks(export, proof, candidate_log, input_root, input_root, "")
             self.assertEqual([r["path"] for r in records], [":customCheck"])
+            unresolved_records = audit.inherited_excluded_build_tasks(
+                export, proof, candidate_log, input_root, input_root / ".", ""
+            )
+            self.assertEqual([r["path"] for r in unresolved_records], [":customCheck"])
 
             with self.assertRaisesRegex(ValueError, "without excluded tasks"):
                 audit.inherited_excluded_build_tasks({"inheritedExcludedTasks": []}, proof, candidate_log, input_root, input_root, "")

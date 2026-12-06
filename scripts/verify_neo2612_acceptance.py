@@ -1477,7 +1477,7 @@ def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, in
     require(same_path(proof["inputRoot"], input_root) and proof.get("sourceModule") == gradle_path(source_module),
             "Inherited build tasks proof names another input or module")
     build_script = Path(proof["inputBuildScript"]["path"]).resolve()
-    require(build_script.parent == input_module and build_script.name in ("build.gradle", "build.gradle.kts"),
+    require(same_path(build_script.parent, input_module) and build_script.name in ("build.gradle", "build.gradle.kts"),
             "Inherited build tasks proof names another build script")
     assemble_log = Path(proof["assembleLog"]["path"]).read_text(encoding="utf-8-sig")
     require("BUILD SUCCESSFUL" in assemble_log and not re.search(r"(?m)^> Task .* FAILED\s*$", assemble_log),

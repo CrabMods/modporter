@@ -36,10 +36,11 @@ java -jar build/libs/modporter-0.5.0-all.jar port \
   --from forge@1.20.1 --to neoforge@1.21.1 --add-tool-credit
 ```
 
-These versioned commands describe the `0.5.0` source checkout; build it locally
-with `./mod-build.ps1 shadowJar` before using them. The published `v0.4.0`
-developer-preview JAR retains its original CLI. `--pipeline forge2neo` remains a
-deprecated alias for the exact `forge@1.20.1` -> `neoforge@1.21.1` route.
+Download `modporter-0.5.0-all.jar` (with `SHA256SUMS`) from
+[GitHub Releases](https://github.com/CrabMods/modporter/releases/tag/v0.5.0),
+or build it locally with `./mod-build.ps1 shadowJar`. `--pipeline forge2neo`
+remains a deprecated alias for the exact `forge@1.20.1` -> `neoforge@1.21.1`
+route.
 
 To migrate a NeoForge 1.21.1 project (native or ModPorter-generated) to NeoForge
 26.1.2:
@@ -83,7 +84,7 @@ skipped targets:
   (`263` Sakura, `892` Twilight Forest, `559` The Aether, `135` Beyond the Veil,
   `307` StarMeowCraft, and `2,406` Create items), and two-hop chaining
   (`forge@1.20.1 -> neoforge@1.21.1 -> neoforge@26.1.2`) validated end-to-end on
-  ConstructionWand.
+  ConstructionWand. See the [0.5.0 benchmark record](docs/strict-0.5.0.json).
 
 ### Frozen 0.4.0 Release Baseline (November 16, 2026)
 
@@ -172,14 +173,37 @@ pass its own authenticated check before the public build starts. CI builds and
 packages in the public profile on Windows and Ubuntu. Version tags publish a
 developer-preview JAR and its SHA-256 checksum after the CI gates pass.
 
+## CI Automation & AI Agent Skill
+
+- **GitHub Actions workflow**: Copy
+  [examples/github-workflows/modporter-port.yml](examples/github-workflows/modporter-port.yml)
+  to download the verified `v0.5.0` release JAR, run `inspect` and `port` in CI,
+  and upload the migrated output and report as workflow artifacts.
+- **AI Agent Skill**: Coding agents (Antigravity, Codex, Claude Code, Cursor) can
+  load [skills/modporter/SKILL.md](skills/modporter/SKILL.md) or install it via:
+
+```sh
+npx skills add CrabMods/modporter
+```
+
 ## Generated Research Ports
 
-Example repositories use `<mod-name>-modporter-port` and branches named for
-the target Minecraft version. They identify the upstream revision, generator,
-validation scope, and license, and route migration reports back to ModPorter.
-Human review remains part of preparing a generated project for wider release.
-The [upstream 1.21.1 release status](docs/UPSTREAM_RELEASE_STATUS.md) records
-which benchmark owners publish official binaries and which checks remain unresolved.
+Example repositories use `<mod-name>-modporter-port` with branches named for
+the target Minecraft version (`26.1.2` default branch, `1.21.1` legacy branch).
+Public port repositories are published only when a mod's entire license (code
+and assets) permits redistribution:
+
+| Mod | License | Default Branch (`26.1.2`) | Legacy Branch |
+| --- | --- | --- | --- |
+| ConstructionWand | MIT | [CrabMods/construction-wand-modporter-port](https://github.com/CrabMods/construction-wand-modporter-port) | [`1.21.1`](https://github.com/CrabMods/construction-wand-modporter-port/tree/1.21.1) |
+| Sakura Mod | MIT | [CrabMods/sakura-modporter-port](https://github.com/CrabMods/sakura-modporter-port) | [`1.21.1`](https://github.com/CrabMods/sakura-modporter-port/tree/1.21.1) |
+| WorldEdit (Forge input) | GPL-3.0 | [CrabMods/worldedit-modporter-port](https://github.com/CrabMods/worldedit-modporter-port) | [`1.21.1`](https://github.com/CrabMods/worldedit-modporter-port/tree/1.21.1) |
+
+They identify the upstream revision, generator, validation scope, and license,
+and route migration reports back to ModPorter. Human review remains part of
+preparing a generated project for wider release. The
+[upstream 1.21.1 release status](docs/UPSTREAM_RELEASE_STATUS.md) records which
+benchmark owners publish official binaries and which checks remain unresolved.
 
 Original mod copyrights and licenses remain with their owners. ModPorter does
 not grant redistribution rights to an input project's code or assets.

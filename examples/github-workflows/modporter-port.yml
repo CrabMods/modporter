@@ -1,0 +1,79 @@
+name: ModPorter Source Migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_route:
+        description: Target Minecraft/NeoForge route
+        required: true
+        type: choice
+        default: neoforge@26.1.2
+        options:
+          - neoforge@1.21.1
+          - neoforge@26.1.2
+      source_subdir:
+        description: Relative path to the mod project inside this repository
+        required: false
+        type: string
+        default: .
+
+permissions:
+  contents: read
+
+jobs:
+  port:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out mod repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21 (CLI & 1.21.1 classpath resolution)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Record Java 21 home
+        run: echo "MODPORTER_JAVA_21_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"
+
+      - name: Set up Java 25 (26.1.2 target build)
+        if: inputs.target_route == 'neoforge@26.1.2'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Download and verify ModPorter v0.5.0
+        run: |
+          mkdir -p .modporter-ci
+          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.0/modporter-0.5.0-all.jar \
+            -o .modporter-ci/modporter-0.5.0-all.jar
+          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.0/SHA256SUMS \
+            -o .modporter-ci/SHA256SUMS
+          (cd .modporter-ci && sha256sum -c SHA256SUMS)
+
+      - name: Inspect and port mod source
+        env:
+          TARGET_ROUTE: ${{ inputs.target_route }}
+          SOURCE_DIR: ${{ inputs.source_subdir }}
+        run: |
+          java -jar .modporter-ci/modporter-0.5.0-all.jar inspect --src "$SOURCE_DIR"
+          EXTRA_ARGS=""
+          if [ "$TARGET_ROUTE" = "neoforge@26.1.2" ]; then
+            EXTRA_ARGS="--experimental"
+          fi
+          java -jar .modporter-ci/modporter-0.5.0-all.jar port \
+            --src "$SOURCE_DIR" \
+            --out ported-output \
+            --from auto \
+            --to "$TARGET_ROUTE" \
+            $EXTRA_ARGS \
+            --add-tool-credit
+
+      - name: Upload migrated project and report
+        uses: actions/upload-artifact@v4
+        with:
+          name: modporter-${{ inputs.target_route }}-candidate
+          path: ported-output
+          retention-days: 14

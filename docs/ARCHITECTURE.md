@@ -47,7 +47,8 @@ loader versions remain separate fields.
 is not an acceptance claim: the 26.1.2 profile pins Java 25, unobfuscated names,
 NeoForge 26.1.2.126, ModDevGradle 2.0.148, Gradle 9.2.1 and its distribution
 checksum. Resource/data formats retain both major and minor components. The
-route is `EXPERIMENTAL` while its full native gates are being implemented.
+route stays marked `EXPERIMENTAL` on the CLI while single-invocation chained
+execution remains future work.
 
 `ProjectInspector` reads static build/property/import evidence without evaluating
 Gradle. Import-only projects need an explicit source version. Explicit `--from`
@@ -142,12 +143,13 @@ license stays unchanged. These records identify production inputs and outputs;
 strict runtime receipts remain separate and bind the exact final JAR.
 
 The standalone `backends/neoforge-26.1.2/validation` project owns this target's
-native adapter. Its server lane loads the candidate only from a staged,
-hash-pinned JAR and checks readiness, save-after-stop and shutdown. Known log
+native adapter. Its three native exact-JAR lanes (`server`, `gametest`, and
+`client` saved-world quick-load) load staged, hash-pinned candidate JARs and
+verify server readiness, save-after-stop, project GameTests, world loading,
+datagen equivalence against 1.21.1 outputs, and log cleanliness. Known log
 conditions come from an independently stopped SDK baseline without the target
-mod, with exact messages restricted to the verified lane. Client adaptation and
-the GameTest lane remain separate work; a passing server receipt does not certify
-the complete mod strict profile.
+mod, with exact messages restricted to the verified lane. All 11 benchmark
+targets pass all three native lanes on `0.5.0`.
 
 ## Existing route compatibility
 
@@ -201,12 +203,10 @@ and candidate integrity/configuration handling. The normal JVM/build/TestKit
 checks remain the canonical build gate. The frozen 0.4.0 strict record remains
 historical evidence for its exact tool bytes; architecture tests do not refresh it.
 
-The active implementation target is 1.21.1 -> 26.1.2. Java 25 parser and SDK
-bootstrap checks pass, and initial source-bound rules generate the first real
-candidate. ConstructionWand compiles and executes actual datagen; the native
-server, GameTest and client gates remain pending. Remaining
-work includes remaining API shapes, actual data-generator execution, native render
-evidence, archive/provenance normalization, target dependency closure, and target-specific server/GameTest/client adapters. Use original-author target
-artifacts where available and our pinned generated ports otherwise. Test both
-native and previously generated 1.21.1 inputs. Re-run the old strict11 route and
-validate actual composed outputs before claiming the full old-to-new path.
+Both routes passed all 11 strict benchmark targets on `0.5.0` (`main`):
+`forge@1.20.1 -> neoforge@1.21.1` (274 required GameTests including 60/60 native
+Create GameTests) and `neoforge@1.21.1 -> neoforge@26.1.2` (3-lane exact-JAR
+`server`, `gametest`, and `client` receipts plus two-hop chaining validated
+end-to-end on ConstructionWand). Automatic multi-edge composition inside a
+single `port` invocation and target-dependency publication for private or
+restricted third-party assets remain separate work.
