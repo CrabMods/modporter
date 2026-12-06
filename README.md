@@ -1,9 +1,15 @@
-# ModPorter
+# ModPorter — Rule-Based Mod Porter & Migration Tool for Minecraft
 
-ModPorter is a rule-based migration tool for Minecraft mod developers. It
-produces a reviewable starting point for moving Forge 1.20.1 projects to
-NeoForge 1.21.1, reducing repetitive source, build-system, and resource work
-so developers can focus on mod-specific behavior and review.
+ModPorter is a deterministic, rule-based mod porter and source migration tool
+for Minecraft Java Edition developers. It migrates mod projects across explicit
+loader and version routes, reducing repetitive build-system, API, and resource
+work so developers can focus on mod-specific behavior and review:
+
+- **`forge@1.20.1` -> `neoforge@1.21.1`** (default route, targeting Java 21,
+  Gradle 8.14.4, ModDevGradle 2.0.140, and NeoForge 21.1.230)
+- **`neoforge@1.21.1` -> `neoforge@26.1.2`** (selected via `--experimental`,
+  targeting Java 25, unobfuscated Minecraft, Gradle 9.2.1, ModDevGradle 2.0.148,
+  and NeoForge 26.1.2.126)
 
 The project is intended for development, research, and learning. Generated
 projects are candidates for human review and focused gameplay testing before
@@ -30,13 +36,13 @@ java -jar build/libs/modporter-0.5.0-all.jar port \
   --from forge@1.20.1 --to neoforge@1.21.1 --add-tool-credit
 ```
 
-These versioned commands describe the current source checkout; build it locally
-before using them. The published v0.4.0 JAR retains its original CLI. In this
-checkout, `--pipeline forge2neo` remains a deprecated alias for the exact
-Forge 1.20.1 -> NeoForge 1.21.1 route. The NeoForge 1.21.1 -> 26.1.2 route is
-**experimental** and requires `--experimental`. Its native strict acceptance is
-in progress; a generated project or successful compilation is a separate result
-from server, GameTest, saved-world and client acceptance.
+These versioned commands describe the `0.5.0` source checkout; build it locally
+with `./mod-build.ps1 shadowJar` before using them. The published `v0.4.0`
+developer-preview JAR retains its original CLI. `--pipeline forge2neo` remains a
+deprecated alias for the exact `forge@1.20.1` -> `neoforge@1.21.1` route.
+
+To migrate a NeoForge 1.21.1 project (native or ModPorter-generated) to NeoForge
+26.1.2:
 
 ```sh
 java -jar build/libs/modporter-0.5.0-all.jar port \
@@ -44,24 +50,47 @@ java -jar build/libs/modporter-0.5.0-all.jar port \
   --from neoforge@1.21.1 --to neoforge@26.1.2 --experimental
 ```
 
-The experimental backend resolves and hashes the original source classpath with
-Java 21 before changing the build profile. `MODPORTER_JAVA_21_HOME` can select
-that source JDK. The target project uses Java 25, Gradle 9.2.1, ModDevGradle
-2.0.148 and NeoForge 26.1.2.126. Its Java 25 parser is isolated from the legacy
-route's parser.
+The `neoforge@26.1.2` backend resolves and hashes the original source classpath
+with Java 21 before changing the build profile (`MODPORTER_JAVA_21_HOME` can
+select that source JDK). Its Java 25 parser (`JavaParser 3.28.2`) is relocated
+and isolated from the legacy route's parser. The CLI keeps `--experimental` on
+this route while strict packaged-JAR promotion and native release gates remain
+separate from developer-preview packaging.
 
 `--add-tool-credit` adds a concise ModPorter entry to supported mod metadata
 while preserving the original authors and existing credits.
 
-## Recorded Strict Benchmark
+## Recorded Strict Benchmarks
 
-The November 16, 2026 release run passed all **11/11** required
-source-project strict targets, with no failed or skipped targets, no low
-confidence transformations, and no unresolved review signals.
+### Version 0.5.0 Source Checkout (`e21c723`, December 6, 2026)
 
-This frozen run includes **60/60 original Create GameTests** and 274 required
-GameTests across the 11 targets. Its tool checksum and verification counts are
-recorded in the [0.4.0 benchmark record](docs/strict-0.4.0.json).
+Both active migration routes passed all **11/11** required strict benchmark
+targets on a single audited `0.5.0` source revision, with zero failed or
+skipped targets:
+
+- **`forge@1.20.1` -> `neoforge@1.21.1` (11/11 Strict Regression + Create Freeze)**:
+  Passed all **11/11** targets (`38,672` transformations, `0` errors, `0`
+  skipped transforms, `0` low-confidence changes, `0` unresolved review signals)
+  and **274** required GameTests including **60/60 original Create GameTests**,
+  with clean compile, dedicated server, GameTest, client boot, saved-world load,
+  creative-tab item browsing, and runtime log audit.
+- **`neoforge@1.21.1` -> `neoforge@26.1.2` (11/11 Exact-JAR Strict + Two-Hop)**:
+  Passed all **11/11** targets (`0` failed, `0` skipped) under single-producer
+  replay (`modporter-0.5.0-all.jar`), covering packaged exact-JAR dedicated
+  server, native GameTest (including **60/60 native Create GameTests**), and
+  client saved-world quick-load lanes with **0** unknown log findings across all
+  33 lane receipts, datagen equivalence verification against 1.21.1 outputs
+  (`263` Sakura, `892` Twilight Forest, `559` The Aether, `135` Beyond the Veil,
+  `307` StarMeowCraft, and `2,406` Create items), and two-hop chaining
+  (`forge@1.20.1 -> neoforge@1.21.1 -> neoforge@26.1.2`) validated end-to-end on
+  ConstructionWand.
+
+### Frozen 0.4.0 Release Baseline (November 16, 2026)
+
+The published `v0.4.0` developer preview passed all **11/11** `forge@1.20.1` ->
+`neoforge@1.21.1` strict targets and 274 required GameTests; its tool checksum
+and verification counts remain recorded in the
+[0.4.0 benchmark record](docs/strict-0.4.0.json).
 
 | Target | Verified input |
 | --- | --- |
