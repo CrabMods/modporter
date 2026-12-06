@@ -280,7 +280,14 @@ class Neo2612ItemRecipeContractsTest {
         val tools = put(source, "src/main/java/example/Tools.java", """
             package example;
             import net.minecraft.world.item.*;
+            import net.minecraft.core.registries.Registries;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            import net.neoforged.neoforge.registries.DeferredRegister;
             class Tools {
+                static final DeferredRegister<Item> ITEMS = DeferredRegister.create(Registries.ITEM, "example");
+                static final DeferredHolder<Item, AxeItem> REGISTERED_AXE = ITEMS.register("axe", () -> new AxeItem(
+                    Tiers.IRON, defaultBuilder().attributes(DiggerItem.createAttributes(Tiers.IRON, 6.0F, -3.1F))));
+                static Item.Properties defaultBuilder() { return new Item.Properties(); }
                 static Item sword() { return new SwordItem(Tiers.IRON, new Item.Properties().attributes(SwordItem.createAttributes(Tiers.IRON, 3, -2.4F))); }
                 static Item axe() { return new AxeItem(Tiers.IRON, new Item.Properties().attributes(DiggerItem.createAttributes(Tiers.IRON, 6.0F, -3.1F))); }
             }
@@ -299,6 +306,9 @@ class Neo2612ItemRecipeContractsTest {
         val factories = tools.readText()
         assertTrue(factories.contains("new com.modporter.generated.example.v2612.items.LegacySwordItem(ToolMaterial.IRON, new Item.Properties().sword(ToolMaterial.IRON, 3, -2.4F))"), factories)
         assertTrue(factories.contains("new AxeItem(ToolMaterial.IRON, 6.0F, -3.1F, new Item.Properties())"), factories)
+        assertContains(factories.replace(Regex("\\(\\s+"), "("),
+            "new AxeItem(ToolMaterial.IRON, 6.0F, -3.1F, defaultBuilder().setId(")
+        assertContains(factories, ".useItemDescriptionPrefix())")
         for (helper in listOf("LegacyTieredItem", "LegacyDiggerItem", "LegacySwordItem")) {
             assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/$helper.java").exists(), helper)
         }

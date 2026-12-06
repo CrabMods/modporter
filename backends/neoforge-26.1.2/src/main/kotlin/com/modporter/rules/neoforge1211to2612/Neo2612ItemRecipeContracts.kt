@@ -907,7 +907,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         return declaration.declaringType().qualifiedName == ITEM && declaration.returnType.describe() == "java.lang.String"
     }
 
-    /** Runs after registry constructor identities have wrapped tool properties with `setId`. */
+    /** Runs after registry constructor identities have wrapped tool properties. */
     fun lateActions(unit: CompilationUnit): List<() -> Unit> = late[unit].orEmpty() + dynamicDescriptions.lateActions(unit) + lookups.lateActions(unit)
 
     fun printed(unit: CompilationUnit, text: String): String = lookups.printed(unit, dynamicDescriptions.printed(unit, text))
@@ -1490,9 +1490,13 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             val current = live()
             var properties = current[propertiesIndex]
             var key: Expression? = null
-            // Registry constructor identities wrap the properties in `setId(...)` before this phase.
-            while (properties is MethodCallExpr && properties.nameAsString == "setId") {
-                key = properties.getArgument(0)
+            // Leave the registry identity and description prefix attached while editing the inner attributes.
+            while (properties is MethodCallExpr) {
+                when {
+                    properties.nameAsString == "setId" && properties.arguments.size == 1 -> key = properties.getArgument(0)
+                    properties.nameAsString == "useItemDescriptionPrefix" && properties.arguments.isEmpty() -> Unit
+                    else -> break
+                }
                 properties = properties.scope.orElseThrow()
             }
             val bound = properties as? MethodCallExpr
