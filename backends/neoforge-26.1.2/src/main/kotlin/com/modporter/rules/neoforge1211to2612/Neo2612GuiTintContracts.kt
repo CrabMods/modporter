@@ -165,7 +165,7 @@ internal class Neo2612GuiTintContracts(
         return false
     }
 
-    fun plan(unit: CompilationUnit): List<() -> Unit> {
+    fun plan(unit: CompilationUnit, ownedRenderState: (MethodCallExpr) -> Boolean = { false }): List<() -> Unit> {
         if (isCreate) return emptyList()
         val actions = mutableListOf<() -> Unit>()
         var strippedHere = false
@@ -178,6 +178,7 @@ internal class Neo2612GuiTintContracts(
 
             var methodSetsTint = false
             for (call in method.findAll(MethodCallExpr::class.java)) {
+                if (ownedRenderState(call)) continue
                 val stmt = call.parentNode.orElse(null) as? ExpressionStmt ?: continue
                 val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
                 val ownerFqn = resolved.declaringType().qualifiedName

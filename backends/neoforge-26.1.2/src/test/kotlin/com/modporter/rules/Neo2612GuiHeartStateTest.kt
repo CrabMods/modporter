@@ -12,6 +12,7 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.rules.neoforge1211to2612.Neo2612GuiHeartState
+import com.modporter.rules.neoforge1211to2612.Neo2612GuiTintContracts
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -310,6 +311,11 @@ class Neo2612GuiHeartStateTest {
             .filter { it.nameAsString == "blit" }.map { it.arguments.map(Expression::toString) }
         val rule = Neo2612GuiHeartState(fixture.project, listOf(unit), fixture.solver)
         assertTrue(rule.used)
+        val ownedStates = sourceMethod.findAll(MethodCallExpr::class.java).filter(rule::ownsRenderState)
+        assertEquals(5, ownedStates.size)
+        Neo2612GuiTintContracts(fixture.project, listOf(unit), fixture.solver)
+            .plan(unit, rule::ownsRenderState).forEach { it() }
+        assertEquals(5, ownedStates.count { it.findCompilationUnit().orElse(null) === unit })
         migrateBlits(unit)
         // Use the same source-only solver after the real ordinary type/import moves. Target classes deliberately
         // do not exist in this fixture: late verification must retain the bound source proof rather than resolve them.

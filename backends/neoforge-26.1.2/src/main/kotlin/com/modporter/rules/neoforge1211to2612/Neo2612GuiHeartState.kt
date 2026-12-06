@@ -147,6 +147,9 @@ class Neo2612GuiHeartState(
 
     val used: Boolean get() = contracts.isNotEmpty()
 
+    internal fun ownsRenderState(call: MethodCallExpr): Boolean =
+        contracts.any { contract -> contract.states.any { it === call } }
+
     /** Runs after ordinary API actions; it proves their exact per-draw pipeline and node transport. */
     fun plan(unit: CompilationUnit): List<() -> Unit> = plans[unit].orEmpty()
 

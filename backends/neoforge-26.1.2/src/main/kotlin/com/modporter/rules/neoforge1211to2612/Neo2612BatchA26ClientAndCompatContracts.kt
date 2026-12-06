@@ -132,7 +132,8 @@ class Neo2612BatchA26ClientAndCompatContracts {
         project: Path,
         unit: CompilationUnit,
         types: TypeSolver,
-        reprints: MutableList<Expression>
+        reprints: MutableList<Expression>,
+        inventoryRenderCall: (MethodCallExpr) -> Boolean
     ): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
 
@@ -405,7 +406,7 @@ class Neo2612BatchA26ClientAndCompatContracts {
                 in LIGHTING_STRIP -> hasLighting && argCount == 0
                 else -> false
             }
-            if (!isCandidate) continue
+            if (!isCandidate || inventoryRenderCall(call)) continue
             val owner = resolveMethodDeclaringFqn(call)
             when {
                 call.nameAsString == "createMeshDefinition" && call.arguments.size == 1 &&

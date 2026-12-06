@@ -49,6 +49,8 @@ class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612Gener
 
     internal fun claimedDispatcherCalls(): Set<MethodCallExpr> = pose.claimedDispatcherCalls
 
+    internal fun ownsInventoryCall(call: MethodCallExpr): Boolean = pose.ownsInventoryCall(call)
+
     fun generated(): Map<Path, String> = screens.generated() + blockAnimations.generated() + pose.generated() + simi.generated() +
         tooltips.generated() + trainMap.generated() + wrenchMenu.generated()
 

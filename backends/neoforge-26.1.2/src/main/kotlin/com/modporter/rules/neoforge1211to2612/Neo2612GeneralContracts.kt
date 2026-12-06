@@ -52,7 +52,8 @@ class Neo2612GeneralContracts {
     /** [replaced]: calls another contract replaces as a whole, which no rename binds. */
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, pinnedCreate: Boolean,
         replaced: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false },
-        reprints: MutableList<com.github.javaparser.ast.expr.Expression> = mutableListOf()): List<() -> Unit> {
+        reprints: MutableList<com.github.javaparser.ast.expr.Expression> = mutableListOf(),
+        inventoryRenderCall: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false }): List<() -> Unit> {
         val entityKinds = Neo2612EntityKinds.plan(unit)
         entityKinds.mapNotNull { it.first as? com.github.javaparser.ast.expr.InstanceOfExpr }.forEach { kindPatterns += it }
         val weights = if (pinnedCreate && Neo2612CreatePersistence.ownsSpawnerWeights(unit)) emptyList()
@@ -67,7 +68,7 @@ class Neo2612GeneralContracts {
         // Those adapters bind whole source expressions and statements, so the generic alternatives
         // must not claim the same source before the dedicated rules can transport it.
         val planned = if (pinnedCreate) shared else shared + Neo2612WorldAndUiContracts.plan(project, unit, types) +
-            serverAndDatagen.plan(project, unit, types, reprints) + batchA26ClientAndCompat.plan(project, unit, types, reprints)
+            serverAndDatagen.plan(project, unit, types, reprints) + batchA26ClientAndCompat.plan(project, unit, types, reprints, inventoryRenderCall)
         return planned.withIndex().sortedWith(compareByDescending<IndexedValue<Pair<Node, () -> Unit>>> { depth(it.value.first) }
             .thenBy { it.index }).map { it.value.second }
     }

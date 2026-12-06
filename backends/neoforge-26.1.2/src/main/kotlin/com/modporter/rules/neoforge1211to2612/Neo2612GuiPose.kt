@@ -131,12 +131,9 @@ internal class Neo2612GuiPose(
     private class Region(val push: MethodCallExpr, val translate: MethodCallExpr, val pop: MethodCallExpr, val inner: List<Statement>)
 
     private data class InventoryEntitySite(
-        val unit: CompilationUnit,
         val method: MethodDeclaration,
         val block: BlockStmt,
-        val startIndex: Int,
-        val endIndex: Int,
-        val dispatchCall: MethodCallExpr,
+        val statements: List<Statement>,
         val graphicsParam: String,
         val xParam: String,
         val yParam: String,
@@ -174,6 +171,9 @@ internal class Neo2612GuiPose(
     private val inventorySites = IdentityHashMap<CompilationUnit, MutableList<InventoryEntitySite>>()
     private val inventoryEntityMethods: MutableSet<MethodDeclaration> = java.util.Collections.newSetFromMap(IdentityHashMap())
     val claimedDispatcherCalls: MutableSet<MethodCallExpr> = java.util.Collections.newSetFromMap(IdentityHashMap())
+    private val claimedInventoryCalls: MutableSet<MethodCallExpr> = java.util.Collections.newSetFromMap(IdentityHashMap())
+
+    fun ownsInventoryCall(call: MethodCallExpr): Boolean = call in claimedInventoryCalls
 
     private val fillQuadHelpersBySig = hashMapOf<String, MethodDeclaration>()
     private val fillQuadHelpersInUnit = IdentityHashMap<CompilationUnit, MutableList<MethodDeclaration>>()
@@ -250,12 +250,9 @@ internal class Neo2612GuiPose(
                 val poseVar = mulPoseCalls.last().getArgument(0).toString()
                 val camVar = qVars.firstOrNull { it != poseVar } ?: "null"
                 val site = InventoryEntitySite(
-                    unit = unit,
                     method = method,
                     block = block,
-                    startIndex = pushIdx,
-                    endIndex = endIdx,
-                    dispatchCall = dispatch,
+                    statements = sub.toList(),
                     graphicsParam = method.getParameter(0).nameAsString,
                     xParam = method.getParameter(1).nameAsString,
                     yParam = method.getParameter(2).nameAsString,
@@ -266,6 +263,7 @@ internal class Neo2612GuiPose(
                 )
                 inventorySites.getOrPut(unit) { mutableListOf() } += site
                 inventoryEntityMethods += method
+                sub.flatMapTo(claimedInventoryCalls) { it.findAll(MethodCallExpr::class.java) }
                 claimedDispatcherCalls += dispatch
             }
         }
@@ -918,6 +916,10 @@ internal class Neo2612GuiPose(
             val classDecl = site.method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
             actions += {
                 val stmts = site.block.statements
+                val start = stmts.indexOfFirst { it === site.statements.first() }
+                check(start >= 0 && site.statements.indices.all { stmts.getOrNull(start + it) === site.statements[it] }) {
+                    "The bound inventory entity render region changed before replacement"
+                }
                 val repCall = MethodCallExpr(StaticJavaParser.parseExpression(helper), "renderEntityInInventory")
                     .addArgument(NameExpr(site.graphicsParam))
                     .addArgument(CastExpr(PrimitiveType.floatType(), NameExpr(site.xParam)))
@@ -926,10 +928,8 @@ internal class Neo2612GuiPose(
                     .addArgument(StaticJavaParser.parseExpression(site.poseExpr))
                     .addArgument(StaticJavaParser.parseExpression(site.camExpr))
                     .addArgument(NameExpr(site.entityParam))
-                stmts[site.startIndex].replace(ExpressionStmt(repCall))
-                for (remIdx in site.endIndex downTo site.startIndex + 1) {
-                    stmts.removeAt(remIdx)
-                }
+                check(site.statements.first().replace(ExpressionStmt(repCall)))
+                for (statement in site.statements.drop(1).asReversed()) check(statement.remove())
                 if (classDecl != null) {
                     classDecl.methods.filter { it.nameAsString == "modporter\$runAsFancy" && it.isPrivate }.toList().forEach { helperMethod ->
                         if (unit.findAll(MethodCallExpr::class.java).none { it.nameAsString == helperMethod.nameAsString }) {
