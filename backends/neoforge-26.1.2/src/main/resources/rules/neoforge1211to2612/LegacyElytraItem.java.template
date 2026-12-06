@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+
+/** Source callbacks formerly supplied by NeoForge 21.1 IItemExtension. */
+public interface LegacyElytraItem {
+    boolean canElytraFly(ItemStack stack, LivingEntity entity);
+
+    boolean elytraFlightTick(ItemStack stack, LivingEntity entity, int flightTicks);
+}

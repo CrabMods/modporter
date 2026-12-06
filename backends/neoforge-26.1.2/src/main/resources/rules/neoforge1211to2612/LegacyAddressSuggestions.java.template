@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.CommandSuggestions;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
+import org.joml.Matrix3x2f;
+
+/** Carries a plain address list into the screen's original frontmost layer. */
+public interface LegacyAddressSuggestions {
+    void modporter$enqueueAddressSuggestions(Draw draw);
+
+    static void defer(GuiGraphicsExtractor graphics, CommandSuggestions suggestions, int mouseX, int mouseY) {
+        if (!suggestions.isVisible()) return;
+        ((LegacyAddressSuggestions) (Object) graphics).modporter$enqueueAddressSuggestions(
+            new Draw(suggestions, new Matrix3x2f(graphics.pose()), graphics.peekScissorStack(), mouseX, mouseY));
+    }
+
+    record Draw(CommandSuggestions suggestions, Matrix3x2f pose, ScreenRectangle scissor, int mouseX, int mouseY) {
+        public void submit(GuiGraphicsExtractor graphics) {
+            // The stored scissor is already in screen coordinates. Install it before restoring the widget's pose.
+            if (scissor != null) graphics.enableScissor(scissor.left(), scissor.top(), scissor.right(), scissor.bottom());
+            graphics.pose().set(pose);
+            suggestions.extractRenderState(graphics, mouseX, mouseY);
+        }
+    }
+}

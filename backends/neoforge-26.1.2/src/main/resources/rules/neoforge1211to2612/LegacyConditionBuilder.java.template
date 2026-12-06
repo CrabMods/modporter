@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.Item;
+import net.neoforged.neoforge.common.conditions.AlwaysCondition;
+import net.neoforged.neoforge.common.conditions.AndCondition;
+import net.neoforged.neoforge.common.conditions.ICondition;
+import net.neoforged.neoforge.common.conditions.ModLoadedCondition;
+import net.neoforged.neoforge.common.conditions.NeverCondition;
+import net.neoforged.neoforge.common.conditions.NotCondition;
+import net.neoforged.neoforge.common.conditions.OrCondition;
+import net.neoforged.neoforge.common.conditions.RegisteredCondition;
+import net.neoforged.neoforge.common.conditions.TagEmptyCondition;
+
+/**
+ * The source condition factory mix-in. Each factory builds the target condition with the same test: true/false
+ * became the always/never conditions, and an item-exists check is a registered-key check in the item registry.
+ */
+public interface LegacyConditionBuilder {
+    default ICondition and(ICondition... values) {
+        return new AndCondition(List.of(values));
+    }
+
+    default ICondition FALSE() {
+        return NeverCondition.INSTANCE;
+    }
+
+    default ICondition TRUE() {
+        return AlwaysCondition.INSTANCE;
+    }
+
+    default ICondition not(ICondition value) {
+        return new NotCondition(value);
+    }
+
+    default ICondition or(ICondition... values) {
+        return new OrCondition(List.of(values));
+    }
+
+    default ICondition itemExists(String namespace, String path) {
+        return new RegisteredCondition<>(ResourceKey.create(Registries.ITEM, Identifier.fromNamespaceAndPath(namespace, path)));
+    }
+
+    default ICondition modLoaded(String modid) {
+        return new ModLoadedCondition(modid);
+    }
+
+    default ICondition tagEmpty(TagKey<Item> tag) {
+        return new TagEmptyCondition<>(tag);
+    }
+}

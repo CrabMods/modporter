@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.MapMaker;
+import java.util.concurrent.ConcurrentMap;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.toasts.Toast;
+import net.minecraft.client.gui.components.toasts.ToastManager;
+
+public interface LegacyToast extends Toast {
+    ConcurrentMap<LegacyToast, Visibility> WANTED_VISIBILITIES = new MapMaker().weakKeys().makeMap();
+
+    Visibility render(GuiGraphicsExtractor graphics, ToastManager manager, long timer);
+
+    @Override
+    default Visibility getWantedVisibility() {
+        return WANTED_VISIBILITIES.getOrDefault(this, Visibility.SHOW);
+    }
+
+    @Override
+    default void update(ToastManager manager, long fullyVisibleForMs) {
+    }
+
+    @Override
+    default void extractRenderState(GuiGraphicsExtractor graphics, Font font, long fullyVisibleForMs) {
+        Visibility visibility = this.render(graphics, Minecraft.getInstance().getToastManager(), fullyVisibleForMs);
+        if (visibility != null) {
+            WANTED_VISIBILITIES.put(this, visibility);
+        }
+    }
+}

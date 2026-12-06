@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @CONTRACT@;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.Level;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(Entity.class)
+abstract class LegacyClientDamageAmountMixin {
+    @Shadow private Level level;
+
+    @Inject(method = "hurtOrSimulate(Lnet/minecraft/world/damagesource/DamageSource;F)Z", at = @At("HEAD"), cancellable = true)
+    private void @BRIDGE@(DamageSource source, float amount, CallbackInfoReturnable<Boolean> result) {
+        Entity entity = (Entity) (Object) this;
+        if (entity instanceof LegacyClientDamageAmount legacy && !(this.level instanceof ServerLevel)) {
+            result.setReturnValue(legacy.@BRIDGE@(source, amount));
+        }
+    }
+}

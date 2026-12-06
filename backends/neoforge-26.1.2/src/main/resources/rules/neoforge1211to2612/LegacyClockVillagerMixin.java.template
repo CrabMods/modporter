@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.npc.villager.Villager;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+
+/**
+ * 1.21.1 villagers counted restock days by the level's own day time (Villager.java:443-447: {@code dayTime / 24000}); 26.1.2 counts
+ * the overworld day timeline's periods (Villager.java:419-424). In a level holding a legacy clock the day is its clock's time / 24000
+ * again (round 14 design D, lead decision 1); 26.1.2's guard on the previous day count is kept, as in every other level.
+ */
+@Mixin(Villager.class)
+public abstract class LegacyClockVillagerMixin {
+    @ModifyVariable(method = "shouldRestock", at = @At("STORE"), ordinal = 2, require = 1)
+    private long modporter$restockDay(long currentDay, ServerLevel level) {
+        Villager villager = (Villager) (Object) this;
+        return @CLOCKS@.legacy(villager.level()) ? villager.level().getDefaultClockTime() / 24000L : currentDay;
+    }
+}

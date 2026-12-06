@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.data.BlockFamilies;
+import net.minecraft.data.BlockFamily;
+import net.minecraft.data.recipes.RecipeBuilder;
+import net.minecraft.data.recipes.RecipeCategory;
+import net.minecraft.data.recipes.RecipeOutput;
+import net.minecraft.data.recipes.RecipeProvider;
+import net.minecraft.data.recipes.ShapedRecipeBuilder;
+import net.minecraft.data.recipes.SimpleCookingRecipeBuilder;
+import net.minecraft.data.recipes.SmithingTransformRecipeBuilder;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.flag.FeatureFlagSet;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.CookingBookCategory;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.level.ItemLike;
+import net.minecraft.world.level.block.Block;
+
+/**
+ * NeoForge 1.21.1 static RecipeProvider helpers called with an explicit RecipeOutput, on a 26.1.2 RecipeProvider bound to
+ * a data run's registries and that output (the 26.1.2 helpers are protected instance methods reading {@code items} and
+ * {@code output}). Each exposed helper's 26.1.2 body was compared with its 1.21.1 body (Neo2612LibraryDatagen); the
+ * {@code legacy*} methods replicate 1.21.1 bodies whose 26.1.2 counterparts differ. A bound builder has no output.
+ */
+public final class LegacyRecipeHelpers extends RecipeProvider {
+    public LegacyRecipeHelpers(HolderLookup.Provider registries, RecipeOutput output) {
+        super(registries, output);
+    }
+
+    /** Never run: this provider only binds helpers. */
+    @Override
+    protected void buildRecipes() {
+    }
+
+    @Override public void twoByTwoPacker(RecipeCategory category, ItemLike result, ItemLike ingredient) { super.twoByTwoPacker(category, result, ingredient); }
+    @Override public void threeByThreePacker(RecipeCategory category, ItemLike result, ItemLike ingredient, String unlockedBy) { super.threeByThreePacker(category, result, ingredient, unlockedBy); }
+    @Override public void threeByThreePacker(RecipeCategory category, ItemLike result, ItemLike ingredient) { super.threeByThreePacker(category, result, ingredient); }
+    @Override public void planksFromLog(ItemLike result, TagKey<Item> logs, int count) { super.planksFromLog(result, logs, count); }
+    @Override public void planksFromLogs(ItemLike result, TagKey<Item> logs, int count) { super.planksFromLogs(result, logs, count); }
+    @Override public void woodFromLogs(ItemLike result, ItemLike log) { super.woodFromLogs(result, log); }
+    @Override public void woodenBoat(ItemLike result, ItemLike planks) { super.woodenBoat(result, planks); }
+    @Override public void chestBoat(ItemLike chestBoat, ItemLike boat) { super.chestBoat(chestBoat, boat); }
+    @Override public void pressurePlate(ItemLike result, ItemLike base) { super.pressurePlate(result, base); }
+    @Override public void slab(RecipeCategory category, ItemLike result, ItemLike base) { super.slab(category, result, base); }
+    @Override public void hangingSign(ItemLike result, ItemLike ingredient) { super.hangingSign(result, ingredient); }
+    @Override public void carpet(ItemLike result, ItemLike sourceItem) { super.carpet(result, sourceItem); }
+    @Override public void bedFromPlanksAndWool(ItemLike result, ItemLike wool) { super.bedFromPlanksAndWool(result, wool); }
+    @Override public void stainedGlassFromGlassAndDye(ItemLike result, ItemLike dye) { super.stainedGlassFromGlassAndDye(result, dye); }
+    @Override public void stainedGlassPaneFromStainedGlass(ItemLike result, ItemLike stainedGlass) { super.stainedGlassPaneFromStainedGlass(result, stainedGlass); }
+    @Override public void stainedGlassPaneFromGlassPaneAndDye(ItemLike result, ItemLike dye) { super.stainedGlassPaneFromGlassPaneAndDye(result, dye); }
+    @Override public void coloredTerracottaFromTerracottaAndDye(ItemLike result, ItemLike dye) { super.coloredTerracottaFromTerracottaAndDye(result, dye); }
+    @Override public void concretePowder(ItemLike result, ItemLike dye) { super.concretePowder(result, dye); }
+    @Override public void candle(ItemLike result, ItemLike dye) { super.candle(result, dye); }
+    @Override public void wall(RecipeCategory category, ItemLike result, ItemLike base) { super.wall(category, result, base); }
+    @Override public void polished(RecipeCategory category, ItemLike result, ItemLike base) { super.polished(category, result, base); }
+    @Override public void cut(RecipeCategory category, ItemLike result, ItemLike base) { super.cut(category, result, base); }
+    @Override public void chiseled(RecipeCategory category, ItemLike result, ItemLike base) { super.chiseled(category, result, base); }
+    @Override public void mosaicBuilder(RecipeCategory category, ItemLike result, ItemLike base) { super.mosaicBuilder(category, result, base); }
+    @Override public void stonecutterResultFromBase(RecipeCategory category, ItemLike result, ItemLike base) { super.stonecutterResultFromBase(category, result, base); }
+    @Override public void stonecutterResultFromBase(RecipeCategory category, ItemLike result, ItemLike base, int count) { super.stonecutterResultFromBase(category, result, base, count); }
+    @Override public void copySmithingTemplate(ItemLike smithingTemplate, ItemLike baseMaterial) { super.copySmithingTemplate(smithingTemplate, baseMaterial); }
+    @Override public void copySmithingTemplate(ItemLike smithingTemplate, Ingredient baseMaterials) { super.copySmithingTemplate(smithingTemplate, baseMaterials); }
+
+    /** 1.21.1 colorBlockWithDye (RecipeProvider.java:341-352): 26.1.2 colorItemWithDye with the 1.21.1 BUILDING_BLOCKS category. */
+    public void legacyColorBlockWithDye(List<Item> dyes, List<Item> items, String group) {
+        this.colorItemWithDye(dyes, items, group, RecipeCategory.BUILDING_BLOCKS);
+    }
+
+    @Override public RecipeBuilder buttonBuilder(ItemLike result, Ingredient base) { return super.buttonBuilder(result, base); }
+    @Override public RecipeBuilder doorBuilder(ItemLike result, Ingredient base) { return super.doorBuilder(result, base); }
+    @Override public RecipeBuilder fenceBuilder(ItemLike result, Ingredient base) { return super.fenceBuilder(result, base); }
+    @Override public RecipeBuilder fenceGateBuilder(ItemLike result, Ingredient planks) { return super.fenceGateBuilder(result, planks); }
+    @Override public RecipeBuilder pressurePlateBuilder(RecipeCategory category, ItemLike result, Ingredient base) { return super.pressurePlateBuilder(category, result, base); }
+    @Override public RecipeBuilder slabBuilder(RecipeCategory category, ItemLike result, Ingredient base) { return super.slabBuilder(category, result, base); }
+    @Override public RecipeBuilder stairBuilder(ItemLike result, Ingredient base) { return super.stairBuilder(result, base); }
+    @Override public RecipeBuilder trapdoorBuilder(ItemLike result, Ingredient base) { return super.trapdoorBuilder(result, base); }
+    @Override public RecipeBuilder signBuilder(ItemLike result, Ingredient planks) { return super.signBuilder(result, planks); }
+    @Override public RecipeBuilder wallBuilder(RecipeCategory category, ItemLike result, Ingredient base) { return super.wallBuilder(category, result, base); }
+    @Override public RecipeBuilder polishedBuilder(RecipeCategory category, ItemLike result, Ingredient base) { return super.polishedBuilder(category, result, base); }
+    @Override public ShapedRecipeBuilder cutBuilder(RecipeCategory category, ItemLike result, Ingredient base) { return super.cutBuilder(category, result, base); }
+    @Override public ShapedRecipeBuilder chiseledBuilder(RecipeCategory category, ItemLike result, Ingredient base) { return super.chiseledBuilder(category, result, base); }
+
+    /** 1.21.1 netheriteSmithing (RecipeProvider.java:199-205): the netherite ingot as addition and unlock item. */
+    public void legacyNetheriteSmithing(Item base, RecipeCategory category, Item result) {
+        SmithingTransformRecipeBuilder.smithing(
+                Ingredient.of(Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE), Ingredient.of(base), Ingredient.of(Items.NETHERITE_INGOT), category, result)
+            .unlocks("has_netherite_ingot", this.has(Items.NETHERITE_INGOT))
+            .save(this.output, getItemName(result) + "_smithing");
+    }
+
+    /** 1.21.1 banner (RecipeProvider.java:374-384): the shaped banner recipe only. */
+    public void legacyBanner(ItemLike result, ItemLike wool) {
+        this.shaped(RecipeCategory.DECORATIONS, result)
+            .define('#', wool)
+            .define('|', Items.STICK)
+            .pattern("###")
+            .pattern("###")
+            .pattern(" | ")
+            .group("banner")
+            .unlockedBy(getHasName(wool), this.has(wool))
+            .save(this.output);
+    }
+
+    /** 1.21.1 smeltingResultFromBase (RecipeProvider.java:504-508): the book category the 1.21.1 smelting factory derived. */
+    public void legacySmeltingResultFromBase(ItemLike result, ItemLike base) {
+        SimpleCookingRecipeBuilder.smelting(Ingredient.of(base), RecipeCategory.BUILDING_BLOCKS, smeltingCategory(result), result, 0.1F, 200)
+            .unlockedBy(getHasName(base), this.has(base))
+            .save(this.output);
+    }
+
+    /** 1.21.1 SimpleCookingRecipeBuilder#determineSmeltingRecipeCategory. */
+    private static CookingBookCategory smeltingCategory(ItemLike result) {
+        if (result.asItem().components().has(DataComponents.FOOD)) {
+            return CookingBookCategory.FOOD;
+        }
+        return result.asItem() instanceof BlockItem ? CookingBookCategory.BLOCKS : CookingBookCategory.MISC;
+    }
+
+    /** 1.21.1 copySmithingTemplate(RecipeOutput, ItemLike, TagKey) (RecipeProvider.java:556-566), removed in 26.1.2. */
+    public void legacyCopySmithingTemplate(ItemLike smithingTemplate, TagKey<Item> baseMaterial) {
+        this.shaped(RecipeCategory.MISC, smithingTemplate, 2)
+            .define('#', Items.DIAMOND)
+            .define('C', baseMaterial)
+            .define('S', smithingTemplate)
+            .pattern("#S#")
+            .pattern("#C#")
+            .pattern("###")
+            .unlockedBy(getHasName(smithingTemplate), this.has(smithingTemplate))
+            .save(this.output);
+    }
+
+    /** 1.21.1 waxRecipes (RecipeProvider.java:621-635): BUILDING_BLOCKS and the waxed block's own group. */
+    public void legacyWaxRecipes(FeatureFlagSet flagSet) {
+        net.neoforged.neoforge.common.DataMapHooks.INVERSE_WAXABLES_DATAMAP.forEach((block, waxedBlock) -> {
+            if (waxedBlock.requiredFeatures().isSubsetOf(flagSet)) {
+                this.shapeless(RecipeCategory.BUILDING_BLOCKS, waxedBlock)
+                    .requires(block)
+                    .requires(Items.HONEYCOMB)
+                    .group(getItemName(waxedBlock))
+                    .unlockedBy(getHasName(block), this.has(block))
+                    .save(this.output, getConversionRecipeName(waxedBlock, Items.HONEYCOMB));
+            }
+        });
+    }
+
+    /** 1.21.1 grate (RecipeProvider.java:637-645): no group. */
+    public void legacyGrate(Block grateBlock, Block material) {
+        this.shaped(RecipeCategory.BUILDING_BLOCKS, grateBlock, 4)
+            .define('M', material)
+            .pattern(" M ")
+            .pattern("M M")
+            .pattern(" M ")
+            .unlockedBy(getHasName(material), this.has(material))
+            .save(this.output);
+    }
+
+    /** 1.21.1 copperBulb (RecipeProvider.java:647-657): no group. */
+    public void legacyCopperBulb(Block copperBulb, Block copperMaterial) {
+        this.shaped(RecipeCategory.REDSTONE, copperBulb, 4)
+            .define('C', copperMaterial)
+            .define('R', Items.REDSTONE)
+            .define('B', Items.BLAZE_ROD)
+            .pattern(" C ")
+            .pattern("CBC")
+            .pattern(" R ")
+            .unlockedBy(getHasName(copperMaterial), this.has(copperMaterial))
+            .save(this.output);
+    }
+
+    /**
+     * 1.21.1 generateForEnabledBlockFamilies (RecipeProvider.java:129-131). 1.21.1 BlockFamily#shouldGenerateRecipe
+     * (cleared by Builder#dontGenerateRecipe) is 26.1.2 #shouldGenerateCraftingRecipe (cleared by #dontGenerateCraftingRecipe);
+     * the families themselves are vanilla 26.1.2 data.
+     */
+    public void legacyGenerateForEnabledBlockFamilies(FeatureFlagSet flagSet) {
+        BlockFamilies.getAllFamilies().filter(BlockFamily::shouldGenerateCraftingRecipe).forEach(family -> this.legacyGenerateRecipes(family, flagSet));
+    }
+
+    /** 1.21.1 generateRecipes (RecipeProvider.java:659-682) with its SHAPE_BUILDERS (:52-68); no stonecutter recipes. */
+    public void legacyGenerateRecipes(BlockFamily family, FeatureFlagSet flagSet) {
+        family.getVariants().forEach((variant, result) -> {
+            if (result.requiredFeatures().isSubsetOf(flagSet)) {
+                ItemLike base = legacyGetBaseBlock(family, variant);
+                RecipeBuilder builder = this.legacyShapeBuilder(variant, result, base);
+                if (builder != null) {
+                    family.getRecipeGroupPrefix().ifPresent(prefix -> builder.group(prefix + (variant == BlockFamily.Variant.CUT ? "" : "_" + variant.getRecipeGroup())));
+                    builder.unlockedBy(family.getRecipeUnlockedBy().orElseGet(() -> getHasName(base)), this.has(base));
+                    builder.save(this.output);
+                }
+                if (variant == BlockFamily.Variant.CRACKED) {
+                    this.legacySmeltingResultFromBase(result, base);
+                }
+            }
+        });
+    }
+
+    /** 1.21.1 SHAPE_BUILDERS (RecipeProvider.java:52-68); variants it did not list build nothing. */
+    private RecipeBuilder legacyShapeBuilder(BlockFamily.Variant variant, ItemLike result, ItemLike base) {
+        return switch (variant) {
+            case BUTTON -> this.buttonBuilder(result, Ingredient.of(base));
+            case CHISELED -> this.chiseledBuilder(RecipeCategory.BUILDING_BLOCKS, result, Ingredient.of(base));
+            case CUT -> this.cutBuilder(RecipeCategory.BUILDING_BLOCKS, result, Ingredient.of(base));
+            case DOOR -> this.doorBuilder(result, Ingredient.of(base));
+            case CUSTOM_FENCE, FENCE -> this.fenceBuilder(result, Ingredient.of(base));
+            case CUSTOM_FENCE_GATE, FENCE_GATE -> this.fenceGateBuilder(result, Ingredient.of(base));
+            case SIGN -> this.signBuilder(result, Ingredient.of(base));
+            case SLAB -> this.slabBuilder(RecipeCategory.BUILDING_BLOCKS, result, Ingredient.of(base));
+            case STAIRS -> this.stairBuilder(result, Ingredient.of(base));
+            case PRESSURE_PLATE -> this.pressurePlateBuilder(RecipeCategory.REDSTONE, result, Ingredient.of(base));
+            case POLISHED -> this.polishedBuilder(RecipeCategory.BUILDING_BLOCKS, result, Ingredient.of(base));
+            case TRAPDOOR -> this.trapdoorBuilder(result, Ingredient.of(base));
+            case WALL -> this.wallBuilder(RecipeCategory.DECORATIONS, result, Ingredient.of(base));
+            default -> null;
+        };
+    }
+
+    /** 1.21.1 getBaseBlock (RecipeProvider.java:684-694), 26.1.2 getBaseBlockForCrafting (757-767): a pure function. */
+    public static Block legacyGetBaseBlock(BlockFamily family, BlockFamily.Variant variant) {
+        if (variant == BlockFamily.Variant.CHISELED) {
+            if (!family.getVariants().containsKey(BlockFamily.Variant.SLAB)) {
+                throw new IllegalStateException("Slab is not defined for the family.");
+            }
+            return family.get(BlockFamily.Variant.SLAB);
+        }
+        return family.getBaseBlock();
+    }
+}

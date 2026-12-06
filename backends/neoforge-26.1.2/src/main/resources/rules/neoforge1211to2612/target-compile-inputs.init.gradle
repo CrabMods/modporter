@@ -1,0 +1,63 @@
+import groovy.json.JsonOutput
+
+// Target compile gate (Neo2612TargetCompileGate): the inputs of the migrated mod module's main Java compile task as the
+// project's own build configures them. The build runs from its root; only the project whose directory is
+// modporter.targetCompileProject (the mod module of a single- or multi-project build) registers the task, so the
+// unqualified task name selects exactly that project and an unmatched directory fails the build. The task resolves the
+// compile task's classpath and sources (with the tasks they are built by, such as the ModDevGradle game artifacts or
+// another project's classes) and the compiler of the build's own toolchain; it never runs the compile task itself.
+// Resolution is strict: any failure fails.
+def targetProject = new File(System.getProperty('modporter.targetCompileProject')).canonicalFile
+allprojects { project ->
+    if (project.projectDir.canonicalFile != targetProject) return
+    plugins.withId('java') {
+        def compileTask = tasks.named(sourceSets.main.compileJavaTaskName, JavaCompile)
+        tasks.register('modporterTargetCompileInputs') {
+            notCompatibleWithConfigurationCache('Reads the resolved compile task inputs')
+            def compile = compileTask.get()
+            dependsOn(compile.classpath)
+            dependsOn(compile.source)
+            // The test source set too (a library's test mod): its sources and the classpath its compile task resolves
+            // without the main output, which the gate compiles from the main sources instead (the main compile never runs).
+            def testSet = sourceSets.findByName('test')
+            def testCompile = testSet == null ? null : tasks.named(testSet.compileJavaTaskName, JavaCompile).get()
+            def mainOutput = sourceSets.main.output
+            if (testCompile != null) {
+                dependsOn(configurations.getByName(testSet.compileClasspathConfigurationName))
+                dependsOn(testCompile.source)
+            }
+            def destination = providers.systemProperty('modporter.targetCompileOutput')
+            def nonce = providers.systemProperty('modporter.targetCompileNonce')
+            def projectPath = project.path
+            def projectDir = project.projectDir.canonicalPath
+            doLast {
+                def options = compile.options
+                def compiler = compile.javaCompiler.orNull
+                def output = new File(destination.get())
+                output.parentFile.mkdirs()
+                output.text = JsonOutput.prettyPrint(JsonOutput.toJson([
+                    schema: 'modporter.target-compile-inputs.v1',
+                    nonce: nonce.get(),
+                    project: projectPath,
+                    projectDir: projectDir,
+                    task: compile.path,
+                    sources: compile.source.files.collect { it.canonicalPath }.sort(),
+                    classpath: compile.classpath.files.collect { it.canonicalPath },
+                    sourcepath: options.sourcepath == null ? null : options.sourcepath.files.collect { it.canonicalPath },
+                    release: options.release.orNull,
+                    sourceCompatibility: compile.sourceCompatibility,
+                    targetCompatibility: compile.targetCompatibility,
+                    encoding: options.encoding,
+                    compilerArgs: options.compilerArgs.collect { it.toString() } +
+                        options.compilerArgumentProviders.collectMany { provider -> provider.asArguments().collect { it.toString() } },
+                    failOnError: options.failOnError,
+                    javaHome: compiler == null ? null : compiler.metadata.installationPath.asFile.canonicalPath,
+                    javaLanguageVersion: compiler == null ? null : compiler.metadata.languageVersion.asInt(),
+                    testTask: testCompile == null ? null : testCompile.path,
+                    testSources: testCompile == null ? null : testCompile.source.files.collect { it.canonicalPath }.sort(),
+                    testClasspath: testCompile == null ? null : (testCompile.classpath.files - mainOutput.files).collect { it.canonicalPath }
+                ]))
+            }
+        }
+    }
+}

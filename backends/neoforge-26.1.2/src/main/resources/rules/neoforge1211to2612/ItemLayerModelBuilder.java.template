@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.mojang.blaze3d.platform.NativeImage;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
+
+/**
+ * The 1.21.1 NeoForge {@code neoforge:item_layers} loader builder (emissive layers and per-layer render types). 26.1.2
+ * has no item layer loader: the vanilla generated item geometry (the geometry the 1.21.1 loader built from the same
+ * layer textures) reads per-layer face data from a layer texture object ({@code "neoforge_data"},
+ * NeoForgeModelProperties#deserializeItemLayerFaceData). Items take flat light, and both versions raise each light
+ * component to the face light (1.21.1 applyBakedLighting, 26.1.2 lightCoordsWithEmission), so an emissive layer with
+ * equal block and sky light is exactly a {@code light_emission}.
+ * A 1.21.1 translucent layer drew with the translucent item render type. 26.1.2 generated item layers take the
+ * translucent item sheet only when the sprite itself has translucent texels (ItemModelGenerator.ItemLayerKey#compute
+ * passes the sprite's transparency and ignores {@code force_translucent}), so the layer is exact only for such a
+ * texture. Unequal lights, other render types, other textures and layers without their own texture on this model
+ * are rejected when the model is written.
+ */
+public final class ItemLayerModelBuilder<T extends ModelBuilder<T>> {
+    private static final boolean FACE_LIGHT_MIXINS = @FACE_LIGHT_MIXINS@;
+    private static final boolean ITEM_LAYER_TRANSLUCENT_MIXIN = @ITEM_LAYER_TRANSLUCENT_MIXIN@;
+    private final T parent;
+    private final ResourceManager resources;
+    private final Map<Integer, int[]> lights = new TreeMap<>();
+    private final Map<Integer, String> renderTypes = new TreeMap<>();
+
+    private ItemLayerModelBuilder(T parent, ResourceManager resources) {
+        this.parent = parent;
+        this.resources = Objects.requireNonNull(resources, "Item layer models need the datagen resource manager");
+    }
+
+    public static <T extends ModelBuilder<T>> ItemLayerModelBuilder<T> begin(T parent, ResourceManager resources) {
+        return new ItemLayerModelBuilder<>(parent, resources);
+    }
+
+    private static void checkLayers(int[] layers) {
+        Objects.requireNonNull(layers, "Layers must not be null");
+        if (layers.length == 0) throw new IllegalArgumentException("At least one layer must be specified");
+        if (!Arrays.stream(layers).allMatch(i -> i >= 0)) throw new IllegalArgumentException("All layers must be >= 0");
+    }
+
+    public ItemLayerModelBuilder<T> emissive(int blockLight, int skyLight, int... layers) {
+        checkLayers(layers);
+        for (int layer : layers) lights.put(layer, new int[] {blockLight, skyLight});
+        return this;
+    }
+
+    public ItemLayerModelBuilder<T> renderType(String renderType, int... layers) {
+        Objects.requireNonNull(renderType, "Render type must not be null");
+        return renderType(renderType.contains(":") ? Identifier.parse(renderType)
+                : Identifier.fromNamespaceAndPath(parent.getLocation().getNamespace(), renderType), layers);
+    }
+
+    public ItemLayerModelBuilder<T> renderType(Identifier renderType, int... layers) {
+        Objects.requireNonNull(renderType, "Render type must not be null");
+        checkLayers(layers);
+        int[] assigned = Arrays.stream(layers).filter(renderTypes::containsKey).toArray();
+        if (assigned.length != 0) throw new IllegalArgumentException("Attempted to re-assign layer render types: " + Arrays.toString(assigned));
+        for (int layer : layers) renderTypes.put(layer, renderType.toString());
+        return this;
+    }
+
+    public T end() {
+        return parent;
+    }
+
+    /** Rewrites the layer textures of [textures] (this model's own) into 26.1.2 layer materials. */
+    void write(JsonObject textures, Identifier model) {
+        TreeSet<Integer> layers = new TreeSet<>(lights.keySet());
+        layers.addAll(renderTypes.keySet());
+        for (int layer : layers) {
+            String key = "layer" + layer;
+            JsonElement texture = textures.get(key);
+            if (texture == null || !texture.isJsonPrimitive() || texture.getAsString().startsWith("#")) {
+                throw new IllegalStateException("Item layer " + layer + " of model " + model + " has layer data but no texture of its own on this model");
+            }
+            JsonObject material = new JsonObject();
+            material.addProperty("sprite", texture.getAsString());
+            String renderType = renderTypes.get(layer);
+            if (renderType != null) {
+                if (!renderType.equals("minecraft:translucent")) {
+                    throw new IllegalStateException("Item layer render type " + renderType + " of model " + model + " has no 26.1.2 item model contract");
+                }
+                if (!translucent(Identifier.parse(texture.getAsString()))) {
+                    if (!ITEM_LAYER_TRANSLUCENT_MIXIN) {
+                        throw new IllegalStateException("Translucent item layer " + layer + " of model " + model + " uses texture " + texture.getAsString()
+                                + " without translucent texels, which 26.1.2 draws with the cutout item sheet");
+                    }
+                    material.addProperty("force_translucent", true);
+                }
+            }
+            int[] light = lights.get(layer);
+            if (light != null && (light[0] != 0 || light[1] != 0)) {
+                if (light[0] < 0 || light[0] > 15 || light[1] < 0 || light[1] > 15 || (light[0] != light[1] && !FACE_LIGHT_MIXINS)) {
+                    throw new IllegalStateException("Item layer " + layer + " of model " + model + " has block light " + light[0] + " and sky light "
+                            + light[1] + ": only equal lights within 0-15 have an exact 26.1.2 light_emission");
+                }
+                JsonObject data = new JsonObject();
+                if (light[0] == light[1]) {
+                    data.addProperty("light_emission", light[0]);
+                } else {
+                    data.addProperty("modporter_block_light", light[0]);
+                    data.addProperty("modporter_sky_light", light[1]);
+                }
+                material.add("neoforge_data", data);
+            }
+            textures.add(key, material);
+        }
+    }
+
+    private boolean translucent(Identifier texture) {
+        Identifier path = texture.withPrefix("textures/").withSuffix(".png");
+        try (InputStream input = resources.getResource(path).orElseThrow(() -> new IllegalStateException("Item layer render type needs readable texture " + path)).open();
+             NativeImage image = NativeImage.read(input)) {
+            return image.computeTransparency().hasTranslucent();
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot read texture " + path, failure);
+        }
+    }
+}

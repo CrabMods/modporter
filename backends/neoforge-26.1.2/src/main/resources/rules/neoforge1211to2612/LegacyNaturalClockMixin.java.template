@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import java.util.Set;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.item.properties.numeric.Time;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.entity.ItemOwner;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 clocks showed the time of day in every natural dimension (ItemProperties.java:147-151: {@code getTimeOfDay(1.0F)} when
+ * {@code dimensionType().natural()}, else {@code Math.random()}), through the time property registered for {@code Items.CLOCK}
+ * alone. 26.1.2 has no natural flag: clock.json reads the {@code daytime} source (the {@code SUN_ANGLE} attribute at the owner,
+ * Time.java) only in {@code minecraft:overworld} and the {@code random} source elsewhere. In a level of one of this mod's
+ * natural dimension types, a clock's {@code random} source reads the {@code daytime} value again, as the 26.1.2 overworld
+ * clock does; every other level, source and item keeps 26.1.2's behaviour.
+ */
+@Mixin(Time.class)
+public abstract class LegacyNaturalClockMixin {
+    @Unique
+    private static final Set<String> MODPORTER_NATURAL_TYPES = Set.of(@DIMENSION_TYPES@);
+
+    @WrapOperation(method = "calculate", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/item/properties/numeric/Time$TimeSource;get(Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/ItemOwner;Lnet/minecraft/util/RandomSource;)F"),
+        require = 1)
+    private float modporter$naturalDaytime(Time.TimeSource source, ClientLevel level, ItemStack stack, ItemOwner owner, RandomSource random,
+                                           Operation<Float> original) {
+        if (source == Time.TimeSource.RANDOM && stack.is(Items.CLOCK) && modporter$natural(level)) {
+            return level.environmentAttributes().getValue(EnvironmentAttributes.SUN_ANGLE, owner.position()) / 360.0F;
+        }
+        return original.call(source, level, stack, owner, random);
+    }
+
+    /** A level whose dimension type is one of this mod's 1.21.1 natural types. */
+    @Unique
+    private static boolean modporter$natural(ClientLevel level) {
+        return level.dimensionTypeRegistration().unwrapKey().map(key -> MODPORTER_NATURAL_TYPES.contains(key.identifier().toString())).orElse(false);
+    }
+}

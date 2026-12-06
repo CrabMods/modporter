@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @MIXIN_PACKAGE@.LegacyAttributeTooltip;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.component.TooltipDisplay;
+
+/** Transfer 1.21.1's attribute visibility bit into the target tooltip display component. */
+public final class LegacyToolTooltip {
+    private LegacyToolTooltip() {}
+
+    public static Item.Properties apply(Item.Properties properties, boolean show) {
+        var access = (LegacyAttributeTooltip) (Object) properties;
+        access.modporter$setComponentInitializer(access.modporter$getComponentInitializer().andThen((components, context, key) -> {
+            TooltipDisplay existing = components.get(DataComponents.TOOLTIP_DISPLAY);
+            if (existing == null && show) return;
+            TooltipDisplay display = existing == null ? TooltipDisplay.DEFAULT : existing;
+            components.set(DataComponents.TOOLTIP_DISPLAY, display.withHidden(DataComponents.ATTRIBUTE_MODIFIERS, !show));
+        }));
+        return properties;
+    }
+}

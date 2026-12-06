@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EquipmentSlot;
+
+/** Source contract: 1.21.1 LivingEntity#getSlotForHand, including its null-to-OFFHAND result. */
+public final class LegacyHandSlots {
+    private LegacyHandSlots() {}
+
+    public static EquipmentSlot getSlotForHand(InteractionHand hand) {
+        return hand == InteractionHand.MAIN_HAND ? EquipmentSlot.MAINHAND : EquipmentSlot.OFFHAND;
+    }
+
+    /** A Java static invocation through an expression evaluates that qualifier before its argument, even if null. */
+    public static EquipmentSlot getSlotForHand(Object qualifier, InteractionHand hand) {
+        return getSlotForHand(hand);
+    }
+}

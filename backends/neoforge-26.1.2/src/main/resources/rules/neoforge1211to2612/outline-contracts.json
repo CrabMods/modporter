@@ -1,0 +1,9 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "source": "net/minecraft/client/renderer/LevelRenderer.java",
+  "sourceSha256": "db78f5cb8a6c7a347883dfed3f48024f4118d628c3a6b9025980448a63d8b40f",
+  "renderShape": "private static void renderShape(\n    PoseStack p_109783_,\n    VertexConsumer p_109784_,\n    VoxelShape p_109785_,\n    double p_109786_,\n    double p_109787_,\n    double p_109788_,\n    float p_109789_,\n    float p_109790_,\n    float p_109791_,\n    float p_109792_\n) {\n    PoseStack.Pose posestack$pose = p_109783_.last();\n    p_109785_.forAllEdges(\n        (p_323073_, p_323074_, p_323075_, p_323076_, p_323077_, p_323078_) -> {\n            float f = (float)(p_323076_ - p_323073_);\n            float f1 = (float)(p_323077_ - p_323074_);\n            float f2 = (float)(p_323078_ - p_323075_);\n            float f3 = Mth.sqrt(f * f + f1 * f1 + f2 * f2);\n            f /= f3;\n            f1 /= f3;\n            f2 /= f3;\n            p_109784_.addVertex(posestack$pose, (float)(p_323073_ + p_109786_), (float)(p_323074_ + p_109787_), (float)(p_323075_ + p_109788_))\n                .setColor(p_109789_, p_109790_, p_109791_, p_109792_)\n                .setNormal(posestack$pose, f, f1, f2);\n            p_109784_.addVertex(posestack$pose, (float)(p_323076_ + p_109786_), (float)(p_323077_ + p_109787_), (float)(p_323078_ + p_109788_))\n                .setColor(p_109789_, p_109790_, p_109791_, p_109792_)\n                .setNormal(posestack$pose, f, f1, f2);\n        }\n    );\n}\n",
+  "targetSource": "net/minecraft/client/renderer/ShapeRenderer.java",
+  "targetSha256": "c80b151cac34f4acc27d95788f37e4d36c50a4a58e5482976e3e02982dcb2a9d"
+}

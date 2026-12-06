@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.client.event.RenderTooltipEvent;
+
+/** Color overrides for Create's gradient tooltip, corresponding to the removed NeoForge 21.1 color stage. */
+public final class LegacyTooltipColorEvent extends RenderTooltipEvent {
+    private final int originalBackground;
+    private final int originalBorderStart;
+    private final int originalBorderEnd;
+    private int backgroundStart, backgroundEnd, borderStart, borderEnd;
+
+    public LegacyTooltipColorEvent(ItemStack stack, GuiGraphicsExtractor graphics, int x, int y, Font font,
+            int background, int borderStart, int borderEnd, List<ClientTooltipComponent> components) {
+        super(stack, graphics, x, y, font, components);
+        originalBackground = background;
+        originalBorderStart = borderStart;
+        originalBorderEnd = borderEnd;
+        setBackground(background);
+        this.borderStart = borderStart;
+        this.borderEnd = borderEnd;
+    }
+
+    public int getOriginalBackgroundStart() { return originalBackground; }
+    public int getOriginalBackgroundEnd() { return originalBackground; }
+    public int getOriginalBorderStart() { return originalBorderStart; }
+    public int getOriginalBorderEnd() { return originalBorderEnd; }
+    public int getBackgroundStart() { return backgroundStart; }
+    public int getBackgroundEnd() { return backgroundEnd; }
+    public int getBorderStart() { return borderStart; }
+    public int getBorderEnd() { return borderEnd; }
+    public void setBackground(int color) { backgroundStart = color; backgroundEnd = color; }
+    public void setBackgroundStart(int color) { backgroundStart = color; }
+    public void setBackgroundEnd(int color) { backgroundEnd = color; }
+    public void setBorderStart(int color) { borderStart = color; }
+    public void setBorderEnd(int color) { borderEnd = color; }
+}

@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.integration.rei.FluidStateRenderer (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import com.aetherteam.nitrogen.Nitrogen;
+import com.aetherteam.nitrogen.client.renderer.state.FluidStateRenderState;
+import dev.architectury.fluid.FluidStack;
+import me.shedaniel.math.Rectangle;
+import me.shedaniel.rei.api.client.entry.renderer.EntryRenderer;
+import me.shedaniel.rei.api.client.gui.compat.GuiGraphics;
+import me.shedaniel.rei.api.client.gui.widgets.Tooltip;
+import me.shedaniel.rei.api.client.gui.widgets.TooltipContext;
+import me.shedaniel.rei.api.common.entry.EntryStack;
+import net.minecraft.world.level.material.FluidState;
+
+public class @CLASS@ implements EntryRenderer<FluidStack> {
+    @Override
+    public void render(EntryStack<FluidStack> entry, GuiGraphics graphics, Rectangle bounds, int mouseX, int mouseY, float delta) {
+        FluidState fluidState = entry.getValue().getFluid().defaultFluidState();
+        graphics.submitPictureInPictureRenderState(new FluidStateRenderState(
+                fluidState,
+                bounds.x,
+                bounds.y,
+                bounds.x + 256,
+                bounds.y + 256,
+                graphics.peekScissorStack()
+        ));
+    }
+
+    @Override
+    public Tooltip getTooltip(EntryStack<FluidStack> entry, TooltipContext context) {
+        try {
+            return entry.getDefinition().getRenderer().getTooltip(entry, context);
+        } catch (RuntimeException | LinkageError e) {
+            Nitrogen.LOGGER.error("Failed to get tooltip: {}", entry.getValue().getName().toString(), e);
+            return Tooltip.create();
+        }
+    }
+}

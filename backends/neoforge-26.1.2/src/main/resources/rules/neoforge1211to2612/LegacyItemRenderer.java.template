@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 ItemRenderer calls a legacy block entity renderer makes, on the 26.1.2 item model
+ * resolver: an item is resolved for its display context and submitted with the caller's light
+ * and overlay, as 26.1.2 block entity renderers submit item states.
+ */
+public final class LegacyItemRenderer {
+    private static final LegacyItemRenderer INSTANCE = new LegacyItemRenderer();
+
+    private LegacyItemRenderer() {
+    }
+
+    public static LegacyItemRenderer instance() {
+        return INSTANCE;
+    }
+
+    /** 1.21.1 renderStatic(stack, context, light, overlay, pose, buffers, level, seed), right-handed. */
+    public void renderStatic(ItemStack stack, ItemDisplayContext context, int light, int overlay, PoseStack poseStack,
+                             MultiBufferSource buffers, @Nullable Level level, int seed) {
+        if (!(buffers instanceof LegacyBlockEntityRenderer.Buffers submission)) {
+            throw new IllegalStateException("Legacy item rendering needs migrated block entity submission buffers");
+        }
+        ItemStackRenderState state = new ItemStackRenderState();
+        Minecraft.getInstance().getItemModelResolver().updateForTopItem(state, stack, context, level, null, seed);
+        state.submit(poseStack, submission.collector(), light, overlay, submission.outlineColor());
+    }
+
+    /**
+     * 1.21.1 BakedModel.isGui3d was false exactly for flat generated item models. 26.1.2 replaced
+     * that query with the model depth: ItemEntityRenderer treats a model deeper than
+     * FLAT_ITEM_DEPTH_THRESHOLD (1/16) as three-dimensional.
+     */
+    public Model getModel(ItemStack stack, @Nullable Level level, @Nullable LivingEntity entity, int seed) {
+        ItemStackRenderState state = new ItemStackRenderState();
+        Minecraft.getInstance().getItemModelResolver().updateForTopItem(state, stack, ItemDisplayContext.NONE, level, entity, seed);
+        return new Model(state.getModelBoundingBox().getZsize() > 0.0625F);
+    }
+
+    public record Model(boolean isGui3d) {
+    }
+}

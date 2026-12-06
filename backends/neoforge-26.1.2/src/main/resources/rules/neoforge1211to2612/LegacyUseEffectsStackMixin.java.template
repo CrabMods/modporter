@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.Consumable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 26.1.2 ItemStack#onUseTick (1184-1188) plays the CONSUMABLE component's use effects per tick; 1.21.1 ItemStack#onUseTick
+ * only forwarded to the item. A project item with 1.21.1 use effects plays those instead (LegacyUseEffectsMixin).
+ */
+@Mixin(ItemStack.class)
+public abstract class LegacyUseEffectsStackMixin {
+    @WrapOperation(method = "onUseTick(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;I)V", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/item/component/Consumable;shouldEmitParticlesAndSounds(I)Z"))
+    private boolean modporter$legacyUseEffectsOnly(Consumable consumable, int ticksRemaining, Operation<Boolean> original) {
+        return !@EFFECTS@.owns((ItemStack) (Object) this) && original.call(consumable, ticksRemaining);
+    }
+}

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.mojang.blaze3d.platform.Transparency;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.cuboid.ItemModelGenerator;
+import net.minecraft.client.resources.model.sprite.Material;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * Honors {@link Material.Baked#forceTranslucent()} in {@link ItemModelGenerator.ItemLayerKey#compute} so 1.21.1
+ * {@code neoforge:item_layers} layers that explicitly requested {@code minecraft:translucent} keep the translucent
+ * item sheet even when the sprite PNG has only binary (0/255) alpha texels.
+ */
+@Mixin(ItemModelGenerator.ItemLayerKey.class)
+public abstract class LegacyItemLayerForceTranslucentMixin {
+    @Shadow
+    @Final
+    private Material.Baked material;
+
+    @WrapOperation(
+        method = "compute(Lnet/minecraft/client/resources/model/ModelBaker;)Lnet/minecraft/client/resources/model/geometry/QuadCollection;",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;transparency()Lcom/mojang/blaze3d/platform/Transparency;"
+        )
+    )
+    private Transparency modporter$honorForceTranslucent(TextureAtlasSprite sprite, Operation<Transparency> original) {
+        return this.material.forceTranslucent() ? Transparency.TRANSLUCENT : original.call(sprite);
+    }
+}

@@ -1,0 +1,410 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.ConditionalExpr
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.resolution.TypeSolver
+import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
+import java.nio.file.Path
+import java.util.Properties
+import kotlin.io.path.*
+
+/** Preserve the old numeric tag sentinel and single evaluation of the receiver/key/type. */
+class Neo2612NbtContracts {
+    private var helper: String? = null
+    private var fluidHelper: String? = null
+    private var catnipIdentifiers: String? = null
+    private var catnipItemListsUsed = false
+    private val createSnapshot = Neo2612CreateSourceSnapshot()
+    private val recipeSnbt = Neo2612RecipeSnbt()
+    /** Per-site item data provenance of the reads (lead decision: unmarked = 1.21.1 only where proven). */
+    private var provenance: Neo2612ItemProvenance? = null
+    private var provenanceUnits: List<CompilationUnit>? = null
+
+    /** Package prefixes and 26.1.2 jars of the linked ported libraries, whose classes a holder may extend. */
+    var libraries: List<Pair<List<String>, Path>> = emptyList()
+
+    fun notes(project: Path): List<com.modporter.core.pipeline.ReportNote> = provenance?.notes(project).orEmpty()
+
+    private fun provenance(units: List<CompilationUnit>): Neo2612ItemProvenance {
+        if (provenanceUnits !== units) { provenance = Neo2612ItemProvenance(units, libraries); provenanceUnits = units }
+        return provenance!!
+    }
+
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, units: List<CompilationUnit> = listOf(unit)): List<() -> Unit> {
+        val textParsers = recipeSnbt.plan(project, unit, types)
+        val actions = mutableListOf<Pair<MethodCallExpr, () -> Unit>>()
+        // In 26.1.2 Registry already implements RegistryLookup, including the built-in block registry.
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "asLookup" || call.arguments.isNotEmpty()) continue
+            val receiver = call.scope.orElse(null) ?: continue
+            if (runCatching { field(receiver, "net.minecraft.core.registries.BuiltInRegistries", "BLOCK") }.getOrDefault(false)) {
+                actions += call to { check(call.replace(receiver.clone())) }
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "putIntArray" || call.arguments.size != 2) continue
+            val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (method.declaringType().qualifiedName != "net.minecraft.nbt.CompoundTag" ||
+                method.getParam(1).type.describe() != "java.util.List<java.lang.Integer>") continue
+            val receiver = call.scope.orElseThrow { IllegalArgumentException("Implicit receiver for the old NBT list overload: $call") }
+            val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
+            val nbt = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"
+            helper = nbt
+            actions += call to {
+                call.setScope(StaticJavaParser.parseExpression(nbt))
+                call.arguments.addFirst(receiver)
+            }
+        }
+        val shulker = Neo2612CreateShulkerFilter.reader(unit)?.takeIf { createSnapshot.matches(project) }
+        // These Create lists pair with the same mod-owned save or packet key, never with a vanilla inventory writer.
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in CATNIP_ITEM_LISTS && it.arguments.size == 2 }) {
+            if (!createSnapshot.matches(project)) continue
+            val resolved = Neo2612Resolution.method(call, types)
+            if (!resolved.isStatic || resolved.declaringType().qualifiedName != CATNIP_NBT) continue
+            val qualifier = call.scope.orElseThrow()
+            require(qualifier.toString() in setOf("NBTHelper", CATNIP_NBT) &&
+                !JavaParserFactory.getContext(qualifier, types).solveSymbol(qualifier.toString().substringBefore('.')).isSolved) {
+                "Catnip item list uses an evaluated helper receiver: $call"
+            }
+            if (call.nameAsString == "readItemList") {
+                val key = CREATE_CATNIP_LIST_KEYS[unit.primaryType.orElseThrow().nameAsString]
+                val list = call.getArgument(0) as? MethodCallExpr
+                require(key != null && list?.nameAsString == "getList" && list.arguments.size == 2 &&
+                    list.getArgument(0).toString() == "\"$key\"") {
+                    "Catnip item list is outside a proven Create save key: $call"
+                }
+            }
+            val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project))
+            val target = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"
+            helper = target
+            catnipItemListsUsed = true
+            actions += call to { call.setScope(StaticJavaParser.parseExpression(target)) }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { CATNIP_ID_ARITIES[it.nameAsString] == it.arguments.size }) {
+            val resolved = try {
+                Neo2612Resolution.method(call, types)
+            } catch (failure: RuntimeException) {
+                if (Neo2612Resolution.cannotBeOwnedBy(call, setOf(CATNIP_NBT), types)) continue
+                throw failure
+            }
+            if (!resolved.isStatic || resolved.declaringType().qualifiedName != CATNIP_NBT) continue
+            call.scope.ifPresent { qualifier ->
+                val name = qualifier.toString()
+                require(name in setOf("NBTHelper", CATNIP_NBT) &&
+                    !JavaParserFactory.getContext(qualifier, types).solveSymbol(name.substringBefore('.')).isSolved) {
+                    "Catnip identifier storage has an evaluated helper receiver: $call"
+                }
+            }
+            val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "Catnip identifier adapter needs an owning mod id" }
+            val adapter = "com.modporter.generated.$mod.v2612.nbt.LegacyCatnipIdentifiers"
+            catnipIdentifiers = adapter
+            actions += call to { call.setScope(StaticJavaParser.parseExpression(adapter)) }
+        }
+        // A 1.21.1 ItemStackHandler compound read (LegacyItemStackHandler#deserializeNBT runs the 1.21.1 fixer on unmarked stacks).
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "deserializeNBT" && it.arguments.size == 2 && it.scope.isPresent }) {
+            val receiver = Neo2612Resolution.referenceScopeWithErasure(call.scope.get(), types)?.takeIf { it.isReferenceType }?.asReferenceType() ?: continue
+            val handler = "net.neoforged.neoforge.items.ItemStackHandler"
+            if (receiver.qualifiedName != handler && receiver.allAncestors.none { it.qualifiedName == handler }) continue
+            val read = provenance(units).prove(project, unit, call, call.getArgument(1), null, Neo2612ItemProvenance.Shape.HANDLER, types)
+            require(read.mode != Neo2612ItemProvenance.Mode.CURRENT) { "A 1.21.1 item handler compound read of data 26.1.2 vanilla code wrote has no 1.21.1 handler form: $call" }
+            if (read.mode == Neo2612ItemProvenance.Mode.RUNTIME) {
+                // Block entity data on a stack: the unmarked version follows its block entity type; the item storage
+                // contract carries the extra argument into LegacyItemStackHandler#deserializeNBT (its action runs after this one).
+                val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
+                val nbt = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"
+                helper = nbt
+                val stack = read.stack!!
+                actions += call to { call.addArgument(MethodCallExpr(StaticJavaParser.parseExpression(nbt), "blockEntityDataVersion", NodeList(stack.clone()))) }
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in setOf("contains", "getList", "loadAllItems", "saveAllItems", "parse", "parseOptional", "save", "saveOptional", "copyTag") }) {
+            if (shulker?.isAncestorOf(call) == true) continue
+            if (call.nameAsString in setOf("contains", "getList") && call.arguments.size != 2) continue
+            // The NBT adapter owns only the direct BLOCK_ENTITY_DATA copy. For example, a fluid
+            // codec gets CUSTOM_DATA in a generic getter, and CustomData.copyTag remains available.
+            val blockEntityLookup = if (call.nameAsString == "copyTag") {
+                val component = call.scope.orElse(null) as? MethodCallExpr ?: continue
+                if (call.arguments.isNotEmpty() || component.scope.isEmpty ||
+                    component.arguments.isEmpty() ||
+                    !field(component.getArgument(0), "net.minecraft.core.component.DataComponents", "BLOCK_ENTITY_DATA")) continue
+                val defaulted = component.nameAsString == "getOrDefault" && component.arguments.size == 2 &&
+                    field(component.getArgument(1), "net.minecraft.world.item.component.CustomData", "EMPTY")
+                val conditional = call.parentNode.orElse(null) as? ConditionalExpr
+                val check = conditional?.condition as? MethodCallExpr
+                val receiver = component.scope.orElseThrow()
+                val guarded = component.nameAsString == "get" && component.arguments.size == 1 &&
+                    conditional != null && conditional.thenExpr === call && conditional.elseExpr.isNullLiteralExpr &&
+                    receiver is NameExpr && check?.nameAsString == "has" && check.scope.orElse(null) == receiver &&
+                    check.arguments.singleOrNull()?.let { field(it, "net.minecraft.core.component.DataComponents", "BLOCK_ENTITY_DATA") } == true
+                if (!defaulted && !guarded) continue
+                component
+            } else null
+            val resolution = runCatching { Neo2612Resolution.method(call, types) }
+            val owner = resolution.getOrNull()?.declaringType()?.qualifiedName ?: run {
+                // Stream generic inference can erase the lambda argument to Object. A static,
+                // uniquely shaped source API is still identifiable without guessing an overload.
+                val scope = call.scope.orElse(null) ?: return@run unscopedProjectOwner(call, units) ?: throw resolution.exceptionOrNull()!!
+                val text = scope.toString()
+                val candidates = listOf("net.minecraft.world.item.ItemStack", "net.minecraft.world.ContainerHelper")
+                val expected = candidates.singleOrNull { text == it || text == it.substringAfterLast('.') }
+                    ?: throw resolution.exceptionOrNull()!!
+                val context = JavaParserFactory.getContext(scope, types)
+                require(!context.solveSymbol(text.substringBefore('.')).isSolved) { "Static serialization scope is a value: $scope" }
+                val declaration = context.solveType(text).correspondingDeclaration.asReferenceType()
+                require(declaration.qualifiedName == expected)
+                require(declaration.declaredMethods.count { it.name == call.nameAsString && it.numberOfParams == call.arguments.size } == 1) {
+                    "Serialization overload is ambiguous: $call"
+                }
+                expected
+            }
+            val instance = owner == "net.minecraft.nbt.CompoundTag" && call.nameAsString in setOf("contains", "getList") ||
+                owner == "net.minecraft.world.item.ItemStack" && call.nameAsString in setOf("save", "saveOptional")
+            val static = owner == "net.minecraft.world.ContainerHelper" && call.nameAsString in setOf("loadAllItems", "saveAllItems") ||
+                owner == "net.minecraft.world.item.ItemStack" && call.nameAsString in setOf("parse", "parseOptional")
+            val blockEntityStack = blockEntityLookup?.scope?.orElseThrow()?.takeIf { stack ->
+                owner == "net.minecraft.world.item.component.CustomData" &&
+                    stack.calculateResolvedType().asReferenceType().qualifiedName == "net.minecraft.world.item.ItemStack" &&
+                    blockEntityLookup.resolve().declaringType().qualifiedName in setOf(
+                        "net.minecraft.world.item.ItemStack", "net.minecraft.core.component.DataComponentHolder")
+            }
+            if (!instance && !static && blockEntityStack == null) continue
+            require(call.scope.isPresent)
+            if (static) require(call.scope.orElseThrow().toString() in setOf(owner, owner.substringAfterLast('.'))) {
+                "Static NBT adapter has a receiver expression with evaluation effects: $call"
+            }
+            val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
+            helper = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"
+            val stack = blockEntityStack
+            // A read runs the 1.21.1 item fixer on unmarked compounds only with a provenance proof; data 26.1.2 vanilla code
+            // just wrote is read without it.
+            val read = when {
+                stack != null -> null
+                owner == "net.minecraft.world.item.ItemStack" && call.nameAsString in setOf("parse", "parseOptional") && call.arguments.size == 2 ->
+                    provenance(units).prove(project, unit, call, call.getArgument(1), null, Neo2612ItemProvenance.Shape.ITEM, types)
+                owner == "net.minecraft.world.ContainerHelper" && call.nameAsString == "loadAllItems" ->
+                    provenance(units).prove(project, unit, call, call.getArgument(0), "Items", Neo2612ItemProvenance.Shape.ITEM_LIST, types)
+                else -> null
+            }
+            val current = read?.mode == Neo2612ItemProvenance.Mode.CURRENT
+            // Block entity data on a stack: the unmarked version follows the block entity type that wrote it, at run time.
+            val version = read?.stack?.takeIf { read.mode == Neo2612ItemProvenance.Mode.RUNTIME }
+            val target = when {
+                stack != null -> "blockEntityTag"
+                owner == "net.minecraft.world.item.ItemStack" -> when (call.nameAsString) {
+                    "save" -> "saveItem"
+                    "saveOptional" -> "saveOptionalItem"
+                    "parse" -> if (current) "parseCurrentItem" else "parseItem"
+                    else -> if (current) "parseOptionalCurrentItem" else "parseOptionalItem"
+                }
+                call.nameAsString == "loadAllItems" && current -> "loadAllCurrentItems"
+                else -> call.nameAsString
+            }
+            val numericTag = if (owner == "net.minecraft.nbt.CompoundTag" && call.nameAsString == "contains") {
+                val type = call.getArgument(1) as? FieldAccessExpr
+                val scope = type?.scope?.toString()
+                type != null && scope in setOf("Tag", "net.minecraft.nbt.Tag") && field(type, "net.minecraft.nbt.Tag", "TAG_ANY_NUMERIC") &&
+                    !JavaParserFactory.getContext(type, types).solveSymbol(type.scope.toString().substringBefore('.')).isSolved
+            } else false
+            actions += call to {
+                val arguments = NodeList<com.github.javaparser.ast.expr.Expression>()
+                if (stack != null) arguments.add(stack.clone())
+                else {
+                    if (instance) arguments.add(call.scope.orElseThrow().clone())
+                    call.arguments.forEach { arguments.add(it.clone()) }
+                    if (numericTag) arguments[2] = StaticJavaParser.parseExpression("$helper.ANY_NUMERIC_TAG")
+                    if (version != null) arguments.add(MethodCallExpr(StaticJavaParser.parseExpression(helper), "blockEntityDataVersion", NodeList(version.clone())))
+                }
+                call.setScope(StaticJavaParser.parseExpression(helper))
+                call.setName(target)
+                call.setArguments(arguments)
+            }
+        }
+        // 1.21.1 FluidStack#parse, #parseOptional, #save and #saveOptional, which 26.1.2 removed: the generated LegacyFluidNbt keeps
+        // their results and log on the 26.1.2 FluidStack codec (lead decisions, data rounds 5 and 6). Writes are marked with their
+        // data version; a read upgrades the "components" of an unmarked compound from 1.21.1 only with a provenance proof, as for
+        // items, and takes an unmarked compound 26.1.2 vanilla code just wrote as current.
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in setOf("parse", "parseOptional", "save", "saveOptional") }) {
+            val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() ?: continue
+            if (owner != Neo2612ItemProvenance.FLUID_STACK) continue
+            val read = call.nameAsString.startsWith("parse")
+            require(call.scope.isPresent && call.arguments.size in (if (read) 2..2 else 1..2)) { "Unexpected FluidStack serialization call: $call" }
+            var mode = Neo2612ItemProvenance.Mode.LEGACY
+            var stack: com.github.javaparser.ast.expr.Expression? = null
+            if (read) {
+                require(call.scope.orElseThrow().toString() in setOf(owner, "FluidStack")) { "Static FluidStack read has a receiver expression with evaluation effects: $call" }
+                val proof = provenance(units).prove(project, unit, call, call.getArgument(1), null, Neo2612ItemProvenance.Shape.FLUID, types)
+                mode = proof.mode
+                stack = proof.stack
+            }
+            val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
+            val fluids = "com.modporter.generated.$mod.v2612.nbt.LegacyFluidNbt"
+            fluidHelper = fluids
+            val name = if (read && mode == Neo2612ItemProvenance.Mode.CURRENT) call.nameAsString + "Current" else call.nameAsString
+            val flowWrite = createFlowWrite(project, call)
+            actions += call to {
+                val arguments = NodeList<com.github.javaparser.ast.expr.Expression>()
+                if (!read) arguments.add(call.scope.orElseThrow().clone())
+                call.arguments.forEach { arguments.add(it.clone()) }
+                // Block entity data on a stack: the unmarked version follows the block entity type that wrote it, at run time.
+                if (mode == Neo2612ItemProvenance.Mode.RUNTIME) arguments.add(MethodCallExpr(StaticJavaParser.parseExpression(fluids), "blockEntityDataVersion", NodeList(stack!!.clone())))
+                call.setScope(StaticJavaParser.parseExpression(fluids))
+                call.setName(name)
+                call.setArguments(arguments)
+                if (flowWrite != null) {
+                    flowWrite.setExpression(AssignExpr(NameExpr("flowData"), flowWrite.expression.clone(), AssignExpr.Operator.ASSIGN))
+                }
+            }
+        }
+        // 1.21.1 EntityDataSerializers.COMPOUND_TAG, which 26.1.2 removed: the generated LegacyEntityDataSerializers reproduces it
+        // and registers it for this mod (lead decision, data round 6).
+        val removed = mutableListOf<Pair<com.github.javaparser.ast.Node, () -> Unit>>()
+        for (imported in unit.imports.filter {
+            it.isStatic && !it.isAsterisk && it.nameAsString.substringBeforeLast('.') == CATNIP_NBT &&
+                it.nameAsString.substringAfterLast('.') in CATNIP_ID_ARITIES
+        }) {
+            removed += imported to { imported.remove() }
+        }
+        for (access in unit.findAll(FieldAccessExpr::class.java).filter {
+            it.nameAsString == "COMPOUND_TAG" || it.nameAsString == "OPTIONAL_UUID"
+        }) {
+            if (!serializerField(access)) continue
+            if (access.nameAsString == "OPTIONAL_UUID") {
+                val tamable = "net.minecraft.world.entity.TamableAnimal"
+                val ownerDecl = access.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val isTamableOwner = ownerDecl != null && runCatching {
+                    val r = ownerDecl.resolve()
+                    r.qualifiedName == tamable || r.allAncestors.any { it.qualifiedName == tamable }
+                }.getOrDefault(false)
+                if (isTamableOwner) continue
+            }
+            require(access.scope.toString() in setOf(SERIALIZERS, SERIALIZERS.substringAfterLast('.'))) {
+                "Entity data serializer has a receiver expression with evaluation effects: $access"
+            }
+            val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "Entity data serializer adapter needs a literal owning mod_id or rootProject.name" }
+            val pkg = "com.modporter.generated.$mod.v2612.nbt"
+            val serializers = if (access.nameAsString == "OPTIONAL_UUID") {
+                val definition = access.parentNode.orElseThrow() as MethodCallExpr
+                val variable = definition.parentNode.orElseThrow() as VariableDeclarator
+                require(definition.nameAsString == "defineId" && definition.arguments.size == 2 && definition.getArgument(1) === access &&
+                    Neo2612Resolution.method(definition, types).declaringType().qualifiedName == "net.minecraft.network.syncher.SynchedEntityData" &&
+                    variable.type.resolve().describe() == "net.minecraft.network.syncher.EntityDataAccessor<java.util.Optional<java.util.UUID>>") {
+                    "Optional UUID serializer no longer defines an optional UUID entity slot: $access"
+                }
+                "$pkg.LegacyOptionalUuidSerializer".also { uuidSerializerHelper = it }
+            } else "$pkg.LegacyEntityDataSerializers".also { serializerHelper = it }
+            removed += access to { access.setScope(StaticJavaParser.parseExpression(serializers)) }
+        }
+        unit.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).firstOrNull { it.nameAsString == "COMPOUND_TAG" && serializerField(it) }?.let {
+            throw IllegalArgumentException("A statically imported EntityDataSerializers.COMPOUND_TAG needs its import rewritten with it: $it")
+        }
+        val edits = textParsers + (actions + removed).sortedByDescending { (node, _) -> node.ancestorsDepth() }.map { it.second }
+        if (shulker == null) return edits
+        val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
+        val nbt = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"
+        helper = nbt
+        return edits + { Neo2612CreateShulkerFilter.apply(unit, shulker, nbt) }
+    }
+
+    /** The chained 1.21.1 port discards the codec's returned tag at the original in-place writer. */
+    private fun createFlowWrite(project: Path, call: MethodCallExpr): ExpressionStmt? {
+        if (call.nameAsString != "save" || call.arguments.size != 2 || call.getArgument(1).toString() != "flowData") return null
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        if (method.nameAsString != "serializeNBT" || owner.fullyQualifiedName.orElse(null) !=
+            "com.simibubi.create.content.fluids.PipeConnection" || !createSnapshot.matches(project)) return null
+        val value = call.parentNode.orElseThrow() as ConditionalExpr
+        val cast = value.parentNode.orElseThrow() as MethodCallExpr
+        require(value.elseExpr === call && value.thenExpr.toString() == "flowData" &&
+            cast.nameAsString == "cast" && cast.arguments.singleOrNull() === value &&
+            cast.scope.orElse(null).toString() == "net.minecraft.nbt.CompoundTag.class")
+        return cast.parentNode.orElseThrow() as ExpressionStmt
+    }
+    private var serializerHelper: String? = null
+    private var uuidSerializerHelper: String? = null
+
+    /**
+     * The project class an unscoped [call] binds to when its argument types do not resolve (HotBath's `parse(file.getValue())`
+     * in a lambda over `entrySet().stream().sorted(Map.Entry.comparingByKey())`, whose element type JavaParser cannot infer).
+     * JLS 15.12.1: the class searched is the innermost enclosing class with a member method of that name, and only its member
+     * methods of that name are candidates (they shadow any static import, JLS 6.4.1); when each of those, declared or
+     * inherited, is declared in a project class, the call names no serialization API whatever overload javac picks. Null when
+     * any candidate is not project source or the enclosing classes or their ancestors do not resolve.
+     */
+    private fun unscopedProjectOwner(call: MethodCallExpr, units: List<CompilationUnit>): String? {
+        val projectTypes = units.flatMap { it.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java) }.mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
+        var node: com.github.javaparser.ast.Node = call
+        while (true) {
+            val type = node.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java).orElse(null) ?: return null
+            // An anonymous class body between them is searched first; its members are not resolved here.
+            if (generateSequence(node.parentNode.orElse(null)) { it.parentNode.orElse(null) }.takeWhile { it !== type }
+                    .any { it is com.github.javaparser.ast.expr.ObjectCreationExpr && it.anonymousClassBody.isPresent }) return null
+            val resolved = runCatching { type.resolve() }.getOrNull() ?: return null
+            val ancestors = runCatching { resolved.getAllAncestors().map { it.typeDeclaration.orElseThrow() } }.getOrNull() ?: return null
+            val declaring = runCatching { (listOf(resolved) + ancestors).filter { declaration -> declaration.declaredMethods.any { it.name == call.nameAsString } } }
+                .getOrNull() ?: return null
+            if (declaring.isNotEmpty()) return resolved.qualifiedName.takeIf { declaring.all { it.qualifiedName in projectTypes } }
+            node = type
+        }
+    }
+
+    private fun serializerField(expression: com.github.javaparser.ast.expr.Expression): Boolean = runCatching {
+        val field = (expression as com.github.javaparser.resolution.Resolvable<*>).resolve() as com.github.javaparser.resolution.declarations.ResolvedValueDeclaration
+        field.isField && field.asField().declaringType().qualifiedName == SERIALIZERS
+    }.getOrDefault(false)
+    private fun com.github.javaparser.ast.Node.ancestorsDepth(): Int {
+        var node: com.github.javaparser.ast.Node? = this
+        var depth = 0
+        while (node != null) { depth++; node = node.parentNode.orElse(null) }
+        return depth
+    }
+    private fun field(expression: com.github.javaparser.ast.expr.Expression, owner: String, name: String): Boolean {
+        val declaration = when (expression) {
+            is FieldAccessExpr -> if (expression.nameAsString == name) expression.resolve() else return false
+            is NameExpr -> if (expression.nameAsString == name) expression.resolve() else return false
+            else -> return false
+        }
+        return declaration.isField && declaration.name == name && declaration.asField().declaringType().qualifiedName == owner
+    }
+    private companion object {
+        const val SERIALIZERS = "net.minecraft.network.syncher.EntityDataSerializers"
+        const val CATNIP_NBT = "net.createmod.catnip.nbt.NBTHelper"
+        val CREATE_UUID_ENTITIES = setOf("com.simibubi.create.content.contraptions.AbstractContraptionEntity",
+            "com.simibubi.create.content.contraptions.OrientedContraptionEntity",
+            "com.simibubi.create.content.trains.entity.CarriageContraptionEntity")
+        val CATNIP_ITEM_LISTS = setOf("readItemList", "writeItemList")
+        val CREATE_CATNIP_LIST_KEYS = mapOf(
+            "Contraption" to "DisabledActors",
+            "DeployerBlockEntity" to "Overflow",
+            "ToolboxInventory" to "Compartments",
+            "BasinBlockEntity" to "Overflow",
+            "FactoryPanelBehaviour" to "Craft",
+            "TableClothBlockEntity" to "Items",
+            "StockTickerBlockEntity" to "Categories"
+        )
+        val CATNIP_ID_ARITIES = mapOf("readResourceLocation" to 2, "writeResourceLocation" to 3)
+    }
+    fun generated(project: Path): Map<Path, String> = listOfNotNull(helper?.let { it to "LegacyNbt" }, fluidHelper?.let { it to "LegacyFluidNbt" },
+        serializerHelper?.let { it to "LegacyEntityDataSerializers" }, uuidSerializerHelper?.let { it to "LegacyOptionalUuidSerializer" },
+        catnipIdentifiers?.let { it to "LegacyCatnipIdentifiers" })
+        .associate { (qualified, template) ->
+            val itemLists = if (template == "LegacyNbt" && catnipItemListsUsed) {
+                requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyCatnipItemListMethods.java.template"))
+                    .bufferedReader().use { it.readText() }.trimEnd() + "\n\n"
+            } else ""
+            val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$template.java.template"))
+                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", qualified.substringBeforeLast('.'))
+                .replace("@MODID@", qualified.split('.')[3])
+                .replace("@CATNIP_ITEM_LIST_METHODS@", itemLists)
+            project.resolve("src/main/java/${qualified.replace('.', '/')}.java") to source
+        } + recipeSnbt.generated(project)
+}

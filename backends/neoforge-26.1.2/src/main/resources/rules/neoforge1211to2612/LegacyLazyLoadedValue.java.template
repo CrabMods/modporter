@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.Supplier;
+
+public final class LegacyLazyLoadedValue<T> {
+    private final Supplier<T> factory;
+    private volatile T instance;
+
+    public LegacyLazyLoadedValue(Supplier<T> factory) {
+        this.factory = factory;
+    }
+
+    public T get() {
+        T value = this.instance;
+        if (value == null) {
+            synchronized (this) {
+                value = this.instance;
+                if (value == null) {
+                    value = this.factory.get();
+                    this.instance = value;
+                }
+            }
+        }
+        return value;
+    }
+}

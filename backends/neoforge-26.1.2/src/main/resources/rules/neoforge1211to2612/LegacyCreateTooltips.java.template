@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.text.BreakIterator;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.function.ToIntFunction;
+import net.minecraft.ChatFormatting;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent;
+import net.minecraft.client.gui.screens.inventory.tooltip.DefaultTooltipPositioner;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.inventory.tooltip.TooltipComponent;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.client.ClientHooks;
+
+/** Emit the old immediate tooltips and the all-gray Create menu lines in the native GUI extractor. */
+public final class LegacyCreateTooltips {
+    private LegacyCreateTooltips() {}
+
+    public static void render(GuiGraphicsExtractor graphics, Font font, ItemStack stack, int x, int y) {
+        var lines = Screen.getTooltipFromItem(Minecraft.getInstance(), stack);
+        var parts = ClientHooks.gatherTooltipComponents(stack, lines, stack.getTooltipImage(), x,
+            graphics.guiWidth(), graphics.guiHeight(), font);
+        graphics.tooltip(font, parts, x, y, DefaultTooltipPositioner.INSTANCE, stack.get(DataComponents.TOOLTIP_STYLE), stack);
+    }
+
+    public static void render(GuiGraphicsExtractor graphics, Font font, Component line, int x, int y) {
+        var parts = List.of(ClientTooltipComponent.create(line.getVisualOrderText()));
+        graphics.tooltip(font, parts, x, y, DefaultTooltipPositioner.INSTANCE, null);
+    }
+
+    public static void render(GuiGraphicsExtractor graphics, Font font, List<Component> lines,
+                              Optional<TooltipComponent> image, int x, int y) {
+        var parts = ClientHooks.gatherTooltipComponents(ItemStack.EMPTY, lines, image, x,
+            graphics.guiWidth(), graphics.guiHeight(), font);
+        graphics.tooltip(font, parts, x, y, DefaultTooltipPositioner.INSTANCE, null);
+    }
+
+    public static List<Component> gray(Component source) {
+        var minecraft = Minecraft.getInstance();
+        return gray(source.getString(), minecraft.font::width, minecraft.getLanguageManager().getJavaLocale());
+    }
+
+    static List<Component> gray(String source, ToIntFunction<String> width, Locale locale) {
+        var boundaries = BreakIterator.getLineInstance(locale);
+        boundaries.setText(source);
+        var lines = new ArrayList<Component>();
+        var current = new StringBuilder();
+        int currentWidth = 0;
+        for (int start = boundaries.first(), end = boundaries.next(); end != BreakIterator.DONE;
+             start = end, end = boundaries.next()) {
+            String token = source.substring(start, end);
+            int tokenWidth = width.applyAsInt(token.replace("_", ""));
+            if (currentWidth + tokenWidth > 200) {
+                if (currentWidth > 0) {
+                    lines.add(grayLine(current.toString()));
+                    current.setLength(0);
+                    currentWidth = 0;
+                } else {
+                    lines.add(grayLine(token));
+                    continue;
+                }
+            }
+            current.append(token);
+            currentWidth += tokenWidth;
+        }
+        if (currentWidth > 0) lines.add(grayLine(current.toString()));
+        return lines;
+    }
+
+    private static Component grayLine(String line) {
+        var result = Component.literal("");
+        for (String part : line.split("_")) result.append(Component.literal(part).withStyle(ChatFormatting.GRAY));
+        return result;
+    }
+}

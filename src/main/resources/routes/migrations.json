@@ -1,0 +1,26 @@
+[
+  {
+    "id": "forge-1.20.1-to-neoforge-1.21.1",
+    "from": "forge@1.20.1",
+    "to": "neoforge@1.21.1",
+    "rulePacks": [
+      "forge1201-neoforge1211"
+    ],
+    "validationProfile": "neoforge-1.21.1-strict11",
+    "status": "AVAILABLE",
+    "aliases": [
+      "forge2neo"
+    ]
+  },
+  {
+    "id": "neoforge-1.21.1-to-neoforge-26.1.2",
+    "from": "neoforge@1.21.1",
+    "to": "neoforge@26.1.2",
+    "rulePacks": [
+      "neoforge1211-neoforge2612"
+    ],
+    "validationProfile": "neoforge-26.1.2",
+    "status": "EXPERIMENTAL",
+    "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
+  }
+]

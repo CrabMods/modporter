@@ -260,6 +260,8 @@ internal fun StructuralRefactorPass.methodTextCallsHolderLookupNbtMethod(
             ?: receiver.takeIf { name -> name.first().isUpperCase() && ownerNames.any { owner -> related(name, owner) } }
         callsTarget(receiverOwner, call.groupValues[2], call.range.last)
     }
+    if (namedReceiverCall) return true
+
     // Owner::method (or this::method) handed on as a function calls it as well; the call-site
     // rewrite turns such a reference into a lambda passing the provider (a reference to an
     // overloaded name names no overload by itself)
@@ -270,6 +272,8 @@ internal fun StructuralRefactorPass.methodTextCallsHolderLookupNbtMethod(
                 (target.owner to target.methodName) !in overloadedNbtMethods
         }
     }
+    if (referencedTarget) return true
+
     // ((Owner) expression).method(...): the cast names the receiver type
     val castReceiverCall = Regex("""\)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(""").findAll(executableMethod).any { call ->
         val close = call.range.first
@@ -283,20 +287,24 @@ internal fun StructuralRefactorPass.methodTextCallsHolderLookupNbtMethod(
         } ?: return@any false
         callsTarget(castReceiverType(executableMethod.substring(open, close + 1)), call.groupValues[1], call.range.last)
     }
-    // A source-resolved project expression can carry the target behind a getter or method chain:
-    // `carriage.getDimensional(dimension).read(tag)`.
-    val expressionReceiverCall = methodOffset >= 0 && Regex("""\.\s*([A-Za-z_$][\w$]*)\s*\(""")
+    if (castReceiverCall) return true
+
+    // A source-resolved project expression can carry the target behind a getter or method chain.
+    // Skip expression typing when there are no project types to authorize a receiver.
+    if (methodOffset < 0 || projectValueFacts.types.isEmpty()) return false
+    return Regex("""\.\s*([A-Za-z_$][\w$]*)\s*\(""")
         .findAll(executableMethod)
         .any { call ->
+            val name = call.groupValues[1]
+            if (name !in methodsByName) return@any false
             val dot = call.range.first
             val start = findExpressionReceiverStart(executableMethod, dot)
             if (start !in 0 until dot) return@any false
             val canonical = valueTypes.typeOf(methodText.substring(start, dot), methodOffset + dot)
                 ?.takeIf { it in projectValueFacts.types }
                 ?: return@any false
-            callsTarget(canonical.substringAfterLast('.'), call.groupValues[1], call.range.last)
+            callsTarget(canonical.substringAfterLast('.'), name, call.range.last)
         }
-    return namedReceiverCall || referencedTarget || castReceiverCall || expressionReceiverCall
 }
 
 internal fun StructuralRefactorPass.isJavaCallableDeclarationAt(source: String, offset: Int, methodName: String): Boolean =

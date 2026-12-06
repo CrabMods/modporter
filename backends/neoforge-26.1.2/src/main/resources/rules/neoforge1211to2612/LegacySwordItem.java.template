@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemInstance;
+import net.minecraft.world.item.ToolMaterial;
+import net.neoforged.neoforge.common.ItemAbilities;
+import net.neoforged.neoforge.common.ItemAbility;
+
+/**
+ * Source class identity for 1.21.1 SwordItem. 1.21.1 SwordItem#canPerformAction answers
+ * ItemAbilities.DEFAULT_SWORD_ACTIONS = {SWORD_DIG, SWORD_SWEEP}; 26.1.2 has no SWORD_DIG (the sword tool
+ * rules mine those blocks) and only grants SWORD_SWEEP to the #minecraft:swords tag by default.
+ */
+public class LegacySwordItem extends LegacyTieredItem {
+    private static final ItemAbility LEGACY_SWORD_DIG = ItemAbility.get("sword_dig");
+    public LegacySwordItem(ToolMaterial tier, Item.Properties properties) {
+        super(tier, properties);
+    }
+
+    @Override
+    public boolean canPerformAction(ItemInstance stack, ItemAbility itemAbility) {
+        return itemAbility == LEGACY_SWORD_DIG || itemAbility == ItemAbilities.SWORD_SWEEP
+            || super.canPerformAction(stack, itemAbility);
+    }
+
+    /**
+     * The 26.1.2 identity of a 1.21.1 `instanceof SwordItem` test: this project's converted swords, or an item in
+     * `#minecraft:swords`, the tag 26.1.2 uses where 1.21.1 tested the SwordItem class.
+     */
+    public static boolean isSword(Object value) {
+        return value instanceof LegacySwordItem || value instanceof Item item && item.builtInRegistryHolder().is(ItemTags.SWORDS);
+    }
+}

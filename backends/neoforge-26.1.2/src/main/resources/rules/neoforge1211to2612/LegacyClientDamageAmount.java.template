@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.damagesource.DamageSource;
+
+public interface LegacyClientDamageAmount {
+    boolean @BRIDGE@(DamageSource source, float amount);
+}

@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.ARGB;
+
+/**
+ * 1.21.1 GuiGraphics draws whose 26.1.2 argument order differs, taking the source arguments in
+ * their source order so each argument is still evaluated where the source evaluated it.
+ */
+public final class LegacyGuiCalls {
+    private LegacyGuiCalls() {
+    }
+
+    /** 1.21.1 blit(texture, x, y, width, height, u, v, uWidth, vHeight, textureWidth, textureHeight). */
+    public static void blitRegion(GuiGraphicsExtractor graphics, Identifier texture, int x, int y, int width, int height,
+                                  float u, float v, int uWidth, int vHeight, int textureWidth, int textureHeight) {
+        graphics.blit(RenderPipelines.GUI_TEXTURED, texture, x, y, u, v, width, height, uWidth, vHeight, textureWidth, textureHeight@TINT_COLOR_ARG@);
+    }
+
+    /** 1.21.1 blit(x, y, 0, width, height, sprite). */
+    public static void blitSprite(GuiGraphicsExtractor graphics, int x, int y, int width, int height, TextureAtlasSprite sprite) {
+        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, x, y, width, height@TINT_COLOR_ARG@);
+    }
+
+    /** 1.21.1 blit(x, y, 0, width, height, sprite, red, green, blue, alpha). */
+    public static void blitSprite(GuiGraphicsExtractor graphics, int x, int y, int width, int height, TextureAtlasSprite sprite,
+                                  float red, float green, float blue, float alpha) {
+        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, x, y, width, height, ARGB.colorFromFloat(alpha, red, green, blue));
+    }
+}

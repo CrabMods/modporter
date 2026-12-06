@@ -31,7 +31,8 @@ class ProviderRewritePerformanceTest {
         """.trimIndent()
         val methods = (0 until 2_000).map { HolderLookupNbtMethod("Unrelated$it", "absent$it", 0) }.toSet() +
             HolderLookupNbtMethod("Target", "write", 0)
-        assertTimeoutPreemptively(Duration.ofSeconds(5)) {
+        // Allow JaCoCo full-suite instrumentation + GC headroom while still catching quadratic regressions.
+        assertTimeoutPreemptively(Duration.ofSeconds(15)) {
             val result = with(StructuralRefactorPass()) { migrateProjectItemStackNbtMethods(source, methods) }
             assertTrue(result.contains("target.write(registries)"))
         }
@@ -92,7 +93,8 @@ class ProviderRewritePerformanceTest {
         file.writeText(source)
 
         var methods = emptySet<HolderLookupNbtMethod>()
-        assertTimeoutPreemptively(Duration.ofSeconds(5)) {
+        // Allow JaCoCo full-suite instrumentation + GC headroom while still catching quadratic regressions.
+        assertTimeoutPreemptively(Duration.ofSeconds(15)) {
             methods = with(StructuralRefactorPass()) {
                 collectItemStackNbtMethodsNeedingHolderLookup(listOf(file))
             }

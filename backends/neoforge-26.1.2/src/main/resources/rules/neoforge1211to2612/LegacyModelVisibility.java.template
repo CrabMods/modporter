@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @CLIENT_PACKAGE@.LegacyRenderEvents;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.model.HeadedModel;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.OutlineBufferSource;
+import net.minecraft.client.renderer.SubmitNodeStorage;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import org.jspecify.annotations.Nullable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * Applies 1.21.1 RenderLivingEvent.Pre head/hat visibility overrides captured for 26.1.2 vanilla renderers
+ * right after setupAnim and restores the shared model's visibility on return.
+ */
+@Mixin(ModelFeatureRenderer.class)
+public abstract class LegacyModelVisibility {
+    @Unique
+    private @Nullable Boolean modporter$savedHeadVisible;
+
+    @Unique
+    private @Nullable Boolean modporter$savedHatVisible;
+
+    @Inject(
+        method = "renderModel(Lnet/minecraft/client/renderer/SubmitNodeStorage$ModelSubmit;"
+            + "Lnet/minecraft/client/renderer/rendertype/RenderType;"
+            + "Lcom/mojang/blaze3d/vertex/VertexConsumer;"
+            + "Lnet/minecraft/client/renderer/OutlineBufferSource;"
+            + "Lnet/minecraft/client/renderer/MultiBufferSource$BufferSource;)V",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/client/model/Model;setupAnim(Ljava/lang/Object;)V", shift = At.Shift.AFTER)
+    )
+    private <S> void modporter$applyVisibility(SubmitNodeStorage.ModelSubmit<S> submit, RenderType renderType, VertexConsumer buffer,
+                                               OutlineBufferSource outlineBufferSource, MultiBufferSource.BufferSource crumblingBufferSource,
+                                               CallbackInfo info) {
+        this.modporter$savedHeadVisible = null;
+        this.modporter$savedHatVisible = null;
+        if (!(submit.state() instanceof LivingEntityRenderState living)) {
+            return;
+        }
+        LegacyRenderEvents.VisibilityOverride override = living.getRenderData(LegacyRenderEvents.VISIBILITY_OVERRIDE);
+        if (override == null || override.isLegacy() || submit.model() != override.targetModel()) {
+            return;
+        }
+        if (submit.model() instanceof HeadedModel headed && override.head() != null) {
+            this.modporter$savedHeadVisible = headed.getHead().visible;
+            headed.getHead().visible = override.head().visible;
+        }
+        if (submit.model() instanceof HumanoidModel<?> humanoid && override.hat() != null) {
+            this.modporter$savedHatVisible = humanoid.hat.visible;
+            humanoid.hat.visible = override.hat().visible;
+        }
+    }
+
+    @Inject(
+        method = "renderModel(Lnet/minecraft/client/renderer/SubmitNodeStorage$ModelSubmit;"
+            + "Lnet/minecraft/client/renderer/rendertype/RenderType;"
+            + "Lcom/mojang/blaze3d/vertex/VertexConsumer;"
+            + "Lnet/minecraft/client/renderer/OutlineBufferSource;"
+            + "Lnet/minecraft/client/renderer/MultiBufferSource$BufferSource;)V",
+        at = @At("RETURN")
+    )
+    private <S> void modporter$restoreVisibility(SubmitNodeStorage.ModelSubmit<S> submit, RenderType renderType, VertexConsumer buffer,
+                                                 OutlineBufferSource outlineBufferSource, MultiBufferSource.BufferSource crumblingBufferSource,
+                                                 CallbackInfo info) {
+        if (this.modporter$savedHeadVisible != null && submit.model() instanceof HeadedModel headed) {
+            headed.getHead().visible = this.modporter$savedHeadVisible;
+            this.modporter$savedHeadVisible = null;
+        }
+        if (this.modporter$savedHatVisible != null && submit.model() instanceof HumanoidModel<?> humanoid) {
+            humanoid.hat.visible = this.modporter$savedHatVisible;
+            this.modporter$savedHatVisible = null;
+        }
+    }
+}

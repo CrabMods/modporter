@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.simibubi.create.foundation.mixin.accessor.FlowingFluidAccessor;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.gamerules.GameRule;
+import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.material.FlowingFluid;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
+
+/** The pipe recomputes its source in a server level or in a Create scene's virtual level. */
+public final class LegacyOpenPipeFluid {
+    private LegacyOpenPipeFluid() {}
+
+    public static FluidState recompute(FlowingFluidAccessor access, Level world, BlockPos pos, BlockState state) {
+        if (world instanceof ServerLevel server) return access.create$getNewLiquid(server, pos, state);
+        FlowingFluid fluid = (FlowingFluid) (Object) access;
+        int highest = 0;
+        int sources = 0;
+        for (Direction direction : Direction.Plane.HORIZONTAL) {
+            BlockPos neighbourPos = pos.relative(direction);
+            BlockState neighbour = world.getBlockState(neighbourPos);
+            FluidState sample = neighbour.getFluidState();
+            if (!sample.getType().isSame(fluid) ||
+                !FlowingFluidAccessor.create$canPassThroughWall(direction, world, pos, state, neighbourPos, neighbour)) continue;
+            if (sample.isSource() && canConvertInScene(sample, world, neighbourPos)) sources++;
+            highest = Math.max(highest, sample.getAmount());
+        }
+        if (sources >= 2) {
+            BlockState below = world.getBlockState(pos.below());
+            FluidState belowFluid = below.getFluidState();
+            if (below.isSolid() || belowFluid.isSource() && belowFluid.getType().isSame(fluid)) return fluid.getSource(false);
+        }
+        BlockPos abovePos = pos.above();
+        BlockState above = world.getBlockState(abovePos);
+        FluidState aboveFluid = above.getFluidState();
+        if (!aboveFluid.isEmpty() && aboveFluid.getType().isSame(fluid) &&
+            FlowingFluidAccessor.create$canPassThroughWall(Direction.UP, world, pos, state, abovePos, above)) return fluid.getFlowing(8, true);
+        int amount = highest - access.create$getDropOff(world);
+        return amount <= 0 ? Fluids.EMPTY.defaultFluidState() : fluid.getFlowing(amount, false);
+    }
+
+    private static boolean canConvertInScene(FluidState fluid, Level world, BlockPos pos) {
+        if (fluid.getType().isSame(Fluids.WATER)) return rule(world, GameRules.WATER_SOURCE_CONVERSION);
+        if (fluid.getType().isSame(Fluids.LAVA)) return rule(world, GameRules.LAVA_SOURCE_CONVERSION);
+        return fluid.getType().getFluidType().canConvertToSource(fluid, world, pos);
+    }
+
+    private static boolean rule(Level world, GameRule<Boolean> rule) {
+        var server = world.getServer();
+        return server == null ? rule.defaultValue() : server.getGameRules().get(rule);
+    }
+}

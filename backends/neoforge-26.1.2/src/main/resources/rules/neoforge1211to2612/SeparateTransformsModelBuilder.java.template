@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonObject;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.world.item.ItemDisplayContext;
+
+/** Migrated 1.21.1 SeparateTransformsModelBuilder for perspective-split item and block models. */
+public class SeparateTransformsModelBuilder<T extends ModelBuilder<T>> extends CustomLoaderBuilder<T> {
+    private T base;
+    private final Map<ItemDisplayContext, T> perspectives = new LinkedHashMap<>();
+
+    protected SeparateTransformsModelBuilder(T parent, ResourceManager existingFileHelper) {
+        super(Identifier.fromNamespaceAndPath("neoforge", "separate_transforms"), parent, existingFileHelper, false);
+    }
+
+    public static <T extends ModelBuilder<T>> SeparateTransformsModelBuilder<T> begin(T parent, ResourceManager existingFileHelper) {
+        return new SeparateTransformsModelBuilder<>(parent, existingFileHelper);
+    }
+
+    public SeparateTransformsModelBuilder<T> base(T modelBuilder) {
+        this.base = Objects.requireNonNull(modelBuilder, "Model must not be null");
+        return this;
+    }
+
+    public SeparateTransformsModelBuilder<T> perspective(ItemDisplayContext perspective, T modelBuilder) {
+        Objects.requireNonNull(perspective, "Perspective must not be null");
+        Objects.requireNonNull(modelBuilder, "Model must not be null");
+        this.perspectives.put(perspective, modelBuilder);
+        return this;
+    }
+
+    public T baseModel() {
+        return this.base;
+    }
+
+    public Map<ItemDisplayContext, T> perspectivesMap() {
+        return this.perspectives;
+    }
+
+    @Override
+    public JsonObject toJson(JsonObject json) {
+        json = super.toJson(json);
+        if (this.base != null) {
+            json.add("base", this.base.toJson());
+        }
+        if (!this.perspectives.isEmpty()) {
+            JsonObject obj = new JsonObject();
+            this.perspectives.forEach((ctx, child) -> obj.add(ctx.getSerializedName(), child.toJson()));
+            json.add("perspectives", obj);
+        }
+        return json;
+    }
+}

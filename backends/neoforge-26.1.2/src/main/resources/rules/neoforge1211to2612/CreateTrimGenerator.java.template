@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.simibubi.create.content.equipment.armor;
+
+import com.simibubi.create.foundation.mixin.modporter.ModPorterModelBuilderAccessor;
+import com.tterrag.registrate.providers.DataGenContext;
+import com.tterrag.registrate.providers.RegistrateItemModelProvider;
+import java.util.List;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Item;
+
+public class TrimmableArmorModelGenerator {
+    private record Trim(String name, float index) {}
+    private static final List<Trim> TRIMS = List.of(
+@TRIMS@
+    );
+
+    private static String slot(String id) {
+        return switch (id) {
+@SLOTS@
+            default -> throw new IllegalArgumentException("No source-proven Create trim model callback for " + id);
+        };
+    }
+
+    public static <T extends Item> void generate(DataGenContext<Item, T> context, RegistrateItemModelProvider provider) {
+        Identifier id = context.getId();
+        String slot = slot(id.toString());
+        var base = provider.generated(context);
+        for (var trim : TRIMS) {
+            String path = "item/" + id.getPath() + "_" + trim.name() + "_trim";
+            var model = provider.withExistingParent(path, "item/generated")
+                .texture("layer0", id.withPrefix("item/"));
+            // These sprites are produced by the paletted item atlas, so they have no standalone PNG to validate here.
+            ((ModPorterModelBuilderAccessor) (Object) model).modporter$getTextures().put(
+                "layer1", "create:trims/items/card_" + slot + "_trim_" + trim.name());
+            base.override().predicate(Identifier.withDefaultNamespace("trim_type"), trim.index()).model(model).end();
+        }
+    }
+}

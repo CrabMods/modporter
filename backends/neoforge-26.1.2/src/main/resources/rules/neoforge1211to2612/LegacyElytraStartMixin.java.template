@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.modporter.generated.@MODID@.v2612.items.LegacyElytraFlight;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/** Replays NeoForge 21.1 Player#tryToStartFallFlying for source LegacyElytraItem callbacks. */
+@Mixin(value = Player.class, priority = 900)
+public abstract class LegacyElytraStartMixin {
+    @Inject(method = "tryToStartFallFlying", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$legacyElytraStart(CallbackInfoReturnable<Boolean> callback) {
+        if (callback.isCancelled()) return;
+        Player player = (Player)(Object)this;
+        ItemStack chest = player.getItemBySlot(EquipmentSlot.CHEST);
+        if (!LegacyElytraFlight.isLegacy(chest)) return;
+
+        if (!player.onGround() && !player.isFallFlying() && !player.isInWater() && !player.hasEffect(MobEffects.LEVITATION)
+            && LegacyElytraFlight.canElytraFly(chest, player)) {
+            player.startFallFlying();
+            callback.setReturnValue(true);
+        } else {
+            callback.setReturnValue(false);
+        }
+    }
+}

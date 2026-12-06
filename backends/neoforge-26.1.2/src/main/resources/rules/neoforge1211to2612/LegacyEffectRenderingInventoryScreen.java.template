@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.inventory.EffectsInInventory;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+
+/**
+ * A 1.21.1 {@code EffectRenderingInventoryScreen} on the 26.1.2 container screen contract with
+ * {@link EffectsInInventory} rendering active effects beside the screen.
+ */
+public abstract class LegacyEffectRenderingInventoryScreen<T extends AbstractContainerMenu> extends LegacyContainerScreen<T> {
+    private final EffectsInInventory modporterEffects = new EffectsInInventory(this);
+
+    protected LegacyEffectRenderingInventoryScreen(T menu, Inventory inventory, Component title) {
+        super(menu, inventory, title);
+    }
+
+    protected LegacyEffectRenderingInventoryScreen(T menu, Inventory inventory, Component title, int imageWidth, int imageHeight) {
+        super(menu, inventory, title, imageWidth, imageHeight);
+    }
+
+    public boolean canSeeEffects() {
+        return this.modporterEffects.canSeeEffects();
+    }
+
+    @Override
+    public boolean showsActiveEffects() {
+        return this.canSeeEffects();
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+        this.modporterEffects.extractRenderState(graphics, mouseX, mouseY);
+    }
+}

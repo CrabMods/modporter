@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.integration.rei.displays.BlockStateRecipeDisplay (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import com.aetherteam.nitrogen.recipe.BlockPropertyPair;
+import com.aetherteam.nitrogen.recipe.recipes.AbstractBlockStateRecipe;
+import java.util.List;
+import me.shedaniel.rei.api.common.category.CategoryIdentifier;
+import me.shedaniel.rei.api.common.display.Display;
+import me.shedaniel.rei.api.common.display.DisplaySerializer;
+import me.shedaniel.rei.api.common.display.basic.BasicDisplay;
+import me.shedaniel.rei.api.common.entry.EntryIngredient;
+
+public class @CLASS@<R extends AbstractBlockStateRecipe> extends BasicDisplay {
+    private final CategoryIdentifier<?> categoryIdentifier;
+    private final R recipe;
+
+    public @CLASS@(CategoryIdentifier<? extends @CLASS@<R>> categoryIdentifier, R recipe) {
+        super(getInputs(recipe), getOutputs(recipe));
+        this.categoryIdentifier = categoryIdentifier;
+        this.recipe = recipe;
+    }
+
+    private static List<EntryIngredient> getInputs(AbstractBlockStateRecipe recipe) {
+        BlockPropertyPair[] pairs = recipe.getIngredient().getPairs();
+        return pairs != null ? @REI_UTILS@.toIngredientList(pairs) : List.of();
+    }
+
+    private static List<EntryIngredient> getOutputs(AbstractBlockStateRecipe recipe) {
+        return recipe.getIngredient().getPairs() != null ? @REI_UTILS@.toIngredientList(recipe.getResult()) : List.of();
+    }
+
+    public R getRecipe() {
+        return this.recipe;
+    }
+
+    @Override
+    public CategoryIdentifier<?> getCategoryIdentifier() {
+        return this.categoryIdentifier;
+    }
+
+    @Override
+    public DisplaySerializer<? extends Display> getSerializer() {
+        return null;
+    }
+}

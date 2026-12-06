@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.ContainerUser;
+import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.ContainerOpenersCounter;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.gameevent.GameEvent;
+import net.minecraft.world.phys.AABB;
+
+/** Source-generated 1.21.1 player-only opener state. */
+public abstract class LegacyContainerOpenersCounter extends ContainerOpenersCounter {
+    private int openCount;
+    private double maxInteractionRange;
+
+    public static void incrementOpeners(ContainerOpenersCounter counter, Player player, Level level, BlockPos pos, BlockState state) {
+        if (!(counter instanceof LegacyContainerOpenersCounter legacy)) {
+            throw new IllegalStateException("Legacy increment called for an untransported ContainerOpenersCounter");
+        }
+        legacy.incrementLegacy(player, level, pos, state);
+    }
+
+    public final void incrementLegacy(Player player, Level level, BlockPos pos, BlockState state) {
+        int previous = this.openCount++;
+        if (previous == 0) {
+            this.onOpen(level, pos, state);
+            level.gameEvent(player, GameEvent.CONTAINER_OPEN, pos);
+            scheduleRecheck(level, pos, state);
+        }
+        this.openerCountChanged(level, pos, state, previous, this.openCount);
+        this.maxInteractionRange = Math.max(player.blockInteractionRange(), this.maxInteractionRange);
+    }
+
+    @Override
+    public final void incrementOpeners(LivingEntity entity, Level level, BlockPos pos, BlockState state, double maxInteractionRange) {
+        throw new IllegalStateException("Target five-argument increment bypassed the transported 1.21.1 evaluation order");
+    }
+
+    @Override
+    public final void decrementOpeners(LivingEntity entity, Level level, BlockPos pos, BlockState state) {
+        if (entity != null && !(entity instanceof Player)) {
+            throw new IllegalArgumentException("The 1.21.1 opener contract accepts only Player or its source null value");
+        }
+        Player player = (Player) entity;
+        int previous = this.openCount--;
+        if (this.openCount == 0) {
+            this.onClose(level, pos, state);
+            level.gameEvent(player, GameEvent.CONTAINER_CLOSE, pos);
+            this.maxInteractionRange = 0.0;
+        }
+        this.openerCountChanged(level, pos, state, previous, this.openCount);
+    }
+
+    private List<Player> legacyPlayers(Level level, BlockPos pos) {
+        double range = this.maxInteractionRange + 4.0;
+        AABB searchBox = new AABB(pos).inflate(range);
+        return level.getEntities(EntityTypeTest.forClass(Player.class), searchBox, this::isOwnContainer);
+    }
+
+    @Override
+    public final List<ContainerUser> getEntitiesWithContainerOpen(Level level, BlockPos pos) {
+        return new ArrayList<>(this.legacyPlayers(level, pos));
+    }
+
+    @Override
+    public final void recheckOpeners(Level level, BlockPos pos, BlockState state) {
+        List<Player> players = this.legacyPlayers(level, pos);
+        this.maxInteractionRange = 0.0;
+        for (Player player : players) {
+            this.maxInteractionRange = Math.max(player.blockInteractionRange(), this.maxInteractionRange);
+        }
+
+        int current = players.size();
+        int previous = this.openCount;
+        if (previous != current) {
+            if (current != 0 && previous == 0) {
+                this.onOpen(level, pos, state);
+                level.gameEvent(null, GameEvent.CONTAINER_OPEN, pos);
+            } else if (current == 0) {
+                this.onClose(level, pos, state);
+                level.gameEvent(null, GameEvent.CONTAINER_CLOSE, pos);
+            }
+            this.openCount = current;
+        }
+        this.openerCountChanged(level, pos, state, previous, current);
+        if (current > 0) scheduleRecheck(level, pos, state);
+    }
+
+    @Override
+    public final int getOpenerCount() {
+        return this.openCount;
+    }
+
+    private static void scheduleRecheck(Level level, BlockPos pos, BlockState state) {
+        level.scheduleTick(pos, state.getBlock(), 5);
+    }
+}

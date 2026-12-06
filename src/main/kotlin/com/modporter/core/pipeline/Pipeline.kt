@@ -12,7 +12,8 @@ class Pipeline(
     private val passes: List<Pass>,
     private val minConfidence: Confidence = Confidence.LOW,
     private val dryRun: Boolean = false,
-    private val pipelineName: String = "ModPorter"
+    private val pipelineName: String = "ModPorter",
+    private val migrationContext: com.modporter.routes.MigrationContext? = null
 ) {
     /**
      * Run all applicable passes on the project.
@@ -27,16 +28,19 @@ class Pipeline(
         try {
             val modDir = GradleModLayout.modModule(projectDir)
             if (modDir != projectDir) logger.info { "Multi-project build: migrating mod module $modDir" }
-            for (pass in sortedPasses) {
+            for ((index, pass) in sortedPasses.withIndex()) {
                 val passDir = if (pass.migratesBuildRoot) projectDir else modDir
-                if (!pass.isApplicable(passDir)) {
+                val applicable = migrationContext?.let { pass.isApplicable(passDir, it) } ?: pass.isApplicable(passDir)
+                if (!applicable) {
                     logger.info { "Skipping pass '${pass.name}' (not applicable)" }
                     continue
                 }
 
                 logger.info { "Running pass ${pass.order}: ${pass.name}" }
 
-                val result = if (dryRun) {
+                val result = if (pass is OutcomeGatePass) {
+                    if (dryRun) pass.analyze(passDir, results.toList()) else pass.apply(passDir, results.toList())
+                } else if (dryRun) {
                     if (pass is PlannedChangesAwarePass) {
                         pass.analyze(passDir, results.toList())
                     } else {
@@ -67,11 +71,20 @@ class Pipeline(
                     filtered.skipped.forEach { logger.warn { "  - $it" } }
                 }
                 if (pass is ProjectScopedPass && pass.abortOnErrors && filtered.errors.isNotEmpty()) {
+                    // Outcome gates after the aborting pass still record that they did not run.
+                    for (gate in sortedPasses.drop(index + 1).filterIsInstance<OutcomeGatePass>()) {
+                        val gateDir = if (gate.migratesBuildRoot) projectDir else modDir
+                        if (!(migrationContext?.let { gate.isApplicable(gateDir, it) } ?: gate.isApplicable(gateDir))) continue
+                        val outcome = if (dryRun) gate.analyze(gateDir, results.toList()) else gate.apply(gateDir, results.toList())
+                        results.add(outcome.copy(changes = outcome.changes.filter { it.confidence.ordinal <= minConfidence.ordinal }))
+                        logger.info { "Outcome gate '${gate.name}' after the aborted pipeline: ${outcome.notes.joinToString("; ") { it.text }}" }
+                        outcome.errors.forEach { logger.warn { "  - $it" } }
+                    }
                     break
                 }
             }
 
-            return PipelineResult(results, dryRun, pipelineName)
+            return PipelineResult(results, dryRun, pipelineName, migrationContext)
         } catch (failure: Throwable) {
             pipelineFailure = failure
             throw failure
@@ -103,7 +116,8 @@ class Pipeline(
 data class PipelineResult(
     val passResults: List<PassResult>,
     val dryRun: Boolean,
-    val pipelineName: String = "ModPorter"
+    val pipelineName: String = "ModPorter",
+    val migrationContext: com.modporter.routes.MigrationContext? = null
 ) {
     val totalChanges get() = passResults.sumOf { it.changeCount }
     val totalErrors get() = passResults.sumOf { it.errors.size }

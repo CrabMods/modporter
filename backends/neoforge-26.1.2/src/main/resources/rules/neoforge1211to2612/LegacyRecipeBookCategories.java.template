@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.concurrent.ConcurrentHashMap;
+
+/** 1.21.1 client RecipeBookCategories enum-token facade on 26.1.2. */
+public final class LegacyRecipeBookCategories {
+    private static final ConcurrentHashMap<String, LegacyRecipeBookCategories> BY_NAME = new ConcurrentHashMap<>();
+
+    public static final LegacyRecipeBookCategories CRAFTING_SEARCH = valueOf("CRAFTING_SEARCH");
+    public static final LegacyRecipeBookCategories CRAFTING_BUILDING_BLOCKS = valueOf("CRAFTING_BUILDING_BLOCKS");
+    public static final LegacyRecipeBookCategories CRAFTING_REDSTONE = valueOf("CRAFTING_REDSTONE");
+    public static final LegacyRecipeBookCategories CRAFTING_EQUIPMENT = valueOf("CRAFTING_EQUIPMENT");
+    public static final LegacyRecipeBookCategories CRAFTING_MISC = valueOf("CRAFTING_MISC");
+    public static final LegacyRecipeBookCategories FURNACE_SEARCH = valueOf("FURNACE_SEARCH");
+    public static final LegacyRecipeBookCategories FURNACE_FOOD = valueOf("FURNACE_FOOD");
+    public static final LegacyRecipeBookCategories FURNACE_BLOCKS = valueOf("FURNACE_BLOCKS");
+    public static final LegacyRecipeBookCategories FURNACE_MISC = valueOf("FURNACE_MISC");
+    public static final LegacyRecipeBookCategories BLAST_FURNACE_SEARCH = valueOf("BLAST_FURNACE_SEARCH");
+    public static final LegacyRecipeBookCategories BLAST_FURNACE_BLOCKS = valueOf("BLAST_FURNACE_BLOCKS");
+    public static final LegacyRecipeBookCategories BLAST_FURNACE_MISC = valueOf("BLAST_FURNACE_MISC");
+    public static final LegacyRecipeBookCategories SMOKER_SEARCH = valueOf("SMOKER_SEARCH");
+    public static final LegacyRecipeBookCategories SMOKER_FOOD = valueOf("SMOKER_FOOD");
+    public static final LegacyRecipeBookCategories STONECUTTER = valueOf("STONECUTTER");
+    public static final LegacyRecipeBookCategories SMITHING = valueOf("SMITHING");
+    public static final LegacyRecipeBookCategories CAMPFIRE = valueOf("CAMPFIRE");
+    public static final LegacyRecipeBookCategories UNKNOWN = valueOf("UNKNOWN");
+
+    private final String name;
+
+    private LegacyRecipeBookCategories(String name) {
+        this.name = name;
+    }
+
+    public static LegacyRecipeBookCategories valueOf(String name) {
+        return BY_NAME.computeIfAbsent(name, LegacyRecipeBookCategories::new);
+    }
+
+    public String name() {
+        return this.name;
+    }
+
+    @Override
+    public String toString() {
+        return this.name;
+    }
+}

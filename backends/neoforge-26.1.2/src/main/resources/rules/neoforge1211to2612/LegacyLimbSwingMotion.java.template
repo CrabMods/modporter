@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.InterpolationHandler;
+import net.minecraft.world.phys.Vec3;
+import @INTERPOLATION_ACCESS@;
+
+/** A tracked player's limb-position packet replaces its interpolation target for two ticks. */
+public final class LegacyLimbSwingMotion {
+    private LegacyLimbSwingMotion() {}
+
+    public static void update(Entity entity, Vec3 target, float yaw, float pitch) {
+        InterpolationHandler interpolation = entity.getInterpolation();
+        if (interpolation == null) {
+            // 1.21.1's base Entity callback warped immediately and wrapped the supplied rotations.
+            entity.setPos(target);
+            entity.setYRot(yaw % 360.0F);
+            entity.setXRot(pitch % 360.0F);
+            return;
+        }
+
+        int previous = ((LegacyLimbInterpolationAccess) interpolation).modporter$getInterpolationLength();
+        interpolation.setInterpolationLength(2);
+        try {
+            // Even a repeat of the same target replaced the 1.21.1 LivingEntity's pending steps.
+            interpolation.cancel();
+            interpolation.interpolateTo(target, yaw, pitch);
+        } finally {
+            interpolation.setInterpolationLength(previous);
+        }
+    }
+}

@@ -1,0 +1,13 @@
+{
+    "pack": {
+        "description": "Exact packaged-JAR validation harness resources",
+        "min_format": [
+            84,
+            0
+        ],
+        "max_format": [
+            84,
+            0
+        ]
+    }
+}

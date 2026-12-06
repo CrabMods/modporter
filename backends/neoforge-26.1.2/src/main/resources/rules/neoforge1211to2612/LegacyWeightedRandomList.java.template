@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.Codec;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Function;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.random.WeightedList;
+
+public final class LegacyWeightedRandomList<E extends LegacyWeightedEntry> {
+    private final List<E> items;
+    private final WeightedList<E> delegate;
+
+    private LegacyWeightedRandomList(List<? extends E> items) {
+        this.items = List.copyOf(items);
+        WeightedList.Builder<E> builder = WeightedList.builder();
+        for (E entry : this.items) {
+            builder.add(entry, entry.getWeight().asInt());
+        }
+        this.delegate = builder.build();
+    }
+
+    public static <E extends LegacyWeightedEntry> LegacyWeightedRandomList<E> create() {
+        return new LegacyWeightedRandomList<>(List.of());
+    }
+
+    @SafeVarargs
+    public static <E extends LegacyWeightedEntry> LegacyWeightedRandomList<E> create(E... entries) {
+        return new LegacyWeightedRandomList<>(List.of(entries));
+    }
+
+    public static <E extends LegacyWeightedEntry> LegacyWeightedRandomList<E> create(List<? extends E> entries) {
+        return new LegacyWeightedRandomList<>(entries);
+    }
+
+    public boolean isEmpty() {
+        return this.items.isEmpty();
+    }
+
+    public Optional<E> getRandom(RandomSource random) {
+        return this.delegate.getRandom(random);
+    }
+
+    public List<E> unwrap() {
+        return this.items;
+    }
+
+    public <T> WeightedList<T> mapToWeightedList(Function<E, T> mapper) {
+        WeightedList.Builder<T> builder = WeightedList.builder();
+        for (E entry : this.items) {
+            builder.add(mapper.apply(entry), entry.getWeight().asInt());
+        }
+        return builder.build();
+    }
+
+    public static <E extends LegacyWeightedEntry> Codec<LegacyWeightedRandomList<E>> codec(Codec<E> elementCodec) {
+        return elementCodec.listOf().xmap(LegacyWeightedRandomList::create, LegacyWeightedRandomList::unwrap);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || (other instanceof LegacyWeightedRandomList<?> that && this.items.equals(that.items));
+    }
+
+    @Override
+    public int hashCode() {
+        return this.items.hashCode();
+    }
+}

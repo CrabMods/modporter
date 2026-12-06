@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.player.Player;
+
+public interface LegacyBrushableAccess {
+    boolean @PREFIX@brush(long time, Player player, Direction direction);
+    void @PREFIX@unpack(Player player);
+
+    interface LevelRandom {
+        RandomSource @PREFIX@random();
+    }
+}

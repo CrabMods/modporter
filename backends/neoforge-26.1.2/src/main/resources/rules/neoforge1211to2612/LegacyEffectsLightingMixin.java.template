@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @EFFECTS_CLASS@;
+import com.mojang.blaze3d.platform.Lighting;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.world.level.CardinalLighting;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * 1.21.1 {@code LevelRenderer#renderLevel} chose the entity light setup from {@code effects().constantAmbientLight()} every frame
+ * (Lighting.setupNetherLevel / setupLevel); 26.1.2 sets the level light once in GameRenderer#setLevel (GameRenderer.java:879-884,
+ * Lighting#updateLevel). Before each level frame the light is set again whenever the type the override names changes it.
+ */
+@Mixin(GameRenderer.class)
+public abstract class LegacyEffectsLightingMixin {
+    @Shadow @Final private Lighting lighting;
+    @Shadow @Final private Minecraft minecraft;
+    @Unique private CardinalLighting.Type modporter$applied;
+    @Unique private ClientLevel modporter$appliedLevel;
+
+    @Inject(method = "renderLevel", at = @At("HEAD"))
+    private void modporter$cardinalLight(DeltaTracker deltaTracker, CallbackInfo ci) {
+        ClientLevel level = this.minecraft.level;
+        if (level == null) {
+            return;
+        }
+        CardinalLighting.Type type = LegacyDimensionSpecialEffects.cardinalLightType(level, level.dimensionType());
+        // GameRenderer#setLevel applied the level type's own light when the level changed.
+        if (level != this.modporter$appliedLevel) {
+            this.modporter$appliedLevel = level;
+            this.modporter$applied = level.dimensionType().cardinalLightType();
+        }
+        if (type != this.modporter$applied) {
+            this.lighting.updateLevel(type);
+            this.modporter$applied = type;
+        }
+    }
+}

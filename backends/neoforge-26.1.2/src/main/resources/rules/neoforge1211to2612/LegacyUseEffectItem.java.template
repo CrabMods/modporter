@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Holder;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+
+/**
+ * A project item class whose 1.21.1 getUseAnimation override chose its use effects. 1.21.1 LivingEntity
+ * #triggerItemUseEffects (3164-3179) played them per use tick and when the use completed, by the stack's animation:
+ * the drinking sound for DRINK, particles and the eating sound for EAT, nothing otherwise. 26.1.2 takes use effects from
+ * the CONSUMABLE component instead (ItemStack#onUseTick 1184-1188, Consumable#onConsume); the generated LegacyUseEffects
+ * mixins run the 1.21.1 effects for these items in its place. The two sound methods carry the 1.21.1 Item#getEatingSound
+ * and #getDrinkingSound (Item 350-356) with their overrides, asked virtually as 1.21.1 ItemStack#getEatingSound and
+ * #getDrinkingSound (ItemStack 1083-1089) did.
+ */
+public interface LegacyUseEffectItem {
+    default SoundEvent getEatingSound() {
+        return SoundEvents.GENERIC_EAT.value();
+    }
+
+    default SoundEvent getDrinkingSound() {
+        return SoundEvents.GENERIC_DRINK.value();
+    }
+
+    /** A 1.21.1 SoundEvents constant that 26.1.2 still declares as a SoundEvent. */
+    static SoundEvent sound(SoundEvent sound) {
+        return sound;
+    }
+
+    /** A 1.21.1 SoundEvents constant that 26.1.2 declares as the Holder of the same registered SoundEvent. */
+    static SoundEvent sound(Holder<SoundEvent> sound) {
+        return sound.value();
+    }
+}

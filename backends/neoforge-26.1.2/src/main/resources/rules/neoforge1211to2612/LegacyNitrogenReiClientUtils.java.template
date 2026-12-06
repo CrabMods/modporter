@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.integration.rei.REIClientUtils (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import com.aetherteam.nitrogen.recipe.BlockPropertyPair;
+import java.util.Collection;
+import java.util.function.Consumer;
+import me.shedaniel.rei.api.client.entry.renderer.EntryRenderer;
+import me.shedaniel.rei.api.client.gui.widgets.Tooltip;
+import me.shedaniel.rei.api.client.util.ClientEntryStacks;
+import me.shedaniel.rei.api.common.display.Display;
+import me.shedaniel.rei.api.common.entry.EntryStack;
+import me.shedaniel.rei.api.common.entry.type.VanillaEntryTypes;
+
+public class @CLASS@ {
+    public static <T extends Display> Collection<EntryStack<?>> setupRendering(
+            Collection<EntryStack<?>> stacks,
+            BlockPropertyPair pair,
+            Consumer<Tooltip> tooltipConsumer
+    ) {
+        return setupRendering(stacks, new BlockPropertyPair[] { pair }, tooltipConsumer);
+    }
+
+    public static <T extends Display> Collection<EntryStack<?>> setupRendering(
+            Collection<EntryStack<?>> stacks,
+            BlockPropertyPair[] pairs,
+            Consumer<Tooltip> tooltipConsumer
+    ) {
+        for (EntryStack<?> stack : stacks) {
+            if (tooltipConsumer != null) {
+                ClientEntryStacks.setTooltipProcessor(stack, (entry, tooltip) -> {
+                    tooltipConsumer.accept(tooltip);
+                    return tooltip;
+                });
+            }
+            if (stack.getType() == VanillaEntryTypes.FLUID) {
+                setRendererUnchecked(stack, new @FLUID_RENDERER@());
+            } else if (stack.getType() == VanillaEntryTypes.ITEM) {
+                setRendererUnchecked(stack, new @BLOCK_RENDERER@(pairs));
+            }
+        }
+        return stacks;
+    }
+
+    public static <T extends Display> Collection<EntryStack<?>> setupRendering(
+            Collection<EntryStack<?>> stacks,
+            Consumer<Tooltip> tooltipConsumer
+    ) {
+        for (EntryStack<?> stack : stacks) {
+            ClientEntryStacks.setTooltipProcessor(stack, (entry, tooltip) -> {
+                tooltipConsumer.accept(tooltip);
+                return tooltip;
+            });
+        }
+        return stacks;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void setRendererUnchecked(EntryStack<?> stack, EntryRenderer<?> renderer) {
+        ClientEntryStacks.setRenderer((EntryStack) stack, (EntryRenderer) renderer);
+    }
+}

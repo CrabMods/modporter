@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Set;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.Holder;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.clock.ClockNetworkState;
+import net.minecraft.world.clock.WorldClock;
+import net.minecraft.world.level.Level;
+
+/**
+ * The 1.21.1 client day time of a level whose dimension type holds one of the project's legacy clocks (round 14 design D, user
+ * decision 5b). A 1.21.1 client level kept its own day time (ClientLevel.ClientLevelData, created at 0 with doDaylightCycle true),
+ * set it from the server's time packet (ClientPacketListener#handleSetTime through ClientLevel#setDayTime, ClientLevel.java:258-267:
+ * a negative value turns the level's doDaylightCycle off and is negated) and advanced it by one in every level tick while
+ * doDaylightCycle was on (ClientLevel#tickTime, :247-251). The server sends the legacy clock in that encoding every 20 ticks and on
+ * join (the generated server mixins), the network rate stays 0, and the generated client mixins drive this state; the legacy clock
+ * reads of the client clock manager return it.
+ */
+public final class LegacyClientClocks {
+    private static final Set<String> CLOCKS = Set.of(@CLOCK_IDS@);
+    private static long dayTime;
+    private static boolean daylight = true;
+
+    private LegacyClientClocks() {
+    }
+
+    /** Whether {@code clock} is one of the project's legacy clocks. */
+    public static boolean isLegacy(Holder<WorldClock> clock) {
+        return clock.unwrapKey().map(key -> CLOCKS.contains(key.identifier().toString())).orElse(false);
+    }
+
+    /** Whether the level's dimension type keeps its time on a legacy clock. */
+    public static boolean legacy(Level level) {
+        return level.dimensionType().defaultClock().map(LegacyClientClocks::isLegacy).orElse(false);
+    }
+
+    /** A new client level starts with a fresh 1.21.1 ClientLevelData: day time 0 and doDaylightCycle on (ClientLevel.java:986). */
+    public static void reset() {
+        dayTime = 0L;
+        daylight = true;
+    }
+
+    /** 1.21.1 {@code ClientLevel#setDayTime(long)} (ClientLevel.java:258-267) of a legacy clock level. */
+    public static void setDayTime(ClientLevel level, long time) {
+        require(level);
+        if (time < 0L) {
+            time = -time;
+            daylight = false;
+        } else {
+            daylight = true;
+        }
+        dayTime = time;
+    }
+
+    /** 1.21.1 {@code ClientLevel#tickTime()} (ClientLevel.java:247-251): one more tick while the level's doDaylightCycle is on. */
+    public static void tick(ClientLevel level) {
+        if (legacy(level) && daylight) {
+            dayTime += 1L;
+        }
+    }
+
+    /** The time packet's legacy clock entries, set as 1.21.1 ClientPacketListener#handleSetTime set the level's day time. */
+    public static void handle(ClientLevel level, java.util.Map<Holder<WorldClock>, ClockNetworkState> updates) {
+        if (level == null) {
+            return;
+        }
+        level.dimensionType().defaultClock().filter(LegacyClientClocks::isLegacy).ifPresent(clock -> {
+            ClockNetworkState state = updates.get(clock);
+            if (state != null) {
+                setDayTime(level, state.totalTicks());
+            }
+        });
+    }
+
+    /** The level's 1.21.1 day time, which the legacy clock reads return. */
+    public static long dayTime() {
+        return dayTime;
+    }
+
+    /** The 1.21.1 client level's doDaylightCycle (ClientLevel.java:261-263) of a legacy clock level. */
+    public static boolean daylight(Level level) {
+        require(level);
+        return daylight;
+    }
+
+    private static void require(Level level) {
+        if (!legacy(level)) {
+            throw new IllegalStateException("1.21.1 client day time of " + level.dimension() + " is not kept by a ported legacy clock: "
+                + level.dimensionTypeRegistration().getRegisteredName());
+        }
+    }
+}

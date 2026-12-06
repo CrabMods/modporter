@@ -1,0 +1,17 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "mainSlots": 36,
+  "legacySlots": 41,
+  "sourceSources": {
+    "net/minecraft/world/entity/player/Inventory.java": "d55c314c097d86278cc3e19592f91b9fa5a9e486223868bc3ead1e2df90d3ef6",
+    "net/minecraft/world/item/ItemStack.java": "ace64c8407e32e63183fca7ba7dff2523f3b01f300857c877ce8f2cb30ca9b6b",
+    "net/minecraft/world/item/Item.java": "c4f2c7b6a36a100a2354f6c3024036b4a7608af69cf64473d1acba8bed766b56"
+  },
+  "targetSources": {
+    "net/minecraft/world/entity/player/Inventory.java": "6a02ef4dd40c9f4415afe0d6c468730b291ccf690a5603ffa4b3a974308fed00",
+    "net/minecraft/world/entity/EntityEquipment.java": "0b03a36bd2e05cb237fff699399ac79c02a49240f2f7c4632471f6f3b6ba7267",
+    "net/minecraft/world/item/ItemStack.java": "15d4b428b48d6a84f0b14683a23f23c5c0adc2dee4638cd1d857c05e7a38c98c"
+  },
+  "contract": "NeoForge 21.1.230 Inventory.tick passes global slots 0-40 and selected==slot on both logical sides. Target Inventory.tick visits main slots 0-35; EntityEquipment.tick is a new independent caller. Source ItemStack decrements positive popTime then invokes Item.inventoryTick; source Item default body is empty."
+}

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.server.commands.GameRuleCommand;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
+
+/**
+ * The 1.21.1 names of this mod's game rules in {@code /gamerule}. 26.1.2 GameRuleCommand#register (GameRuleCommand.java:15-26)
+ * adds one literal per rule id to the {@code gamerule} root and registers the root; before it is registered, each rule's
+ * 1.21.1 name is added as a further literal answering and setting as 1.21.1 did ({@code @HELPER@#commandAliases}).
+ */
+@Mixin(GameRuleCommand.class)
+public abstract class LegacyGameRuleCommandMixin {
+    @ModifyArg(method = "register", at = @At(value = "INVOKE", target = "Lcom/mojang/brigadier/CommandDispatcher;register(Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;)Lcom/mojang/brigadier/tree/LiteralCommandNode;", ordinal = 0))
+    private static LiteralArgumentBuilder<CommandSourceStack> modporter$legacyGameRuleNames(LiteralArgumentBuilder<CommandSourceStack> base) {
+        return @HELPER@.commandAliases(base);
+    }
+}

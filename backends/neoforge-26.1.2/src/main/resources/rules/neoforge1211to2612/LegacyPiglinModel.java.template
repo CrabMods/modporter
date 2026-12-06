@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.PartPose;
+import net.minecraft.client.model.geom.builders.CubeDeformation;
+import net.minecraft.client.model.geom.builders.CubeListBuilder;
+import net.minecraft.client.model.geom.builders.MeshDefinition;
+import net.minecraft.client.model.geom.builders.PartDefinition;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.piglin.AbstractPiglin;
+import net.minecraft.world.entity.monster.piglin.Piglin;
+import net.minecraft.world.entity.monster.piglin.PiglinArmPose;
+
+/**
+ * The 1.21.1 piglin model (PiglinModel.java): a wide 1.21.1 player model with the piglin head and ears, the arm poses of a
+ * piglin (dancing, melee, crossbow, admiring), the raised zombie arms of a zombified piglin and the overlay parts that copy
+ * the pose of the parts they cover.
+ */
+public class LegacyPiglinModel<T extends Mob> extends LegacyPlayerModel<T> {
+    public final ModelPart rightEar = this.head.getChild("right_ear");
+    private final ModelPart leftEar = this.head.getChild("left_ear");
+    private final PartPose bodyDefault = this.body.storePose();
+    private final PartPose headDefault = this.head.storePose();
+    private final PartPose leftArmDefault = this.leftArm.storePose();
+    private final PartPose rightArmDefault = this.rightArm.storePose();
+
+    public LegacyPiglinModel(ModelPart root) {
+        super(root, false);
+    }
+
+    public static MeshDefinition createMesh(CubeDeformation deformation) {
+        MeshDefinition mesh = LegacyPlayerModel.createMesh(deformation, false);
+        PartDefinition root = mesh.getRoot();
+        root.addOrReplaceChild("body", CubeListBuilder.create().texOffs(16, 16).addBox(-4.0F, 0.0F, -2.0F, 8.0F, 12.0F, 4.0F, deformation), PartPose.ZERO);
+        addHead(deformation, mesh);
+        root.addOrReplaceChild("hat", CubeListBuilder.create(), PartPose.ZERO);
+        return mesh;
+    }
+
+    public static void addHead(CubeDeformation deformation, MeshDefinition mesh) {
+        PartDefinition root = mesh.getRoot();
+        PartDefinition head = root.addOrReplaceChild("head", CubeListBuilder.create()
+            .texOffs(0, 0).addBox(-5.0F, -8.0F, -4.0F, 10.0F, 8.0F, 8.0F, deformation)
+            .texOffs(31, 1).addBox(-2.0F, -4.0F, -5.0F, 4.0F, 4.0F, 1.0F, deformation)
+            .texOffs(2, 4).addBox(2.0F, -2.0F, -5.0F, 1.0F, 2.0F, 1.0F, deformation)
+            .texOffs(2, 0).addBox(-3.0F, -2.0F, -5.0F, 1.0F, 2.0F, 1.0F, deformation), PartPose.ZERO);
+        head.addOrReplaceChild("left_ear", CubeListBuilder.create().texOffs(51, 6).addBox(0.0F, 0.0F, -2.0F, 1.0F, 5.0F, 4.0F, deformation),
+            PartPose.offsetAndRotation(4.5F, -6.0F, 0.0F, 0.0F, 0.0F, (float) (-Math.PI / 6)));
+        head.addOrReplaceChild("right_ear", CubeListBuilder.create().texOffs(39, 6).addBox(-1.0F, 0.0F, -2.0F, 1.0F, 5.0F, 4.0F, deformation),
+            PartPose.offsetAndRotation(-4.5F, -6.0F, 0.0F, 0.0F, 0.0F, (float) (Math.PI / 6)));
+    }
+
+    @Override
+    public void setupAnim(T entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch) {
+        this.body.loadPose(this.bodyDefault);
+        this.head.loadPose(this.headDefault);
+        this.leftArm.loadPose(this.leftArmDefault);
+        this.rightArm.loadPose(this.rightArmDefault);
+        super.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+        float phase = ageInTicks * 0.1F + limbSwing * 0.5F;
+        float swing = 0.08F + limbSwingAmount * 0.4F;
+        this.leftEar.zRot = (float) (-Math.PI / 6) - Mth.cos(phase * 1.2F) * swing;
+        this.rightEar.zRot = (float) (Math.PI / 6) + Mth.cos(phase) * swing;
+        if (entity instanceof AbstractPiglin piglin) {
+            PiglinArmPose pose = piglin.getArmPose();
+            if (pose == PiglinArmPose.DANCING) {
+                float dance = ageInTicks / 60.0F;
+                this.rightEar.zRot = (float) (Math.PI / 6) + (float) (Math.PI / 180.0) * Mth.sin(dance * 30.0F) * 10.0F;
+                this.leftEar.zRot = (float) (-Math.PI / 6) - (float) (Math.PI / 180.0) * Mth.cos(dance * 30.0F) * 10.0F;
+                this.head.x = Mth.sin(dance * 10.0F);
+                this.head.y = Mth.sin(dance * 40.0F) + 0.4F;
+                this.rightArm.zRot = (float) (Math.PI / 180.0) * (70.0F + Mth.cos(dance * 40.0F) * 10.0F);
+                this.leftArm.zRot = this.rightArm.zRot * -1.0F;
+                this.rightArm.y = Mth.sin(dance * 40.0F) * 0.5F + 1.5F;
+                this.leftArm.y = Mth.sin(dance * 40.0F) * 0.5F + 1.5F;
+                this.body.y = Mth.sin(dance * 40.0F) * 0.35F;
+            } else if (pose == PiglinArmPose.ATTACKING_WITH_MELEE_WEAPON && this.attackTime == 0.0F) {
+                this.holdWeaponHigh(entity);
+            } else if (pose == PiglinArmPose.CROSSBOW_HOLD) {
+                LegacyAnimationUtils.animateCrossbowHold(this.rightArm, this.leftArm, this.head, !entity.isLeftHanded());
+            } else if (pose == PiglinArmPose.CROSSBOW_CHARGE) {
+                LegacyAnimationUtils.animateCrossbowCharge(this.rightArm, this.leftArm, entity, !entity.isLeftHanded());
+            } else if (pose == PiglinArmPose.ADMIRING_ITEM) {
+                this.head.xRot = 0.5F;
+                this.head.yRot = 0.0F;
+                if (entity.isLeftHanded()) {
+                    this.rightArm.yRot = -0.5F;
+                    this.rightArm.xRot = -0.9F;
+                } else {
+                    this.leftArm.yRot = 0.5F;
+                    this.leftArm.xRot = -0.9F;
+                }
+            }
+        } else if (entity.getType() == EntityType.ZOMBIFIED_PIGLIN) {
+            LegacyAnimationUtils.animateZombieArms(this.leftArm, this.rightArm, entity.isAggressive(), this.attackTime, ageInTicks);
+        }
+        LegacyModelParts.copyFrom(this.leftPants, this.leftLeg);
+        LegacyModelParts.copyFrom(this.rightPants, this.rightLeg);
+        LegacyModelParts.copyFrom(this.leftSleeve, this.leftArm);
+        LegacyModelParts.copyFrom(this.rightSleeve, this.rightArm);
+        LegacyModelParts.copyFrom(this.jacket, this.body);
+        LegacyModelParts.copyFrom(this.hat, this.head);
+    }
+
+    @Override
+    protected void setupAttackAnimation(T entity, float ageInTicks) {
+        if (this.attackTime > 0.0F && entity instanceof Piglin piglin && piglin.getArmPose() == PiglinArmPose.ATTACKING_WITH_MELEE_WEAPON) {
+            LegacyAnimationUtils.swingWeaponDown(this.rightArm, this.leftArm, entity, this.attackTime, ageInTicks);
+        } else {
+            super.setupAttackAnimation(entity, ageInTicks);
+        }
+    }
+
+    private void holdWeaponHigh(T entity) {
+        if (entity.isLeftHanded()) {
+            this.leftArm.xRot = -1.8F;
+        } else {
+            this.rightArm.xRot = -1.8F;
+        }
+    }
+}

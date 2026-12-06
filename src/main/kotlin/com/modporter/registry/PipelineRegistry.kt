@@ -24,6 +24,7 @@ object PipelineRegistry {
     }
 
     fun get(id: String): PipelineDefinition? = pipelines[id]
+        ?: com.modporter.routes.MigrationRoutes.get(id)?.let { pipelines[it.id] }
 
     fun list(): List<PipelineDefinition> = pipelines.values.toList()
 
@@ -34,9 +35,9 @@ object PipelineRegistry {
     fun detect(buildDir: Path): PipelineDefinition? {
         val projectDir = com.modporter.core.pipeline.GradleModLayout.modModule(buildDir)
         val javaFiles = if (Files.exists(projectDir.resolve("src/main/java"))) {
-            Files.walk(projectDir.resolve("src/main/java"))
-                .filter { it.toString().endsWith(".java") }
-                .toList()
+            Files.walk(projectDir.resolve("src/main/java")).use { files ->
+                files.filter { it.toString().endsWith(".java") }.toList()
+            }
         } else {
             emptyList()
         }
@@ -44,7 +45,7 @@ object PipelineRegistry {
         if (javaFiles.isEmpty()) return null
 
         val executableContent = javaFiles.joinToString("\n") { file ->
-            maskJavaCommentsAndLiterals(file.toFile().readText())
+            com.modporter.platforms.SourceMask.mask(file.toFile().readText())
         }
 
         // Score each pipeline by how many detection patterns match
@@ -58,67 +59,4 @@ object PipelineRegistry {
             ?.first
     }
 
-    private fun maskJavaCommentsAndLiterals(source: String): String {
-        val out = StringBuilder(source.length)
-        var i = 0
-        while (i < source.length) {
-            when {
-                source.startsWith("//", i) -> {
-                    out.append("  ")
-                    i += 2
-                    while (i < source.length && source[i] != '\n' && source[i] != '\r') {
-                        out.append(' ')
-                        i++
-                    }
-                }
-                source.startsWith("/*", i) -> {
-                    out.append("  ")
-                    i += 2
-                    while (i < source.length && !source.startsWith("*/", i)) {
-                        out.append(if (source[i] == '\n' || source[i] == '\r') source[i] else ' ')
-                        i++
-                    }
-                    if (i < source.length) {
-                        out.append("  ")
-                        i += 2
-                    }
-                }
-                source.startsWith("\"\"\"", i) -> {
-                    out.append("   ")
-                    i += 3
-                    while (i < source.length && !source.startsWith("\"\"\"", i)) {
-                        out.append(if (source[i] == '\n' || source[i] == '\r') source[i] else ' ')
-                        i++
-                    }
-                    if (i < source.length) {
-                        out.append("   ")
-                        i += 3
-                    }
-                }
-                source[i] == '"' || source[i] == '\'' -> {
-                    val quote = source[i]
-                    out.append(' ')
-                    i++
-                    var escaped = false
-                    while (i < source.length) {
-                        val ch = source[i]
-                        out.append(if (ch == '\n' || ch == '\r') ch else ' ')
-                        i++
-                        if (escaped) {
-                            escaped = false
-                        } else if (ch == '\\') {
-                            escaped = true
-                        } else if (ch == quote) {
-                            break
-                        }
-                    }
-                }
-                else -> {
-                    out.append(source[i])
-                    i++
-                }
-            }
-        }
-        return out.toString()
-    }
 }

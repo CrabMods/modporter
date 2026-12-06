@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.Predicate;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.targeting.TargetingConditions;
+
+public final class LegacyTargetSelectors {
+    private LegacyTargetSelectors() {}
+
+    public static TargetingConditions.Selector selector(Predicate<LivingEntity> predicate) {
+        return predicate == null ? null : (target, level) -> predicate.test(target);
+    }
+}

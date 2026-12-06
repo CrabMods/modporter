@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.sugar.Local;
+import com.llamalad7.mixinextras.sugar.Share;
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import com.llamalad7.mixinextras.sugar.ref.LocalBooleanRef;
+import com.llamalad7.mixinextras.sugar.ref.LocalRef;
+import net.minecraft.world.inventory.AnvilMenu;
+import net.minecraft.world.item.ItemStack;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(AnvilMenu.class)
+public abstract class LegacyBookEnchantingMixin {
+    // Cache the original flag. Intervening item callbacks may mutate the addition's components.
+    @ModifyExpressionValue(method = "createResultInternal", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/item/ItemStack;has(Lnet/minecraft/core/component/DataComponentType;)Z", ordinal = 0), require = 1)
+    private boolean modporter$bookFlag(boolean original, @Share("modporterBookFlag") LocalBooleanRef usingBook) {
+        usingBook.set(original);
+        return original;
+    }
+
+    // Pinned target's fifth DataSlot#set is the final cost, after naming and before result finalization.
+    // ItemStack locals at this point: input (ordinal 0), mutable result (1), addition (2).
+    @Inject(method = "createResultInternal", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/inventory/DataSlot;set(I)V", ordinal = 4), require = 1)
+    private void modporter$bookVeto(CallbackInfo callback, @Local(ordinal = 1) LocalRef<ItemStack> result,
+                                   @Local(ordinal = 2) ItemStack addition,
+                                   @Share("modporterBookFlag") LocalBooleanRef usingBook) {
+        result.set(@HELPER@.beforeFinalization(result.get(), addition, usingBook.get()));
+    }
+}

@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import java.util.Set;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.item.properties.numeric.CompassAngleState;
+import net.minecraft.core.GlobalPos;
+import net.minecraft.world.entity.ItemOwner;
+import net.minecraft.world.item.ItemStack;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 spawn compasses pointed at the shared spawn position in the holder's own level when that level was natural
+ * (CompassItem.java:26: {@code GlobalPos.of(level.dimension(), level.getSharedSpawnPos())}, else null and a spinning needle).
+ * 26.1.2 has no natural flag: the {@code spawn} target is the world spawn with its own dimension
+ * (CompassAngleState.java:117-121), so the needle spins in every other dimension (:80). In a level of one of this mod's
+ * natural dimension types the {@code spawn} target is again the world spawn position in that level; every other level and
+ * target keeps 26.1.2's behaviour.
+ */
+@Mixin(CompassAngleState.class)
+public abstract class LegacyNaturalCompassMixin {
+    @Unique
+    private static final Set<String> MODPORTER_NATURAL_TYPES = Set.of(@DIMENSION_TYPES@);
+
+    @WrapOperation(method = "calculate", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/item/properties/numeric/CompassAngleState$CompassTarget;get(Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/ItemOwner;)Lnet/minecraft/core/GlobalPos;"),
+        require = 1)
+    private GlobalPos modporter$naturalSpawn(CompassAngleState.CompassTarget target, ClientLevel level, ItemStack stack, ItemOwner owner,
+                                             Operation<GlobalPos> original) {
+        if (target == CompassAngleState.CompassTarget.SPAWN && modporter$natural(level)) {
+            return GlobalPos.of(level.dimension(), level.getRespawnData().pos());
+        }
+        return original.call(target, level, stack, owner);
+    }
+
+    /** A level whose dimension type is one of this mod's 1.21.1 natural types. */
+    @Unique
+    private static boolean modporter$natural(ClientLevel level) {
+        return level.dimensionTypeRegistration().unwrapKey().map(key -> MODPORTER_NATURAL_TYPES.contains(key.identifier().toString())).orElse(false);
+    }
+}

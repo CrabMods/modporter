@@ -1,0 +1,903 @@
+{
+  "checkedAt": "2026-11-16T07:35:55.288732+00:00",
+  "source": "Official/source-linked Modrinth projects and version API",
+  "caveat": "No listed artifact is absence only from this platform; CurseForge-only releases need separate checks. Counts are ecosystem availability, not players.",
+  "projects": [
+    {
+      "name": "Create",
+      "slug": "create",
+      "source": "https://github.com/Creators-of-Create/Create",
+      "project": "https://modrinth.com/mod/create",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "6.0.10+mc1.21.1",
+            "type": "release",
+            "date": "2026-04-21T22:20:03.579201Z",
+            "url": "https://modrinth.com/mod/create/version/UjX6dr61",
+            "versions": 11
+          }
+        },
+        "26.1.2": {},
+        "26.2": {},
+        "26.3": {}
+      }
+    },
+    {
+      "name": "Mekanism",
+      "slug": "mekanism",
+      "source": "https://github.com/mekanism/Mekanism",
+      "project": "https://modrinth.com/mod/mekanism",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "10.7.19.85",
+            "type": "release",
+            "date": "2026-04-10T10:30:24.782944Z",
+            "url": "https://modrinth.com/mod/mekanism/version/5KzzycBT",
+            "versions": 21
+          }
+        },
+        "26.1.2": {},
+        "26.2": {},
+        "26.3": {}
+      }
+    },
+    {
+      "name": "Applied Energistics 2",
+      "slug": "ae2",
+      "source": "https://github.com/AppliedEnergistics/Applied-Energistics-2",
+      "project": "https://modrinth.com/mod/ae2",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "19.2.19",
+            "type": "release",
+            "date": "2026-11-09T01:29:09.335669Z",
+            "url": "https://modrinth.com/mod/ae2/version/DxZ2waV0",
+            "versions": 32
+          }
+        },
+        "26.1.2": {
+          "neoforge": {
+            "version": "26.1.13-beta",
+            "type": "beta",
+            "date": "2026-09-30T21:32:30.202208Z",
+            "url": "https://modrinth.com/mod/ae2/version/nVSxZcom",
+            "versions": 8
+          }
+        },
+        "26.2": {
+          "neoforge": {
+            "version": "26.2.1-alpha",
+            "type": "alpha",
+            "date": "2026-10-01T22:59:38.614414Z",
+            "url": "https://modrinth.com/mod/ae2/version/XC5aMAdH",
+            "versions": 1
+          }
+        },
+        "26.3": {
+          "neoforge": {
+            "version": "26.3.1-alpha",
+            "type": "alpha",
+            "date": "2026-10-03T21:25:07.506180Z",
+            "url": "https://modrinth.com/mod/ae2/version/PDPQ4WfW",
+            "versions": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "The Aether",
+      "slug": "aether",
+      "source": "https://github.com/The-Aether-Team/The-Aether",
+      "project": "https://modrinth.com/mod/aether",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "1.21.1-1.5.10-neoforge",
+            "type": "release",
+            "date": "2025-09-28T19:55:02.428101Z",
+            "url": "https://modrinth.com/mod/aether/version/K5X5qMwG",
+            "versions": 14
+          },
+          "fabric": {
+            "version": "1.21.1-1.5.11-fabric",
+            "type": "release",
+            "date": "2025-10-03T19:01:03.636204Z",
+            "url": "https://modrinth.com/mod/aether/version/NSqdh1i9",
+            "versions": 16
+          }
+        },
+        "26.1.2": {},
+        "26.2": {},
+        "26.3": {}
+      }
+    },
+    {
+      "name": "Botania",
+      "slug": "botania",
+      "source": "https://github.com/VazkiiMods/Botania",
+      "project": "https://modrinth.com/mod/botania",
+      "support": {
+        "1.21.1": {},
+        "26.1.2": {},
+        "26.2": {},
+        "26.3": {}
+      }
+    },
+    {
+      "name": "JEI",
+      "slug": "jei",
+      "source": "https://github.com/mezz/JustEnoughItems",
+      "project": "https://modrinth.com/mod/jei",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "19.70.0.469",
+            "type": "beta",
+            "date": "2026-11-01T09:41:58.129093Z",
+            "url": "https://modrinth.com/mod/jei/version/1vC6z8wV",
+            "versions": 238
+          },
+          "fabric": {
+            "version": "19.70.0.469",
+            "type": "beta",
+            "date": "2026-11-01T09:41:43.803565Z",
+            "url": "https://modrinth.com/mod/jei/version/WkRLMWAY",
+            "versions": 242
+          }
+        },
+        "26.1.2": {
+          "neoforge": {
+            "version": "29.53.0.115",
+            "type": "beta",
+            "date": "2026-10-31T14:43:39.578900Z",
+            "url": "https://modrinth.com/mod/jei/version/60HrmNPh",
+            "versions": 84
+          },
+          "fabric": {
+            "version": "29.53.0.115",
+            "type": "beta",
+            "date": "2026-10-31T14:43:25.458252Z",
+            "url": "https://modrinth.com/mod/jei/version/j5HrJ8M2",
+            "versions": 84
+          }
+        },
+        "26.2": {
+          "neoforge": {
+            "version": "30.48.0.244",
+            "type": "beta",
+            "date": "2026-10-28T13:24:23.707849Z",
+            "url": "https://modrinth.com/mod/jei/version/lU7Sz0zI",
+            "versions": 190
+          },
+          "fabric": {
+            "version": "30.48.0.244",
+            "type": "beta",
+            "date": "2026-10-28T13:24:17.153926Z",
+            "url": "https://modrinth.com/mod/jei/version/j62WSkzi",
+            "versions": 190
+          }
+        },
+        "26.3": {
+          "neoforge": {
+            "version": "31.17.0.113",
+            "type": "beta",
+            "date": "2026-11-12T15:13:49.602784Z",
+            "url": "https://modrinth.com/mod/jei/version/hvy9mHtw",
+            "versions": 89
+          },
+          "fabric": {
+            "version": "31.17.0.113",
+            "type": "beta",
+            "date": "2026-11-12T15:13:37.663826Z",
+            "url": "https://modrinth.com/mod/jei/version/zX75GFgt",
+            "versions": 91
+          }
+        }
+      }
+    },
+    {
+      "name": "Curios API",
+      "slug": "curios",
+      "source": "https://github.com/TheIllusiveC4/Curios",
+      "project": "https://modrinth.com/mod/curios",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "9.5.1+1.21.1",
+            "type": "release",
+            "date": "2025-05-14T13:34:47.415840Z",
+            "url": "https://modrinth.com/mod/curios/version/yohfFbgD",
+            "versions": 10
+          }
+        },
+        "26.1.2": {
+          "neoforge": {
+            "version": "15.0.0+26.1.2",
+            "type": "release",
+            "date": "2026-07-19T09:02:12.956461Z",
+            "url": "https://modrinth.com/mod/curios/version/dRnRThvD",
+            "versions": 2
+          }
+        },
+        "26.2": {
+          "neoforge": {
+            "version": "16.0.0+26.2",
+            "type": "release",
+            "date": "2026-07-21T06:20:54.178708Z",
+            "url": "https://modrinth.com/mod/curios/version/BI7D0sbK",
+            "versions": 1
+          }
+        },
+        "26.3": {
+          "neoforge": {
+            "version": "17.0.1+26.3",
+            "type": "release",
+            "date": "2026-11-09T04:07:49.961631Z",
+            "url": "https://modrinth.com/mod/curios/version/NBT8yOsH",
+            "versions": 5
+          }
+        }
+      }
+    },
+    {
+      "name": "Architectury API",
+      "slug": "architectury-api",
+      "source": "https://github.com/architectury/architectury",
+      "project": "https://modrinth.com/mod/architectury-api",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "13.0.12+neoforge",
+            "type": "release",
+            "date": "2026-11-14T11:30:41.016741Z",
+            "url": "https://modrinth.com/mod/architectury-api/version/xGfBrBzj",
+            "versions": 4
+          },
+          "fabric": {
+            "version": "13.0.12+fabric",
+            "type": "release",
+            "date": "2026-11-14T11:30:41.018726Z",
+            "url": "https://modrinth.com/mod/architectury-api/version/WklfM1A0",
+            "versions": 4
+          }
+        },
+        "26.1.2": {
+          "neoforge": {
+            "version": "20.1.17+neoforge",
+            "type": "release",
+            "date": "2026-10-09T19:18:26.813179Z",
+            "url": "https://modrinth.com/mod/architectury-api/version/fyNzvIcr",
+            "versions": 14
+          },
+          "fabric": {
+            "version": "20.1.17+fabric",
+            "type": "release",
+            "date": "2026-10-09T19:18:26.752355Z",
+            "url": "https://modrinth.com/mod/architectury-api/version/9kMQ7HXI",
+            "versions": 14
+          }
+        },
+        "26.2": {
+          "neoforge": {
+            "version": "21.1.12+neoforge",
+            "type": "release",
+            "date": "2026-10-09T19:23:17.836512Z",
+            "url": "https://modrinth.com/mod/architectury-api/version/tihphFAj",
+            "versions": 10
+          },
+          "fabric": {
+            "version": "21.1.12+fabric",
+            "type": "release",
+            "date": "2026-10-09T19:23:17.877564Z",
+            "url": "https://modrinth.com/mod/architectury-api/version/ohb3PBGZ",
+            "versions": 10
+          }
+        },
+        "26.3": {
+          "neoforge": {
+            "version": "22.0.5+neoforge",
+            "type": "release",
+            "date": "2026-10-09T19:30:17.890953Z",
+            "url": "https://modrinth.com/mod/architectury-api/version/dZ7iNvS4",
+            "versions": 5
+          },
+          "fabric": {
+            "version": "22.0.5+fabric",
+            "type": "release",
+            "date": "2026-10-09T19:30:17.890431Z",
+            "url": "https://modrinth.com/mod/architectury-api/version/1pMaB6So",
+            "versions": 5
+          }
+        }
+      }
+    },
+    {
+      "name": "Jade",
+      "slug": "jade",
+      "source": "https://github.com/Snownee/Jade",
+      "project": "https://modrinth.com/mod/jade",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "15.10.6+neoforge",
+            "type": "release",
+            "date": "2026-08-06T23:11:55.577664Z",
+            "url": "https://modrinth.com/mod/jade/version/eYz2YBGT",
+            "versions": 25
+          },
+          "fabric": {
+            "version": "15.10.6+fabric",
+            "type": "release",
+            "date": "2026-08-06T23:59:35.350527Z",
+            "url": "https://modrinth.com/mod/jade/version/adpNvTZS",
+            "versions": 27
+          }
+        },
+        "26.1.2": {
+          "neoforge": {
+            "version": "26.1.12+neoforge",
+            "type": "release",
+            "date": "2026-10-13T12:29:42.519766Z",
+            "url": "https://modrinth.com/mod/jade/version/Pr1h4azo",
+            "versions": 11
+          },
+          "fabric": {
+            "version": "26.1.11+fabric",
+            "type": "beta",
+            "date": "2026-09-11T11:07:30.578132Z",
+            "url": "https://modrinth.com/mod/jade/version/Yo9xOce3",
+            "versions": 11
+          }
+        },
+        "26.2": {
+          "neoforge": {
+            "version": "26.2.10+neoforge",
+            "type": "release",
+            "date": "2026-08-28T16:02:50.946165Z",
+            "url": "https://modrinth.com/mod/jade/version/GBES6etT",
+            "versions": 6
+          },
+          "fabric": {
+            "version": "26.2.11+fabric",
+            "type": "release",
+            "date": "2026-08-15T00:01:23.656205Z",
+            "url": "https://modrinth.com/mod/jade/version/ue8CO97w",
+            "versions": 10
+          }
+        },
+        "26.3": {
+          "neoforge": {
+            "version": "26.3.5+neoforge",
+            "type": "release",
+            "date": "2026-10-02T23:51:20.447811Z",
+            "url": "https://modrinth.com/mod/jade/version/dVB8U7Td",
+            "versions": 2
+          },
+          "fabric": {
+            "version": "26.3.5+fabric",
+            "type": "release",
+            "date": "2026-10-02T23:48:24.505954Z",
+            "url": "https://modrinth.com/mod/jade/version/71CTWqdE",
+            "versions": 5
+          }
+        }
+      }
+    },
+    {
+      "name": "Waystones",
+      "slug": "waystones",
+      "source": "https://github.com/TwelveIterations/Waystones",
+      "project": "https://modrinth.com/mod/waystones",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "21.1.47+neoforge-1.21.1",
+            "type": "release",
+            "date": "2026-11-15T08:51:29.261306Z",
+            "url": "https://modrinth.com/mod/waystones/version/sE6fMBGR",
+            "versions": 42
+          },
+          "fabric": {
+            "version": "21.1.47+fabric-1.21.1",
+            "type": "release",
+            "date": "2026-11-15T08:51:19.550190Z",
+            "url": "https://modrinth.com/mod/waystones/version/Uv6FtJUQ",
+            "versions": 43
+          }
+        },
+        "26.1.2": {
+          "neoforge": {
+            "version": "26.1.2.18+neoforge-26.1.2",
+            "type": "release",
+            "date": "2026-11-15T08:48:39.043852Z",
+            "url": "https://modrinth.com/mod/waystones/version/TfAH91Gv",
+            "versions": 16
+          },
+          "fabric": {
+            "version": "26.1.2.18+fabric-26.1.2",
+            "type": "release",
+            "date": "2026-11-15T08:48:42.973221Z",
+            "url": "https://modrinth.com/mod/waystones/version/tFUGZ9Ij",
+            "versions": 16
+          }
+        },
+        "26.2": {
+          "neoforge": {
+            "version": "26.2.0.14+neoforge-26.2",
+            "type": "release",
+            "date": "2026-11-15T08:56:41.721279Z",
+            "url": "https://modrinth.com/mod/waystones/version/W4wbeQe7",
+            "versions": 13
+          },
+          "fabric": {
+            "version": "26.2.0.14+fabric-26.2",
+            "type": "release",
+            "date": "2026-11-15T08:56:18.007057Z",
+            "url": "https://modrinth.com/mod/waystones/version/78owGOcn",
+            "versions": 13
+          }
+        },
+        "26.3": {
+          "neoforge": {
+            "version": "26.3.0.3+neoforge-26.3",
+            "type": "release",
+            "date": "2026-11-15T09:00:27.717097Z",
+            "url": "https://modrinth.com/mod/waystones/version/CEfraVFf",
+            "versions": 3
+          },
+          "fabric": {
+            "version": "26.3.0.3+fabric-26.3",
+            "type": "release",
+            "date": "2026-11-15T09:00:16.773273Z",
+            "url": "https://modrinth.com/mod/waystones/version/prbIOsDC",
+            "versions": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "Farmer's Delight",
+      "slug": "farmers-delight",
+      "source": "https://github.com/vectorwing/FarmersDelight",
+      "project": "https://modrinth.com/mod/farmers-delight",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "1.21.1-1.3.4",
+            "type": "release",
+            "date": "2026-08-29T23:21:15.190939Z",
+            "url": "https://modrinth.com/mod/farmers-delight/version/XTVZDOol",
+            "versions": 14
+          }
+        },
+        "26.1.2": {},
+        "26.2": {},
+        "26.3": {}
+      }
+    },
+    {
+      "name": "Sodium",
+      "slug": "sodium",
+      "source": "https://github.com/CaffeineMC/sodium",
+      "project": "https://modrinth.com/mod/sodium",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "mc1.21.1-0.8.13-neoforge",
+            "type": "release",
+            "date": "2026-08-28T20:55:02.593669Z",
+            "url": "https://modrinth.com/mod/sodium/version/uMOpc5uV",
+            "versions": 21
+          },
+          "fabric": {
+            "version": "mc1.21.1-0.8.13-fabric",
+            "type": "release",
+            "date": "2026-08-28T20:55:02.424329Z",
+            "url": "https://modrinth.com/mod/sodium/version/SMxNOGZ6",
+            "versions": 23
+          }
+        },
+        "26.1.2": {
+          "neoforge": {
+            "version": "mc26.1.2-0.9.2-neoforge",
+            "type": "release",
+            "date": "2026-09-11T18:18:37.088803Z",
+            "url": "https://modrinth.com/mod/sodium/version/zg4YQ9EL",
+            "versions": 18
+          },
+          "fabric": {
+            "version": "mc26.1.2-0.9.2-fabric",
+            "type": "release",
+            "date": "2026-09-11T18:18:37.089767Z",
+            "url": "https://modrinth.com/mod/sodium/version/tZQ3jqnf",
+            "versions": 18
+          }
+        },
+        "26.2": {
+          "neoforge": {
+            "version": "mc26.2-0.9.2-neoforge",
+            "type": "release",
+            "date": "2026-09-11T18:08:29.713803Z",
+            "url": "https://modrinth.com/mod/sodium/version/DmnNKsfS",
+            "versions": 11
+          },
+          "fabric": {
+            "version": "mc26.2-0.9.2-fabric",
+            "type": "release",
+            "date": "2026-09-11T18:08:28.513893Z",
+            "url": "https://modrinth.com/mod/sodium/version/xJZxADzI",
+            "versions": 11
+          }
+        },
+        "26.3": {
+          "neoforge": {
+            "version": "mc26.3-0.9.3-beta.5-neoforge",
+            "type": "beta",
+            "date": "2026-11-12T01:12:30.162066Z",
+            "url": "https://modrinth.com/mod/sodium/version/CT6qQx01",
+            "versions": 7
+          },
+          "fabric": {
+            "version": "mc26.3-0.9.3-beta.5-fabric",
+            "type": "beta",
+            "date": "2026-11-12T01:12:30.154674Z",
+            "url": "https://modrinth.com/mod/sodium/version/v7Lw0h1m",
+            "versions": 7
+          }
+        }
+      }
+    },
+    {
+      "name": "Iris",
+      "slug": "iris",
+      "source": "https://github.com/IrisShaders/Iris",
+      "project": "https://modrinth.com/mod/iris",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "1.8.14-beta.1+1.21.1-neoforge",
+            "type": "release",
+            "date": "2026-06-13T15:57:14.116693Z",
+            "url": "https://modrinth.com/mod/iris/version/KduFYu4t",
+            "versions": 14
+          },
+          "fabric": {
+            "version": "1.8.14-beta.1+1.21.1-fabric",
+            "type": "release",
+            "date": "2026-06-13T15:56:42.633700Z",
+            "url": "https://modrinth.com/mod/iris/version/bAo1Qhte",
+            "versions": 12
+          }
+        },
+        "26.1.2": {
+          "neoforge": {
+            "version": "1.11.4+26.1-neoforge",
+            "type": "release",
+            "date": "2026-09-13T00:01:49.834738Z",
+            "url": "https://modrinth.com/mod/iris/version/qE5Y7GrZ",
+            "versions": 4
+          },
+          "fabric": {
+            "version": "1.11.4+26.1-fabric",
+            "type": "release",
+            "date": "2026-09-13T00:00:35.669954Z",
+            "url": "https://modrinth.com/mod/iris/version/sZbVsl2Q",
+            "versions": 4
+          }
+        },
+        "26.2": {
+          "neoforge": {
+            "version": "1.11.4+26.2-neoforge",
+            "type": "release",
+            "date": "2026-09-13T00:03:35.369049Z",
+            "url": "https://modrinth.com/mod/iris/version/k55HdONq",
+            "versions": 2
+          },
+          "fabric": {
+            "version": "1.11.4+26.2-fabric",
+            "type": "release",
+            "date": "2026-09-13T00:02:58.127328Z",
+            "url": "https://modrinth.com/mod/iris/version/gxZWWnKH",
+            "versions": 4
+          }
+        },
+        "26.3": {
+          "neoforge": {
+            "version": "1.11.7+26.3-neoforge",
+            "type": "release",
+            "date": "2026-09-30T02:58:24.095409Z",
+            "url": "https://modrinth.com/mod/iris/version/Ag5S66CF",
+            "versions": 1
+          },
+          "fabric": {
+            "version": "1.11.7+26.3-fabric",
+            "type": "release",
+            "date": "2026-09-30T02:57:43.801379Z",
+            "url": "https://modrinth.com/mod/iris/version/vTN4NRGW",
+            "versions": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "Fabric API",
+      "slug": "fabric-api",
+      "source": "https://github.com/FabricMC/fabric-api",
+      "project": "https://modrinth.com/mod/fabric-api",
+      "support": {
+        "1.21.1": {
+          "fabric": {
+            "version": "0.116.18+1.21.1",
+            "type": "release",
+            "date": "2026-11-09T15:02:24.365327Z",
+            "url": "https://modrinth.com/mod/fabric-api/version/5SwzqWUu",
+            "versions": 37
+          }
+        },
+        "26.1.2": {
+          "fabric": {
+            "version": "0.155.3+26.1.2",
+            "type": "release",
+            "date": "2026-09-07T17:43:20.715454Z",
+            "url": "https://modrinth.com/mod/fabric-api/version/3dM0X6ou",
+            "versions": 17
+          }
+        },
+        "26.2": {
+          "fabric": {
+            "version": "0.161.0+26.2",
+            "type": "release",
+            "date": "2026-09-18T17:31:39.163063Z",
+            "url": "https://modrinth.com/mod/fabric-api/version/ewUK83HI",
+            "versions": 14
+          }
+        },
+        "26.3": {
+          "fabric": {
+            "version": "0.166.2+26.3",
+            "type": "release",
+            "date": "2026-11-11T13:38:52.250683Z",
+            "url": "https://modrinth.com/mod/fabric-api/version/Zns5SSRA",
+            "versions": 11
+          }
+        }
+      }
+    },
+    {
+      "name": "Lithium",
+      "slug": "lithium",
+      "source": "https://github.com/caffeinemc/lithium-fabric",
+      "project": "https://modrinth.com/mod/lithium",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "mc1.21.1-0.15.4-neoforge",
+            "type": "release",
+            "date": "2026-06-27T17:11:51.285886Z",
+            "url": "https://modrinth.com/mod/lithium/version/DDUrRVCA",
+            "versions": 12
+          },
+          "fabric": {
+            "version": "mc1.21.1-0.15.4-fabric",
+            "type": "release",
+            "date": "2026-06-27T17:11:51.297165Z",
+            "url": "https://modrinth.com/mod/lithium/version/N08Z8wog",
+            "versions": 14
+          }
+        },
+        "26.1.2": {
+          "neoforge": {
+            "version": "mc26.1.2-0.24.7-neoforge",
+            "type": "release",
+            "date": "2026-07-29T11:40:19.063019Z",
+            "url": "https://modrinth.com/mod/lithium/version/eZ0KJiEA",
+            "versions": 7
+          },
+          "fabric": {
+            "version": "mc26.1.2-0.24.7-fabric",
+            "type": "release",
+            "date": "2026-07-29T11:40:19.016269Z",
+            "url": "https://modrinth.com/mod/lithium/version/Oqq8TOAV",
+            "versions": 8
+          }
+        },
+        "26.2": {
+          "neoforge": {
+            "version": "mc26.2-0.25.3-neoforge",
+            "type": "release",
+            "date": "2026-07-29T12:19:55.371250Z",
+            "url": "https://modrinth.com/mod/lithium/version/J9CowDXK",
+            "versions": 4
+          },
+          "fabric": {
+            "version": "mc26.2-0.25.3-fabric",
+            "type": "release",
+            "date": "2026-07-29T12:19:55.348704Z",
+            "url": "https://modrinth.com/mod/lithium/version/f7vZ0VWU",
+            "versions": 4
+          }
+        },
+        "26.3": {
+          "neoforge": {
+            "version": "mc26.3-0.26.3-neoforge",
+            "type": "release",
+            "date": "2026-10-28T22:31:14.530840Z",
+            "url": "https://modrinth.com/mod/lithium/version/2BP6jqRA",
+            "versions": 3
+          },
+          "fabric": {
+            "version": "mc26.3-0.26.3-fabric",
+            "type": "release",
+            "date": "2026-10-28T22:31:14.497352Z",
+            "url": "https://modrinth.com/mod/lithium/version/fWv5bnZk",
+            "versions": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "WorldEdit",
+      "slug": "worldedit",
+      "source": "https://github.com/EngineHub/WorldEdit/",
+      "project": "https://modrinth.com/mod/worldedit",
+      "support": {
+        "1.21.1": {
+          "neoforge": {
+            "version": "7.3.8",
+            "type": "release",
+            "date": "2024-10-21T11:01:40.791602Z",
+            "url": "https://modrinth.com/mod/worldedit/version/WTAFvuRx",
+            "versions": 4
+          },
+          "fabric": {
+            "version": "7.3.8",
+            "type": "release",
+            "date": "2024-10-21T11:01:40.791602Z",
+            "url": "https://modrinth.com/mod/worldedit/version/WTAFvuRx",
+            "versions": 4
+          }
+        },
+        "26.1.2": {
+          "neoforge": {
+            "version": "7.4.3",
+            "type": "release",
+            "date": "2026-05-04T11:31:48.820119Z",
+            "url": "https://modrinth.com/mod/worldedit/version/gjsLvJfW",
+            "versions": 2
+          },
+          "fabric": {
+            "version": "7.4.3",
+            "type": "release",
+            "date": "2026-05-04T11:31:48.820119Z",
+            "url": "https://modrinth.com/mod/worldedit/version/gjsLvJfW",
+            "versions": 2
+          }
+        },
+        "26.2": {
+          "neoforge": {
+            "version": "7.4.5",
+            "type": "release",
+            "date": "2026-08-09T07:17:29.953036Z",
+            "url": "https://modrinth.com/mod/worldedit/version/6YnCYPwc",
+            "versions": 3
+          },
+          "fabric": {
+            "version": "7.4.5",
+            "type": "release",
+            "date": "2026-08-09T07:17:29.953036Z",
+            "url": "https://modrinth.com/mod/worldedit/version/6YnCYPwc",
+            "versions": 3
+          }
+        },
+        "26.3": {
+          "neoforge": {
+            "version": "7.4.6",
+            "type": "release",
+            "date": "2026-10-15T04:01:42.286446Z",
+            "url": "https://modrinth.com/mod/worldedit/version/ByRNkO83",
+            "versions": 3
+          },
+          "fabric": {
+            "version": "7.4.6",
+            "type": "release",
+            "date": "2026-10-15T04:01:42.286446Z",
+            "url": "https://modrinth.com/mod/worldedit/version/ByRNkO83",
+            "versions": 3
+          }
+        }
+      }
+    }
+  ],
+  "mojang": {
+    "latestRelease": "26.3",
+    "latestSnapshot": "26.4-snapshot-8",
+    "source": "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+    "releaseDates": {
+      "26.1": "2026-03-24",
+      "26.1.1": "2026-04-01",
+      "26.1.2": "2026-04-09",
+      "26.2": "2026-06-16",
+      "26.3": "2026-09-15"
+    }
+  },
+  "ecosystemProjectCounts": [
+    {
+      "gameVersion": "26.1.2",
+      "loader": "any",
+      "projectCount": 16199,
+      "query": "https://api.modrinth.com/v2/search?limit=1&facets=%5B%5B%22project_type%3Amod%22%5D%2C+%5B%22versions%3A26.1.2%22%5D%5D"
+    },
+    {
+      "gameVersion": "26.2",
+      "loader": "any",
+      "projectCount": 15144,
+      "query": "https://api.modrinth.com/v2/search?limit=1&facets=%5B%5B%22project_type%3Amod%22%5D%2C+%5B%22versions%3A26.2%22%5D%5D"
+    },
+    {
+      "gameVersion": "26.1.2",
+      "loader": "neoforge",
+      "projectCount": 8841,
+      "query": "https://api.modrinth.com/v2/search?limit=1&facets=%5B%5B%22project_type%3Amod%22%5D%2C+%5B%22versions%3A26.1.2%22%5D%2C+%5B%22categories%3Aneoforge%22%5D%5D"
+    },
+    {
+      "gameVersion": "26.2",
+      "loader": "neoforge",
+      "projectCount": 7441,
+      "query": "https://api.modrinth.com/v2/search?limit=1&facets=%5B%5B%22project_type%3Amod%22%5D%2C+%5B%22versions%3A26.2%22%5D%2C+%5B%22categories%3Aneoforge%22%5D%5D"
+    },
+    {
+      "gameVersion": "26.1.2",
+      "loader": "fabric",
+      "projectCount": 14069,
+      "query": "https://api.modrinth.com/v2/search?limit=1&facets=%5B%5B%22project_type%3Amod%22%5D%2C+%5B%22versions%3A26.1.2%22%5D%2C+%5B%22categories%3Afabric%22%5D%5D"
+    },
+    {
+      "gameVersion": "26.2",
+      "loader": "fabric",
+      "projectCount": 14273,
+      "query": "https://api.modrinth.com/v2/search?limit=1&facets=%5B%5B%22project_type%3Amod%22%5D%2C+%5B%22versions%3A26.2%22%5D%2C+%5B%22categories%3Afabric%22%5D%5D"
+    },
+    {
+      "gameVersion": "1.21.1",
+      "loader": "neoforge",
+      "projectCount": 22563,
+      "query": "https://api.modrinth.com/v2/search?limit=1&facets=%5B%5B%22project_type%3Amod%22%5D%2C+%5B%22versions%3A1.21.1%22%5D%2C+%5B%22categories%3Aneoforge%22%5D%5D"
+    }
+  ],
+  "curseForgeCorrections": [
+    {
+      "mod": "Twilight Forest",
+      "gameVersion": "26.1.2",
+      "loader": "neoforge",
+      "version": "4.9.3912",
+      "type": "release",
+      "date": "2026-11-11",
+      "source": "https://www.curseforge.com/minecraft/mc-mods/the-twilight-forest/files/all"
+    }
+  ],
+  "sourceBranchNotes": [
+    {
+      "mod": "Mekanism",
+      "defaultBranch": "26.3",
+      "branches": [
+        "26.1",
+        "26.2",
+        "26.3"
+      ],
+      "binaryReleaseConfirmedThrough": "1.21.1",
+      "source": "https://github.com/mekanism/Mekanism"
+    },
+    {
+      "mod": "The Aether II",
+      "defaultBranch": "26.1-develop",
+      "branches": [
+        "26.1.2-alpha.5"
+      ],
+      "source": "https://github.com/The-Aether-Team/The-Aether-II"
+    }
+  ],
+  "ecosystemCountMethodCaveat": "Search facets are project-level loader/version tags, not a verified artifact-level intersection. Multi-loader projects can overcount a specific loader+version pair. These figures are discovery proxies and must not be used as player counts or exact compatible-mod counts."
+}

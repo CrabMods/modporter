@@ -1,0 +1,17 @@
+{
+  "LegacyRecipeStackConstructor": {
+    "target": "net.minecraft.world.item.ItemStack",
+    "source": "net/minecraft/world/item/ItemStack.java",
+    "sha256": "15d4b428b48d6a84f0b14683a23f23c5c0adc2dee4638cd1d857c05e7a38c98c"
+  },
+  "LegacyRecipeComponentMapAccess": {
+    "target": "net.minecraft.core.component.PatchedDataComponentMap",
+    "source": "net/minecraft/core/component/PatchedDataComponentMap.java",
+    "sha256": "0a7d06314621798450912635b55278072f03c1dd6f209dadea81fd0ce61b051a"
+  },
+  "LegacyRecipeComponentMapCopies": {
+    "target": "net.minecraft.core.component.PatchedDataComponentMap",
+    "source": "net/minecraft/core/component/PatchedDataComponentMap.java",
+    "sha256": "0a7d06314621798450912635b55278072f03c1dd6f209dadea81fd0ce61b051a"
+  }
+}

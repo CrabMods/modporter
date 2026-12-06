@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.Codec;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.registries.RegisterEvent;
+
+/** The 1.21.1 random-patch placement order and RNG consumption on the target world-generation APIs. */
+@EventBusSubscriber(modid = "@MODID@")
+public class LegacyRandomPatchFeature extends Feature<LegacyRandomPatchConfiguration> {
+    // Both source fields were declared Feature<RandomPatchConfiguration> and held separate instances.
+    public static final Feature<LegacyRandomPatchConfiguration> RANDOM_PATCH = new LegacyRandomPatchFeature(LegacyRandomPatchConfiguration.CODEC);
+    public static final Feature<LegacyRandomPatchConfiguration> FLOWER = new LegacyRandomPatchFeature(LegacyRandomPatchConfiguration.CODEC);
+
+    public LegacyRandomPatchFeature(Codec<LegacyRandomPatchConfiguration> codec) { super(codec); }
+
+    @SubscribeEvent public static void register(RegisterEvent event) {
+        event.register(Registries.FEATURE, helper -> {
+            helper.register(Identifier.fromNamespaceAndPath("@MODID@", "modporter_legacy_random_patch"), RANDOM_PATCH);
+            helper.register(Identifier.fromNamespaceAndPath("@MODID@", "modporter_legacy_flower"), FLOWER);
+        });
+    }
+
+    public static Feature<LegacyRandomPatchConfiguration> randomPatch(Object evaluatedQualifier) { return RANDOM_PATCH; }
+    public static Feature<LegacyRandomPatchConfiguration> flower(Object evaluatedQualifier) { return FLOWER; }
+
+    @Override public boolean place(FeaturePlaceContext<LegacyRandomPatchConfiguration> context) {
+        LegacyRandomPatchConfiguration config = context.config();
+        var random = context.random();
+        BlockPos origin = context.origin();
+        var level = context.level();
+        BlockPos.MutableBlockPos position = new BlockPos.MutableBlockPos();
+        int xzBound = config.xzSpread() + 1;
+        int yBound = config.ySpread() + 1;
+        int successes = 0;
+        for (int attempt = 0; attempt < config.tries(); attempt++) {
+            position.setWithOffset(origin,
+                random.nextInt(xzBound) - random.nextInt(xzBound),
+                random.nextInt(yBound) - random.nextInt(yBound),
+                random.nextInt(xzBound) - random.nextInt(xzBound));
+            if (config.feature().value().place(level, context.chunkGenerator(), random, position)) successes++;
+        }
+        return successes > 0;
+    }
+}

@@ -1,0 +1,1392 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.reflect.TypeToken;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.math.Axis;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.stream.Stream;
+import java.util.function.Predicate;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.builders.CubeDeformation;
+import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.model.player.PlayerModel;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.EntityRenderer;
+import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.client.renderer.entity.layers.RenderLayer;
+import net.minecraft.client.renderer.entity.player.AvatarRenderer;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.util.context.ContextKey;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.player.PlayerModelType;
+import net.minecraft.world.item.CrossbowItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.AABB;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RenderLivingEvent;
+import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+import net.neoforged.neoforge.client.renderstate.RegisterRenderStateModifiersEvent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * 1.21.1 render layers on 26.1.2 living renderers (EntityRenderersEvent.AddLayers).
+ *
+ * A 1.21.1 layer added to a renderer ran inside 1.21.1 LivingEntityRenderer.render, after the model
+ * draw, for a non-spectator entity, with the pose stack at the model transform, the entity's packed
+ * light and the animation inputs that renderer computed, and read its parent model already posed for
+ * that entity. A layer added to a renderer of this project (a legacy living renderer) is added to its
+ * legacy layer list, as 1.21.1 did. A layer added to a 26.1.2 vanilla renderer is wrapped in a 26.1.2
+ * RenderLayer of the same renderer, added in the same order: 26.1.2 LivingEntityRenderer#submit calls
+ * it after the model submit and the model's setupAnim(state). The wrapper reads the live entity from
+ * the state (a render state modifier stores it when 26.1.2 extracts the state), recomputes the 1.21.1
+ * inputs with LegacyLivingValues and the hooks of the 1.21.1 vanilla renderer of the entity type
+ * ({@link Kind}: getBob, setupRotations, isShaking, getFlipDegrees and scale, as the 1.21.1 renderer
+ * classes override them), and runs the layer into legacy buffers of the 26.1.2 submission.
+ *
+ * The pose: the player renderer's 26.1.2 model transform is the 1.21.1 one (the same sleeping offset,
+ * entity scale, rotations, flip, 0.9375 scale and 1.501 offset), so player layers run at the pose the
+ * 26.1.2 renderer hands its layers. A vanilla mob renderer's 26.1.2 transform is not always the 1.21.1
+ * one (26.1.2 folded several 1.21.1 scale hooks into its meshes), so its layers run at the 1.21.1 model
+ * transform recomputed from the pose 26.1.2 LivingEntityRenderer#submit started from (recorded by the
+ * last RenderLivingEvent.Pre listener, which 26.1.2 posts at that point before its own push). Another
+ * mod's living renderer reached by the entity type stream (or another mod's replacement of a vanilla
+ * renderer) is that mod's own 26.1.2 definition of how its entities render: its layers run at the pose
+ * it hands them, with its light and its state's ageInTicks as the bob, and an opaque parent model (the
+ * port proves such layers read nothing else the renderer computes).
+ *
+ * The parent model: the player renderer's is a 1.21.1 player model viewing the 26.1.2 model (every
+ * part takes the pose and visibility of its 26.1.2 counterpart before the first wrapped layer of a
+ * state runs); the armor stand renderer's is the 1.21.1 armor stand model posed by the 1.21.1 code
+ * (attack time, riding, young, prepareMobModel and setupAnim, as 1.21.1 LivingEntityRenderer.render
+ * posed it), and so are the 1.21.1 ZombieModel, SkeletonModel, ZombieVillagerModel and PiglinModel of the
+ * zombie, husk, skeleton, stray, wither skeleton, zombie villager and piglin renderers; any other vanilla
+ * renderer's is an opaque model, given only to layers whose source uses
+ * the parent model in type tests against the project's own model classes (which a 1.21.1 vanilla
+ * model never was).
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyVanillaLayers {
+    /** The living entity of a 26.1.2 living render state, stored when the state is extracted. */
+    public static final ContextKey<LivingEntity> ENTITY = new ContextKey<>(Identifier.fromNamespaceAndPath("@MODID@", "modporter_vanilla_layer_entity"));
+    /** The pose a 26.1.2 LivingEntityRenderer#submit of a vanilla mob renderer started from (before its push). */
+    private static final ContextKey<PoseStack.Pose> BASE = new ContextKey<>(Identifier.fromNamespaceAndPath("@MODID@", "modporter_vanilla_layer_base"));
+    /** Layer parents by vanilla renderer; AddLayers runs again with new renderers on every resource reload. */
+    private static final Map<LivingEntityRenderer<?, ?, ?>, Parent<?, ?>> PARENTS = Collections.synchronizedMap(new WeakHashMap<>());
+    /** The skin model a 26.1.2 player renderer was built for (EntityRenderers#createAvatarRenderers: SLIM is the slim renderer). */
+    private static final Map<LivingEntityRenderer<?, ?, ?>, PlayerModelType> SKINS = Collections.synchronizedMap(new WeakHashMap<>());
+    /** The 1.21.1 vanilla living entity types: the 1.21.1 renderer hooks of each and the 26.1.2 vanilla renderer class drawing it. */
+    private static final Map<EntityType<?>, Vanilla> TYPES = vanillaTypes();
+    /**
+     * The 26.1.2 vanilla living entity types 1.21.1 did not have (EntityRenderers of both versions): a 1.21.1 layer
+     * added to every living renderer was never added to them.
+     */
+    private static final Set<EntityType<?>> ADDED = Set.of(EntityType.CAMEL_HUSK, EntityType.COPPER_GOLEM, EntityType.CREAKING,
+        EntityType.HAPPY_GHAST, EntityType.NAUTILUS, EntityType.PARCHED, EntityType.ZOMBIE_NAUTILUS);
+
+    private LegacyVanillaLayers() {
+    }
+
+    @SubscribeEvent
+    public static void modifiers(RegisterRenderStateModifiersEvent event) {
+        event.registerEntityModifier(new TypeToken<LivingEntityRenderer<LivingEntity, LivingEntityRenderState, ?>>() {},
+            (LivingEntity entity, LivingEntityRenderState state) -> state.setRenderData(ENTITY, entity));
+    }
+
+    /**
+     * The pose 26.1.2 LivingEntityRenderer#submit starts from: it posts RenderLivingEvent.Pre before its push, and this
+     * listener runs last (a cancelled event submits nothing).
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void base(RenderLivingEvent.Pre<?, ?, ?> event) {
+        Parent<?, ?> parent = PARENTS.get(event.getRenderer());
+        if (parent != null && parent.kind != null) {
+            event.getRenderState().setRenderData(BASE, event.getPoseStack().last().copy());
+        }
+    }
+
+    /** 1.21.1 AddLayers#getSkin(model): the 26.1.2 player renderer of that skin model. */
+    public static @Nullable AvatarRenderer<AbstractClientPlayer> playerRenderer(EntityRenderersEvent.AddLayers event, PlayerModelType skin) {
+        AvatarRenderer<AbstractClientPlayer> renderer = event.getPlayerRenderer(skin);
+        if (renderer != null) {
+            SKINS.put(renderer, skin);
+        }
+        return renderer;
+    }
+
+    /** The 1.21.1 layer parent of a 26.1.2 player renderer: the 1.21.1 player model of its skin, viewing the 26.1.2 player model. */
+    @SuppressWarnings("unchecked")
+    public static Parent<AbstractClientPlayer, LegacyPlayerModel<AbstractClientPlayer>> player(AvatarRenderer<AbstractClientPlayer> renderer) {
+        return (Parent<AbstractClientPlayer, LegacyPlayerModel<AbstractClientPlayer>>) PARENTS.computeIfAbsent(renderer, ignored -> {
+            PlayerModelType skin = SKINS.get(renderer);
+            if (skin == null) {
+                for (var entry : Minecraft.getInstance().getEntityRenderDispatcher().getPlayerRenderers().entrySet()) {
+                    if (entry.getValue() == renderer) {
+                        skin = entry.getKey();
+                        SKINS.put(renderer, skin);
+                        break;
+                    }
+                }
+            }
+            if (skin == null) {
+                skin = PlayerModelType.WIDE;
+            }
+            boolean slim = skin == PlayerModelType.SLIM;
+            // 1.21.1 LayerDefinitions L237/L241: ModelLayers.PLAYER and PLAYER_SLIM.
+            ModelPart root = LayerDefinition.create(LegacyPlayerModel.createMesh(CubeDeformation.NONE, slim), 64, 64).bakeRoot();
+            return new Parent<AbstractClientPlayer, LegacyPlayerModel<AbstractClientPlayer>>(renderer, new LegacyPlayerModel<>(root, slim),
+                (view, state, entity, values) -> viewPlayer(view, renderer.getModel(), (AvatarRenderState) state, entity, values), null);
+        });
+    }
+
+    /** The player the running 26.1.2 first-person renderRightHand/renderLeftHand received (LegacyFirstPersonHands). */
+    private static @Nullable AbstractClientPlayer firstPersonPlayer;
+    /** Legacy buffers of that render's collector, submitted when it returns. */
+    private static @Nullable LegacyEntityBuffers firstPersonBuffers;
+
+    /** The head of 26.1.2 AvatarRenderer#renderRightHand/renderLeftHand (the 6-argument forms). */
+    public static void openFirstPersonHand(AbstractClientPlayer player, SubmitNodeCollector collector) {
+        firstPersonPlayer = player;
+        // 1.21.1 ItemInHandRenderer drew the hand into the frame's buffer source, never an outline one.
+        firstPersonBuffers = new LegacyEntityBuffers(collector, 0);
+    }
+
+    /** The return of 26.1.2 AvatarRenderer#renderRightHand/renderLeftHand: what the wrapped renderHand drew is submitted. */
+    public static void closeFirstPersonHand() {
+        LegacyEntityBuffers buffers = firstPersonBuffers;
+        firstPersonPlayer = null;
+        firstPersonBuffers = null;
+        if (buffers != null) {
+            buffers.submit();
+        }
+    }
+
+    /** The player argument of 1.21.1 PlayerRenderer#renderHand: the one its renderRightHand/renderLeftHand received. */
+    public static AbstractClientPlayer firstPersonPlayer() {
+        AbstractClientPlayer player = firstPersonPlayer;
+        if (player == null) {
+            throw new IllegalStateException("No 26.1.2 first-person hand render is running");
+        }
+        return player;
+    }
+
+    /** The buffers argument of 1.21.1 PlayerRenderer#renderHand: legacy buffers of the running hand render's collector. */
+    public static net.minecraft.client.renderer.MultiBufferSource firstPersonBuffers() {
+        LegacyEntityBuffers buffers = firstPersonBuffers;
+        if (buffers == null) {
+            throw new IllegalStateException("No 26.1.2 first-person hand render is running");
+        }
+        return buffers;
+    }
+
+    /**
+     * 1.21.1 PlayerRenderer#getModel() inside its renderHand: the 1.21.1 player model view of the renderer, which the 26.1.2
+     * renderHand poses when it returns (viewFirstPerson), as 1.21.1 renderHand posed the model it answered.
+     */
+    @SuppressWarnings("unchecked")
+    public static LegacyPlayerModel<AbstractClientPlayer> firstPersonModel(AvatarRenderer<?> renderer) {
+        return player((AvatarRenderer<AbstractClientPlayer>) renderer).view;
+    }
+
+    /** 1.21.1 PlayerRenderer#renderHand into legacy buffers. */
+    public static void renderPlayerHand(
+        AvatarRenderer<?> renderer,
+        PoseStack poseStack,
+        MultiBufferSource buffer,
+        int packedLight,
+        AbstractClientPlayer player,
+        ModelPart arm,
+        ModelPart sleeve
+    ) {
+        Identifier texture = player.getSkin().body().texturePath();
+        RenderType type = RenderTypes.entityTranslucent(texture);
+        arm.xRot = 0.0F;
+        arm.render(poseStack, buffer.getBuffer(type), packedLight, OverlayTexture.NO_OVERLAY);
+        sleeve.xRot = 0.0F;
+        sleeve.render(poseStack, buffer.getBuffer(type), packedLight, OverlayTexture.NO_OVERLAY);
+    }
+
+    /** 1.21.1 static PlayerRenderer#getArmPose. */
+    public static HumanoidModel.ArmPose getPlayerArmPose(AbstractClientPlayer player, InteractionHand hand) {
+        ItemStack stack = player.getItemInHand(hand);
+        if (stack.isEmpty()) {
+            return HumanoidModel.ArmPose.EMPTY;
+        }
+        if (player.getUsedItemHand() == hand && player.getUseItemRemainingTicks() > 0) {
+            HumanoidModel.ArmPose customPose = IClientItemExtensions.of(stack).getArmPose(player, hand, stack);
+            if (customPose != null) {
+                return customPose;
+            }
+            return switch (stack.getUseAnimation()) {
+                case BLOCK -> HumanoidModel.ArmPose.BLOCK;
+                case BOW -> HumanoidModel.ArmPose.BOW_AND_ARROW;
+                case TRIDENT -> HumanoidModel.ArmPose.THROW_TRIDENT;
+                case CROSSBOW -> HumanoidModel.ArmPose.CROSSBOW_CHARGE;
+                case SPYGLASS -> HumanoidModel.ArmPose.SPYGLASS;
+                case TOOT_HORN -> HumanoidModel.ArmPose.TOOT_HORN;
+                case BRUSH -> HumanoidModel.ArmPose.BRUSH;
+                case SPEAR -> HumanoidModel.ArmPose.SPEAR;
+                default -> HumanoidModel.ArmPose.EMPTY;
+            };
+        }
+        if (!player.swinging && stack.getItem() instanceof CrossbowItem && CrossbowItem.isCharged(stack)) {
+            return HumanoidModel.ArmPose.CROSSBOW_HOLD;
+        }
+        HumanoidModel.ArmPose forgePose = IClientItemExtensions.of(stack).getArmPose(player, hand, stack);
+        return forgePose != null ? forgePose : HumanoidModel.ArmPose.ITEM;
+    }
+
+    /**
+     * The view as 1.21.1 renderHand left its player model (attack time 0, not crouching, swim amount 0, then the arm and sleeve
+     * drawn): every part takes the pose and visibility of its 26.1.2 counterpart after 26.1.2 renderHand (the drawn arm reset
+     * to its mesh pose with the 26.1.2 roll and sleeves shown per the skin flag; the 1.21.1 arm pose is replaced by vanilla's).
+     * The next 1.21.1 layer of a state views that state again.
+     */
+    public static void viewFirstPerson(AvatarRenderer<AbstractClientPlayer> renderer) {
+        Parent<AbstractClientPlayer, LegacyPlayerModel<AbstractClientPlayer>> parent = player(renderer);
+        LegacyPlayerModel<AbstractClientPlayer> view = parent.view;
+        PlayerModel model = renderer.getModel();
+        view.attackTime = 0.0F;
+        view.crouching = false;
+        view.swimAmount = 0.0F;
+        view(view.head, model.head, model.head.visible);
+        view(view.hat, model.head, model.hat.visible);
+        view(view.body, model.body, model.body.visible);
+        view(view.rightArm, model.rightArm, model.rightArm.visible);
+        view(view.leftArm, model.leftArm, model.leftArm.visible);
+        view(view.rightLeg, model.rightLeg, model.rightLeg.visible);
+        view(view.leftLeg, model.leftLeg, model.leftLeg.visible);
+        view(view.leftSleeve, model.leftArm, model.leftSleeve.visible);
+        view(view.rightSleeve, model.rightArm, model.rightSleeve.visible);
+        view(view.leftPants, model.leftLeg, model.leftPants.visible);
+        view(view.rightPants, model.rightLeg, model.rightPants.visible);
+        view(view.jacket, model.body, model.jacket.visible);
+        parent.viewed = null;
+    }
+
+    /**
+     * 1.21.1 AddLayers#getSkin(model) as a layer target: the player renderer's layer parent, or null without a renderer of
+     * that skin model. The 1.21.1 call answered whatever renderer type its caller named (an unchecked cast), as this does.
+     */
+    @SuppressWarnings("unchecked")
+    public static <T extends LivingEntity, M extends LegacyEntityModel<T>> LegacyRenderLayerParent.@Nullable Target<T, M> playerTarget(
+        EntityRenderersEvent.AddLayers event, PlayerModelType skin) {
+        AvatarRenderer<AbstractClientPlayer> renderer = playerRenderer(event, skin);
+        return renderer == null ? null : (LegacyRenderLayerParent.Target<T, M>) (Object) player(renderer);
+    }
+
+    /**
+     * 1.21.1 {@code event.getEntityTypes().stream().map(event::getRenderer).filter(LivingEntityRenderer.class::isInstance)
+     * .map(LivingEntityRenderer.class::cast)}: the layer target of every living renderer, in the event's type order.
+     */
+    @SuppressWarnings("rawtypes")
+    public static Stream<LegacyRenderLayerParent.Target> livingTargets(EntityRenderersEvent.AddLayers event) {
+        return event.getEntityTypes().stream().map(type -> (LegacyRenderLayerParent.Target) target(event, type, false)).filter(Objects::nonNull);
+    }
+
+    /** An attachment that must follow the 26.1.2 model actually drawn by its renderer. */
+    @FunctionalInterface
+    public interface NativeModelLayer {
+        void render(PoseStack pose, net.minecraft.client.renderer.MultiBufferSource buffers, int light, LivingEntity entity, ModelPart root);
+    }
+
+    /** Visit the original renderer families without a legacy parent model and attach to their live target models. */
+    public static void addNativeModelLayers(EntityRenderersEvent.AddLayers event, Predicate<EntityType<?>> eligible, NativeModelLayer layer) {
+        for (var type : event.getEntityTypes()) {
+            if (!eligible.test(type)) continue;
+            var target = target(event, type, false);
+            if (target != null && target.legacyModel() instanceof Opaque<?> &&
+                event.getRenderer(type) instanceof LivingEntityRenderer<?, ?, ?> renderer) {
+                addNativeModelLayer(renderer, layer);
+            }
+        }
+    }
+
+    private static <S extends LivingEntityRenderState, V extends EntityModel<? super S>> void addNativeModelLayer(
+        LivingEntityRenderer<?, S, V> renderer, NativeModelLayer layer) {
+        renderer.addLayer(new RenderLayer<S, V>(renderer) {
+            @Override public void submit(PoseStack pose, SubmitNodeCollector collector, int light, S state, float yaw, float pitch) {
+                var entity = state.getRenderData(ENTITY);
+                if (entity == null || entity.isSpectator()) return;
+                var buffers = new LegacyEntityBuffers(collector, state.outlineColor);
+                var active = LegacySubmissions.push(state, entity, collector, null, buffers);
+                try {
+                    layer.render(pose, buffers, light, entity, getParentModel().root());
+                } finally {
+                    LegacySubmissions.pop(active);
+                }
+                buffers.submit();
+            }
+        });
+    }
+
+    /** 1.21.1 AddLayers#getRenderer(type) of a 1.21.1 vanilla living entity type as a layer target, or null without a renderer. */
+    @SuppressWarnings("unchecked")
+    public static <T extends LivingEntity, M extends LegacyEntityModel<T>> LegacyRenderLayerParent.@Nullable Target<T, M> vanillaTarget(
+        EntityRenderersEvent.AddLayers event, EntityType<?> type) {
+        if (!TYPES.containsKey(type)) {
+            throw new IllegalArgumentException("Not a 1.21.1 vanilla living entity type: " + type);
+        }
+        return (LegacyRenderLayerParent.Target<T, M>) target(event, type, true);
+    }
+
+    /**
+     * The layer target of the renderer of a type: a legacy renderer of this project is its own target; the 26.1.2 vanilla
+     * renderer of a 1.21.1 vanilla type gets its vanilla parent; a non-living renderer has none (unless [required]: 1.21.1
+     * answered it to a living renderer variable); a 26.1.2 vanilla type 1.21.1 did not have has none. Any other living
+     * renderer (another mod's, or another mod's replacement of a vanilla renderer) has no 1.21.1 hooks to reproduce: in the
+     * entity type stream ([required] false), whose layers are proven to read only the pose, light, bob and an opaque parent,
+     * it gets the cross-mod parent (its 26.1.2 renderer is authoritative); a single named type's renderer fails.
+     */
+    private static LegacyRenderLayerParent.@Nullable Target<?, ?> target(EntityRenderersEvent.AddLayers event, EntityType<?> type, boolean required) {
+        EntityRenderer<?, ?> renderer = event.getRenderer(type);
+        if (renderer == null) {
+            return null;
+        }
+        if (renderer instanceof LegacyRenderLayerParent.Target<?, ?> own && renderer instanceof LivingEntityRenderer<?, ?, ?>) {
+            return own;
+        }
+        if (!(renderer instanceof LivingEntityRenderer<?, ?, ?> living)) {
+            if (required) {
+                throw new ClassCastException("The renderer of " + type + " is not a living renderer: " + renderer.getClass().getName());
+            }
+            return null;
+        }
+        Vanilla vanilla = TYPES.get(type);
+        if (vanilla != null && renderer.getClass() == vanilla.renderer()) {
+            return vanilla(living, type, vanilla.kind());
+        }
+        if (vanilla == null && ADDED.contains(type)) {
+            return null;
+        }
+        if (!required) {
+            return PARENTS.computeIfAbsent(living, ignored -> new Parent<LivingEntity, Opaque<LivingEntity>>(living, new Opaque<>(),
+                (model, state, entity, values) -> {
+                }, null, true));
+        }
+        throw new IllegalStateException("A 1.21.1 layer is added to the living renderer " + renderer.getClass().getName() + " of " + type
+            + ", whose 1.21.1 renderer hooks (model transform, bob, parent model) are unknown");
+    }
+
+    private static Parent<?, ?> vanilla(LivingEntityRenderer<?, ?, ?> renderer, EntityType<?> type, Kind kind) {
+        return PARENTS.computeIfAbsent(renderer, ignored -> {
+            // The 1.21.1 humanoid models of the zombie, skeleton, zombie villager and piglin renderers, posed by the 1.21.1 code.
+            if (type == EntityType.ZOMBIE || type == EntityType.HUSK) {
+                // 1.21.1 LayerDefinitions L121/L210/L302: ModelLayers.ZOMBIE and HUSK, the 64x64 humanoid mesh (ZombieRenderer, HuskRenderer).
+                LegacyZombieModel<net.minecraft.world.entity.monster.zombie.Zombie> view = new LegacyZombieModel<>(
+                    LayerDefinition.create(LegacyHumanoidModel.createMesh(CubeDeformation.NONE, 0.0F), 64, 64).bakeRoot());
+                return new Parent<>(renderer, view, LegacyVanillaLayers.<net.minecraft.world.entity.monster.zombie.Zombie,
+                    LegacyZombieModel<net.minecraft.world.entity.monster.zombie.Zombie>>posed(), kind);
+            }
+            if (type == EntityType.SKELETON || type == EntityType.STRAY || type == EntityType.WITHER_SKELETON) {
+                // 1.21.1 LayerDefinitions L137: ModelLayers.SKELETON, STRAY and WITHER_SKELETON (SkeletonRenderer and its subclasses).
+                LegacySkeletonModel<net.minecraft.world.entity.monster.skeleton.AbstractSkeleton> view = new LegacySkeletonModel<>(
+                    LegacySkeletonModel.createBodyLayer().bakeRoot());
+                return new Parent<>(renderer, view, LegacyVanillaLayers.<net.minecraft.world.entity.monster.skeleton.AbstractSkeleton,
+                    LegacySkeletonModel<net.minecraft.world.entity.monster.skeleton.AbstractSkeleton>>posed(), kind);
+            }
+            if (type == EntityType.ZOMBIE_VILLAGER) {
+                // 1.21.1 LayerDefinitions L307: ModelLayers.ZOMBIE_VILLAGER (ZombieVillagerRenderer).
+                LegacyZombieVillagerModel<net.minecraft.world.entity.monster.zombie.Zombie> view = new LegacyZombieVillagerModel<>(
+                    LegacyZombieVillagerModel.createBodyLayer().bakeRoot());
+                return new Parent<>(renderer, view, LegacyVanillaLayers.<net.minecraft.world.entity.monster.zombie.Zombie,
+                    LegacyZombieVillagerModel<net.minecraft.world.entity.monster.zombie.Zombie>>posed(), kind);
+            }
+            if (type == EntityType.PIGLIN || type == EntityType.PIGLIN_BRUTE || type == EntityType.ZOMBIFIED_PIGLIN) {
+                // 1.21.1 LayerDefinitions L131: ModelLayers.PIGLIN, PIGLIN_BRUTE and ZOMBIFIED_PIGLIN; PiglinRenderer.createModel hides
+                // the right ear of the zombified piglin (EntityRenderers: noRightEar true for ZOMBIFIED_PIGLIN only).
+                LegacyPiglinModel<net.minecraft.world.entity.Mob> view = new LegacyPiglinModel<>(
+                    LayerDefinition.create(LegacyPiglinModel.createMesh(CubeDeformation.NONE), 64, 64).bakeRoot());
+                if (type == EntityType.ZOMBIFIED_PIGLIN) {
+                    view.rightEar.visible = false;
+                }
+                return new Parent<>(renderer, view, LegacyVanillaLayers.<net.minecraft.world.entity.Mob, LegacyPiglinModel<net.minecraft.world.entity.Mob>>posed(), kind);
+            }
+            if (type == EntityType.ARMOR_STAND) {
+                // 1.21.1 LayerDefinitions L142: ModelLayers.ARMOR_STAND.
+                LegacyArmorStandModel view = new LegacyArmorStandModel(LegacyArmorStandModel.createBodyLayer().bakeRoot());
+                return new Parent<net.minecraft.world.entity.decoration.ArmorStand, LegacyArmorStandModel>(renderer, view, (model, state, entity, values) -> {
+                    // 1.21.1 LivingEntityRenderer.render: attack time, riding, young, prepareMobModel, setupAnim.
+                    model.attackTime = values.attackTime();
+                    model.riding = values.riding();
+                    model.young = values.young();
+                    model.prepareMobModel(entity, values.limbSwing(), values.limbSwingAmount(), state.partialTick);
+                    model.setupAnim(entity, values.limbSwing(), values.limbSwingAmount(), values.bob(), values.netHeadYaw(), values.headPitch());
+                }, kind);
+            }
+            if (type == EntityType.BOGGED) {
+                return posedParent(renderer, new LegacyAdditionalHumanoidModels.BoggedView(), kind);
+            }
+            if (type == EntityType.DROWNED) {
+                return posedParent(renderer, new LegacyAdditionalHumanoidModels.DrownedView(), kind);
+            }
+            if (type == EntityType.GIANT) {
+                return posedParent(renderer, new LegacyAdditionalHumanoidModels.GiantView(), kind);
+            }
+            if (type == EntityType.ENDERMAN) {
+                return posedParent(renderer, new LegacyAdditionalHumanoidModels.EndermanView(), kind);
+            }
+            return new Parent<LivingEntity, Opaque<LivingEntity>>(renderer, new Opaque<>(), (model, state, entity, values) -> {
+            }, kind);
+        });
+    }
+
+    /** 1.21.1 LivingEntityRenderer.render posing its model for the layers: attack time, riding, young, prepareMobModel, setupAnim. */
+    private static <T extends LivingEntity, M extends LegacyEntityModel<T>> Viewer<T, M> posed() {
+        return (model, state, entity, values) -> {
+            model.attackTime = values.attackTime();
+            model.riding = values.riding();
+            model.young = values.young();
+            model.prepareMobModel(entity, values.limbSwing(), values.limbSwingAmount(), state.partialTick);
+            model.setupAnim(entity, values.limbSwing(), values.limbSwingAmount(), values.bob(), values.netHeadYaw(), values.headPitch());
+        };
+    }
+
+    private static <T extends LivingEntity, M extends LegacyEntityModel<T>> Parent<T, M> posedParent(
+        LivingEntityRenderer<?, ?, ?> renderer, M model, Kind kind) {
+        return new Parent<>(renderer, model, LegacyVanillaLayers.<T, M>posed(), kind);
+    }
+
+    /**
+     * 1.21.1 {@code EntityRenderDispatcher#getRenderer(entity)} as a LivingEntityRenderer and its {@code getModel()}, as a 1.21.1
+     * model (Curios 9.2.3 read it for its follow and sneak helpers): a legacy living renderer's legacy model; the 1.21.1 model
+     * view of a 26.1.2 vanilla renderer while its legacy layers draw that entity (the view is posed for that entity then); null
+     * for a renderer that is not a living one (1.21.1 skipped it). Any other model has no 1.21.1 counterpart here.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static @Nullable LegacyEntityModel<?> dispatcherModel(LivingEntity entity) {
+        EntityRenderer<?, ?> renderer = net.minecraft.client.Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(entity);
+        if (renderer instanceof LegacyRenderLayerParent<?, ?> legacy && renderer instanceof LivingEntityRenderer<?, ?, ?>) {
+            return legacy.legacyModel();
+        }
+        if (!(renderer instanceof LivingEntityRenderer<?, ?, ?> living)) {
+            return null;
+        }
+        Parent<?, ?> parent = PARENTS.get(living);
+        if (parent == null || parent.currentEntity != entity) {
+            throw new IllegalStateException("The 1.21.1 model of the renderer of " + entity.getType() + " is known only while its legacy layers draw it");
+        }
+        if (parent.view instanceof Opaque<?> && parent.crossMod) {
+            throw new IllegalStateException("The 1.21.1 model of the renderer of " + entity.getType() + " has no 1.21.1 view here");
+        }
+        return parent.view;
+    }
+
+    /**
+     * Whether [renderer] is the 26.1.2 vanilla renderer of a 1.21.1 vanilla living type (or the player renderer of a player):
+     * its 1.21.1 counterpart, a LivingEntityRenderer, never read the yaw argument of its render (1.21.1 LivingEntityRenderer.render
+     * passes it only to EntityRenderer.render, which draws leash and name tag without it).
+     */
+    static boolean vanillaLiving(EntityRenderer<?, ?> renderer, net.minecraft.world.entity.Entity entity) {
+        if (entity instanceof AbstractClientPlayer) {
+            return renderer.getClass() == AvatarRenderer.class;
+        }
+        Vanilla vanilla = TYPES.get(entity.getType());
+        return vanilla != null && renderer.getClass() == vanilla.renderer();
+    }
+
+    /** Records the skin model of every 26.1.2 player renderer: Curios layers draw on all of them. */
+    @SubscribeEvent
+    public static void skins(EntityRenderersEvent.AddLayers event) {
+        for (PlayerModelType skin : event.getSkins()) {
+            playerRenderer(event, skin);
+        }
+    }
+
+    /** A 1.21.1 curio draw on the player renderer's layer parent, into the buffers of the running 26.1.2 submission. */
+    interface CurioDraw {
+        void draw(LegacyRenderLayerParent<AbstractClientPlayer, LegacyPlayerModel<AbstractClientPlayer>> parent,
+                  net.minecraft.client.renderer.MultiBufferSource buffers, LegacyLivingValues values);
+    }
+
+    /**
+     * Curios 9.2.3 CuriosLayer#render on a player renderer, called from the Curios 15.0.0 layer of the 26.1.2 player renderer
+     * (whose pose is the 1.21.1 player model transform): not for a spectator (1.21.1 LivingEntityRenderer.render ran no layer
+     * for one), with the 1.21.1 animation inputs (the player renderer has no bob override) and the 1.21.1 player model view
+     * posed for this state, into legacy buffers of the submission.
+     */
+    @SuppressWarnings("unchecked")
+    static void curio(AvatarRenderer<?> renderer, AvatarRenderState state, AbstractClientPlayer player, PoseStack poseStack, SubmitNodeCollector collector,
+                      CurioDraw draw) {
+        if (player.isSpectator()) {
+            return;
+        }
+        Parent<AbstractClientPlayer, LegacyPlayerModel<AbstractClientPlayer>> parent = player((AvatarRenderer<AbstractClientPlayer>) renderer);
+        float partialTick = state.partialTick;
+        LegacyLivingValues values = LegacyLivingValues.of(player, partialTick, player.getAttackAnim(partialTick), (float) player.tickCount + partialTick,
+            LegacyLivingValues.isEntityUpsideDown(player));
+        if (parent.viewed != state) {
+            parent.viewer.view(parent.view, state, player, values);
+            parent.viewed = state;
+        }
+        LegacyEntityBuffers buffers = new LegacyEntityBuffers(collector, state.outlineColor);
+        LivingEntityRenderState previous = parent.current;
+        AbstractClientPlayer previousEntity = parent.currentEntity;
+        LegacySubmissions.Active active = LegacySubmissions.push(state, player, collector, null, buffers);
+        parent.current = state;
+        parent.currentEntity = player;
+        try {
+            draw.draw(parent, buffers, values);
+        } finally {
+            LegacySubmissions.pop(active);
+            parent.current = previous;
+            parent.currentEntity = previousEntity;
+        }
+        buffers.submit();
+    }
+
+    /** 1.21.1 renderer.addLayer(layer) of a layer made with this renderer's parent: the layer wrapped as a 26.1.2 layer. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static <S extends LivingEntityRenderState, M extends EntityModel<? super S>> boolean addLayer(LivingEntityRenderer<?, S, M> renderer,
+                                                                                                       LegacyRenderLayer<?, ?> layer) {
+        Parent parent = PARENTS.get(renderer);
+        if (parent == null) {
+            throw new IllegalArgumentException("A legacy layer added to a vanilla renderer must be made with that renderer's legacy parent");
+        }
+        return parent.addLayer(layer);
+    }
+
+    /** Fills a view part from its 26.1.2 counterpart: pose, scale and visibility. */
+    private static void view(ModelPart target, ModelPart pose, boolean visible) {
+        target.x = pose.x;
+        target.y = pose.y;
+        target.z = pose.z;
+        target.xRot = pose.xRot;
+        target.yRot = pose.yRot;
+        target.zRot = pose.zRot;
+        target.xScale = pose.xScale;
+        target.yScale = pose.yScale;
+        target.zScale = pose.zScale;
+        target.visible = visible;
+    }
+
+    /**
+     * The 1.21.1 player model as 1.21.1 PlayerRenderer left it for its layers (setModelProperties, then LivingEntityRenderer
+     * render's attack time, riding, young, prepareMobModel's swim amount and setupAnim), on the 26.1.2 player model: the
+     * humanoid parts and the hat, sleeves, pants and jacket (26.1.2 children of head, arms, legs and body) take the 26.1.2
+     * pose and visibility; crouching, swim amount and arm poses are the state's (1.21.1 read the same entity values, 26.1.2
+     * picks the arm poses); the cloak keeps its 1.21.1 offsets from the entity, the ears their pose, and ears and cloak are
+     * visible (setAllVisible(true) for a non-spectator, whose layers alone run).
+     */
+    private static void viewPlayer(LegacyPlayerModel<AbstractClientPlayer> view, PlayerModel model, AvatarRenderState state, AbstractClientPlayer entity,
+                                   LegacyLivingValues values) {
+        view.attackTime = values.attackTime();
+        view.riding = values.riding();
+        view.young = values.young();
+        view.crouching = state.isCrouching;
+        view.swimAmount = state.swimAmount;
+        view.leftArmPose = state.leftArmPose;
+        view.rightArmPose = state.rightArmPose;
+        view(view.head, model.head, model.head.visible);
+        view(view.hat, model.head, model.hat.visible);
+        view(view.body, model.body, model.body.visible);
+        view(view.rightArm, model.rightArm, model.rightArm.visible);
+        view(view.leftArm, model.leftArm, model.leftArm.visible);
+        view(view.rightLeg, model.rightLeg, model.rightLeg.visible);
+        view(view.leftLeg, model.leftLeg, model.leftLeg.visible);
+        view(view.leftSleeve, model.leftArm, model.leftSleeve.visible);
+        view(view.rightSleeve, model.rightArm, model.rightSleeve.visible);
+        view(view.leftPants, model.leftLeg, model.leftPants.visible);
+        view(view.rightPants, model.rightLeg, model.rightPants.visible);
+        view(view.jacket, model.body, model.jacket.visible);
+        view.viewExtras(entity);
+    }
+
+    /** Computes the 1.21.1 view of a 26.1.2 model for a state. */
+    interface Viewer<T extends LivingEntity, M extends LegacyEntityModel<T>> {
+        void view(M view, LivingEntityRenderState state, T entity, LegacyLivingValues values);
+    }
+
+    /**
+     * The 1.21.1 RenderLayerParent and layer list of a 26.1.2 vanilla living renderer: its 1.21.1 model view, its entity
+     * texture and the 1.21.1 renderer hooks of its type (none for the player renderer, whose 26.1.2 pose is the 1.21.1 one).
+     */
+    public static final class Parent<T extends LivingEntity, M extends LegacyEntityModel<T>> implements LegacyRenderLayerParent.Target<T, M> {
+        private final LivingEntityRenderer<?, ?, ?> renderer;
+        private final M view;
+        private final Viewer<T, M> viewer;
+        private final @Nullable Kind kind;
+        /** Another mod's living renderer: its 26.1.2 layer pose, light and ageInTicks (the 1.21.1 default bob) are authoritative. */
+        private final boolean crossMod;
+        private @Nullable LivingEntityRenderState viewed;
+        private @Nullable LivingEntityRenderState current;
+        private @Nullable T currentEntity;
+
+        Parent(LivingEntityRenderer<?, ?, ?> renderer, M view, Viewer<T, M> viewer, @Nullable Kind kind) {
+            this(renderer, view, viewer, kind, false);
+        }
+
+        Parent(LivingEntityRenderer<?, ?, ?> renderer, M view, Viewer<T, M> viewer, @Nullable Kind kind, boolean crossMod) {
+            this.renderer = renderer;
+            this.view = view;
+            this.viewer = viewer;
+            this.kind = kind;
+            this.crossMod = crossMod;
+        }
+
+        @Override
+        public M legacyModel() {
+            return this.view;
+        }
+
+        /** 1.21.1 getTextureLocation(entity) of the vanilla renderer, for the entity whose layers run (the 26.1.2 hook reads its state). */
+        @Override
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public Identifier getTextureLocation(T entity) {
+            LivingEntityRenderState state = this.current;
+            if (state == null || this.currentEntity != entity) {
+                throw new IllegalStateException("A legacy layer on a vanilla renderer asked for the texture of an entity it is not drawing");
+            }
+            return ((LivingEntityRenderer) this.renderer).getTextureLocation(state);
+        }
+
+        /** 1.21.1 renderer.addLayer(layer): the layer, made with this parent, wrapped as a 26.1.2 layer of the renderer. */
+        @Override
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public boolean addLayer(LegacyRenderLayer<T, M> layer) {
+            if (layer.parent() != this) {
+                throw new IllegalArgumentException("A legacy layer added to a vanilla renderer must be made with that renderer's legacy parent");
+            }
+            return ((LivingEntityRenderer) this.renderer).addLayer(new Adapter(this.renderer, this, layer));
+        }
+    }
+
+    /**
+     * The parent model of a vanilla renderer without a 1.21.1 model view: only layers proven to use it in type tests against
+     * the project's own model classes receive it, so its geometry is never read.
+     */
+    static final class Opaque<T extends LivingEntity> extends LegacyEntityModel<T> {
+        @Override
+        public void setupAnim(T entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch) {
+            throw new IllegalStateException("A vanilla renderer without a 1.21.1 model view has no posed parent model");
+        }
+
+        @Override
+        public void renderToBuffer(PoseStack poseStack, VertexConsumer buffer, int packedLight, int packedOverlay, int color) {
+            throw new IllegalStateException("A vanilla renderer without a 1.21.1 model view has no parent model geometry");
+        }
+    }
+
+    /** A 1.21.1 vanilla living type: the 1.21.1 renderer hooks and the 26.1.2 vanilla renderer class drawing it. */
+    private record Vanilla(Kind kind, Class<?> renderer) {
+    }
+
+    private static void entry(Map<EntityType<?>, Vanilla> map, EntityType<?> type, Kind kind, Class<?> renderer) {
+        map.put(type, new Vanilla(kind, renderer));
+    }
+
+    /** 1.21.1 EntityRenderers living registrations: the 1.21.1 renderer (its hooks) and the 26.1.2 renderer class of each type. */
+    private static Map<EntityType<?>, Vanilla> vanillaTypes() {
+        Map<EntityType<?>, Vanilla> map = new IdentityHashMap<>();
+        entry(map, EntityType.ALLAY, Kind.LIVING, net.minecraft.client.renderer.entity.AllayRenderer.class);
+        entry(map, EntityType.ARMADILLO, Kind.LIVING, net.minecraft.client.renderer.entity.ArmadilloRenderer.class);
+        entry(map, EntityType.ARMOR_STAND, Kind.ARMOR_STAND, net.minecraft.client.renderer.entity.ArmorStandRenderer.class);
+        entry(map, EntityType.AXOLOTL, Kind.LIVING, net.minecraft.client.renderer.entity.AxolotlRenderer.class);
+        entry(map, EntityType.BAT, Kind.LIVING, net.minecraft.client.renderer.entity.BatRenderer.class);
+        entry(map, EntityType.BEE, Kind.LIVING, net.minecraft.client.renderer.entity.BeeRenderer.class);
+        entry(map, EntityType.BLAZE, Kind.LIVING, net.minecraft.client.renderer.entity.BlazeRenderer.class);
+        entry(map, EntityType.BOGGED, Kind.SKELETON, net.minecraft.client.renderer.entity.BoggedRenderer.class);
+        entry(map, EntityType.BREEZE, Kind.LIVING, net.minecraft.client.renderer.entity.BreezeRenderer.class);
+        entry(map, EntityType.CAMEL, Kind.LIVING, net.minecraft.client.renderer.entity.CamelRenderer.class);
+        entry(map, EntityType.CAT, Kind.CAT, net.minecraft.client.renderer.entity.CatRenderer.class);
+        entry(map, EntityType.CAVE_SPIDER, Kind.CAVE_SPIDER, net.minecraft.client.renderer.entity.CaveSpiderRenderer.class);
+        entry(map, EntityType.CHICKEN, Kind.CHICKEN, net.minecraft.client.renderer.entity.ChickenRenderer.class);
+        entry(map, EntityType.COD, Kind.COD, net.minecraft.client.renderer.entity.CodRenderer.class);
+        entry(map, EntityType.COW, Kind.LIVING, net.minecraft.client.renderer.entity.CowRenderer.class);
+        entry(map, EntityType.CREEPER, Kind.CREEPER, net.minecraft.client.renderer.entity.CreeperRenderer.class);
+        entry(map, EntityType.DOLPHIN, Kind.LIVING, net.minecraft.client.renderer.entity.DolphinRenderer.class);
+        entry(map, EntityType.DONKEY, Kind.DONKEY, net.minecraft.client.renderer.entity.DonkeyRenderer.class);
+        entry(map, EntityType.DROWNED, Kind.DROWNED, net.minecraft.client.renderer.entity.DrownedRenderer.class);
+        entry(map, EntityType.ELDER_GUARDIAN, Kind.ELDER_GUARDIAN, net.minecraft.client.renderer.entity.ElderGuardianRenderer.class);
+        entry(map, EntityType.ENDERMAN, Kind.LIVING, net.minecraft.client.renderer.entity.EndermanRenderer.class);
+        entry(map, EntityType.ENDERMITE, Kind.FLIPPED, net.minecraft.client.renderer.entity.EndermiteRenderer.class);
+        entry(map, EntityType.EVOKER, Kind.ILLAGER, net.minecraft.client.renderer.entity.EvokerRenderer.class);
+        entry(map, EntityType.FOX, Kind.FOX, net.minecraft.client.renderer.entity.FoxRenderer.class);
+        entry(map, EntityType.FROG, Kind.LIVING, net.minecraft.client.renderer.entity.FrogRenderer.class);
+        entry(map, EntityType.GHAST, Kind.GHAST, net.minecraft.client.renderer.entity.GhastRenderer.class);
+        entry(map, EntityType.GIANT, Kind.GIANT, net.minecraft.client.renderer.entity.GiantMobRenderer.class);
+        entry(map, EntityType.GLOW_SQUID, Kind.SQUID, net.minecraft.client.renderer.entity.GlowSquidRenderer.class);
+        entry(map, EntityType.GOAT, Kind.LIVING, net.minecraft.client.renderer.entity.GoatRenderer.class);
+        entry(map, EntityType.GUARDIAN, Kind.LIVING, net.minecraft.client.renderer.entity.GuardianRenderer.class);
+        entry(map, EntityType.HOGLIN, Kind.HOGLIN, net.minecraft.client.renderer.entity.HoglinRenderer.class);
+        entry(map, EntityType.HORSE, Kind.HORSE, net.minecraft.client.renderer.entity.HorseRenderer.class);
+        entry(map, EntityType.HUSK, Kind.HUSK, net.minecraft.client.renderer.entity.HuskRenderer.class);
+        entry(map, EntityType.ILLUSIONER, Kind.ILLAGER, net.minecraft.client.renderer.entity.IllusionerRenderer.class);
+        entry(map, EntityType.IRON_GOLEM, Kind.IRON_GOLEM, net.minecraft.client.renderer.entity.IronGolemRenderer.class);
+        entry(map, EntityType.LLAMA, Kind.LIVING, net.minecraft.client.renderer.entity.LlamaRenderer.class);
+        entry(map, EntityType.MAGMA_CUBE, Kind.MAGMA_CUBE, net.minecraft.client.renderer.entity.MagmaCubeRenderer.class);
+        entry(map, EntityType.MOOSHROOM, Kind.LIVING, net.minecraft.client.renderer.entity.MushroomCowRenderer.class);
+        entry(map, EntityType.MULE, Kind.MULE, net.minecraft.client.renderer.entity.DonkeyRenderer.class);
+        entry(map, EntityType.OCELOT, Kind.LIVING, net.minecraft.client.renderer.entity.OcelotRenderer.class);
+        entry(map, EntityType.PANDA, Kind.PANDA, net.minecraft.client.renderer.entity.PandaRenderer.class);
+        entry(map, EntityType.PARROT, Kind.PARROT, net.minecraft.client.renderer.entity.ParrotRenderer.class);
+        entry(map, EntityType.PHANTOM, Kind.PHANTOM, net.minecraft.client.renderer.entity.PhantomRenderer.class);
+        entry(map, EntityType.PIG, Kind.LIVING, net.minecraft.client.renderer.entity.PigRenderer.class);
+        entry(map, EntityType.PIGLIN, Kind.PIGLIN, net.minecraft.client.renderer.entity.PiglinRenderer.class);
+        entry(map, EntityType.PIGLIN_BRUTE, Kind.PIGLIN, net.minecraft.client.renderer.entity.PiglinRenderer.class);
+        entry(map, EntityType.PILLAGER, Kind.ILLAGER, net.minecraft.client.renderer.entity.PillagerRenderer.class);
+        entry(map, EntityType.POLAR_BEAR, Kind.POLAR_BEAR, net.minecraft.client.renderer.entity.PolarBearRenderer.class);
+        entry(map, EntityType.PUFFERFISH, Kind.PUFFERFISH, net.minecraft.client.renderer.entity.PufferfishRenderer.class);
+        entry(map, EntityType.RABBIT, Kind.LIVING, net.minecraft.client.renderer.entity.RabbitRenderer.class);
+        entry(map, EntityType.RAVAGER, Kind.LIVING, net.minecraft.client.renderer.entity.RavagerRenderer.class);
+        entry(map, EntityType.SALMON, Kind.SALMON, net.minecraft.client.renderer.entity.SalmonRenderer.class);
+        entry(map, EntityType.SHEEP, Kind.LIVING, net.minecraft.client.renderer.entity.SheepRenderer.class);
+        entry(map, EntityType.SHULKER, Kind.SHULKER, net.minecraft.client.renderer.entity.ShulkerRenderer.class);
+        entry(map, EntityType.SILVERFISH, Kind.FLIPPED, net.minecraft.client.renderer.entity.SilverfishRenderer.class);
+        entry(map, EntityType.SKELETON, Kind.SKELETON, net.minecraft.client.renderer.entity.SkeletonRenderer.class);
+        entry(map, EntityType.SKELETON_HORSE, Kind.UNDEAD_HORSE, net.minecraft.client.renderer.entity.UndeadHorseRenderer.class);
+        entry(map, EntityType.SLIME, Kind.SLIME, net.minecraft.client.renderer.entity.SlimeRenderer.class);
+        entry(map, EntityType.SNIFFER, Kind.LIVING, net.minecraft.client.renderer.entity.SnifferRenderer.class);
+        entry(map, EntityType.SNOW_GOLEM, Kind.LIVING, net.minecraft.client.renderer.entity.SnowGolemRenderer.class);
+        entry(map, EntityType.SPIDER, Kind.FLIPPED, net.minecraft.client.renderer.entity.SpiderRenderer.class);
+        entry(map, EntityType.SQUID, Kind.SQUID, net.minecraft.client.renderer.entity.SquidRenderer.class);
+        entry(map, EntityType.STRAY, Kind.SKELETON, net.minecraft.client.renderer.entity.StrayRenderer.class);
+        entry(map, EntityType.STRIDER, Kind.STRIDER, net.minecraft.client.renderer.entity.StriderRenderer.class);
+        entry(map, EntityType.TADPOLE, Kind.LIVING, net.minecraft.client.renderer.entity.TadpoleRenderer.class);
+        entry(map, EntityType.TRADER_LLAMA, Kind.LIVING, net.minecraft.client.renderer.entity.LlamaRenderer.class);
+        entry(map, EntityType.TROPICAL_FISH, Kind.TROPICAL_FISH, net.minecraft.client.renderer.entity.TropicalFishRenderer.class);
+        entry(map, EntityType.TURTLE, Kind.LIVING, net.minecraft.client.renderer.entity.TurtleRenderer.class);
+        entry(map, EntityType.VEX, Kind.LIVING, net.minecraft.client.renderer.entity.VexRenderer.class);
+        entry(map, EntityType.VILLAGER, Kind.VILLAGER, net.minecraft.client.renderer.entity.VillagerRenderer.class);
+        entry(map, EntityType.VINDICATOR, Kind.ILLAGER, net.minecraft.client.renderer.entity.VindicatorRenderer.class);
+        entry(map, EntityType.WANDERING_TRADER, Kind.SCALED_0_9375, net.minecraft.client.renderer.entity.WanderingTraderRenderer.class);
+        entry(map, EntityType.WARDEN, Kind.LIVING, net.minecraft.client.renderer.entity.WardenRenderer.class);
+        entry(map, EntityType.WITCH, Kind.SCALED_0_9375, net.minecraft.client.renderer.entity.WitchRenderer.class);
+        entry(map, EntityType.WITHER, Kind.WITHER, net.minecraft.client.renderer.entity.WitherBossRenderer.class);
+        entry(map, EntityType.WITHER_SKELETON, Kind.WITHER_SKELETON, net.minecraft.client.renderer.entity.WitherSkeletonRenderer.class);
+        entry(map, EntityType.WOLF, Kind.WOLF, net.minecraft.client.renderer.entity.WolfRenderer.class);
+        entry(map, EntityType.ZOGLIN, Kind.LIVING, net.minecraft.client.renderer.entity.ZoglinRenderer.class);
+        entry(map, EntityType.ZOMBIE, Kind.ZOMBIE, net.minecraft.client.renderer.entity.ZombieRenderer.class);
+        entry(map, EntityType.ZOMBIE_HORSE, Kind.UNDEAD_HORSE, net.minecraft.client.renderer.entity.UndeadHorseRenderer.class);
+        entry(map, EntityType.ZOMBIE_VILLAGER, Kind.ZOMBIE_VILLAGER, net.minecraft.client.renderer.entity.ZombieVillagerRenderer.class);
+        entry(map, EntityType.ZOMBIFIED_PIGLIN, Kind.PIGLIN, net.minecraft.client.renderer.entity.ZombifiedPiglinRenderer.class);
+        return Collections.unmodifiableMap(map);
+    }
+
+    /** 1.21.1 LivingEntityRenderer.sleepDirectionToRotation. */
+    private static float sleepDirectionToRotation(Direction direction) {
+        switch (direction) {
+            case SOUTH:
+                return 90.0F;
+            case WEST:
+                return 0.0F;
+            case NORTH:
+                return 270.0F;
+            case EAST:
+                return 180.0F;
+            default:
+                return 0.0F;
+        }
+    }
+
+    /**
+     * The 1.21.1 hooks of a vanilla living renderer, as 1.21.1 LivingEntityRenderer and the renderer classes overriding them
+     * computed them (getBob: Chicken, Parrot, Squid/GlowSquid, Wolf; setupRotations: ArmorStand, Cat, Cod, Drowned, Fox,
+     * IronGolem, Panda, Phantom, Pufferfish, Salmon, Shulker, Squid, TropicalFish; getFlipDegrees: Endermite, Silverfish,
+     * Spider; isShaking: AbstractZombie, Hoglin, Piglin, Skeleton, Strider, ZombieVillager; scale: AbstractHorse, Cat,
+     * CaveSpider, Creeper, ElderGuardian, Ghast, Giant, Husk, Illager, MagmaCube, Phantom, PolarBear, Slime, Strider,
+     * Villager, WanderingTrader, Witch, WitherBoss, WitherSkeleton). getAttackAnim has no 1.21.1 override.
+     */
+    enum Kind {
+        LIVING,
+        ARMOR_STAND {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                poseStack.mulPose(Axis.YP.rotationDegrees(180.0F - bodyRot));
+                float sinceHit = (float) (entity.level().getGameTime() - ((net.minecraft.world.entity.decoration.ArmorStand) entity).lastHit) + partialTick;
+                if (sinceHit < 5.0F) {
+                    poseStack.mulPose(Axis.YP.rotationDegrees(Mth.sin(sinceHit / 1.5F * (float) Math.PI) * 3.0F));
+                }
+            }
+        },
+        CAT {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+                float lieDown = ((net.minecraft.world.entity.animal.feline.Cat) entity).getLieDownAmount(partialTick);
+                if (lieDown > 0.0F) {
+                    poseStack.translate(0.4F * lieDown, 0.15F * lieDown, 0.1F * lieDown);
+                    poseStack.mulPose(Axis.ZP.rotationDegrees(Mth.rotLerp(lieDown, 0.0F, 90.0F)));
+                    BlockPos pos = entity.blockPosition();
+                    for (Player player : entity.level().getEntitiesOfClass(Player.class, new AABB(pos).inflate(2.0, 2.0, 2.0))) {
+                        if (player.isSleeping()) {
+                            poseStack.translate(0.15F * lieDown, 0.0F, 0.0F);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                poseStack.scale(0.8F, 0.8F, 0.8F);
+            }
+        },
+        CAVE_SPIDER {
+            @Override
+            float flipDegrees() {
+                return 180.0F;
+            }
+
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                poseStack.scale(0.7F, 0.7F, 0.7F);
+            }
+        },
+        CHICKEN {
+            @Override
+            float bob(LivingEntity entity, float partialTick) {
+                net.minecraft.world.entity.animal.chicken.Chicken chicken = (net.minecraft.world.entity.animal.chicken.Chicken) entity;
+                float flap = Mth.lerp(partialTick, chicken.oFlap, chicken.flap);
+                float flapSpeed = Mth.lerp(partialTick, chicken.oFlapSpeed, chicken.flapSpeed);
+                return (Mth.sin(flap) + 1.0F) * flapSpeed;
+            }
+        },
+        COD {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+                float angle = 4.3F * Mth.sin(0.6F * bob);
+                poseStack.mulPose(Axis.YP.rotationDegrees(angle));
+                if (!entity.isInWater()) {
+                    poseStack.translate(0.1F, 0.1F, -0.1F);
+                    poseStack.mulPose(Axis.ZP.rotationDegrees(90.0F));
+                }
+            }
+        },
+        CREEPER {
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                float swelling = ((net.minecraft.world.entity.monster.Creeper) entity).getSwelling(partialTick);
+                float wobble = 1.0F + Mth.sin(swelling * 100.0F) * swelling * 0.01F;
+                swelling = Mth.clamp(swelling, 0.0F, 1.0F);
+                swelling *= swelling;
+                swelling *= swelling;
+                float horizontal = (1.0F + swelling * 0.4F) * wobble;
+                float vertical = (1.0F + swelling * 0.1F) / wobble;
+                poseStack.scale(horizontal, vertical, horizontal);
+            }
+        },
+        DROWNED {
+            @Override
+            boolean isShaking(LivingEntity entity) {
+                return ZOMBIE.isShaking(entity);
+            }
+
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+                float swimAmount = entity.getSwimAmount(partialTick);
+                if (swimAmount > 0.0F) {
+                    float target = -10.0F - entity.getXRot();
+                    float angle = Mth.lerp(swimAmount, 0.0F, target);
+                    poseStack.rotateAround(Axis.XP.rotationDegrees(angle), 0.0F, entity.getBbHeight() / 2.0F / scale, 0.0F);
+                }
+            }
+        },
+        ELDER_GUARDIAN {
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                // 1.21.1 ElderGuardian.ELDER_SIZE_SCALE: the 1.21.1 elder guardian width over the guardian width (EntityType sized).
+                float scale = 1.9975F / 0.85F;
+                poseStack.scale(scale, scale, scale);
+            }
+        },
+        FLIPPED {
+            @Override
+            float flipDegrees() {
+                return 180.0F;
+            }
+        },
+        FOX {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+                net.minecraft.world.entity.animal.fox.Fox fox = (net.minecraft.world.entity.animal.fox.Fox) entity;
+                if (fox.isPouncing() || fox.isFaceplanted()) {
+                    float pitch = -Mth.lerp(partialTick, entity.xRotO, entity.getXRot());
+                    poseStack.mulPose(Axis.XP.rotationDegrees(pitch));
+                }
+            }
+        },
+        GHAST {
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                poseStack.scale(4.5F, 4.5F, 4.5F);
+            }
+        },
+        GIANT(6.0F),
+        SQUID {
+            @Override
+            float bob(LivingEntity entity, float partialTick) {
+                net.minecraft.world.entity.animal.squid.Squid squid = (net.minecraft.world.entity.animal.squid.Squid) entity;
+                return Mth.lerp(partialTick, squid.oldTentacleAngle, squid.tentacleAngle);
+            }
+
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                net.minecraft.world.entity.animal.squid.Squid squid = (net.minecraft.world.entity.animal.squid.Squid) entity;
+                float xBodyRot = Mth.lerp(partialTick, squid.xBodyRotO, squid.xBodyRot);
+                float zBodyRot = Mth.lerp(partialTick, squid.zBodyRotO, squid.zBodyRot);
+                poseStack.translate(0.0F, 0.5F, 0.0F);
+                poseStack.mulPose(Axis.YP.rotationDegrees(180.0F - bodyRot));
+                poseStack.mulPose(Axis.XP.rotationDegrees(xBodyRot));
+                poseStack.mulPose(Axis.YP.rotationDegrees(zBodyRot));
+                poseStack.translate(0.0F, -1.2F, 0.0F);
+            }
+        },
+        HOGLIN {
+            @Override
+            boolean isShaking(LivingEntity entity) {
+                return entity.isFullyFrozen() || ((net.minecraft.world.entity.monster.hoglin.Hoglin) entity).isConverting();
+            }
+        },
+        HORSE(1.1F),
+        DONKEY(0.87F),
+        MULE(0.92F),
+        UNDEAD_HORSE(1.0F),
+        HUSK {
+            @Override
+            boolean isShaking(LivingEntity entity) {
+                return ZOMBIE.isShaking(entity);
+            }
+
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                poseStack.scale(1.0625F, 1.0625F, 1.0625F);
+            }
+        },
+        ZOMBIE {
+            @Override
+            boolean isShaking(LivingEntity entity) {
+                return entity.isFullyFrozen() || ((net.minecraft.world.entity.monster.zombie.Zombie) entity).isUnderWaterConverting();
+            }
+        },
+        ILLAGER {
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                poseStack.scale(0.9375F, 0.9375F, 0.9375F);
+            }
+        },
+        IRON_GOLEM {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+                if (!((double) entity.walkAnimation.speed() < 0.01)) {
+                    float position = entity.walkAnimation.position(partialTick) + 6.0F;
+                    float swing = (Math.abs(position % 13.0F - 6.5F) - 3.25F) / 3.25F;
+                    poseStack.mulPose(Axis.ZP.rotationDegrees(6.5F * swing));
+                }
+            }
+        },
+        MAGMA_CUBE {
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                net.minecraft.world.entity.monster.Slime slime = (net.minecraft.world.entity.monster.Slime) entity;
+                int size = slime.getSize();
+                float squish = Mth.lerp(partialTick, slime.oSquish, slime.squish) / ((float) size * 0.5F + 1.0F);
+                float inverse = 1.0F / (squish + 1.0F);
+                poseStack.scale(inverse * (float) size, 1.0F / inverse * (float) size, inverse * (float) size);
+            }
+        },
+        PANDA {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+                net.minecraft.world.entity.animal.panda.Panda panda = (net.minecraft.world.entity.animal.panda.Panda) entity;
+                if (panda.rollCounter > 0) {
+                    int roll = panda.rollCounter;
+                    int next = roll + 1;
+                    float height = panda.isBaby() ? 0.3F : 0.8F;
+                    if (roll < 8) {
+                        float from = (float) (90 * roll) / 7.0F;
+                        float to = (float) (90 * next) / 7.0F;
+                        float angle = pandaAngle(from, to, next, partialTick, 8.0F);
+                        poseStack.translate(0.0F, (height + 0.2F) * (angle / 90.0F), 0.0F);
+                        poseStack.mulPose(Axis.XP.rotationDegrees(-angle));
+                    } else if (roll < 16) {
+                        float progress = ((float) roll - 8.0F) / 7.0F;
+                        float from = 90.0F + 90.0F * progress;
+                        float to = 90.0F + 90.0F * ((float) next - 8.0F) / 7.0F;
+                        float angle = pandaAngle(from, to, next, partialTick, 16.0F);
+                        poseStack.translate(0.0F, height + 0.2F + (height - 0.2F) * (angle - 90.0F) / 90.0F, 0.0F);
+                        poseStack.mulPose(Axis.XP.rotationDegrees(-angle));
+                    } else if ((float) roll < 24.0F) {
+                        float progress = ((float) roll - 16.0F) / 7.0F;
+                        float from = 180.0F + 90.0F * progress;
+                        float to = 180.0F + 90.0F * ((float) next - 16.0F) / 7.0F;
+                        float angle = pandaAngle(from, to, next, partialTick, 24.0F);
+                        poseStack.translate(0.0F, height + height * (270.0F - angle) / 90.0F, 0.0F);
+                        poseStack.mulPose(Axis.XP.rotationDegrees(-angle));
+                    } else if (roll < 32) {
+                        float progress = ((float) roll - 24.0F) / 7.0F;
+                        float from = 270.0F + 90.0F * progress;
+                        float to = 270.0F + 90.0F * ((float) next - 24.0F) / 7.0F;
+                        float angle = pandaAngle(from, to, next, partialTick, 32.0F);
+                        poseStack.translate(0.0F, height * ((360.0F - angle) / 90.0F), 0.0F);
+                        poseStack.mulPose(Axis.XP.rotationDegrees(-angle));
+                    }
+                }
+                float sit = panda.getSitAmount(partialTick);
+                if (sit > 0.0F) {
+                    poseStack.translate(0.0F, 0.8F * sit, 0.0F);
+                    poseStack.mulPose(Axis.XP.rotationDegrees(Mth.lerp(sit, panda.getXRot(), panda.getXRot() + 90.0F)));
+                    poseStack.translate(0.0F, -1.0F * sit, 0.0F);
+                    if (panda.isScared()) {
+                        float shake = (float) (Math.cos((double) panda.tickCount * 1.25) * Math.PI * 0.05F);
+                        poseStack.mulPose(Axis.YP.rotationDegrees(shake));
+                        if (panda.isBaby()) {
+                            poseStack.translate(0.0F, 0.8F, 0.55F);
+                        }
+                    }
+                }
+                float lieOnBack = panda.getLieOnBackAmount(partialTick);
+                if (lieOnBack > 0.0F) {
+                    float offset = panda.isBaby() ? 0.5F : 1.3F;
+                    poseStack.translate(0.0F, offset * lieOnBack, 0.0F);
+                    poseStack.mulPose(Axis.XP.rotationDegrees(Mth.lerp(lieOnBack, panda.getXRot(), panda.getXRot() + 180.0F)));
+                }
+            }
+        },
+        PARROT {
+            @Override
+            float bob(LivingEntity entity, float partialTick) {
+                net.minecraft.world.entity.animal.parrot.Parrot parrot = (net.minecraft.world.entity.animal.parrot.Parrot) entity;
+                float flap = Mth.lerp(partialTick, parrot.oFlap, parrot.flap);
+                float flapSpeed = Mth.lerp(partialTick, parrot.oFlapSpeed, parrot.flapSpeed);
+                return (Mth.sin(flap) + 1.0F) * flapSpeed;
+            }
+        },
+        PHANTOM {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+                poseStack.mulPose(Axis.XP.rotationDegrees(entity.getXRot()));
+            }
+
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                int size = ((net.minecraft.world.entity.monster.Phantom) entity).getPhantomSize();
+                float scale = 1.0F + 0.15F * (float) size;
+                poseStack.scale(scale, scale, scale);
+                poseStack.translate(0.0F, 1.3125F, 0.1875F);
+            }
+        },
+        PIGLIN {
+            @Override
+            boolean isShaking(LivingEntity entity) {
+                return entity.isFullyFrozen()
+                    || entity instanceof net.minecraft.world.entity.monster.piglin.AbstractPiglin piglin && piglin.isConverting();
+            }
+        },
+        POLAR_BEAR {
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                poseStack.scale(1.2F, 1.2F, 1.2F);
+            }
+        },
+        PUFFERFISH {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                poseStack.translate(0.0F, Mth.cos(bob * 0.05F) * 0.08F, 0.0F);
+                base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+            }
+        },
+        SALMON {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+                float amplitude = 1.0F;
+                float frequency = 1.0F;
+                if (!entity.isInWater()) {
+                    amplitude = 1.3F;
+                    frequency = 1.7F;
+                }
+                float angle = amplitude * 4.3F * Mth.sin(frequency * 0.6F * bob);
+                poseStack.mulPose(Axis.YP.rotationDegrees(angle));
+                poseStack.translate(0.0F, 0.0F, -0.4F);
+                if (!entity.isInWater()) {
+                    poseStack.translate(0.2F, 0.1F, 0.0F);
+                    poseStack.mulPose(Axis.ZP.rotationDegrees(90.0F));
+                }
+            }
+        },
+        SHULKER {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                base(this, entity, poseStack, bob, bodyRot + 180.0F, partialTick, scale);
+                poseStack.rotateAround(((net.minecraft.world.entity.monster.Shulker) entity).getAttachFace().getOpposite().getRotation(), 0.0F, 0.5F, 0.0F);
+            }
+        },
+        SKELETON {
+            @Override
+            boolean isShaking(LivingEntity entity) {
+                return ((net.minecraft.world.entity.monster.skeleton.AbstractSkeleton) entity).isShaking();
+            }
+        },
+        WITHER_SKELETON {
+            @Override
+            boolean isShaking(LivingEntity entity) {
+                return SKELETON.isShaking(entity);
+            }
+
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                poseStack.scale(1.2F, 1.2F, 1.2F);
+            }
+        },
+        SLIME {
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                net.minecraft.world.entity.monster.Slime slime = (net.minecraft.world.entity.monster.Slime) entity;
+                poseStack.scale(0.999F, 0.999F, 0.999F);
+                poseStack.translate(0.0F, 0.001F, 0.0F);
+                float size = (float) slime.getSize();
+                float squish = Mth.lerp(partialTick, slime.oSquish, slime.squish) / (size * 0.5F + 1.0F);
+                float inverse = 1.0F / (squish + 1.0F);
+                poseStack.scale(inverse * size, 1.0F / inverse * size, inverse * size);
+            }
+        },
+        STRIDER {
+            @Override
+            boolean isShaking(LivingEntity entity) {
+                return entity.isFullyFrozen() || ((net.minecraft.world.entity.monster.Strider) entity).isSuffocating();
+            }
+
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                float scale = entity.getAgeScale();
+                poseStack.scale(scale, scale, scale);
+            }
+        },
+        TROPICAL_FISH {
+            @Override
+            void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+                base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+                float angle = 4.3F * Mth.sin(0.6F * bob);
+                poseStack.mulPose(Axis.YP.rotationDegrees(angle));
+                if (!entity.isInWater()) {
+                    poseStack.translate(0.2F, 0.1F, 0.0F);
+                    poseStack.mulPose(Axis.ZP.rotationDegrees(90.0F));
+                }
+            }
+        },
+        VILLAGER {
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                float scale = 0.9375F * entity.getAgeScale();
+                poseStack.scale(scale, scale, scale);
+            }
+        },
+        SCALED_0_9375 {
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                poseStack.scale(0.9375F, 0.9375F, 0.9375F);
+            }
+        },
+        WITHER {
+            @Override
+            void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+                float scale = 2.0F;
+                int invulnerable = ((net.minecraft.world.entity.boss.wither.WitherBoss) entity).getInvulnerableTicks();
+                if (invulnerable > 0) {
+                    scale -= ((float) invulnerable - partialTick) / 220.0F * 0.5F;
+                }
+                poseStack.scale(scale, scale, scale);
+            }
+        },
+        WOLF {
+            @Override
+            float bob(LivingEntity entity, float partialTick) {
+                return ((net.minecraft.world.entity.animal.wolf.Wolf) entity).getTailAngle();
+            }
+        },
+        ZOMBIE_VILLAGER {
+            @Override
+            boolean isShaking(LivingEntity entity) {
+                return entity.isFullyFrozen() || ((net.minecraft.world.entity.monster.zombie.ZombieVillager) entity).isConverting();
+            }
+        };
+
+        /** The scale of 1.21.1 AbstractHorseRenderer (HorseRenderer 1.1, donkey 0.87, mule 0.92, UndeadHorseRenderer 1.0) and GiantMobRenderer (6.0). */
+        private final float fixedScale;
+
+        Kind() {
+            this(Float.NaN);
+        }
+
+        Kind(float fixedScale) {
+            this.fixedScale = fixedScale;
+        }
+
+        /** 1.21.1 LivingEntityRenderer.getBob. */
+        float bob(LivingEntity entity, float partialTick) {
+            return (float) entity.tickCount + partialTick;
+        }
+
+        /** 1.21.1 LivingEntityRenderer.isShaking. */
+        boolean isShaking(LivingEntity entity) {
+            return entity.isFullyFrozen();
+        }
+
+        /** 1.21.1 LivingEntityRenderer.getFlipDegrees. */
+        float flipDegrees() {
+            return 90.0F;
+        }
+
+        /** 1.21.1 LivingEntityRenderer.setupRotations. */
+        void setupRotations(LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+            base(this, entity, poseStack, bob, bodyRot, partialTick, scale);
+        }
+
+        /** 1.21.1 LivingEntityRenderer.scale, or the fixed scale of the horse and giant renderers. */
+        void scale(LivingEntity entity, PoseStack poseStack, float partialTick) {
+            if (!Float.isNaN(this.fixedScale)) {
+                poseStack.scale(this.fixedScale, this.fixedScale, this.fixedScale);
+            }
+        }
+
+        /** 1.21.1 LivingEntityRenderer.render up to its layers: the sleeping offset, entity scale, rotations, flip, scale and 1.501 offset. */
+        final void transform(LivingEntity entity, PoseStack poseStack, float partialTick, LegacyLivingValues values) {
+            if (entity.hasPose(Pose.SLEEPING)) {
+                Direction direction = entity.getBedOrientation();
+                if (direction != null) {
+                    float offset = entity.getEyeHeight(Pose.STANDING) - 0.1F;
+                    poseStack.translate((float) (-direction.getStepX()) * offset, 0.0F, (float) (-direction.getStepZ()) * offset);
+                }
+            }
+            float entityScale = entity.getScale();
+            poseStack.scale(entityScale, entityScale, entityScale);
+            this.setupRotations(entity, poseStack, values.bob(), values.bodyRot(), partialTick, entityScale);
+            poseStack.scale(-1.0F, -1.0F, 1.0F);
+            this.scale(entity, poseStack, partialTick);
+            poseStack.translate(0.0F, -1.501F, 0.0F);
+        }
+
+        /** 1.21.1 PandaRenderer.getAngle. */
+        static float pandaAngle(float from, float to, int next, float partialTick, float limit) {
+            return (float) next < limit ? Mth.lerp(partialTick, from, to) : from;
+        }
+
+        /** 1.21.1 LivingEntityRenderer.setupRotations with a renderer's isShaking and getFlipDegrees. */
+        static void base(Kind kind, LivingEntity entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale) {
+            if (kind.isShaking(entity)) {
+                bodyRot += (float) (Math.cos((double) entity.tickCount * 3.25) * Math.PI * 0.4F);
+            }
+            if (!entity.hasPose(Pose.SLEEPING)) {
+                poseStack.mulPose(Axis.YP.rotationDegrees(180.0F - bodyRot));
+            }
+            if (entity.deathTime > 0) {
+                float fall = ((float) entity.deathTime + partialTick - 1.0F) / 20.0F * 1.6F;
+                fall = Mth.sqrt(fall);
+                if (fall > 1.0F) {
+                    fall = 1.0F;
+                }
+                poseStack.mulPose(Axis.ZP.rotationDegrees(fall * kind.flipDegrees()));
+            } else if (entity.isAutoSpinAttack()) {
+                poseStack.mulPose(Axis.XP.rotationDegrees(-90.0F - entity.getXRot()));
+                poseStack.mulPose(Axis.YP.rotationDegrees(((float) entity.tickCount + partialTick) * -75.0F));
+            } else if (entity.hasPose(Pose.SLEEPING)) {
+                Direction direction = entity.getBedOrientation();
+                float angle = direction != null ? sleepDirectionToRotation(direction) : bodyRot;
+                poseStack.mulPose(Axis.YP.rotationDegrees(angle));
+                poseStack.mulPose(Axis.ZP.rotationDegrees(kind.flipDegrees()));
+                poseStack.mulPose(Axis.YP.rotationDegrees(270.0F));
+            } else if (LegacyLivingValues.isEntityUpsideDown(entity)) {
+                poseStack.translate(0.0F, (entity.getBbHeight() + 0.1F) / scale, 0.0F);
+                poseStack.mulPose(Axis.ZP.rotationDegrees(180.0F));
+            }
+        }
+    }
+
+    /** A 1.21.1 layer as a 26.1.2 layer of a vanilla living renderer. */
+    static final class Adapter<T extends LivingEntity, M extends LegacyEntityModel<T>, S extends LivingEntityRenderState, V extends EntityModel<? super S>>
+        extends RenderLayer<S, V> {
+        private final Parent<T, M> parent;
+        private final LegacyRenderLayer<T, M> layer;
+
+        Adapter(LivingEntityRenderer<?, S, V> renderer, Parent<T, M> parent, LegacyRenderLayer<T, M> layer) {
+            super(renderer);
+            this.parent = parent;
+            this.layer = layer;
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public void submit(PoseStack poseStack, SubmitNodeCollector collector, int lightCoords, S state, float yRot, float xRot) {
+            LivingEntity living = state.getRenderData(ENTITY);
+            // 1.21.1 ran layers only while rendering an entity, and not for a spectator (LivingEntityRenderer.render).
+            if (living == null || living.isSpectator()) {
+                return;
+            }
+            T entity = (T) living;
+            float partialTick = state.partialTick;
+            Parent<T, M> parent = this.parent;
+            Kind kind = parent.kind;
+            // 1.21.1 hooks of the wrapped vanilla renderer: attack time (no override) and bob; another mod's renderer gives its
+            // state's ageInTicks (26.1.2 EntityRenderer#extractRenderState: tickCount + partialTick, the 1.21.1 default getBob).
+            float bob = parent.crossMod ? state.ageInTicks : kind == null ? (float) entity.tickCount + partialTick : kind.bob(entity, partialTick);
+            LegacyLivingValues values = LegacyLivingValues.of(entity, partialTick, entity.getAttackAnim(partialTick), bob,
+                LegacyLivingValues.isEntityUpsideDown(entity));
+            if (parent.viewed != state) {
+                parent.viewer.view(parent.view, state, entity, values);
+                parent.viewed = state;
+            }
+            if (kind != null) {
+                PoseStack.Pose base = state.getRenderData(BASE);
+                if (base == null) {
+                    throw new IllegalStateException("The vanilla renderer submitted a state without its RenderLivingEvent.Pre");
+                }
+                // The 1.21.1 model transform of the 1.21.1 vanilla renderer, from the pose its submit started from.
+                poseStack.pushPose();
+                poseStack.last().set(base);
+                kind.transform(entity, poseStack, partialTick, values);
+            }
+            LegacyEntityBuffers buffers = new LegacyEntityBuffers(collector, state.outlineColor);
+            LivingEntityRenderState previous = parent.current;
+            T previousEntity = parent.currentEntity;
+            LegacySubmissions.Active active = LegacySubmissions.push(state, entity, collector, null, buffers);
+            parent.current = state;
+            parent.currentEntity = entity;
+            try {
+                this.layer.render(poseStack, buffers, lightCoords, entity, values.limbSwing(), values.limbSwingAmount(), partialTick, values.bob(),
+                    values.netHeadYaw(), values.headPitch());
+            } finally {
+                LegacySubmissions.pop(active);
+                parent.current = previous;
+                parent.currentEntity = previousEntity;
+                if (kind != null) {
+                    poseStack.popPose();
+                }
+            }
+            buffers.submit();
+        }
+    }
+}

@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.DefaultDataComponentsBoundEvent;
+
+@EventBusSubscriber(modid = "@MODID@")
+public final class AfterItemComponents {
+    private static final Map<String, Runnable> pending = new LinkedHashMap<>();
+
+    private AfterItemComponents() {}
+
+    public static synchronized void defer(String field, Runnable update) {
+        if (BuiltInRegistries.ITEM.stream().allMatch(item -> item.builtInRegistryHolder().areComponentsBound())) {
+            replace(field, update);
+        } else {
+            pending.put(field, update);
+        }
+    }
+
+    public static synchronized void replace(String field, Runnable update) {
+        pending.remove(field);
+        update.run();
+    }
+
+    @SubscribeEvent
+    public static synchronized void componentsBound(DefaultDataComponentsBoundEvent event) {
+        if (!event.shouldUpdateStaticData()) return;
+        while (!pending.isEmpty()) {
+            var entries = pending.values().iterator();
+            Runnable update = entries.next();
+            entries.remove();
+            update.run();
+        }
+    }
+}

@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @ENTITY_PACKAGE@.LegacyCulling;
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.block.BlockModelRenderState;
+import net.minecraft.client.renderer.entity.EntityRenderer;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionf;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A 1.21.1 immediate entity renderer on the 26.1.2 extract/submit renderer.
+ *
+ * <p>Extraction keeps the live entity and the yaw the 1.21.1 level renderer passed
+ * ({@code lerp(partialTick, yRotO, yRot)}); the light, partial tick, outline color, leash and
+ * name tag are the 26.1.2 extraction of the same frame. The client loop ticks the level before
+ * it extracts a frame and submits that frame before the next tick, so the entity a submission
+ * reads is the entity 1.21.1 read while rendering. Submission runs the source render body into
+ * {@link LegacyEntityBuffers}; the base render body draws what 1.21.1 EntityRenderer.render drew,
+ * the leash and the name tag, through the 26.1.2 leash and name tag features. Culling consults the
+ * 1.21.1 entity culling contract ({@link LegacyCulling}) the source entity carries.
+ */
+public abstract class LegacyEntityRenderer<T extends Entity> extends EntityRenderer<T, LegacyEntityRenderer.State<T>> {
+    private LegacySubmissions.@Nullable Active submission;
+    private @Nullable State<T> offsetState;
+
+    protected LegacyEntityRenderer(EntityRendererProvider.Context context) {
+        super(context);
+    }
+
+    /** The camera orientation 1.21.1 EntityRenderDispatcher.cameraOrientation() answered during the active legacy submission. */
+    public static Quaternionf cameraOrientation() {
+        return LegacySubmissions.cameraOrientation();
+    }
+
+    public abstract Identifier getTextureLocation(T entity);
+
+    /** Optional extraction owned by a source renderer whose immediate body cannot read live entity data in submit. */
+    protected void modporterExtractRenderState(T entity, State<T> state, float partialTicks) {
+    }
+
+    /** The default legacy path; admitted extract/submit contracts override this hook on the source renderer. */
+    protected void modporterSubmitRenderState(T entity, float entityYaw, float partialTick, PoseStack poseStack,
+            MultiBufferSource buffers, int packedLight, State<T> state, SubmitNodeCollector collector) {
+        this.render(entity, entityYaw, partialTick, poseStack, buffers, packedLight);
+    }
+
+    @SuppressWarnings("unchecked")
+    public void render(T entity, float entityYaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight) {
+        LegacySubmissions.Active active = LegacySubmissions.own(this.submission, entity, buffers);
+        LegacySubmissions.leashAndName(active, poseStack, packedLight,
+            (state, pose, collector, camera) -> this.submitNameDisplay((State<T>) state, pose, collector, camera));
+    }
+
+    public Vec3 getRenderOffset(T entity, float partialTick) {
+        State<T> state = this.offsetState;
+        return state != null && state.passengerOffset != null ? state.passengerOffset : Vec3.ZERO;
+    }
+
+    protected boolean shouldShowName(T entity) {
+        return entity.shouldShowName() || entity.hasCustomName() && entity == this.entityRenderDispatcher.crosshairPickEntity;
+    }
+
+    protected float getShadowRadius(T entity) {
+        return this.shadowRadius;
+    }
+
+    @Override
+    protected boolean affectedByCulling(T entity) {
+        return !(entity instanceof LegacyCulling culling && culling.modporterNoCulling()) && super.affectedByCulling(entity);
+    }
+
+    @Override
+    protected AABB getBoundingBoxForCulling(T entity) {
+        return LegacyCulling.cullingBox(entity);
+    }
+
+    @Override
+    public State<T> createRenderState() {
+        return new State<>();
+    }
+
+    @Override
+    public void extractRenderState(T entity, State<T> state, float partialTicks) {
+        super.extractRenderState(entity, state, partialTicks);
+        state.entity = entity;
+        state.entityYaw = Mth.lerp(partialTicks, entity.yRotO, entity.getYRot());
+        this.modporterExtractRenderState(entity, state, partialTicks);
+    }
+
+    @Override
+    protected final boolean shouldShowName(T entity, double distanceToCameraSq) {
+        return this.shouldShowName(entity);
+    }
+
+    @Override
+    protected final float getShadowRadius(State<T> state) {
+        T entity = state.entity;
+        return entity == null ? 0.0F : this.getShadowRadius(entity);
+    }
+
+    @Override
+    public final Vec3 getRenderOffset(State<T> state) {
+        T entity = state.entity;
+        if (entity == null) {
+            return Vec3.ZERO;
+        }
+        State<T> previous = this.offsetState;
+        this.offsetState = state;
+        try {
+            return this.getRenderOffset(entity, state.partialTick);
+        } finally {
+            this.offsetState = previous;
+        }
+    }
+
+    @Override
+    public final void submit(State<T> state, PoseStack poseStack, SubmitNodeCollector collector, CameraRenderState camera) {
+        T entity = state.entity;
+        if (entity == null) {
+            return;
+        }
+        LegacyEntityBuffers buffers = new LegacyEntityBuffers(collector, state.outlineColor);
+        LegacySubmissions.Active previous = this.submission;
+        LegacySubmissions.Active active = LegacySubmissions.push(state, entity, collector, camera, buffers);
+        this.submission = active;
+        try {
+            this.modporterSubmitRenderState(entity, state.entityYaw, state.partialTick, poseStack, buffers, state.lightCoords, state, collector);
+        } finally {
+            LegacySubmissions.pop(active);
+            this.submission = previous;
+        }
+        buffers.submit();
+    }
+
+    public static class State<T extends Entity> extends EntityRenderState implements LegacySubmissions.Yawed {
+        public @Nullable T entity;
+        public float entityYaw;
+        /** Raw integer fuse captured by an admitted primed-TNT-style renderer. */
+        public int modporterRawFuse;
+        /** Block model resolved during extraction; null for every other legacy renderer. */
+        public @Nullable BlockModelRenderState modporterFuseBlockModel;
+
+        @Override
+        public void modporterYaw(float yaw) {
+            this.entityYaw = yaw;
+        }
+    }
+}

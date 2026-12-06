@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.modporter"
-version = "0.4.0"
+version = "0.5.0"
 
 repositories {
     mavenCentral()
@@ -17,6 +17,7 @@ val testKitRuntimeOnly by configurations.creating
 val javaParserVersion = "3.26.4"
 
 dependencies {
+    runtimeOnly(project(path = ":backend-neoforge-2612", configuration = "shadow"))
     // Java AST parsing
     implementation("com.github.javaparser:javaparser-core:$javaParserVersion")
     implementation("com.github.javaparser:javaparser-symbol-solver-core:$javaParserVersion")

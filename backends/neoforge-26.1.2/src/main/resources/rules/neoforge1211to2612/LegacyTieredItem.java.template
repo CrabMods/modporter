@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ToolMaterial;
+
+/**
+ * Source-visible 1.21.1 TieredItem#getTier for tools whose 26.1.2 durability, repair, enchantment,
+ * tool and weapon components come from Item.Properties#tool, #pickaxe or #sword.
+ */
+public class LegacyTieredItem extends Item {
+    /** Marks the 1.21.1 TieredItem(Tier, Item.Properties) constructor contract. */
+    public enum TieredProperties { APPLY }
+
+    private final ToolMaterial modporterTier;
+
+    public LegacyTieredItem(ToolMaterial tier, Item.Properties properties) {
+        super(properties);
+        this.modporterTier = tier;
+    }
+
+    /**
+     * 1.21.1 TieredItem: durability(tier.getUses()) on the source properties, enchantability from
+     * tier.getEnchantmentValue() and repair by tier.getRepairIngredient(); 26.1.2 ToolMaterial carries the
+     * same values as durability, enchantable and repairable components. A tier value of 0 or less enchanted nothing in
+     * 1.21.1 (EnchantmentHelper#selectEnchantment 560); 26.1.2 Enchantable takes only positive values, and no
+     * ENCHANTABLE is the same answer (as for vanilla flint and steel or shield).
+     */
+    public LegacyTieredItem(ToolMaterial tier, Item.Properties properties, TieredProperties contract) {
+        super(enchantable(properties.durability(tier.durability()).repairable(tier.repairItems()), tier.enchantmentValue()));
+        this.modporterTier = tier;
+    }
+
+    private static Item.Properties enchantable(Item.Properties properties, int value) {
+        return value > 0 ? properties.enchantable(value) : properties;
+    }
+
+    public ToolMaterial getTier() {
+        return this.modporterTier;
+    }
+
+    /**
+     * 1.21.1 TieredItem#isValidRepairItem (TieredItem 21-23): the tier field's repair ingredient, which 26.1.2
+     * ToolMaterial carries as its repair tag. A source repair predicate's super call reads it here.
+     */
+    protected final boolean modporterTierRepairs(ItemStack repair) {
+        return repair.is(this.modporterTier.repairItems());
+    }
+}

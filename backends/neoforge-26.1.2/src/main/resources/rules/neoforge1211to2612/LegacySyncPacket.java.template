@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.network.packet.SyncPacket (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import java.util.UUID;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.world.item.ItemStack;
+import org.apache.commons.lang3.tuple.Triple;
+
+public abstract class @CLASS@ implements CustomPacketPayload {
+    protected final String key;
+    protected final @INBT_SYNCHABLE@.Type type;
+    protected final Object value;
+
+    public @CLASS@(Triple<String, @INBT_SYNCHABLE@.Type, Object> values) {
+        this(values.getLeft(), values.getMiddle(), values.getRight());
+    }
+
+    public @CLASS@(String key, @INBT_SYNCHABLE@.Type type, Object value) {
+        this.key = key;
+        this.type = type;
+        this.value = value;
+    }
+
+    public void write(RegistryFriendlyByteBuf buffer) {
+        buffer.writeUtf(this.key);
+        buffer.writeInt(this.type.ordinal());
+        if (this.value != null) {
+            buffer.writeBoolean(true);
+            switch (this.type) {
+                case INT -> buffer.writeInt((Integer) this.value);
+                case FLOAT -> buffer.writeFloat((Float) this.value);
+                case DOUBLE -> buffer.writeDouble((Double) this.value);
+                case BOOLEAN -> buffer.writeBoolean((Boolean) this.value);
+                case UUID -> buffer.writeUUID((UUID) this.value);
+                case ITEM_STACK -> ItemStack.STREAM_CODEC.encode(buffer, (ItemStack) this.value);
+                case COMPOUND_TAG -> buffer.writeNbt((CompoundTag) this.value);
+            }
+        } else {
+            buffer.writeBoolean(false);
+        }
+    }
+
+    public static Triple<String, @INBT_SYNCHABLE@.Type, Object> decodeValues(RegistryFriendlyByteBuf buffer) {
+        String key = buffer.readUtf();
+        int ordinal = buffer.readInt();
+        @INBT_SYNCHABLE@.Type type = @INBT_SYNCHABLE@.Type.values()[ordinal];
+        Object value = null;
+        boolean hasValue = buffer.readBoolean();
+        if (hasValue) {
+            value = switch (type) {
+                case INT -> buffer.readInt();
+                case FLOAT -> buffer.readFloat();
+                case DOUBLE -> buffer.readDouble();
+                case BOOLEAN -> buffer.readBoolean();
+                case UUID -> buffer.readUUID();
+                case ITEM_STACK -> ItemStack.STREAM_CODEC.decode(buffer);
+                case COMPOUND_TAG -> buffer.readNbt();
+            };
+        }
+        return Triple.of(key, type, value);
+    }
+}

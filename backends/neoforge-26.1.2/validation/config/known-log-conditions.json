@@ -1,0 +1,983 @@
+{
+  "schemaVersion": 3,
+  "context": {
+    "minecraftVersion": "26.1.2",
+    "neoForgeVersion": "26.1.2.126",
+    "evidenceRun": "59f24eae-72d3-487b-b0ab-0909d90f5080",
+    "baselineLogSha256": "eaebb1a73605e5c8a52ce4c713e94a706f501d7d2472b481f43d96740f14cc68",
+    "baselineHarnessSha256": "bc49882eb9c4a783cc150628978c327a85c40162997caa8bf860f6b01c0b86f9",
+    "clientBaselineRun": "b19087bc-ff52-45ed-963b-cd556ddd0ef9",
+    "clientBaselineLogSha256": "002412847e784461267d6bb65c69a1c53f3e1c0756285cfbdd2b36b8575d849a",
+    "clientBaselineHarnessSha256": "1564c7621b2ba151137c0c62030ef2d3e360a982af10db9be5d979a50202a9d5"
+  },
+  "conditions": [
+    {
+      "id": "vanilla-2612-command-ambiguity-1",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]",
+      "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
+      "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-command-ambiguity-2",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, targets] with inputs: [0.1 -0.5 .9, 0 0 0]",
+      "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
+      "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-command-ambiguity-3",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/Commands]: Ambiguity between arguments [teleport, destination] and [teleport, targets] with inputs: [Player, 0123, @e, dd12be42-52a9-4a91-a8a1-11c01849e498]",
+      "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
+      "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-command-ambiguity-4",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/Commands]: Ambiguity between arguments [teleport, targets] and [teleport, destination] with inputs: [Player, 0123, dd12be42-52a9-4a91-a8a1-11c01849e498]",
+      "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
+      "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-command-ambiguity-5",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/Commands]: Ambiguity between arguments [teleport, targets, location] and [teleport, targets, destination] with inputs: [0.1 -0.5 .9, 0 0 0]",
+      "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
+      "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-command-ambiguity-6",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/Commands]: Ambiguity between arguments [time, set, time] and [time, set, timemarker] with inputs: [0, 0s, 0d, 0t]",
+      "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
+      "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-command-ambiguity-7",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/Commands]: Ambiguity between arguments [time, set, timemarker] and [time, set, time] with inputs: [012]",
+      "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
+      "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-command-ambiguity-8",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/Commands]: Ambiguity between arguments [time, of, clock, set, time] and [time, of, clock, set, timemarker] with inputs: [0, 0s, 0d, 0t]",
+      "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
+      "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-command-ambiguity-9",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/Commands]: Ambiguity between arguments [time, of, clock, set, timemarker] and [time, of, clock, set, time] with inputs: [012]",
+      "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
+      "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-command-ambiguity-10",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/Commands]: Ambiguity between arguments [waypoint, modify, waypoint, color, reset] and [waypoint, modify, waypoint, color, color] with inputs: [reset]",
+      "provenance": "build/vanilla-command-baseline/logs/latest.log; target candidate absent; baseline session 59f24eae-72d3-487b-b0ab-0909d90f5080",
+      "reason": "Exact vanilla command-tree ambiguity reproduced on the pinned Minecraft 26.1.2 / NeoForge 26.1.2.126 SDK with only the controller mod."
+    },
+    {
+      "id": "vanilla-2612-client-diagnostic-11",
+      "lanes": [
+        "client"
+      ],
+      "matchKind": "suffix",
+      "value": "[mojang/GlProgram]: neoforge:pipeline/item_cutout_unlit shader program does not use sampler Sampler2 defined in the pipeline. This might be a bug.",
+      "provenance": "build/vanilla-client-baseline/logs/latest.log; target candidate absent; session b19087bc-ff52-45ed-963b-cd556ddd0ef9",
+      "reason": "Exact target SDK renderer/offline-development diagnostic independently reproduced without the candidate mod."
+    },
+    {
+      "id": "vanilla-2612-client-diagnostic-12",
+      "lanes": [
+        "client"
+      ],
+      "matchKind": "suffix",
+      "value": "[mojang/GlProgram]: neoforge:pipeline/item_translucent_unlit shader program does not use sampler Sampler2 defined in the pipeline. This might be a bug.",
+      "provenance": "build/vanilla-client-baseline/logs/latest.log; target candidate absent; session b19087bc-ff52-45ed-963b-cd556ddd0ef9",
+      "reason": "Exact target SDK renderer/offline-development diagnostic independently reproduced without the candidate mod."
+    },
+    {
+      "id": "vanilla-2612-client-diagnostic-13",
+      "lanes": [
+        "client"
+      ],
+      "matchKind": "suffix",
+      "value": "[minecraft/ClientPacketListener]: Ignoring chat session from Dev due to missing Services public key",
+      "provenance": "build/vanilla-client-baseline/logs/latest.log; target candidate absent; session b19087bc-ff52-45ed-963b-cd556ddd0ef9",
+      "reason": "Exact target SDK renderer/offline-development diagnostic independently reproduced without the candidate mod."
+    },
+    {
+      "id": "vanilla-server-overload-warning",
+      "lanes": [
+        "server",
+        "client",
+        "gametest"
+      ],
+      "matchKind": "regex",
+      "value": "^\\[\\d{2}:\\d{2}:\\d{2}\\] \\[Server thread/WARN\\] \\[minecraft/MinecraftServer\\]: Can't keep up! Is the server overloaded\\? Running \\d+ms or \\d+ ticks behind$",
+      "provenance": "Vanilla MinecraftServer tick-loop overload warning, the same format string in both versions: 1.21.1 net/minecraft/server/MinecraftServer.java line 692 (sources sha256 b906c6597095e206ade6a9db34f76993f667bdf2bfacaeca793ba9ce14e568ed) and 26.1.2 net/minecraft/server/MinecraftServer.java line 758 (minecraft-patched-26.1.2.126-sources.jar entry sha256 6965ad31e746e1cadcf3c99d3d73e60a1fd360a3a43b7547993b5e0efee1dd5e): LOGGER.warn(\"Can't keep up! Is the server overloaded? Running {}ms or {} ticks behind\", behind / NANOSECONDS_PER_MILLISECOND, ticks), logged on the server thread when the tick loop falls more than OVERLOADED_THRESHOLD_NANOS + 20 ticks behind; source excerpts S:/modporter-2612/evidence/runtime-lag-warning/minecraftserver-source.json (sha256 50524bba95e38735232f3047cdd8ab9a8311b7f0c5a1266731a5dae20b4e54d5); observed under machine load in the lib-mmlib-lib4c2 GameTest lane, S:/modporter-2612/evidence/runtime-lag-warning/lib-mmlib-lib4c2-gametest-runtime.log line 61 (sha256 fafea6a5da3c7b7653f853772efa1442d8b82e65c5e1f5bd7474a3a6f81fa6ff); console form [HH:mm:ss] [Server thread/WARN] [minecraft/MinecraftServer] of the 26.1.2 validation runtime log",
+      "reason": "Lag warnings do not count (the user's standing rule; lead decision round 5B, decision 4). The vanilla server reports its own tick timing under machine load, independent of the ported code. Only exactly this vanilla line is accepted: the server thread, the WARN level, the MinecraftServer logger and the literal format with two integers.",
+      "reportNote": "Platform condition: vanilla's \"Can't keep up!\" tick-lag warning (MinecraftServer, identical in 1.21.1 and 26.1.2) was logged under machine load; per the user's standing rule lag warnings do not count, and the line is not evidence about the port."
+    },
+    {
+      "id": "datagen-dev-sodium-workarounds-applied",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [Sodium-Workarounds/]: Sodium has applied one or more workarounds to prevent crashes or other issues on your system: [NVIDIA_THREADED_OPTIMIZATIONS_BROKEN]",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 12 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76); control data run: S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log line 12 (sha256 ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a), hidden owned session S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/session.json, record S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/datagen-control.json, plan S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/plan.json: NeoForge 26.1.2.126, clientData, FML 11.0.15 (CLIENT in DEV), the pinned development-only JARs maven.modrinth:sodium:zg4YQ9EL and maven.modrinth:iris:qE5Y7GrZ by sha256, and only the empty generated mod modporter_datagen_control (no code); every audited run needs its own control record (modporter.datagen-control-run.v1); replaces the earlier 1.21.1 jar-code-path baseline (renamed enum constant NVIDIA_THREADED_OPTIMIZATIONS -> NVIDIA_THREADED_OPTIMIZATIONS_BROKEN) by lead decision round 4B; attribution: logger Sodium-Workarounds plus the devDependency.jarEvidence strings in maven.modrinth:sodium:zg4YQ9EL (0.9.2+mc26.1.2), S:/modporter-2612/evidence/datagen-dev-dependency-warn/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A; condition (c) by the control data run, lead decision round 4B). The line appears verbatim in the control data run: platform and pinned development environment, independent of the ported code.",
+      "devDependency": {
+        "modId": "sodium",
+        "coordinate": "maven.modrinth:sodium:zg4YQ9EL",
+        "version": "0.9.2+mc26.1.2",
+        "jarSha256": "e760fb2ad8bacd8e706f71e78e48f9d93a5c66a4d5976e4db053abebf9f08252",
+        "logger": "Sodium-Workarounds",
+        "jarEvidence": [
+          {
+            "entry": "net/caffeinemc/mods/sodium/client/compatibility/workarounds/Workarounds.class",
+            "contains": "Sodium has applied one or more workarounds to prevent crashes or other issues on your system: [{}]"
+          },
+          {
+            "entry": "net/caffeinemc/mods/sodium/client/compatibility/workarounds/Workarounds.class",
+            "contains": "Sodium-Workarounds"
+          },
+          {
+            "entry": "net/caffeinemc/mods/sodium/client/compatibility/workarounds/Workarounds$Reference.class",
+            "contains": "NVIDIA_THREADED_OPTIMIZATIONS_BROKEN"
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 12
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log",
+          "logSha256": "ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a",
+          "line": 12,
+          "text": "[21Nov2026 14:07:49.460] [main/WARN] [Sodium-Workarounds/]: Sodium has applied one or more workarounds to prevent crashes or other issues on your system: [NVIDIA_THREADED_OPTIMIZATIONS_BROKEN]"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-sodium-workarounds-advice",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [Sodium-Workarounds/]: This is not necessarily an issue, but it may result in certain features or optimizations being disabled. You can sometimes fix these issues by upgrading your graphics driver.",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 13 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76); control data run: S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log line 13 (sha256 ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a), hidden owned session S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/session.json, record S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/datagen-control.json, plan S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/plan.json: NeoForge 26.1.2.126, clientData, FML 11.0.15 (CLIENT in DEV), the pinned development-only JARs maven.modrinth:sodium:zg4YQ9EL and maven.modrinth:iris:qE5Y7GrZ by sha256, and only the empty generated mod modporter_datagen_control (no code); every audited run needs its own control record (modporter.datagen-control-run.v1); every control data run so far logged the line verbatim exactly once: S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log line 13 (sha256 ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a); S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4c/control-datagen-latest.log line 13 (sha256 3c0330bd6306205b8c7d153ffb6f3d7c5c482a52b4081e82938d105f08cec776); S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4c2/control-datagen-latest.log line 13 (sha256 9c7df6d8b681557cab833010e9d7448de5ffbcf5846d041a168ff8a2e914a092); S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4c3/control-datagen-latest.log line 13 (sha256 0ffc83829019aea008ca7e2958c53b3aa3cefd8871de1c3bd50c187ad68babcb); switched from the 1.21.1 jar-code-path baseline to control-run by lead decision round 5B (decision 3), the code-path evidence kept as devDependency.baseline1211.secondary (maven.modrinth:sodium:mc1.21-0.6.0-beta.2-neoforge, jar sha256 722aebb60f85c9658d7076b703b344a855c21a5f3c475e6d664548b22c27ee48); attribution: logger Sodium-Workarounds plus the devDependency.jarEvidence strings in maven.modrinth:sodium:zg4YQ9EL (0.9.2+mc26.1.2), S:/modporter-2612/evidence/datagen-dev-dependency-warn/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A; condition (c) by the control data run, lead decision round 5B). The line appears verbatim in the control data run: platform and pinned development environment, independent of the ported code. The 1.21.1 build of the same dependency contains the same code path (secondary evidence).",
+      "devDependency": {
+        "modId": "sodium",
+        "coordinate": "maven.modrinth:sodium:zg4YQ9EL",
+        "version": "0.9.2+mc26.1.2",
+        "jarSha256": "e760fb2ad8bacd8e706f71e78e48f9d93a5c66a4d5976e4db053abebf9f08252",
+        "logger": "Sodium-Workarounds",
+        "jarEvidence": [
+          {
+            "entry": "net/caffeinemc/mods/sodium/client/compatibility/workarounds/Workarounds.class",
+            "contains": "This is not necessarily an issue, but it may result in certain features or optimizations being disabled. You can sometimes fix these issues by upgrading your graphics driver."
+          },
+          {
+            "entry": "net/caffeinemc/mods/sodium/client/compatibility/workarounds/Workarounds.class",
+            "contains": "Sodium-Workarounds"
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 13
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log",
+          "logSha256": "ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a",
+          "line": 13,
+          "text": "[21Nov2026 14:07:49.484] [main/WARN] [Sodium-Workarounds/]: This is not necessarily an issue, but it may result in certain features or optimizations being disabled. You can sometimes fix these issues by upgrading your graphics driver.",
+          "secondary": {
+            "kind": "jar-code-path",
+            "coordinate": "maven.modrinth:sodium:mc1.21-0.6.0-beta.2-neoforge",
+            "jarSha256": "722aebb60f85c9658d7076b703b344a855c21a5f3c475e6d664548b22c27ee48",
+            "jarEvidence": [
+              {
+                "entry": "META-INF/jarjar/net.caffeinemc.mods.sodium-neoforge-0.6.0-beta.2+mc1.21.1-service.jar!net/caffeinemc/mods/sodium/client/compatibility/workarounds/Workarounds.class",
+                "contains": "This is not necessarily an issue, but it may result in certain features or optimizations being disabled. You can sometimes fix these issues by upgrading your graphics driver."
+              },
+              {
+                "entry": "META-INF/jarjar/net.caffeinemc.mods.sodium-neoforge-0.6.0-beta.2+mc1.21.1-service.jar!net/caffeinemc/mods/sodium/client/compatibility/workarounds/Workarounds.class",
+                "contains": "Sodium-Workarounds"
+              },
+              {
+                "entry": "META-INF/jarjar/net.caffeinemc.mods.sodium-neoforge-0.6.0-beta.2+mc1.21.1-service.jar!META-INF/services/net.neoforged.neoforgespi.earlywindow.GraphicsBootstrapper",
+                "contains": "net.caffeinemc.mods.sodium.service.SodiumWorkarounds"
+              }
+            ],
+            "note": "Same code path and the same literal message: Workarounds.init logs it right after the applied-workarounds line. The 1.21.1 data run (forgedatauserdev) does not start the GraphicsBootstrapper service that runs it; the ported clientData() run does. javap: S:/modporter-2612/evidence/datagen-dev-dependency-warn/sodium-1.21.1-workarounds-javap.txt"
+          }
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-sodium-workaround-cleanup-timeout",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [Sodium-Workarounds/]: Timed out waiting for NeoForge's early renderer; restoring graphics driver workaround environment changes now",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib4c, S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4c/candidate-datagen-latest.log line 56 (sha256 e5eb6cddcacc7d93c61b0e7255e1da14826e8f7094b6f6ddd1e8d4a7f4c8a4fe); control data run: S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4c/control-datagen-latest.log line 56 (sha256 3c0330bd6306205b8c7d153ffb6f3d7c5c482a52b4081e82938d105f08cec776), hidden owned session S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4c/control-session.json, record S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4c/datagen-control.json, plan S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4c/datagen-control-plan.json: NeoForge 26.1.2.126, clientData, FML 11.0.15 (CLIENT in DEV), the pinned development-only JARs maven.modrinth:sodium:zg4YQ9EL and maven.modrinth:iris:qE5Y7GrZ by sha256, and only the empty generated mod modporter_datagen_control (no code); every audited run needs its own control record (modporter.datagen-control-run.v1); attribution: logger Sodium-Workarounds plus the devDependency.jarEvidence strings in maven.modrinth:sodium:zg4YQ9EL (0.9.2+mc26.1.2): the graphics bootstrapper SodiumWorkarounds starts the daemon thread sodium-workaround-cleanup, which polls ImmediateWindowHandler.provider for the early window renderer and logs this line when EARLY_WINDOW_RESTORE_TIMEOUT_NANOS (30 s in these logs) passes; a headless data run never starts that renderer, so the line appears exactly when the run lasts past the timeout (lib-mmlib-lib4a ended within 13 s and has no such line); development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A; condition (c) by the control data run, lead decision round 4B). The line appears verbatim in the control data run: platform and pinned development environment, independent of the ported code. It depends on the run outlasting Sodium's early-renderer timeout, so a run passes only when its own control run logged it as often.",
+      "devDependency": {
+        "modId": "sodium",
+        "coordinate": "maven.modrinth:sodium:zg4YQ9EL",
+        "version": "0.9.2+mc26.1.2",
+        "jarSha256": "e760fb2ad8bacd8e706f71e78e48f9d93a5c66a4d5976e4db053abebf9f08252",
+        "logger": "Sodium-Workarounds",
+        "jarEvidence": [
+          {
+            "entry": "net/caffeinemc/mods/sodium/service/SodiumWorkarounds.class",
+            "contains": "Timed out waiting for NeoForge's early renderer; restoring graphics driver workaround environment changes now"
+          },
+          {
+            "entry": "net/caffeinemc/mods/sodium/service/SodiumWorkarounds.class",
+            "contains": "sodium-workaround-cleanup"
+          },
+          {
+            "entry": "net/caffeinemc/mods/sodium/service/SodiumWorkarounds.class",
+            "contains": "Sodium-Workarounds"
+          },
+          {
+            "entry": "net/caffeinemc/mods/sodium/service/SodiumWorkarounds.class",
+            "contains": "net.neoforged.fml.loading.ImmediateWindowHandler"
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4c/candidate-datagen-latest.log",
+          "sha256": "e5eb6cddcacc7d93c61b0e7255e1da14826e8f7094b6f6ddd1e8d4a7f4c8a4fe",
+          "line": 56
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4c/control-datagen-latest.log",
+          "logSha256": "3c0330bd6306205b8c7d153ffb6f3d7c5c482a52b4081e82938d105f08cec776",
+          "line": 56,
+          "text": "[21Nov2026 16:08:13.115] [sodium-workaround-cleanup/WARN] [Sodium-Workarounds/]: Timed out waiting for NeoForge's early renderer; restoring graphics driver workaround environment changes now"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-refmap-main",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Reference map 'iris.refmap.json' for mixins.iris.json could not be read. If this is a development environment you can ignore this message",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 45 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76); 1.21.1: line 17 of S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log (sha256 0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487), the same input's own data run in a private copy, hidden owned session S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-session.json; attribution: logger mixin plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-dev-dependency-warn/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A). The same line appears verbatim in the same input's 1.21.1 data run.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config = \"mixins.iris.json\""
+          },
+          {
+            "entry": "mixins.iris.json",
+            "contains": "\"refmap\": \"iris.refmap.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 45
+        },
+        "baseline1211": {
+          "kind": "verbatim-log-line",
+          "log": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log",
+          "logSha256": "0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487",
+          "line": 17,
+          "text": "[18Nov2026 19:22:02.116] [main/WARN] [mixin/]: Reference map 'iris.refmap.json' for mixins.iris.json could not be read. If this is a development environment you can ignore this message"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-refmap-vertexformat",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Reference map 'iris.refmap.json' for mixins.iris.vertexformat.json could not be read. If this is a development environment you can ignore this message",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 46 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76); 1.21.1: line 19 of S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log (sha256 0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487), the same input's own data run in a private copy, hidden owned session S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-session.json; attribution: logger mixin plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-dev-dependency-warn/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A). The same line appears verbatim in the same input's 1.21.1 data run.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config = \"mixins.iris.vertexformat.json\""
+          },
+          {
+            "entry": "mixins.iris.vertexformat.json",
+            "contains": "\"refmap\": \"iris.refmap.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 46
+        },
+        "baseline1211": {
+          "kind": "verbatim-log-line",
+          "log": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log",
+          "logSha256": "0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487",
+          "line": 19,
+          "text": "[18Nov2026 19:22:02.118] [main/WARN] [mixin/]: Reference map 'iris.refmap.json' for mixins.iris.vertexformat.json could not be read. If this is a development environment you can ignore this message"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-refmap-compat-sodium",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Reference map 'iris.refmap.json' for mixins.iris.compat.sodium.json could not be read. If this is a development environment you can ignore this message",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 47 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76); 1.21.1: line 21 of S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log (sha256 0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487), the same input's own data run in a private copy, hidden owned session S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-session.json; attribution: logger mixin plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-dev-dependency-warn/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A). The same line appears verbatim in the same input's 1.21.1 data run.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config = \"mixins.iris.compat.sodium.json\""
+          },
+          {
+            "entry": "mixins.iris.compat.sodium.json",
+            "contains": "\"refmap\": \"iris.refmap.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 47
+        },
+        "baseline1211": {
+          "kind": "verbatim-log-line",
+          "log": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log",
+          "logSha256": "0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487",
+          "line": 21,
+          "text": "[18Nov2026 19:22:02.120] [main/WARN] [mixin/]: Reference map 'iris.refmap.json' for mixins.iris.compat.sodium.json could not be read. If this is a development environment you can ignore this message"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-sodium-force-disable-sky-level-renderer",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [Sodium/]: Force-disabling mixin 'features.render.world.sky.LevelRendererMixin' as rule 'mixin.features.render.world.sky' (added by mods [iris]) disables it and children",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 48 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76); 1.21.1: line 26 of S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log (sha256 0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487), the same input's own data run in a private copy, hidden owned session S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-session.json; attribution: logger Sodium plus the devDependency.jarEvidence strings in maven.modrinth:sodium:zg4YQ9EL (0.9.2+mc26.1.2), S:/modporter-2612/evidence/datagen-dev-dependency-warn/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A). The same line appears verbatim in the same input's 1.21.1 data run.",
+      "devDependency": {
+        "modId": "sodium",
+        "coordinate": "maven.modrinth:sodium:zg4YQ9EL",
+        "version": "0.9.2+mc26.1.2",
+        "jarSha256": "e760fb2ad8bacd8e706f71e78e48f9d93a5c66a4d5976e4db053abebf9f08252",
+        "logger": "Sodium",
+        "jarEvidence": [
+          {
+            "entry": "META-INF/jarjar/net.caffeinemc.sodium-neoforge-0.9.2+mc26.1.2-mod.jar!net/caffeinemc/mods/sodium/mixin/SodiumMixinPlugin.class",
+            "contains": "Force-disabling mixin"
+          },
+          {
+            "entry": "META-INF/jarjar/net.caffeinemc.sodium-neoforge-0.9.2+mc26.1.2-mod.jar!sodium-common.mixins.json",
+            "contains": "features.render.world.sky.LevelRendererMixin"
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 48
+        },
+        "baseline1211": {
+          "kind": "verbatim-log-line",
+          "log": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log",
+          "logSha256": "0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487",
+          "line": 26,
+          "text": "[18Nov2026 19:22:02.357] [main/WARN] [Sodium/]: Force-disabling mixin 'features.render.world.sky.LevelRendererMixin' as rule 'mixin.features.render.world.sky' (added by mods [iris]) disables it and children"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-absent-compat-target-renderflame",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Error loading class: mekanism/client/render/entity/RenderFlame (java.lang.ClassNotFoundException: mekanism.client.render.entity.RenderFlame)",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 51 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76); 1.21.1: line 31 of S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log (sha256 0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487), the same input's own data run in a private copy, hidden owned session S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-session.json; attribution: logger mixin plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-dev-dependency-warn/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A). The same line appears verbatim in the same input's 1.21.1 data run.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "net/irisshaders/iris/mixin/forge/MixinRenderFlame.class",
+            "contains": "mekanism/client/render/entity/RenderFlame"
+          },
+          {
+            "entry": "mixins.iris.forge.json",
+            "contains": "\"MixinRenderFlame\""
+          },
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config = \"mixins.iris.forge.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 51
+        },
+        "baseline1211": {
+          "kind": "verbatim-log-line",
+          "log": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log",
+          "logSha256": "0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487",
+          "line": 31,
+          "text": "[18Nov2026 19:22:03.222] [main/WARN] [mixin/]: Error loading class: mekanism/client/render/entity/RenderFlame (java.lang.ClassNotFoundException: mekanism.client.render.entity.RenderFlame)"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-absent-compat-target-rendermekasuit",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Error loading class: mekanism/client/render/armor/MekaSuitArmor (java.lang.ClassNotFoundException: mekanism.client.render.armor.MekaSuitArmor)",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 52 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76); 1.21.1: line 32 of S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log (sha256 0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487), the same input's own data run in a private copy, hidden owned session S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-session.json; attribution: logger mixin plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-dev-dependency-warn/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A). The same line appears verbatim in the same input's 1.21.1 data run.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "net/irisshaders/iris/mixin/forge/MixinRenderMekasuit.class",
+            "contains": "mekanism/client/render/armor/MekaSuitArmor"
+          },
+          {
+            "entry": "mixins.iris.forge.json",
+            "contains": "\"MixinRenderMekasuit\""
+          },
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config = \"mixins.iris.forge.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 52
+        },
+        "baseline1211": {
+          "kind": "verbatim-log-line",
+          "log": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log",
+          "logSha256": "0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487",
+          "line": 32,
+          "text": "[18Nov2026 19:22:03.224] [main/WARN] [mixin/]: Error loading class: mekanism/client/render/armor/MekaSuitArmor (java.lang.ClassNotFoundException: mekanism.client.render.armor.MekaSuitArmor)"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-absent-compat-target-vboie",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Error loading class: blusunrize/immersiveengineering/client/utils/IEGLShaders (java.lang.ClassNotFoundException: blusunrize.immersiveengineering.client.utils.IEGLShaders)",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 54 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76); 1.21.1: line 33 of S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log (sha256 0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487), the same input's own data run in a private copy, hidden owned session S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-session.json; attribution: logger mixin plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-dev-dependency-warn/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A). The same line appears verbatim in the same input's 1.21.1 data run.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "net/irisshaders/iris/mixin/forge/MixinVBOIE.class",
+            "contains": "blusunrize/immersiveengineering/client/utils/IEGLShaders"
+          },
+          {
+            "entry": "mixins.iris.forge.json",
+            "contains": "\"MixinVBOIE\""
+          },
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config = \"mixins.iris.forge.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 54
+        },
+        "baseline1211": {
+          "kind": "verbatim-log-line",
+          "log": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-1.21.1-datagen-latest.log",
+          "logSha256": "0aa985b06035cac71fadf09fa7277db0a6587b799777af665fc339d6652d6487",
+          "line": 33,
+          "text": "[18Nov2026 19:22:03.227] [main/WARN] [mixin/]: Error loading class: blusunrize/immersiveengineering/client/utils/IEGLShaders (java.lang.ClassNotFoundException: blusunrize.immersiveengineering.client.utils.IEGLShaders)"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-absent-compat-target-cable-facades",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Error loading class: com/portingdeadmods/cable_facades/events/GameClientEvents$2 (java.lang.ClassNotFoundException: com.portingdeadmods.cable_facades.events.GameClientEvents$2)",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 49 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76), the same line in lib-mmlib-lib4a; control data run: S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log line 49 (sha256 ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a), hidden owned session S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/session.json, record S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/datagen-control.json, plan S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/plan.json: NeoForge 26.1.2.126, clientData, FML 11.0.15 (CLIENT in DEV), the pinned development-only JARs maven.modrinth:sodium:zg4YQ9EL and maven.modrinth:iris:qE5Y7GrZ by sha256, and only the empty generated mod modporter_datagen_control (no code); every audited run needs its own control record (modporter.datagen-control-run.v1); attribution: logger mixin plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A; condition (c) by the control data run, lead decision round 4B). The line appears verbatim in the control data run: platform and pinned development environment, independent of the ported code.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "net/irisshaders/iris/mixin/forge/MixinGameClientEvents.class",
+            "contains": "com/portingdeadmods/cable_facades/events/GameClientEvents$2"
+          },
+          {
+            "entry": "mixins.iris.forge.json",
+            "contains": "\"MixinGameClientEvents\""
+          },
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config = \"mixins.iris.forge.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 49
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log",
+          "logSha256": "ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a",
+          "line": 49,
+          "text": "[21Nov2026 14:08:01.998] [main/WARN] [mixin/]: Error loading class: com/portingdeadmods/cable_facades/events/GameClientEvents$2 (java.lang.ClassNotFoundException: com.portingdeadmods.cable_facades.events.GameClientEvents$2)"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-absent-compat-target-goo-block",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Error loading class: com/direwolf20/justdirethings/client/renderers/OurRenderTypes (java.lang.ClassNotFoundException: com.direwolf20.justdirethings.client.renderers.OurRenderTypes)",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 50 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76), the same line in lib-mmlib-lib4a; control data run: S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log line 50 (sha256 ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a), hidden owned session S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/session.json, record S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/datagen-control.json, plan S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/plan.json: NeoForge 26.1.2.126, clientData, FML 11.0.15 (CLIENT in DEV), the pinned development-only JARs maven.modrinth:sodium:zg4YQ9EL and maven.modrinth:iris:qE5Y7GrZ by sha256, and only the empty generated mod modporter_datagen_control (no code); every audited run needs its own control record (modporter.datagen-control-run.v1); attribution: logger mixin plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A; condition (c) by the control data run, lead decision round 4B). The line appears verbatim in the control data run: platform and pinned development environment, independent of the ported code.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "net/irisshaders/iris/mixin/forge/MixinGooBlock.class",
+            "contains": "com/direwolf20/justdirethings/client/renderers/OurRenderTypes"
+          },
+          {
+            "entry": "mixins.iris.forge.json",
+            "contains": "\"MixinGooBlock\""
+          },
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config = \"mixins.iris.forge.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 50
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log",
+          "logSha256": "ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a",
+          "line": 50,
+          "text": "[21Nov2026 14:08:02.007] [main/WARN] [mixin/]: Error loading class: com/direwolf20/justdirethings/client/renderers/OurRenderTypes (java.lang.ClassNotFoundException: com.direwolf20.justdirethings.client.renderers.OurRenderTypes)"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-absent-compat-target-rendersps",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Error loading class: mekanism/client/render/lib/effect/BillboardingEffectRenderer (java.lang.ClassNotFoundException: mekanism.client.render.lib.effect.BillboardingEffectRenderer)",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 53 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76), the same line in lib-mmlib-lib4a; control data run: S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log line 53 (sha256 ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a), hidden owned session S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/session.json, record S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/datagen-control.json, plan S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/plan.json: NeoForge 26.1.2.126, clientData, FML 11.0.15 (CLIENT in DEV), the pinned development-only JARs maven.modrinth:sodium:zg4YQ9EL and maven.modrinth:iris:qE5Y7GrZ by sha256, and only the empty generated mod modporter_datagen_control (no code); every audited run needs its own control record (modporter.datagen-control-run.v1); attribution: logger mixin plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A; condition (c) by the control data run, lead decision round 4B). The line appears verbatim in the control data run: platform and pinned development environment, independent of the ported code.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "net/irisshaders/iris/mixin/forge/MixinRenderSPS.class",
+            "contains": "mekanism.client.render.lib.effect.BillboardingEffectRenderer"
+          },
+          {
+            "entry": "mixins.iris.forge.json",
+            "contains": "\"MixinRenderSPS\""
+          },
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config = \"mixins.iris.forge.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 53
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log",
+          "logSha256": "ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a",
+          "line": 53,
+          "text": "[21Nov2026 14:08:02.039] [main/WARN] [mixin/]: Error loading class: mekanism/client/render/lib/effect/BillboardingEffectRenderer (java.lang.ClassNotFoundException: mekanism.client.render.lib.effect.BillboardingEffectRenderer)"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-shaderkey-entity-smooth-cutout-cull",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [Iris/]: Found fine program match for neoforge:pipeline/entity_smooth_cutout_cull: ENTITIES_CUTOUT",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 58 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76), the same line in lib-mmlib-lib4a; control data run: S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log line 59 (sha256 ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a), hidden owned session S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/session.json, record S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/datagen-control.json, plan S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/plan.json: NeoForge 26.1.2.126, clientData, FML 11.0.15 (CLIENT in DEV), the pinned development-only JARs maven.modrinth:sodium:zg4YQ9EL and maven.modrinth:iris:qE5Y7GrZ by sha256, and only the empty generated mod modporter_datagen_control (no code); every audited run needs its own control record (modporter.datagen-control-run.v1); attribution: logger Iris plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A; condition (c) by the control data run, lead decision round 4B). The line appears verbatim in the control data run: platform and pinned development environment, independent of the ported code.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "Iris",
+        "jarEvidence": [
+          {
+            "entry": "net/irisshaders/iris/pipeline/programs/ShaderKey.class",
+            "contains": "Found fine program match for "
+          },
+          {
+            "entry": "net/irisshaders/iris/pipeline/programs/ShaderKey.class",
+            "contains": "ENTITIES_CUTOUT"
+          },
+          {
+            "entry": "net/irisshaders/iris/pipeline/programs/ShaderKey.class",
+            "contains": "net/irisshaders/iris/IrisLogging"
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 58
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log",
+          "logSha256": "ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a",
+          "line": 59,
+          "text": "[21Nov2026 14:08:59.998] [modloading-worker-0/WARN] [Iris/]: Found fine program match for neoforge:pipeline/entity_smooth_cutout_cull: ENTITIES_CUTOUT"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-shaderkey-entity-translucent-cull",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [Iris/]: Found fine program match for neoforge:pipeline/entity_translucent_cull: ENTITIES_TRANSLUCENT",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 59 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76), the same line in lib-mmlib-lib4a; control data run: S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log line 60 (sha256 ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a), hidden owned session S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/session.json, record S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/datagen-control.json, plan S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/plan.json: NeoForge 26.1.2.126, clientData, FML 11.0.15 (CLIENT in DEV), the pinned development-only JARs maven.modrinth:sodium:zg4YQ9EL and maven.modrinth:iris:qE5Y7GrZ by sha256, and only the empty generated mod modporter_datagen_control (no code); every audited run needs its own control record (modporter.datagen-control-run.v1); attribution: logger Iris plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A; condition (c) by the control data run, lead decision round 4B). The line appears verbatim in the control data run: platform and pinned development environment, independent of the ported code.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "Iris",
+        "jarEvidence": [
+          {
+            "entry": "net/irisshaders/iris/pipeline/programs/ShaderKey.class",
+            "contains": "Found fine program match for "
+          },
+          {
+            "entry": "net/irisshaders/iris/pipeline/programs/ShaderKey.class",
+            "contains": "ENTITIES_TRANSLUCENT"
+          },
+          {
+            "entry": "net/irisshaders/iris/pipeline/programs/ShaderKey.class",
+            "contains": "net/irisshaders/iris/IrisLogging"
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 59
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log",
+          "logSha256": "ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a",
+          "line": 60,
+          "text": "[21Nov2026 14:09:00.220] [modloading-worker-0/WARN] [Iris/]: Found fine program match for neoforge:pipeline/entity_translucent_cull: ENTITIES_TRANSLUCENT"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-iris-shaderkey-entity-unlit-translucent",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [Iris/]: Found fine program match for neoforge:pipeline/entity_unlit_translucent: ENTITIES_TRANSLUCENT",
+      "provenance": "26.1.2: MMLib (mysterious_mountain_lib) data run lib-mmlib-lib3a, S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log line 60 (sha256 f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76), the same line in lib-mmlib-lib4a; control data run: S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log line 61 (sha256 ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a), hidden owned session S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/session.json, record S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/datagen-control.json, plan S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/plan.json: NeoForge 26.1.2.126, clientData, FML 11.0.15 (CLIENT in DEV), the pinned development-only JARs maven.modrinth:sodium:zg4YQ9EL and maven.modrinth:iris:qE5Y7GrZ by sha256, and only the empty generated mod modporter_datagen_control (no code); every audited run needs its own control record (modporter.datagen-control-run.v1); attribution: logger Iris plus the devDependency.jarEvidence strings in maven.modrinth:iris:qE5Y7GrZ (1.11.4+mc26.1.2), S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/jar-string-attribution.json; development-only for MMLib: a Gradle implementation dependency of the 1.21.1 and the ported build that no [[dependencies]] entry of its mods.toml names, not jarJar, no class shared with the built JAR, and the published 1.21.1 module maven.modrinth:mmlib:1.3.16-1.21.1 declares no POM dependency",
+      "reason": "Third-party development-dependency WARN in a candidate data run (lead decision, option A; condition (c) by the control data run, lead decision round 4B). The line appears verbatim in the control data run: platform and pinned development environment, independent of the ported code.",
+      "devDependency": {
+        "modId": "iris",
+        "coordinate": "maven.modrinth:iris:qE5Y7GrZ",
+        "version": "1.11.4+mc26.1.2",
+        "jarSha256": "32d672a890d3c74f75227abc7e7ef048bbb83a799bf46632f03f0583d4c22be5",
+        "logger": "Iris",
+        "jarEvidence": [
+          {
+            "entry": "net/irisshaders/iris/pipeline/programs/ShaderKey.class",
+            "contains": "Found fine program match for "
+          },
+          {
+            "entry": "net/irisshaders/iris/pipeline/programs/ShaderKey.class",
+            "contains": "ENTITIES_TRANSLUCENT"
+          },
+          {
+            "entry": "net/irisshaders/iris/pipeline/programs/ShaderKey.class",
+            "contains": "net/irisshaders/iris/IrisLogging"
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/mmlib-26.1.2-lib3a-datagen-latest.log",
+          "sha256": "f37503c711842aab1b65df336f749cb6d6da31e283cef94c9d9a3d57ff3dec76",
+          "line": 60
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-control-run/mmlib-lib4a-p2/control-datagen-latest.log",
+          "logSha256": "ce941726f327046276594a3f585ce73e4e1dc8f5d8fe367d08d362fa658de59a",
+          "line": 61,
+          "text": "[21Nov2026 14:09:00.287] [modloading-worker-0/WARN] [Iris/]: Found fine program match for neoforge:pipeline/entity_unlit_translucent: ENTITIES_TRANSLUCENT"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-curios-refmap",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Reference map 'curios.refmap.json' for curios.mixins.json could not be read. If this is a development environment you can ignore this message",
+      "provenance": "Sakura data run sakura-air-loot-current (S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-26.1.2-air-loot-datagen-latest.log, sha256 dd07a7a259541972c55ceebf4a83033d6010a3e321f8eddd04c1e10ac102fa17, line 39). Its empty-code control run (S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-air-loot-control-datagen-latest.log, sha256 0c3fb79c1540960f6e8395ce54b009d240c88dfd7267af1e01e82aa1beae01f2, line 37) used the same NeoForge 26.1.2.126 clientData environment and exact development-only dependency JARs (modporter.datagen-control-run.v1). The dependency metadata and exact warning/refmap strings bind attribution. Every audited run must supply its own re-derived control receipt; candidate-required, bundled, changed-JAR, unmatched or additional occurrences are refused.",
+      "reason": "Pinned development-only dependency WARN reproduced verbatim by the empty-code control data run; exact per-run attribution and non-shipping checks remain required.",
+      "devDependency": {
+        "modId": "curios",
+        "coordinate": "top.theillusivec4.curios:curios-neoforge:15.0.0+26.1.2",
+        "version": "15.0.0+26.1.2",
+        "jarSha256": "ea1e92cd9dbfb93d2d363e2aced406a1749a4ed3e47bf06cce463903a99fd267",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config = \"curios.mixins.json\""
+          },
+          {
+            "entry": "curios.mixins.json",
+            "contains": "\"refmap\": \"curios.refmap.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-26.1.2-air-loot-datagen-latest.log",
+          "sha256": "dd07a7a259541972c55ceebf4a83033d6010a3e321f8eddd04c1e10ac102fa17",
+          "line": 39
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-air-loot-control-datagen-latest.log",
+          "logSha256": "0c3fb79c1540960f6e8395ce54b009d240c88dfd7267af1e01e82aa1beae01f2",
+          "line": 37,
+          "text": "[24Nov2026 00:44:48.757] [main/WARN] [mixin/]: Reference map 'curios.refmap.json' for curios.mixins.json could not be read. If this is a development environment you can ignore this message"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-patchouli-refmap",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [mixin/]: Reference map 'patchouli.refmap.json' for patchouli_xplat.mixins.json could not be read. If this is a development environment you can ignore this message",
+      "provenance": "Sakura data run sakura-air-loot-current (S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-26.1.2-air-loot-datagen-latest.log, sha256 dd07a7a259541972c55ceebf4a83033d6010a3e321f8eddd04c1e10ac102fa17, line 40). Its empty-code control run (S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-air-loot-control-datagen-latest.log, sha256 0c3fb79c1540960f6e8395ce54b009d240c88dfd7267af1e01e82aa1beae01f2, line 38) used the same NeoForge 26.1.2.126 clientData environment and exact development-only dependency JARs (modporter.datagen-control-run.v1). The dependency metadata and exact warning/refmap strings bind attribution. Every audited run must supply its own re-derived control receipt; candidate-required, bundled, changed-JAR, unmatched or additional occurrences are refused.",
+      "reason": "Pinned development-only dependency WARN reproduced verbatim by the empty-code control data run; exact per-run attribution and non-shipping checks remain required.",
+      "devDependency": {
+        "modId": "patchouli",
+        "coordinate": "maven.modrinth:patchouli:2CsnFLom",
+        "version": "26.1-94",
+        "jarSha256": "00f9e611930614eacd565916c906a4341363e4a43e271c1a01bda8227707dd49",
+        "logger": "mixin",
+        "jarEvidence": [
+          {
+            "entry": "META-INF/neoforge.mods.toml",
+            "contains": "config=\"patchouli_xplat.mixins.json\""
+          },
+          {
+            "entry": "patchouli_xplat.mixins.json",
+            "contains": "\"refmap\": \"patchouli.refmap.json\""
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-26.1.2-air-loot-datagen-latest.log",
+          "sha256": "dd07a7a259541972c55ceebf4a83033d6010a3e321f8eddd04c1e10ac102fa17",
+          "line": 40
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-air-loot-control-datagen-latest.log",
+          "logSha256": "0c3fb79c1540960f6e8395ce54b009d240c88dfd7267af1e01e82aa1beae01f2",
+          "line": 38,
+          "text": "[24Nov2026 00:44:48.758] [main/WARN] [mixin/]: Reference map 'patchouli.refmap.json' for patchouli_xplat.mixins.json could not be read. If this is a development environment you can ignore this message"
+        }
+      }
+    },
+    {
+      "id": "datagen-dev-patchouli-jei-keybindings",
+      "lanes": [
+        "datagen"
+      ],
+      "matchKind": "suffix",
+      "value": "/WARN] [patchouli/]: Could not locate JEI keybindings, lookups in books may not work",
+      "provenance": "Sakura data run sakura-air-loot-current (S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-26.1.2-air-loot-datagen-latest.log, sha256 dd07a7a259541972c55ceebf4a83033d6010a3e321f8eddd04c1e10ac102fa17, line 44). Its empty-code control run (S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-air-loot-control-datagen-latest.log, sha256 0c3fb79c1540960f6e8395ce54b009d240c88dfd7267af1e01e82aa1beae01f2, line 42) used the same NeoForge 26.1.2.126 clientData environment and exact development-only dependency JARs (modporter.datagen-control-run.v1). The dependency metadata and exact warning/refmap strings bind attribution. Every audited run must supply its own re-derived control receipt; candidate-required, bundled, changed-JAR, unmatched or additional occurrences are refused.",
+      "reason": "Pinned development-only dependency WARN reproduced verbatim by the empty-code control data run; exact per-run attribution and non-shipping checks remain required.",
+      "devDependency": {
+        "modId": "patchouli",
+        "coordinate": "maven.modrinth:patchouli:2CsnFLom",
+        "version": "26.1-94",
+        "jarSha256": "00f9e611930614eacd565916c906a4341363e4a43e271c1a01bda8227707dd49",
+        "logger": "patchouli",
+        "jarEvidence": [
+          {
+            "entry": "vazkii/patchouli/client/jei/PatchouliJeiPlugin.class",
+            "contains": "Could not locate JEI keybindings, lookups in books may not work"
+          }
+        ],
+        "targetLog": {
+          "path": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-26.1.2-air-loot-datagen-latest.log",
+          "sha256": "dd07a7a259541972c55ceebf4a83033d6010a3e321f8eddd04c1e10ac102fa17",
+          "line": 44
+        },
+        "baseline1211": {
+          "kind": "control-run",
+          "log": "S:/modporter-2612/evidence/datagen-dev-dependency-warn/sakura-air-loot-control-datagen-latest.log",
+          "logSha256": "0c3fb79c1540960f6e8395ce54b009d240c88dfd7267af1e01e82aa1beae01f2",
+          "line": 42,
+          "text": "[24Nov2026 00:44:52.480] [modloading-worker-0/WARN] [patchouli/]: Could not locate JEI keybindings, lookups in books may not work"
+        }
+      }
+    }
+  ]
+}

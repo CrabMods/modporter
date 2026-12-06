@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "module": "top.theillusivec4.curios:curios-neoforge",
+  "sourceVersions": ["9.2.3+1.21.1"],
+  "targetCoordinate": "top.theillusivec4.curios:curios-neoforge:15.0.0+26.1.2",
+  "renderer": {
+    "type": "top.theillusivec4.curios.api.client.ICurioRenderer",
+    "generated": "LegacyCurioRenderer",
+    "render": ["net.minecraft.world.item.ItemStack", "top.theillusivec4.curios.api.SlotContext", "com.mojang.blaze3d.vertex.PoseStack",
+      "net.minecraft.client.renderer.entity.RenderLayerParent", "net.minecraft.client.renderer.MultiBufferSource", "int", "float", "float",
+      "float", "float", "float", "float"],
+    "statics": ["translateIfSneaking", "rotateIfSneaking", "followHeadRotations", "followBodyRotations"]
+  },
+  "registry": {
+    "type": "top.theillusivec4.curios.api.client.CuriosRendererRegistry",
+    "generated": "LegacyCuriosRendererRegistry",
+    "methods": ["register", "getRenderer"]
+  },
+  "layer": {
+    "type": "top.theillusivec4.curios.client.render.CuriosLayer",
+    "constructor": ["net.minecraft.client.renderer.entity.RenderLayerParent"],
+    "members": ["render"]
+  },
+  "evidence": [
+    "curios-neoforge-9.2.3+1.21.1.jar ICurioRenderer: abstract <T extends LivingEntity, M extends EntityModel<T>> render(ItemStack, SlotContext, PoseStack, RenderLayerParent<T, M>, MultiBufferSource, int, float x6); statics translateIfSneaking(PoseStack, LivingEntity) (isCrouching: translate 0, 0.1875, 0), rotateIfSneaking(PoseStack, LivingEntity) (isCrouching and EntityRenderDispatcher#getRenderer(entity) LivingEntityRenderer#getModel() a HumanoidModel: mulPose(XP.rotation(body.xRot))), followHeadRotations(LivingEntity, ModelPart...) (that model's head: part.copyFrom(head)), followBodyRotations(LivingEntity, HumanoidModel<LivingEntity>...) (that model: copyPropertiesTo(each))",
+    "curios-neoforge-9.2.3+1.21.1.jar CuriosRendererRegistry: register(Item, Supplier<ICurioRenderer>) puts the supplier; load() (called by Curios$ClientProxy.addLayers after its player layers) puts supplier.get() per item; getRenderer(Item) = Optional.ofNullable(loaded)",
+    "curios-neoforge-9.2.3+1.21.1.jar Curios$ClientProxy.addLayers: for each AddLayers#getSkins() model, getSkin(model) instanceof LivingEntityRenderer -> addLayer(new CuriosLayer(renderer)); then CuriosRendererRegistry.load()",
+    "curios-neoforge-9.2.3+1.21.1.jar CuriosLayer<T extends LivingEntity, M extends EntityModel<T>> extends RenderLayer<T, M>: private final renderLayerParent; CuriosLayer(RenderLayerParent<T, M>) = super(parent), field; render(10): pushPose; for each curios slot: cosmetic stack, else (empty and renders[i]) the stack; non-empty: getRenderer(item).ifPresent(render(stack, new SlotContext(id, entity, i, cosmetic, renders[i]), pose, renderLayerParent, buffers, light, 6 inputs)); popPose",
+    "curios-neoforge-15.0.0+26.1.2.jar ICurioRenderer: register(Item, Supplier<ICurioRenderer>) -> CuriosClientExtensions.registerCurioRenderer; getOrNull(Item); default render(ItemStack, SlotContext, PoseStack, MultiBufferSource, int, S, RenderLayerParent<S, M>, EntityRendererProvider.Context, float, float) empty; default render(..., SubmitNodeCollector, ...) forwards to it with Minecraft.renderBuffers().bufferSource(); followBodyRotations and followHeadRotations removed",
+    "curios-neoforge-15.0.0+26.1.2.jar CuriosRendererRegistry: register -> ICurioRenderer.register; getRenderer(Item) = Optional.ofNullable(ICurioRenderer.getOrNull(item))",
+    "curios-neoforge-15.0.0+26.1.2.jar CuriosClientMod.addEntityLayers: CuriosLayer(renderer, context) on every AddLayers#getEntityTypes() renderer instanceof LivingEntityRenderer except EntityType.PLAYER, and on every getPlayerRenderer(skin); then CuriosClientExtensions.loadRenderers(); the render state modifier fills CUSTOM_RENDER with the 9.2.3 slot selection; CuriosLayer#submit: pushPose; for each SlotResult ICurioRenderer.get(stack).render(stack, slotContext, pose, collector, light, state, renderer, context, yRot, xRot); popPose",
+    "curios-neoforge-15.0.0+26.1.2.jar: top.theillusivec4.curios.client.render.CuriosLayer is gone (top.theillusivec4.curios.client.CuriosLayer(RenderLayerParent, EntityRendererProvider.Context) replaces it)"
+  ]
+}

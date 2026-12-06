@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.server.level.ServerLevel;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * 1.21.1 ServerLevel's constructor assigned the level's random sequences after its game event dispatcher and before
+ * NeoForge's LevelAttachmentsSavedData#init and custom spawner event (ServerLevel.java:297-301). 26.1.2 has no such field;
+ * the generated holder registers a level this mod built at the same point, just before that init call (offset 634).
+ */
+@Mixin(ServerLevel.class)
+public abstract class LegacyLevelRandomSequencesMixin {
+    @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lnet/neoforged/neoforge/attachment/LevelAttachmentsSavedData;init(Lnet/minecraft/server/level/ServerLevel;)V"), require = 1)
+    private void modporter$randomSequences(CallbackInfo callback) {
+        @HOLDER@.constructed((ServerLevel) (Object) this);
+    }
+}

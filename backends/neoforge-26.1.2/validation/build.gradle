@@ -1,0 +1,265 @@
+plugins {
+    id "java"
+    id("net.neoforged.moddev") version "2.0.148"
+}
+
+group = "com.modporter.validation"
+version = "1.0.0"
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+def targetConfigArgument = providers.gradleProperty("validationTargetConfig")
+    .orElse("targets/constructionwand.properties")
+    .get()
+def targetConfigFile = file(targetConfigArgument)
+if (!targetConfigFile.isFile()) {
+    throw new GradleException("Validation target config does not exist: ${targetConfigFile}")
+}
+def harnessReceiptArgument = providers.gradleProperty(
+    "validationHarnessReceipt").orElse("").get().trim()
+def harnessReceiptPath = harnessReceiptArgument.isEmpty()
+    ? ""
+    : file(harnessReceiptArgument).absolutePath
+def baselineReceiptArgument = providers.gradleProperty(
+    "validationBaselineReceipt").orElse("").get().trim()
+def baselineReceiptPath = baselineReceiptArgument.isEmpty()
+    ? ""
+    : file(baselineReceiptArgument).absolutePath
+
+def targetProperties = new Properties()
+targetConfigFile.withInputStream { targetProperties.load(it) }
+
+def targetModId = targetProperties.getProperty("targetModId", "").trim()
+def targetJarSha256 = targetProperties.getProperty("targetJarSha256", "").trim().toLowerCase(Locale.ROOT)
+def expectedContentManifestArgument = targetProperties.getProperty(
+    "expectedContentManifestPath", "").trim()
+def expectedContentManifestSha256 = targetProperties.getProperty(
+    "expectedContentManifestSha256", "").trim().toLowerCase(Locale.ROOT)
+if (expectedContentManifestArgument.isEmpty()) {
+    throw new GradleException("expectedContentManifestPath is blank in ${targetConfigFile}")
+}
+def expectedContentManifestFile = file(expectedContentManifestArgument)
+if (!expectedContentManifestFile.isFile()) {
+    throw new GradleException(
+        "Expected-content manifest does not exist: ${expectedContentManifestFile}")
+}
+if (!(expectedContentManifestSha256 ==~ /[0-9a-f]{64}/)) {
+    throw new GradleException(
+        "expectedContentManifestSha256 must be 64 lowercase hexadecimal characters")
+}
+def runtimeDependencies = targetProperties.getProperty("runtimeDependencies", "")
+    .split(";")
+    .collect { it.trim() }
+    .findAll { !it.isEmpty() }
+
+// GameTest lane mode: "smoke" runs the harness-owned test only; "upstream" selects the candidate's own
+// ported tests natively. The selector is exactly one candidate namespace wildcard.
+def gameTestMode = providers.gradleProperty("validationGameTestMode").orElse("smoke").get()
+def gameTestNamespace = providers.gradleProperty("validationGameTestNamespace").orElse("").get()
+def gameTestSelector = gameTestMode == "upstream" ? gameTestNamespace + ":*" : "exact_jar_validation:modporter_smoke"
+def gameTestMaxHeap = providers.gradleProperty("validationGameTestMaxHeap").orElse("4G").get()
+if (!(gameTestMode in ["smoke", "upstream"])) {
+    throw new GradleException("validationGameTestMode must be smoke or upstream: ${gameTestMode}")
+}
+if (gameTestMode == "smoke" && !gameTestNamespace.isEmpty()) {
+    throw new GradleException("Smoke mode runs only exact_jar_validation:modporter_smoke")
+}
+if (gameTestMode == "upstream" && (!(gameTestSelector ==~ /[a-z0-9_.\-]+:\*/) ||
+        gameTestSelector.startsWith("exact_jar_validation:"))) {
+    throw new GradleException("Upstream mode needs one candidate namespace selector <namespace>:*: ${gameTestSelector}")
+}
+if (!(gameTestMaxHeap ==~ /[1-9][0-9]{0,4}[MG]/)) {
+    throw new GradleException("validationGameTestMaxHeap must be a bounded -Xmx size: ${gameTestMaxHeap}")
+}
+
+def runtimeGroup = providers.gradleProperty("validationRuntimeGroup").getOrElse("")
+if (runtimeGroup && !(runtimeGroup ==~ /[a-z0-9][a-z0-9._-]{0,38}/)) {
+    throw new GradleException("validationRuntimeGroup must name one runtime group")
+}
+def runtimeRoot = runtimeGroup ? "validation-runtime/groups/${runtimeGroup}" : "validation-runtime"
+def clientRuntimeDirectory = layout.buildDirectory.dir("${runtimeRoot}/client")
+def serverRuntimeDirectory = layout.buildDirectory.dir("${runtimeRoot}/server")
+def gameTestRuntimeDirectory = layout.buildDirectory.dir("${runtimeRoot}/gametest")
+
+def prepareValidationGameTest = tasks.register("prepareValidationGameTest", Exec) {
+    group = "verification"
+    description = "Stages the exact target JAR for the native GameTest server."
+    commandLine(
+        "pwsh", "-NoProfile", "-File", file("scripts/Prepare-ValidationRuntime.ps1"),
+        "-Lane", "gametest", "-TargetConfig", targetConfigFile.absolutePath,
+        "-HarnessReceipt", harnessReceiptPath, "-BaselineReceipt", baselineReceiptPath
+    )
+    if (runtimeGroup) args("-RuntimeGroup", runtimeGroup)
+}
+
+def prepareValidationClient = tasks.register("prepareValidationClient", Exec) {
+    group = "verification"
+    description = "Stages the exact target JAR and an owned pristine world into a clean client game directory."
+    commandLine(
+        "pwsh", "-NoProfile", "-File", file("scripts/Prepare-ValidationRuntime.ps1"),
+        "-Lane", "client",
+        "-TargetConfig", targetConfigFile.absolutePath,
+        "-HarnessReceipt", harnessReceiptPath,
+        "-BaselineReceipt", baselineReceiptPath
+    )
+    if (runtimeGroup) args("-RuntimeGroup", runtimeGroup)
+}
+
+def prepareValidationServer = tasks.register("prepareValidationServer", Exec) {
+    group = "verification"
+    description = "Stages the exact target JAR into a clean dedicated-server game directory."
+    commandLine(
+        "pwsh", "-NoProfile", "-File", file("scripts/Prepare-ValidationRuntime.ps1"),
+        "-Lane", "server",
+        "-TargetConfig", targetConfigFile.absolutePath,
+        "-HarnessReceipt", harnessReceiptPath,
+        "-BaselineReceipt", baselineReceiptPath
+    )
+    if (runtimeGroup) args("-RuntimeGroup", runtimeGroup)
+}
+
+neoForge {
+    version = project.neo_forge_version
+
+    
+
+    runs {
+        validationGameTest {
+            type = "gameTestServer"
+            gameDirectory = gameTestRuntimeDirectory
+            taskBefore(prepareValidationGameTest)
+            systemProperty "exactJarValidation.lane", "gametest"
+            systemProperty "exactJarValidation.expectedModId", targetModId
+            systemProperty "exactJarValidation.expectedJarSha256", targetJarSha256
+            systemProperty "exactJarValidation.expectedJarPath",
+                gameTestRuntimeDirectory.map { it.file("mods/target-under-test.jar").asFile.absolutePath }.get()
+            systemProperty "exactJarValidation.expectedContentManifestPath",
+                expectedContentManifestFile.absolutePath
+            systemProperty "exactJarValidation.expectedContentManifestSha256",
+                expectedContentManifestSha256
+            systemProperty "exactJarValidation.runtimeDirectory",
+                gameTestRuntimeDirectory.map { it.asFile.absolutePath }.get()
+            systemProperty "exactJarValidation.receiptPath", harnessReceiptPath
+            systemProperty "exactJarValidation.gameTestMode", gameTestMode
+            systemProperty "exactJarValidation.gameTestSelector", gameTestSelector
+            jvmArguments.add("-Xmx" + gameTestMaxHeap)
+            programArguments.addAll("--tests", gameTestSelector,
+                "--universe", gameTestRuntimeDirectory.map { it.dir("test-universe").asFile.absolutePath }.get(),
+                "--packs", gameTestRuntimeDirectory.map { it.dir("gametest-packs").asFile.absolutePath }.get())
+            if (!harnessReceiptPath.isEmpty()) {
+                programArguments.addAll("--report",
+                    new File(harnessReceiptPath).toPath().resolveSibling("gametest-results.xml").toString())
+            }
+            logLevel = org.slf4j.event.Level.INFO
+        }
+
+        validationClient {
+            client()
+            gameDirectory = clientRuntimeDirectory
+            taskBefore(prepareValidationClient)
+            systemProperty "exactJarValidation.lane", "client"
+            systemProperty "exactJarValidation.expectedModId", targetModId
+            systemProperty "exactJarValidation.expectedJarSha256", targetJarSha256
+            systemProperty "exactJarValidation.expectedJarPath",
+                clientRuntimeDirectory.map { it.file("mods/target-under-test.jar").asFile.absolutePath }.get()
+            systemProperty "exactJarValidation.expectedContentManifestPath",
+                expectedContentManifestFile.absolutePath
+            systemProperty "exactJarValidation.expectedContentManifestSha256",
+                expectedContentManifestSha256
+            systemProperty "exactJarValidation.runtimeDirectory",
+                clientRuntimeDirectory.map { it.asFile.absolutePath }.get()
+            systemProperty "exactJarValidation.receiptPath",
+                harnessReceiptPath
+            systemProperty "exactJarValidation.worldName", "exact_jar_validation"
+            systemProperty "exactJarValidation.maxClientTicks", "2400"
+            programArguments.addAll("--width", "854", "--height", "480")
+            logLevel = org.slf4j.event.Level.INFO
+        }
+
+        validationServer {
+            server()
+            gameDirectory = serverRuntimeDirectory
+            taskBefore(prepareValidationServer)
+            systemProperty "exactJarValidation.lane", "server"
+            systemProperty "exactJarValidation.expectedModId", targetModId
+            systemProperty "exactJarValidation.expectedJarSha256", targetJarSha256
+            systemProperty "exactJarValidation.expectedJarPath",
+                serverRuntimeDirectory.map { it.file("mods/target-under-test.jar").asFile.absolutePath }.get()
+            systemProperty "exactJarValidation.expectedContentManifestPath",
+                expectedContentManifestFile.absolutePath
+            systemProperty "exactJarValidation.expectedContentManifestSha256",
+                expectedContentManifestSha256
+            systemProperty "exactJarValidation.runtimeDirectory",
+                serverRuntimeDirectory.map { it.asFile.absolutePath }.get()
+            systemProperty "exactJarValidation.receiptPath",
+                harnessReceiptPath
+            programArgument "--nogui"
+            logLevel = org.slf4j.event.Level.INFO
+        }
+    }
+
+    mods {
+        exact_jar_validation {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+repositories {
+    maven { url = "https://api.modrinth.com/maven" }
+    maven { url = "https://maven.blamejared.com" }
+    maven { url = "https://maven.theillusivec4.top/" }
+}
+
+dependencies {
+    runtimeDependencies.each { coordinate ->
+        // A port-catalog candidate is an exact local JAR: file:<absolute path>#sha256=<hex>.
+        def local = coordinate =~ /^file:(.+)#sha256=([0-9a-f]{64})$/
+        if (local.matches()) {
+            def dependencyJar = new File(local.group(1))
+            if (!dependencyJar.isFile()) {
+                throw new GradleException("Runtime dependency JAR does not exist: ${dependencyJar}")
+            }
+            def observed = java.security.MessageDigest.getInstance("SHA-256").digest(dependencyJar.bytes)
+                .collect { String.format("%02x", it) }.join()
+            if (observed != local.group(2)) {
+                throw new GradleException("Runtime dependency JAR SHA-256 mismatch: ${dependencyJar}")
+            }
+            runtimeOnly(files(dependencyJar))
+        } else if (coordinate.startsWith("file:")) {
+            throw new GradleException("Local runtime dependency must pin its SHA-256: ${coordinate}")
+        } else {
+            runtimeOnly(coordinate)
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = "UTF-8"
+    options.release = 25
+}
+
+tasks.named("jar") {
+    archiveBaseName = "exact-jar-validation"
+}
+
+apply from: 'gradle/modporter-testing.gradle'
+
+// Independent compilation lane; the client SDK adapter remains part of the full validation project.
+if (providers.gradleProperty('validationCompileLane').orElse('all').get() == 'server') {
+    sourceSets.main.java.exclude('com/modporter/validation/ClientValidationHarness.java')
+}
+neoForge.runs.configureEach { jvmArguments.add('-Dterminal.jline=false') }
+
+// modporter-neo2612-packaging-v1
+plugins.withId("java") {
+    sourceSets.main.resources { exclude('.cache', '.cache/**') }
+    tasks.withType(org.gradle.api.tasks.bundling.AbstractArchiveTask).configureEach {
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
+    tasks.withType(org.gradle.api.tasks.bundling.Jar).configureEach {
+        exclude('.cache', '.cache/**')
+        from('MODPORTER-LICENSES') { into 'META-INF/modporter' }
+    }
+}

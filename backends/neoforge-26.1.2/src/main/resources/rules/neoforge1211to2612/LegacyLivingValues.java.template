@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.entity.EntityRenderer;
+import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.LivingEntity;
+
+/**
+ * The animation inputs a 1.21.1 living renderer computed for its model and its rotation hooks:
+ * attack time, riding (the vehicle's shouldRiderSit), young, the body yaw with the seated clamp,
+ * the head yaw and pitch (flipped for an upside-down entity, then wrapped), and the walk position
+ * and speed (baby position tripled, speed at most 1, none while seated or dead).
+ */
+public record LegacyLivingValues(float attackTime, boolean riding, boolean young, float bodyRot, float netHeadYaw, float headPitch,
+                                 float bob, float limbSwing, float limbSwingAmount) {
+    public static LegacyLivingValues of(LivingEntity entity, float partialTick, float attackTime, float bob, boolean upsideDown) {
+        boolean shouldSit = entity.isPassenger() && (entity.getVehicle() != null && entity.getVehicle().shouldRiderSit());
+        float bodyRot = Mth.rotLerp(partialTick, entity.yBodyRotO, entity.yBodyRot);
+        float headRot = Mth.rotLerp(partialTick, entity.yHeadRotO, entity.yHeadRot);
+        float netHeadYaw = headRot - bodyRot;
+        if (shouldSit && entity.getVehicle() instanceof LivingEntity vehicle) {
+            bodyRot = Mth.rotLerp(partialTick, vehicle.yBodyRotO, vehicle.yBodyRot);
+            netHeadYaw = headRot - bodyRot;
+            float clampedYaw = Mth.wrapDegrees(netHeadYaw);
+            if (clampedYaw < -85.0F) {
+                clampedYaw = -85.0F;
+            }
+            if (clampedYaw >= 85.0F) {
+                clampedYaw = 85.0F;
+            }
+            bodyRot = headRot - clampedYaw;
+            if (clampedYaw * clampedYaw > 2500.0F) {
+                bodyRot += clampedYaw * 0.2F;
+            }
+            netHeadYaw = headRot - bodyRot;
+        }
+        float headPitch = Mth.lerp(partialTick, entity.xRotO, entity.getXRot());
+        if (upsideDown) {
+            headPitch *= -1.0F;
+            netHeadYaw *= -1.0F;
+        }
+        netHeadYaw = Mth.wrapDegrees(netHeadYaw);
+        float limbSwingAmount = 0.0F;
+        float limbSwing = 0.0F;
+        if (!shouldSit && entity.isAlive()) {
+            limbSwingAmount = entity.walkAnimation.speed(partialTick);
+            limbSwing = entity.walkAnimation.position(partialTick);
+            if (entity.isBaby()) {
+                limbSwing *= 3.0F;
+            }
+            if (limbSwingAmount > 1.0F) {
+                limbSwingAmount = 1.0F;
+            }
+        }
+        return new LegacyLivingValues(attackTime, shouldSit, entity.isBaby(), bodyRot, netHeadYaw, headPitch, bob, limbSwing, limbSwingAmount);
+    }
+
+    /**
+     * 1.21.1 LivingEntityRenderer.isEntityUpsideDown, answered by the 26.1.2 rule of the entity's own
+     * renderer (an unformatted Dinnerbone or Grumm custom name; the player renderer's own rule).
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static boolean isEntityUpsideDown(LivingEntity entity) {
+        EntityRenderer<?, ?> renderer = Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(entity);
+        if (renderer instanceof LivingEntityRenderer living) {
+            return living.isEntityUpsideDown(entity);
+        }
+        Component name = entity.getCustomName();
+        return name != null && ("Dinnerbone".equals(name.getString()) || "Grumm".equals(name.getString()));
+    }
+}

@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.AbstractList;
+import java.util.List;
+import java.util.function.Consumer;
+import net.minecraft.network.chat.Component;
+
+public final class LegacyTooltipAppenders {
+    private LegacyTooltipAppenders() {}
+
+    /** Forward each append immediately. Source analysis admits only helpers that never read the list. */
+    public static List<Component> asList(Consumer<Component> output) {
+        return new AbstractList<>() {
+            @Override
+            public boolean add(Component component) {
+                output.accept(component);
+                return true;
+            }
+
+            @Override
+            public Component get(int index) {
+                throw new UnsupportedOperationException("Tooltip output is append-only");
+            }
+
+            @Override
+            public int size() {
+                throw new UnsupportedOperationException("Tooltip output is append-only");
+            }
+        };
+    }
+}

@@ -1,0 +1,52 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "legacyItem": {
+    "owner": "net.minecraft.world.item.Item",
+    "source": "net/minecraft/world/item/Item.java",
+    "sourceSha256": "c4f2c7b6a36a100a2354f6c3024036b4a7608af69cf64473d1acba8bed766b56",
+    "getDescription": "public net.minecraft.network.chat.Component getDescription()",
+    "getDescriptionId": "public virtual java.lang.String getDescriptionId()",
+    "getOrCreateDescriptionId": "protected virtual java.lang.String getOrCreateDescriptionId()",
+    "behavior": {
+      "component": "fresh Component.translatable(getDescriptionId()) on every call",
+      "keyCache": "nullable per-Item String populated by getOrCreateDescriptionId() on first base-key request",
+      "virtualDispatch": "getDescription() invokes the virtual zero-argument getDescriptionId()"
+    }
+  },
+  "targetItem": {
+    "owner": "net.minecraft.world.item.Item",
+    "source": "net/minecraft/world/item/Item.java",
+    "sourceSha256": "ef86298f06ad1b1db649e668d1eedaa7a703a07f2cab154994f3df76086f6885",
+    "getDescription": "absent",
+    "getDescriptionId": "public final java.lang.String getDescriptionId()",
+    "descriptionIdField": "protected final java.lang.String descriptionId",
+    "nameComponent": "DataComponents.ITEM_NAME initialized separately by Item.Properties.finalizeInitializer"
+  },
+  "componentFactories": {
+    "legacySourceSha256": "6e910228c32a2a91f4c6efc30a0c42d137ce6e587fd50205eec66ebc07a9b8b0",
+    "targetSourceSha256": "b4a5e4dc2a11e697845a2807e63978fb1af70bbc01292bdab0cee5baff24b5b3",
+    "behavior": "Component.translatable(String) creates a new MutableComponent around TranslatableContents in both sources"
+  },
+  "transport": {
+    "receiver": "original explicit receiver AST node becomes helper argument zero and is evaluated once",
+    "null": "interface invocation on a null helper argument throws NullPointerException after receiver evaluation",
+    "key": "target final getDescriptionId() reference is captured in a namespaced per-Item field on the first legacy call",
+    "component": "Component.translatable(cachedKey) is called on every legacy call",
+    "identity": "cache is stored on each Item instance; equality-based WeakHashMap or other object-keyed global maps are forbidden",
+    "refusals": [
+      "source Item getDescription/getDescriptionId/getOrCreateDescriptionId declarations",
+      "linked getDescription overrides",
+      "method references",
+      "unqualified calls without a proven local Item receiver",
+      "super dispatch",
+      "source collision with the namespaced final bridge",
+      "runtime subclass declaring a zero-argument legacy description method"
+    ],
+    "generatedSupportLicense": "Apache-2.0",
+    "sourceClassAllowlist": "Only a unique top-level source class whose AST and resolved canonical names agree, whose complete declared method descriptors retain their exact resolved owners, and whose complete resolved ancestry contains the pinned legacy Item hook descriptors is emitted. A project-source shadow of Item, duplicate or unresolved source name, owner mismatch, unresolved ancestor, or virtual zero-argument legacy hook on any source or linked ancestor excludes the class.",
+    "runtimeClassGuard": "An exact canonical-name match for a reviewed source Item class uses the generated bridge without method reflection. Every other runtime Class is checked through a ClassValue that requests only the three named zero-argument declarations, ignores private/static declarations and access levels that cannot override the old hooks, and does not key description state by Item.equals.",
+    "runtimeReflectionBoundary": "For an unknown runtime class, a JVM may resolve unrelated declared method descriptors during an exact getDeclaredMethod request. Linkage or security failure is converted to a fail-closed IllegalStateException identifying the class and requested hook; the reviewed source allowlist does not prove that arbitrary Item subclasses are dedicated-server common-load safe.",
+    "weavingEvidence": "generated and compiled fixtures are structural evidence only; native Mixin application requires a separate runtime gate"
+  }
+}

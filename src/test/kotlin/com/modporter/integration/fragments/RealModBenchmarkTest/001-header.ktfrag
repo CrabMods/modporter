@@ -62,6 +62,7 @@ import kotlin.test.assertEquals
  *   MODPORTER_BENCHMARK_RUNCLIENTWORLD=true
  *                                           run runClientWorld and quick-load the smoke save
  *   MODPORTER_BENCHMARK_LOG_CLEAN=true    fail runtime gates on non-allowlisted WARN lines
+ *   MODPORTER_BENCHMARK_OFFLINE=true      resolve benchmark Gradle tasks from the populated local dependency cache
  *   MODPORTER_BENCHMARK_KEEP_WORK=true    keep temporary sources/outputs for debugging
  *   MODPORTER_BENCHMARK_RUN_ID=id          reserve a unique output root under build/real-mod-benchmark/runs
  *   MODPORTER_BENCHMARK_CASES=a,b         run only the listed manifest ids
@@ -555,10 +556,11 @@ class RealModBenchmarkTest {
                 implementation "local:example:1.0"
             }
         """.trimIndent() + "\n")
+        val configFile = projectDir.resolve("run/config/${"profile-".repeat(24)}/example-common.toml")
         val logFile = tempDir.resolve("target-config-correction.log")
         logFile.writeText("""
             [06:14:06] [modloading-worker-0/DEBUG] [ne.ne.fm.co.ConfigTracker/CONFIG]: Config file example-common.toml for example tracking
-            [06:14:06] [modloading-worker-0/WARN] [ne.ne.fm.co.ConfigTracker/CONFIG]: Configuration file ${projectDir.resolve("run/config/example-common.toml")} is not correct. Correcting
+            [06:14:06] [modloading-worker-0/WARN] [ne.ne.fm.co.ConfigTracker/CONFIG]: Configuration file $configFile is not correct. Correcting
         """.trimIndent() + "\n")
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)

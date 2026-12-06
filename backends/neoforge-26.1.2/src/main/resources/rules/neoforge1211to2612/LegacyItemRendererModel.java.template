@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Transformation;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.util.Optional;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.item.ItemModel;
+import net.minecraft.client.renderer.item.ItemModelResolver;
+import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.item.ModelRenderProperties;
+import net.minecraft.client.renderer.special.SpecialModelRenderer;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.minecraft.client.resources.model.ModelBaker;
+import net.minecraft.client.resources.model.ResolvedModel;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.client.resources.model.sprite.TextureSlots;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.ItemOwner;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterItemModelsEvent;
+import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsEvent;
+import org.joml.Matrix4fc;
+import org.joml.Vector3f;
+import org.joml.Vector3fc;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 `builtin/entity` item model: the base model's display transform, then the source
+ * item extension's custom renderer for the stack and display context, drawn every frame.
+ * Source item classes that supplied client extensions through the removed
+ * Item.initializeClient receive the same registration from the 26.1.2 extension event.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyItemRendererModel implements ItemModel {
+    public static final Identifier TYPE = Identifier.fromNamespaceAndPath("@MODID@", "modporter_legacy_item_renderer");
+    private static final Supplier<Vector3fc[]> BLOCK_EXTENTS = () -> new Vector3fc[] {
+        new Vector3f(0.0F, 0.0F, 0.0F), new Vector3f(1.0F, 1.0F, 1.0F)
+    };
+    private static final SpecialModelRenderer<Argument> RENDERER = new SpecialModelRenderer<>() {
+        @Override
+        public void submit(@Nullable Argument argument, PoseStack poseStack, SubmitNodeCollector collector, int light, int overlay, boolean hasFoil, int outlineColor) {
+            if (argument == null || !(IClientItemExtensions.of(argument.stack()) instanceof LegacyClientItemExtensions extensions)) {
+                return;
+            }
+            LegacyItemStackRenderer renderer = extensions.getCustomRenderer();
+            if (renderer == null) {
+                return;
+            }
+            LegacyBlockEntityRenderer.Buffers buffers = new LegacyBlockEntityRenderer.Buffers(collector, null, outlineColor);
+            renderer.renderByItem(argument.stack(), argument.context(), poseStack, buffers, light, overlay);
+            buffers.submit();
+        }
+
+        @Override
+        public void getExtents(Consumer<Vector3fc> output) {
+            for (Vector3fc corner : BLOCK_EXTENTS.get()) {
+                output.accept(corner);
+            }
+        }
+
+        @Override
+        public @Nullable Argument extractArgument(ItemStack stack) {
+            return null;
+        }
+    };
+
+    private final ModelRenderProperties properties;
+    private final Matrix4fc transformation;
+    private final Identifier base;
+    private final boolean customRendererRequired;
+
+    private LegacyItemRendererModel(ModelRenderProperties properties, Matrix4fc transformation, Identifier base, boolean customRendererRequired) {
+        this.properties = properties;
+        this.transformation = transformation;
+        this.base = base;
+        this.customRendererRequired = customRendererRequired;
+    }
+
+    @Override
+    public void update(ItemStackRenderState output, ItemStack item, ItemModelResolver resolver, ItemDisplayContext displayContext,
+                       @Nullable ClientLevel level, @Nullable ItemOwner owner, int seed) {
+        // A model that reached builtin/entity through a vanilla parent was proven to belong to a custom-renderer item; any
+        // other item fell back to the vanilla BlockEntityWithoutLevelRenderer in 1.21.1, which is not reproduced.
+        if (this.customRendererRequired && !(IClientItemExtensions.of(item) instanceof LegacyClientItemExtensions extensions
+                && extensions.getCustomRenderer() != null)) {
+            throw new IllegalStateException("1.21.1 drew " + item.getItem() + " (item model " + this.base + ") through the vanilla "
+                + "BlockEntityWithoutLevelRenderer instead of the custom renderer the port proved for this model");
+        }
+        output.appendModelIdentityElement(this);
+        // A 1.21.1 custom renderer drew every frame and owned its own foil.
+        output.setAnimated();
+        ItemStackRenderState.LayerRenderState layer = output.newLayer();
+        layer.setLocalTransform(this.transformation);
+        setupLayer(layer, item, displayContext);
+        this.properties.applyToLayer(layer, displayContext);
+    }
+
+    /** Binds a single custom-rendered item layer to this model's extents and special renderer. */
+    public static void setupLayer(ItemStackRenderState.LayerRenderState layer, ItemStack item, ItemDisplayContext displayContext) {
+        layer.setExtents(BLOCK_EXTENTS);
+        layer.setupSpecialModel(RENDERER, new Argument(item.copy(), displayContext));
+    }
+
+    private record Argument(ItemStack stack, ItemDisplayContext context) {
+    }
+
+    public record Unbaked(Identifier base, Optional<Transformation> transformation, boolean customRendererRequired) implements ItemModel.Unbaked {
+        public static final MapCodec<Unbaked> MAP_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
+                Identifier.CODEC.fieldOf("base").forGetter(Unbaked::base),
+                Transformation.EXTENDED_CODEC.optionalFieldOf("transformation").forGetter(Unbaked::transformation),
+                Codec.BOOL.optionalFieldOf("custom_renderer_required", false).forGetter(Unbaked::customRendererRequired))
+            .apply(instance, Unbaked::new));
+
+        @Override
+        public void resolveDependencies(Resolver resolver) {
+            resolver.markDependency(this.base);
+        }
+
+        @Override
+        public ItemModel bake(ItemModel.BakingContext context, Matrix4fc transformation) {
+            ModelBaker baker = context.blockModelBaker();
+            ResolvedModel model = baker.getModel(this.base);
+            TextureSlots slots = model.getTopTextureSlots();
+            Material particleSlot = slots.getMaterial("particle");
+            ModelRenderProperties properties = particleSlot != null
+                ? ModelRenderProperties.fromResolvedModel(baker, model, slots)
+                : new ModelRenderProperties(
+                    model.getTopGuiLight().lightLikeBlock(),
+                    baker.materials().get(new Material(MissingTextureAtlasSprite.getLocation()), model),
+                    model.getTopTransforms());
+            return new LegacyItemRendererModel(properties,
+                Transformation.compose(transformation, this.transformation), this.base, this.customRendererRequired);
+        }
+
+        @Override
+        public MapCodec<Unbaked> type() {
+            return MAP_CODEC;
+        }
+    }
+
+    @SubscribeEvent
+    static void registerItemModels(RegisterItemModelsEvent event) {
+        event.register(TYPE, Unbaked.MAP_CODEC);
+    }
+
+    /** 1.21.1 ClientExtensionsManager: every registered item's initializeClient fed the item's extensions. */
+@ANONYMOUS_OWNERS@    @SubscribeEvent
+    static void registerClientExtensions(RegisterClientExtensionsEvent event) {
+        for (Item item : BuiltInRegistries.ITEM) {
+@DISPATCH@
+@ANONYMOUS_DISPATCH@
+        }
+    }
+}

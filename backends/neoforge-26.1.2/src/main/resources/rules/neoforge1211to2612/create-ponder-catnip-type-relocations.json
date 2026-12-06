@@ -1,0 +1,622 @@
+{
+  "schemaVersion": 1,
+  "sourceModule": "net.createmod.ponder:ponder-neoforge",
+  "sourceVersion": "1.0.87+mc1.21.1",
+  "sourceSha256": "d6b7fdf94359f73dc1fee730eded898d51b3bf0d626710753253becd8e4e6bef",
+  "targetVersion": "1.0.52+mc26.1.2",
+  "targetModules": {
+    "net.createmod.ponder:ponder-neoforge": "6cd7439dc0d3ef9071cdee2c5a5fd8d9681f84cc5d68830f325feaf2be5684c5",
+    "net.createmod.catnip:catnip-neoforge": "c93875b66e6f1a1d9f7150feee6277fd217bae093700e2c0d9d07ff1c180a854"
+  },
+  "types": [
+    {
+      "from": "net.createmod.catnip.animation.AnimationTickHolder",
+      "to": "net.createmod.catnip.api.client.animation.AnimationTickHolder",
+      "targetSource": "net/createmod/catnip/api/client/animation/AnimationTickHolder.class",
+      "targetSourceSha256": "96f56f0629b799ca9b530ebce52f577616399fb40b0a976fc5e0f1d124765f01",
+      "retainedMember": "getPartialTicks()F"
+    },
+    {
+      "from": "net.createmod.catnip.animation.LerpedFloat",
+      "to": "net.createmod.catnip.api.animation.LerpedFloat",
+      "targetSource": "net/createmod/catnip/api/animation/LerpedFloat.class",
+      "targetSourceSha256": "7ba4a069b58303db83cdc00e7911163772f4d11d5f424a348d069c3ed9553d43",
+      "retainedMember": "angularChaseZ"
+    },
+    {
+      "from": "net.createmod.catnip.animation.LerpedFloat.Chaser",
+      "to": "net.createmod.catnip.api.animation.LerpedFloat.Chaser",
+      "targetSource": "net/createmod/catnip/api/animation/LerpedFloat$Chaser.class",
+      "targetSourceSha256": "75e10728caa8c938818cf1320cd92ae6adb38a2593e3220953d7044e25d9dccd",
+      "retainedMember": "EXPLnet/createmod/catnip/api/animation/LerpedFloat$Chaser;"
+    },
+    {
+      "from": "net.createmod.catnip.animation.PhysicalFloat",
+      "to": "net.createmod.catnip.api.animation.PhysicalFloat",
+      "targetSource": "net/createmod/catnip/api/animation/PhysicalFloat.class",
+      "targetSourceSha256": "a9d260785b72630535b3e604217baef28bbb2a7281acb0e2fcb4e0331b79e908",
+      "retainedMember": "addForce(Lnet/createmod/catnip/api/animation/Force;)Lnet/createmod/catnip/api/animation/PhysicalFloat;"
+    },
+    {
+      "from": "net.createmod.catnip.command.CatnipCommands",
+      "to": "net.createmod.catnip.impl.command.CatnipCommands",
+      "targetSource": "net/createmod/catnip/impl/command/CatnipCommands.class",
+      "targetSourceSha256": "57677c55c329e05c2c8dbee0f34b5bdbed4bd870918b4cc03eef74d0d4820f71",
+      "retainedMember": "buildRedirect(Ljava/lang/String;Lcom/mojang/brigadier/tree/LiteralCommandNode;)Lcom/mojang/brigadier/tree/LiteralCommandNode;"
+    },
+    {
+      "from": "net.createmod.catnip.components.ComponentProcessors",
+      "to": "net.createmod.catnip.api.data.component.ComponentProcessors",
+      "targetSource": "net/createmod/catnip/api/data/component/ComponentProcessors.class",
+      "targetSourceSha256": "34ce0728ac92fe6f8a77b2ebec2847746830153faf23abe688f4c912f3eb0b60",
+      "retainedMember": "isUnsafeItemComponent(Lnet/minecraft/core/component/DataComponentType;)Z"
+    },
+    {
+      "from": "net.createmod.catnip.data.Couple",
+      "to": "net.createmod.catnip.api.data.Couple",
+      "targetSource": "net/createmod/catnip/api/data/Couple.class",
+      "targetSourceSha256": "85bdbac1555cad1a5bd53ebbedbfd6de35906ea21b3aee7f5a9978e0e47ea8ba",
+      "retainedMember": "both(Ljava/util/function/Predicate;)Z"
+    },
+    {
+      "from": "net.createmod.catnip.data.FunctionalHelper",
+      "to": "net.createmod.catnip.api.data.FunctionalHelper",
+      "targetSource": "net/createmod/catnip/api/data/FunctionalHelper.class",
+      "targetSourceSha256": "b1ec94410e340db275d9061496244af1388ab8727ec3bd386111eabd5b1901b1",
+      "retainedMember": "filterAndCast(Ljava/lang/Class;)Ljava/util/function/Function;"
+    },
+    {
+      "from": "net.createmod.catnip.data.Glob",
+      "to": "net.createmod.catnip.api.data.Glob",
+      "targetSource": "net/createmod/catnip/api/data/Glob.class",
+      "targetSourceSha256": "8a6fa362c5b8edc43a02e143f7bb3d513052e0b302d22b21a09384f0bfdc6d27",
+      "retainedMember": "isGlobMeta(C)Z"
+    },
+    {
+      "from": "net.createmod.catnip.data.Iterate",
+      "to": "net.createmod.catnip.api.data.Iterate",
+      "targetSource": "net/createmod/catnip/api/data/Iterate.class",
+      "targetSourceSha256": "deb602a4052deb412cabd0c76f5b14161068af95f2b1fda2a843a0c48dc48716",
+      "retainedMember": "axes[Lnet/minecraft/core/Direction$Axis;"
+    },
+    {
+      "from": "net.createmod.catnip.data.Pair",
+      "to": "net.createmod.catnip.api.data.Pair",
+      "targetSource": "net/createmod/catnip/api/data/Pair.class",
+      "targetSourceSha256": "1910a4387afa4c7e5c73c30c7f63a0c59b798efd91852ac894d23a6c7981c7c3",
+      "retainedMember": "codec(Lcom/mojang/serialization/Codec;Lcom/mojang/serialization/Codec;)Lcom/mojang/serialization/Codec;"
+    },
+    {
+      "from": "net.createmod.catnip.data.UniqueLinkedList",
+      "to": "net.createmod.catnip.api.data.UniqueLinkedList",
+      "targetSource": "net/createmod/catnip/api/data/UniqueLinkedList.class",
+      "targetSourceSha256": "2947cfb689ad825d1c7e53b57df58e0e78d90207b7b35679cbaad9a7ce44c685",
+      "retainedMember": "add(ILjava/lang/Object;)V"
+    },
+    {
+      "from": "net.createmod.catnip.data.WorldAttached",
+      "to": "net.createmod.catnip.api.data.WorldAttached",
+      "targetSource": "net/createmod/catnip/api/data/WorldAttached.class",
+      "targetSourceSha256": "5a28778d875c9ebfe9113a5756cd6882de7d2108ca8ebce095fda4026a98bcef",
+      "retainedMember": "empty(Ljava/util/function/BiConsumer;)V"
+    },
+    {
+      "from": "net.createmod.catnip.gui.TextureSheetSegment",
+      "to": "net.createmod.catnip.api.client.gui.TextureSheetSegment",
+      "targetSource": "net/createmod/catnip/api/client/gui/TextureSheetSegment.class",
+      "targetSourceSha256": "1fc2393050232606c57add5142ed0b9f5b0e98569eadc7c528fd5b664a4fc878",
+      "retainedMember": "getHeight()I"
+    },
+    {
+      "from": "net.createmod.catnip.gui.UIRenderHelper",
+      "to": "net.createmod.catnip.api.client.gui.UIRenderHelper",
+      "targetSource": "net/createmod/catnip/api/client/gui/UIRenderHelper.class",
+      "targetSourceSha256": "9cc17f163d9e199b25cfa289575c732a641241b7a329f2409cac7c74a5a2225f",
+      "retainedMember": "COLOR_STREAKLnet/createmod/catnip/api/theme/Color;"
+    },
+    {
+      "from": "net.createmod.catnip.gui.element.ScreenElement",
+      "to": "net.createmod.catnip.api.client.gui.element.ScreenElement",
+      "targetSource": "net/createmod/catnip/api/client/gui/element/ScreenElement.class",
+      "targetSourceSha256": "221aefabeeaeb2a45c153361cca64c96d3cd801eca3cae3935519ab7b7708798",
+      "retainedMember": "render(Lnet/minecraft/client/gui/GuiGraphicsExtractor;II)V"
+    },
+    {
+      "from": "net.createmod.catnip.gui.widget.ElementWidget",
+      "to": "net.createmod.catnip.api.client.gui.widget.ElementWidget",
+      "targetSource": "net/createmod/catnip/api/client/gui/widget/ElementWidget.class",
+      "targetSourceSha256": "e9f2d9a7a914eb2cb3a03d536f843043e73add3e5b2db10c9facc04b727b2476",
+      "retainedMember": "elementLnet/createmod/catnip/api/client/gui/element/RenderElement;"
+    },
+    {
+      "from": "net.createmod.catnip.lang.FontHelper",
+      "to": "net.createmod.catnip.api.client.lang.FontHelper",
+      "targetSource": "net/createmod/catnip/api/client/lang/FontHelper.class",
+      "targetSourceSha256": "7cb2529403ad92daf968f8f732638174fa33ac754d1405d47a81a0e43a770dd4",
+      "retainedMember": "MAX_WIDTH_PER_LINEI"
+    },
+    {
+      "from": "net.createmod.catnip.lang.FontHelper.Palette",
+      "to": "net.createmod.catnip.api.client.lang.FontHelper.Palette",
+      "targetSource": "net/createmod/catnip/api/client/lang/FontHelper$Palette.class",
+      "targetSourceSha256": "8da8c849e7dd6fec94702bd81020b915881e61d0304818f68df8dd746fb9fe44",
+      "retainedMember": "ALL_GRAYLnet/createmod/catnip/api/client/lang/FontHelper$Palette;"
+    },
+    {
+      "from": "net.createmod.catnip.lang.LangNumberFormat",
+      "to": "net.createmod.catnip.api.client.lang.LangNumberFormat",
+      "targetSource": "net/createmod/catnip/api/client/lang/LangNumberFormat.class",
+      "targetSourceSha256": "196af0a61dbcde7fde84f2dc2514812bfe9204932d4d893e60a9fe9489882b42",
+      "retainedMember": "numberFormatLnet/createmod/catnip/api/client/lang/LangNumberFormat;"
+    },
+    {
+      "from": "net.createmod.catnip.layout.LayoutHelper",
+      "to": "net.createmod.catnip.api.client.gui.layout.LayoutHelper",
+      "targetSource": "net/createmod/catnip/api/client/gui/layout/LayoutHelper.class",
+      "targetSourceSha256": "d4516a2731877386df1d5e8a16d4104095eead779d0828f40f38d3fa50c907e4",
+      "retainedMember": "centeredHorizontal(IIIII)Lnet/createmod/catnip/api/client/gui/layout/LayoutHelper;"
+    },
+    {
+      "from": "net.createmod.catnip.levelWrappers.PlacementSimulationServerLevel",
+      "to": "net.createmod.catnip.api.level.wrapper.PlacementSimulationServerLevel",
+      "targetSource": "net/createmod/catnip/api/level/wrapper/PlacementSimulationServerLevel.class",
+      "targetSourceSha256": "7e8acdec04025c8bef10b0c6c403642e5efe7d95690dc83b4bac932300319fa8",
+      "retainedMember": "blocksAddedLjava/util/HashMap;"
+    },
+    {
+      "from": "net.createmod.catnip.levelWrappers.RayTraceLevel",
+      "to": "net.createmod.catnip.api.level.wrapper.RayTraceLevel",
+      "targetSource": "net/createmod/catnip/api/level/wrapper/RayTraceLevel.class",
+      "targetSourceSha256": "a6282d34c9546fc2c7d069b70bf102bc65fb6969a8c7badba68c504d2e4f6ebb",
+      "retainedMember": "getBlockEntity(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/entity/BlockEntity;"
+    },
+    {
+      "from": "net.createmod.catnip.levelWrappers.SchematicLevel",
+      "to": "net.createmod.catnip.api.level.wrapper.SchematicLevel",
+      "targetSource": "net/createmod/catnip/api/level/wrapper/SchematicLevel.class",
+      "targetSourceSha256": "c437e8a846001b455ee4b91f604ccec9266664626b7fcf39fc73d8668b8cea32",
+      "retainedMember": "anchorLnet/minecraft/core/BlockPos;"
+    },
+    {
+      "from": "net.createmod.catnip.levelWrappers.WorldHelper",
+      "to": "net.createmod.catnip.api.level.WorldHelper",
+      "targetSource": "net/createmod/catnip/api/level/WorldHelper.class",
+      "targetSourceSha256": "65a4ee4d5b44c087c82a063c1cb0c629ec8397b67efdfd167cb73f2ee15a22f1",
+      "retainedMember": "getDimensionID(Lnet/minecraft/world/level/LevelAccessor;)Lnet/minecraft/resources/Identifier;"
+    },
+    {
+      "from": "net.createmod.catnip.levelWrappers.WrappedClientLevel",
+      "to": "net.createmod.catnip.api.client.level.wrapper.WrappedClientLevel",
+      "targetSource": "net/createmod/catnip/api/client/level/wrapper/WrappedClientLevel.class",
+      "targetSourceSha256": "d05f833eaf89de80dae59aa31fe59ff0faa25d7ae104bea9c7c388e10b0505a9",
+      "retainedMember": "levelLnet/minecraft/world/level/Level;"
+    },
+    {
+      "from": "net.createmod.catnip.levelWrappers.WrappedLevel",
+      "to": "net.createmod.catnip.api.level.wrapper.WrappedLevel",
+      "targetSource": "net/createmod/catnip/api/level/wrapper/WrappedLevel.class",
+      "targetSourceSha256": "075f4349da645bf4bd92bc8842be9b61c378832a5f0cec75bb9bef82f79474eb",
+      "retainedMember": "chunkSourceLnet/minecraft/world/level/chunk/ChunkSource;"
+    },
+    {
+      "from": "net.createmod.catnip.math.AngleHelper",
+      "to": "net.createmod.catnip.api.math.AngleHelper",
+      "targetSource": "net/createmod/catnip/api/math/AngleHelper.class",
+      "targetSourceSha256": "4affd53d717b6940e336a4756ef446078721645470c91abefa246d474363b9eb",
+      "retainedMember": "angleLerp(DDD)F"
+    },
+    {
+      "from": "net.createmod.catnip.math.BBHelper",
+      "to": "net.createmod.catnip.api.math.BBHelper",
+      "targetSource": "net/createmod/catnip/api/math/BBHelper.class",
+      "targetSourceSha256": "a54a6f9f58399696a66e047b389815730ab2536079593c20ff72ddebeb540f63",
+      "retainedMember": "encapsulate(Lnet/minecraft/world/level/levelgen/structure/BoundingBox;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/levelgen/structure/BoundingBox;"
+    },
+    {
+      "from": "net.createmod.catnip.math.Pointing",
+      "to": "net.createmod.catnip.api.math.Pointing",
+      "targetSource": "net/createmod/catnip/api/math/Pointing.class",
+      "targetSourceSha256": "5c24d86a7bd623e810dfe921ae5cec3048d8f3d845c024dc3dc5142dd3e6af79",
+      "retainedMember": "DOWNLnet/createmod/catnip/api/math/Pointing;"
+    },
+    {
+      "from": "net.createmod.catnip.math.VecHelper",
+      "to": "net.createmod.catnip.api.math.VecHelper",
+      "targetSource": "net/createmod/catnip/api/math/VecHelper.class",
+      "targetSourceSha256": "75f1fc7cbb4c46e047f9d4a869a5ff380307638c448dbaea179592d86476afc4",
+      "retainedMember": "CENTER_OF_ORIGINLnet/minecraft/world/phys/Vec3;"
+    },
+    {
+      "from": "net.createmod.catnip.math.VoxelShaper",
+      "to": "net.createmod.catnip.api.math.VoxelShaper",
+      "targetSource": "net/createmod/catnip/api/math/VoxelShaper.class",
+      "targetSourceSha256": "10fd1c6ff65b249ffe19039af76dc2cb8838b5cfe4c8a9f5f5f48c6c367f02a0",
+      "retainedMember": "axisAsFace(Lnet/minecraft/core/Direction$Axis;)Lnet/minecraft/core/Direction;"
+    },
+    {
+      "from": "net.createmod.catnip.nbt.NBTProcessors",
+      "to": "net.createmod.catnip.api.nbt.NBTProcessors",
+      "targetSource": "net/createmod/catnip/api/nbt/NBTProcessors.class",
+      "targetSourceSha256": "9300a32d47071e8b3e593f40570070c2c949edbe2a3cf20be48ff6dc017a8183",
+      "retainedMember": "addProcessor(Lnet/minecraft/world/level/block/entity/BlockEntityType;Ljava/util/function/UnaryOperator;)V"
+    },
+    {
+      "from": "net.createmod.catnip.outliner.AABBOutline",
+      "to": "net.createmod.catnip.api.client.outliner.AABBOutline",
+      "targetSource": "net/createmod/catnip/api/client/outliner/AABBOutline.class",
+      "targetSourceSha256": "ea6d3066eb6d41134e8c969bffc1bbea8db5fa9d849df054fc66438e1bc0e2cb",
+      "retainedMember": "bbLnet/minecraft/world/phys/AABB;"
+    },
+    {
+      "from": "net.createmod.catnip.outliner.ChasingAABBOutline",
+      "to": "net.createmod.catnip.api.client.outliner.ChasingAABBOutline",
+      "targetSource": "net/createmod/catnip/api/client/outliner/ChasingAABBOutline.class",
+      "targetSourceSha256": "a59b2c4f0aa7f7240b26bb7c42146fcd76624af83df42b1b6b303d2c789246fc",
+      "retainedMember": "render(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/createmod/catnip/api/client/render/SuperRenderTypeBuffer;Lnet/minecraft/world/phys/Vec3;F)V"
+    },
+    {
+      "from": "net.createmod.catnip.outliner.LineOutline",
+      "to": "net.createmod.catnip.api.client.outliner.LineOutline",
+      "targetSource": "net/createmod/catnip/api/client/outliner/LineOutline.class",
+      "targetSourceSha256": "4611f43bed667799ee7f23dbe6385a90670e640494741b3460ee070ac3fb31cf",
+      "retainedMember": "endLorg/joml/Vector3d;"
+    },
+    {
+      "from": "net.createmod.catnip.outliner.Outline",
+      "to": "net.createmod.catnip.api.client.outliner.Outline",
+      "targetSource": "net/createmod/catnip/api/client/outliner/Outline.class",
+      "targetSourceSha256": "9296c3f523f4b613890ef5e3be821d93f42de175ed720ad3d641e637bf416756",
+      "retainedMember": "colorTempLorg/joml/Vector4f;"
+    },
+    {
+      "from": "net.createmod.catnip.outliner.Outliner",
+      "to": "net.createmod.catnip.api.client.outliner.Outliner",
+      "targetSource": "net/createmod/catnip/api/client/outliner/Outliner.class",
+      "targetSourceSha256": "b28e180028516b7dc7905219fe7c8325e12d3e7a8038389ddd14343f7da21c5d",
+      "retainedMember": "chaseAABB(Ljava/lang/Object;Lnet/minecraft/world/phys/AABB;)Lnet/createmod/catnip/api/client/outliner/Outline$OutlineParams;"
+    },
+    {
+      "from": "net.createmod.catnip.outliner.Outliner.OutlineEntry",
+      "to": "net.createmod.catnip.api.client.outliner.Outliner.OutlineEntry",
+      "targetSource": "net/createmod/catnip/api/client/outliner/Outliner$OutlineEntry.class",
+      "targetSourceSha256": "a597b9eaaa85ac1730b92549ead633c6d13653b56212f8c96297c43eaa67ab12",
+      "retainedMember": "FADE_TICKSI"
+    },
+    {
+      "from": "net.createmod.catnip.placement.IPlacementHelper",
+      "to": "net.createmod.catnip.api.placement.IPlacementHelper",
+      "targetSource": "net/createmod/catnip/api/placement/IPlacementHelper.class",
+      "targetSourceSha256": "f9fda3fb1e21277bb9cd90cc3d88cfac1c0d0f46503cc5f0381e9193973d2344",
+      "retainedMember": "IDLnet/minecraft/world/level/block/state/BlockState;"
+    },
+    {
+      "from": "net.createmod.catnip.placement.PlacementOffset",
+      "to": "net.createmod.catnip.api.placement.PlacementOffset",
+      "targetSource": "net/createmod/catnip/api/placement/PlacementOffset.class",
+      "targetSourceSha256": "c2d765cabc705617740896986927234c8215f68ca7026a836b34364b7c32dc5e",
+      "retainedMember": "at(Lnet/minecraft/core/Vec3i;)Lnet/createmod/catnip/api/placement/PlacementOffset;"
+    },
+    {
+      "from": "net.createmod.catnip.registry.RegisteredObjectsHelper",
+      "to": "net.createmod.catnip.api.registry.RegisteredObjectsHelper",
+      "targetSource": "net/createmod/catnip/api/registry/RegisteredObjectsHelper.class",
+      "targetSourceSha256": "127561e0132f7b3afc8d0194bc48396374337ab72dc40f3eeb131652a5ed0d3d",
+      "retainedMember": "getItemOrBlock(Lnet/minecraft/resources/Identifier;)Lnet/minecraft/world/level/ItemLike;"
+    },
+    {
+      "from": "net.createmod.catnip.render.CachedBuffers",
+      "to": "net.createmod.catnip.api.client.render.CachedBuffers",
+      "targetSource": "net/createmod/catnip/api/client/render/CachedBuffers.class",
+      "targetSourceSha256": "f972dcde89d1e732f6bf249ba433786c62eb977e089c1b9936977522c4631886",
+      "retainedMember": "GENERIC_BLOCKLnet/createmod/catnip/api/client/render/SuperByteBufferCache$Compartment;"
+    },
+    {
+      "from": "net.createmod.catnip.render.DefaultSuperRenderTypeBuffer",
+      "to": "net.createmod.catnip.api.client.render.DefaultSuperRenderTypeBuffer",
+      "targetSource": "net/createmod/catnip/api/client/render/DefaultSuperRenderTypeBuffer.class",
+      "targetSourceSha256": "9d5b0c21db79d43fc1a83f4ab751ca05f8ba8ed5df19bdb7829a477aa0e242fd",
+      "retainedMember": "defaultBufferLnet/createmod/catnip/api/client/render/DefaultSuperRenderTypeBuffer$SuperRenderTypeBufferPhase;"
+    },
+    {
+      "from": "net.createmod.catnip.render.FluidRenderHelper",
+      "to": "net.createmod.catnip.api.client.render.FluidRenderHelper",
+      "targetSource": "net/createmod/catnip/api/client/render/FluidRenderHelper.class",
+      "targetSourceSha256": "529da5ce40c2091f1722e28b7fd7247afaa9cbf0566595c0fafba3405727854b",
+      "retainedMember": "getFluidBuilder(Lnet/minecraft/client/renderer/MultiBufferSource;)Lcom/mojang/blaze3d/vertex/VertexConsumer;"
+    },
+    {
+      "from": "net.createmod.catnip.render.SpriteShiftEntry",
+      "to": "net.createmod.catnip.api.client.render.SpriteShiftEntry",
+      "targetSource": "net/createmod/catnip/api/client/render/SpriteShiftEntry.class",
+      "targetSourceSha256": "87b6e61f17bc2f31ef41b8f444b609ecd97219587fc0124cbc50104fdbe7479e",
+      "retainedMember": "originalLnet/createmod/catnip/api/client/render/StitchedSprite;"
+    },
+    {
+      "from": "net.createmod.catnip.render.SpriteShifter",
+      "to": "net.createmod.catnip.api.client.render.SpriteShifter",
+      "targetSource": "net/createmod/catnip/api/client/render/SpriteShifter.class",
+      "targetSourceSha256": "1af30b3e48fdbb99768d55124240fb287edf4a8e015a36fec2cbcb42ae9cf4b3",
+      "retainedMember": "get(Lnet/minecraft/resources/Identifier;Lnet/minecraft/resources/Identifier;)Lnet/createmod/catnip/api/client/render/SpriteShiftEntry;"
+    },
+    {
+      "from": "net.createmod.catnip.render.StitchedSprite",
+      "to": "net.createmod.catnip.api.client.render.StitchedSprite",
+      "targetSource": "net/createmod/catnip/api/client/render/StitchedSprite.class",
+      "targetSourceSha256": "3d742dc3e410f28048a01cf4a112f456fed28c5bc740351d04fbafc4e7e40a0b",
+      "retainedMember": "spriteLnet/minecraft/client/renderer/texture/TextureAtlasSprite;"
+    },
+    {
+      "from": "net.createmod.catnip.render.SuperBufferFactory",
+      "to": "net.createmod.catnip.api.client.render.SuperBufferFactory",
+      "targetSource": "net/createmod/catnip/api/client/render/SuperBufferFactory.class",
+      "targetSourceSha256": "3b774cec56780536549803499cb5ecb47ba3595cf0720624269197d313261e9e",
+      "retainedMember": "create(Lcom/mojang/blaze3d/vertex/MeshData;)Lnet/createmod/catnip/api/client/render/SuperByteBuffer;"
+    },
+    {
+      "from": "net.createmod.catnip.render.SuperByteBuffer",
+      "to": "net.createmod.catnip.api.client.render.SuperByteBuffer",
+      "targetSource": "net/createmod/catnip/api/client/render/SuperByteBuffer.class",
+      "targetSourceSha256": "5af9baf4242da962efa96b11bfdc833fb0ea22b548571e577755fc52bafa96d5",
+      "retainedMember": "color(I)Lnet/createmod/catnip/api/client/render/SuperByteBuffer;"
+    },
+    {
+      "from": "net.createmod.catnip.render.SuperByteBufferCache",
+      "to": "net.createmod.catnip.api.client.render.SuperByteBufferCache",
+      "targetSource": "net/createmod/catnip/api/client/render/SuperByteBufferCache.class",
+      "targetSourceSha256": "1197d9cacee1f4a37968fbb56fa9a6d5ed6be9161276490b56732c4968239141",
+      "retainedMember": "cachesLjava/util/Map;"
+    },
+    {
+      "from": "net.createmod.catnip.render.SuperRenderTypeBuffer",
+      "to": "net.createmod.catnip.api.client.render.SuperRenderTypeBuffer",
+      "targetSource": "net/createmod/catnip/api/client/render/SuperRenderTypeBuffer.class",
+      "targetSourceSha256": "ae3c8eccfaf07722960cf771647566be3d2bcbfc85501f0af9a4489c0bdc718e",
+      "retainedMember": "draw()V"
+    },
+    {
+      "from": "net.createmod.catnip.theme.Color",
+      "to": "net.createmod.catnip.api.theme.Color",
+      "targetSource": "net/createmod/catnip/api/theme/Color.class",
+      "targetSourceSha256": "35534a917d7dc869e3506ec1adefede64168d4c0db8c1ee0533e05442326f849",
+      "retainedMember": "BLACKLnet/createmod/catnip/api/theme/Color;"
+    },
+    {
+      "from": "net.createmod.ponder.PonderClient",
+      "to": "net.createmod.ponder.impl.client.PonderClient",
+      "targetSource": "net/createmod/ponder/impl/client/PonderClient.class",
+      "targetSourceSha256": "34e5bee978628a6c816cedd13d6c6f9713bcebfe20ed4ae24738cfad7971dcc8",
+      "retainedMember": "init()V"
+    },
+    {
+      "from": "net.createmod.ponder.api.ParticleEmitter",
+      "to": "net.createmod.ponder.api.client.scene.ParticleEmitter",
+      "targetSource": "net/createmod/ponder/api/client/scene/ParticleEmitter.class",
+      "targetSourceSha256": "707bc35aceefbdeea4510709ea9a92c1d765ccb42224b7a5955750c579c259bb",
+      "retainedMember": "create(Lnet/createmod/ponder/api/client/level/PonderLevel;DDD)V"
+    },
+    {
+      "from": "net.createmod.ponder.api.PonderPalette",
+      "to": "net.createmod.ponder.api.client.PonderPalette",
+      "targetSource": "net/createmod/ponder/api/client/PonderPalette.class",
+      "targetSourceSha256": "225a106e9911c6fd1e5386db30e420cbfdded5e39b91fbf92f5fdc114b2b05c7",
+      "retainedMember": "BLACKLnet/createmod/ponder/api/client/PonderPalette;"
+    },
+    {
+      "from": "net.createmod.ponder.api.VirtualBlockEntity",
+      "to": "net.createmod.ponder.api.client.VirtualBlockEntity",
+      "targetSource": "net/createmod/ponder/api/client/VirtualBlockEntity.class",
+      "targetSourceSha256": "1179fceae868bd47ba49b5e6ea06ced3e8faa7844fdf47e1fca79f7965ff89ca",
+      "retainedMember": "isVirtual()Z"
+    },
+    {
+      "from": "net.createmod.ponder.api.element.ElementLink",
+      "to": "net.createmod.ponder.api.client.element.ElementLink",
+      "targetSource": "net/createmod/ponder/api/client/element/ElementLink.class",
+      "targetSourceSha256": "97d6aeca2ebfe0be47f5ea676fedc7e30c0469298fae93e933831cb798b85ee0",
+      "retainedMember": "cast(Lnet/createmod/ponder/api/client/element/PonderElement;)Lnet/createmod/ponder/api/client/element/PonderElement;"
+    },
+    {
+      "from": "net.createmod.ponder.api.element.EntityElement",
+      "to": "net.createmod.ponder.api.client.element.EntityElement",
+      "targetSource": "net/createmod/ponder/api/client/element/EntityElement.class",
+      "targetSourceSha256": "88ef43d0ce770f8ed4c8296a138e503458934b08dff7e363b074ff870bf49752",
+      "retainedSuperinterface": "net.createmod.ponder.api.client.element.TrackedElement<net.minecraft.world.entity.Entity>"
+    },
+    {
+      "from": "net.createmod.ponder.api.element.MinecartElement",
+      "to": "net.createmod.ponder.api.client.element.MinecartElement",
+      "targetSource": "net/createmod/ponder/api/client/element/MinecartElement.class",
+      "targetSourceSha256": "a0b0a33892bc5560a8dc0453f6b57aa141305ca9460beb04953078e427325f6a",
+      "retainedMember": "getPositionOffset()Lnet/minecraft/world/phys/Vec3;"
+    },
+    {
+      "from": "net.createmod.ponder.api.element.ParrotElement",
+      "to": "net.createmod.ponder.api.client.element.ParrotElement",
+      "targetSource": "net/createmod/ponder/api/client/element/ParrotElement.class",
+      "targetSourceSha256": "0b670da6426153d3538bb0f8f7ac02a71597914026b85db6964d10a56070cf53",
+      "retainedMember": "getPositionOffset()Lnet/minecraft/world/phys/Vec3;"
+    },
+    {
+      "from": "net.createmod.ponder.api.element.ParrotPose",
+      "to": "net.createmod.ponder.api.client.element.ParrotPose",
+      "targetSource": "net/createmod/ponder/api/client/element/ParrotPose.class",
+      "targetSourceSha256": "f0736b84951694579763a4e8202a210ac71c237b58e7931fb2ee888da372cd18",
+      "retainedMember": "create(Lnet/createmod/ponder/api/client/level/PonderLevel;)Lnet/minecraft/world/entity/animal/parrot/Parrot;"
+    },
+    {
+      "from": "net.createmod.ponder.api.element.ParrotPose.FacePointOfInterestPose",
+      "to": "net.createmod.ponder.api.client.element.ParrotPose.FacePointOfInterestPose",
+      "targetSource": "net/createmod/ponder/api/client/element/ParrotPose$FacePointOfInterestPose.class",
+      "targetSourceSha256": "7aa952a4b0b26106ca3779bdf1759f576f3f3f4dbc7c7486ef123a8ef223faa0",
+      "retainedMember": "getFacedVec(Lnet/createmod/ponder/api/client/scene/PonderScene;)Lnet/minecraft/world/phys/Vec3;"
+    },
+    {
+      "from": "net.createmod.ponder.api.element.TextElementBuilder",
+      "to": "net.createmod.ponder.api.client.element.TextElementBuilder",
+      "targetSource": "net/createmod/ponder/api/client/element/TextElementBuilder.class",
+      "targetSourceSha256": "dc48106db50402abef30b9635cb13b3417ae17d724c8b55150d8d347805358c2",
+      "retainedMember": "attachKeyFrame()Lnet/createmod/ponder/api/client/element/TextElementBuilder;"
+    },
+    {
+      "from": "net.createmod.ponder.api.element.WorldSectionElement",
+      "to": "net.createmod.ponder.api.client.element.WorldSectionElement",
+      "targetSource": "net/createmod/ponder/api/client/element/WorldSectionElement.class",
+      "targetSourceSha256": "d9609869f8d4b3105073b5f5770d408216dd54e5f1b5803634854c2b07451413",
+      "retainedMember": "add(Lnet/createmod/ponder/api/client/scene/Selection;)V"
+    },
+    {
+      "from": "net.createmod.ponder.api.level.PonderLevel",
+      "to": "net.createmod.ponder.api.client.level.PonderLevel",
+      "targetSource": "net/createmod/ponder/api/client/level/PonderLevel.class",
+      "targetSourceSha256": "a1cfcd852c478deca9afece59113a557aa49c6eabc87dbf062ac44408e832079",
+      "retainedMember": "blockBreakingProgressionsLjava/util/Map;"
+    },
+    {
+      "from": "net.createmod.ponder.api.registration.IndexExclusionHelper",
+      "to": "net.createmod.ponder.api.client.registration.IndexExclusionHelper",
+      "targetSource": "net/createmod/ponder/api/client/registration/IndexExclusionHelper.class",
+      "targetSourceSha256": "975a5d126b9ec1c0b475a9e6de07d729d07cb0e377c9872bc05ea248a227eeaf",
+      "retainedMember": "exclude(Ljava/util/function/Predicate;)Lnet/createmod/ponder/api/client/registration/IndexExclusionHelper;"
+    },
+    {
+      "from": "net.createmod.ponder.api.registration.PonderPlugin",
+      "to": "net.createmod.ponder.api.client.registration.PonderPlugin",
+      "targetSource": "net/createmod/ponder/api/client/registration/PonderPlugin.class",
+      "targetSourceSha256": "331f5238a2265155b3a0a860ece9ac900c4d41de10f687984b7ba02268d4e5b2",
+      "retainedMember": "getModId()Ljava/lang/String;"
+    },
+    {
+      "from": "net.createmod.ponder.api.registration.PonderSceneRegistrationHelper",
+      "to": "net.createmod.ponder.api.client.registration.PonderSceneRegistrationHelper",
+      "targetSource": "net/createmod/ponder/api/client/registration/PonderSceneRegistrationHelper.class",
+      "targetSourceSha256": "fdbdba20e8557f6587e709ffc4f79226fd2a9e0937e6b3df26714ed21b6eef69",
+      "retainedMember": "addStoryBoard(Ljava/lang/Object;Ljava/lang/String;Lnet/createmod/ponder/api/client/scene/PonderStoryBoard;[Lnet/minecraft/resources/Identifier;)Lnet/createmod/ponder/api/client/registration/StoryBoardEntry;"
+    },
+    {
+      "from": "net.createmod.ponder.api.registration.PonderTagRegistrationHelper",
+      "to": "net.createmod.ponder.api.client.registration.PonderTagRegistrationHelper",
+      "targetSource": "net/createmod/ponder/api/client/registration/PonderTagRegistrationHelper.class",
+      "targetSourceSha256": "ed160ae8fcda698b6ff2e1c7b7354ade85ac6f76c5a4dc297157255488617213",
+      "retainedMember": "addTagToComponent(Ljava/lang/Object;Lnet/minecraft/resources/Identifier;)V"
+    },
+    {
+      "from": "net.createmod.ponder.api.registration.SharedTextRegistrationHelper",
+      "to": "net.createmod.ponder.api.client.registration.SharedTextRegistrationHelper",
+      "targetSource": "net/createmod/ponder/api/client/registration/SharedTextRegistrationHelper.class",
+      "targetSourceSha256": "22cb9c076b48075fe83e77d45aeba915c8e15a559fcb26eb6eaea4ab690933fc",
+      "retainedMember": "registerSharedText(Ljava/lang/String;Ljava/lang/String;)V"
+    },
+    {
+      "from": "net.createmod.ponder.api.scene.SceneBuilder",
+      "to": "net.createmod.ponder.api.client.scene.SceneBuilder",
+      "targetSource": "net/createmod/ponder/api/client/scene/SceneBuilder.class",
+      "targetSourceSha256": "28018924ce301b957e52820b3abc72f987f48495bde0a16ed090562f34a07741",
+      "retainedMember": "addInstruction(Ljava/util/function/Consumer;)V"
+    },
+    {
+      "from": "net.createmod.ponder.api.scene.SceneBuildingUtil",
+      "to": "net.createmod.ponder.api.client.scene.SceneBuildingUtil",
+      "targetSource": "net/createmod/ponder/api/client/scene/SceneBuildingUtil.class",
+      "targetSourceSha256": "f5b2ddfd17e65218e8c60d7181239e825e9481443a30a4caa945de572ac2bb3e",
+      "retainedMember": "grid()Lnet/createmod/ponder/api/client/scene/PositionUtil;"
+    },
+    {
+      "from": "net.createmod.ponder.api.scene.Selection",
+      "to": "net.createmod.ponder.api.client.scene.Selection",
+      "targetSource": "net/createmod/ponder/api/client/scene/Selection.class",
+      "targetSourceSha256": "fd747ea2dbca93ec87a0a6729f7d476bc62fd855f58c66ff6909c1882ef1bf4e",
+      "retainedMember": "add(Lnet/createmod/ponder/api/client/scene/Selection;)Lnet/createmod/ponder/api/client/scene/Selection;"
+    },
+    {
+      "from": "net.createmod.ponder.api.scene.SelectionUtil",
+      "to": "net.createmod.ponder.api.client.scene.SelectionUtil",
+      "targetSource": "net/createmod/ponder/api/client/scene/SelectionUtil.class",
+      "targetSourceSha256": "ad1d68507309831da68e314ad70f2f148b5371b6f45e6a4c5f35a339bbc3c190",
+      "retainedMember": "column(II)Lnet/createmod/ponder/api/client/scene/Selection;"
+    },
+    {
+      "from": "net.createmod.ponder.enums.PonderGuiTextures",
+      "to": "net.createmod.ponder.impl.client.gui.element.PonderGuiTextures",
+      "targetSource": "net/createmod/ponder/impl/client/gui/element/PonderGuiTextures.class",
+      "targetSourceSha256": "5c7e958027002a2290d333734d75b0f9e32917344f6274114af7d6dba02c8392",
+      "retainedMember": "LOGOLnet/createmod/ponder/impl/client/gui/element/PonderGuiTextures;"
+    },
+    {
+      "from": "net.createmod.ponder.foundation.PonderIndex",
+      "to": "net.createmod.ponder.api.client.PonderIndex",
+      "targetSource": "net/createmod/ponder/api/client/PonderIndex.class",
+      "targetSourceSha256": "ac3f9db6e8dce349bf24fd05c53a2b8c192c7e678479a8dd58dc288745ed36a9",
+      "retainedMember": "addPlugin(Lnet/createmod/ponder/api/client/registration/PonderPlugin;)V"
+    },
+    {
+      "from": "net.createmod.ponder.foundation.PonderScene",
+      "to": "net.createmod.ponder.api.client.scene.PonderScene",
+      "targetSource": "net/createmod/ponder/api/client/scene/PonderScene.class",
+      "targetSourceSha256": "f6613b5cb1cc9b3b72974b08888bbb2939db3a6fdda8fc6e32ebb00e352a9291",
+      "retainedMember": "TITLE_KEYLjava/lang/String;"
+    },
+    {
+      "from": "net.createmod.ponder.foundation.PonderSceneBuilder",
+      "to": "net.createmod.ponder.api.client.scene.PonderSceneBuilder",
+      "targetSource": "net/createmod/ponder/api/client/scene/PonderSceneBuilder.class",
+      "targetSourceSha256": "0d104ed0683744234b999463a9aaeda7a7bc3041202873cdf36b7b65fab98b9f",
+      "retainedMember": "sceneLnet/createmod/ponder/api/client/scene/PonderScene;"
+    },
+    {
+      "from": "net.createmod.ponder.foundation.PonderTooltipHandler",
+      "to": "net.createmod.ponder.impl.client.tooltip.PonderTooltipHandler",
+      "targetSource": "net/createmod/ponder/impl/client/tooltip/PonderTooltipHandler.class",
+      "targetSourceSha256": "30fb83334ea227c3608be068f3ba8c6214b8919e5621ecceeeb48b6560ad3e0f",
+      "retainedMember": "HOLD_TO_PONDERLjava/lang/String;"
+    },
+    {
+      "from": "net.createmod.ponder.foundation.element.ElementLinkImpl",
+      "to": "net.createmod.ponder.impl.client.element.ElementLinkImpl",
+      "targetSource": "net/createmod/ponder/impl/client/element/ElementLinkImpl.class",
+      "targetSourceSha256": "bf7fcc87b961a19356cc372647917bf3655c029b655b64f4d1e6bd9c9f902489",
+      "retainedMember": "cast(Lnet/createmod/ponder/api/client/element/PonderElement;)Lnet/createmod/ponder/api/client/element/PonderElement;"
+    },
+    {
+      "from": "net.createmod.ponder.foundation.element.ParrotElementImpl",
+      "to": "net.createmod.ponder.impl.client.element.ParrotElementImpl",
+      "targetSource": "net/createmod/ponder/impl/client/element/ParrotElementImpl.class",
+      "targetSourceSha256": "20e5edbb5ad6e1d20169d6d7593da08514399e1dbc8bfdd828d8f01ba6b413f4",
+      "retainedMember": "entityLnet/minecraft/world/entity/animal/parrot/Parrot;"
+    },
+    {
+      "from": "net.createmod.ponder.foundation.element.TrackedElementBase",
+      "to": "net.createmod.ponder.impl.client.element.TrackedElementBase",
+      "targetSource": "net/createmod/ponder/impl/client/element/TrackedElementBase.class",
+      "targetSourceSha256": "56417d40e8e8c251b48bc6da95c16df588cbac5127a853b757d168c602d1dcf2",
+      "retainedMember": "ifPresent(Ljava/util/function/Consumer;)V"
+    },
+    {
+      "from": "net.createmod.ponder.foundation.instruction.CreateParrotInstruction",
+      "to": "net.createmod.ponder.impl.client.instruction.CreateParrotInstruction",
+      "targetSource": "net/createmod/ponder/impl/client/instruction/CreateParrotInstruction.class",
+      "targetSourceSha256": "e86bbe6215ce6a5d7b99ea3ab6ad0cc93db27034f9763e6456c8e7e9e09c5d95",
+      "retainedMember": "getElementClass()Ljava/lang/Class;"
+    },
+    {
+      "from": "net.createmod.ponder.foundation.instruction.TickingInstruction",
+      "to": "net.createmod.ponder.impl.client.instruction.TickingInstruction",
+      "targetSource": "net/createmod/ponder/impl/client/instruction/TickingInstruction.class",
+      "targetSourceSha256": "c64664102adab03044cecd53b8e720f88c25fc7a34fd8ebb22282550e29a8e52",
+      "retainedMember": "remainingTicksI"
+    },
+    {
+      "from": "net.createmod.ponder.foundation.ui.PonderTagScreen",
+      "to": "net.createmod.ponder.impl.client.gui.PonderTagScreen",
+      "targetSource": "net/createmod/ponder/impl/client/gui/PonderTagScreen.class",
+      "targetSourceSha256": "f40eef1aa65625ad6d815b5613ee7a6d5eabf42077eb6b4b69154cf1430c4202",
+      "retainedMember": "itemAreaLnet/minecraft/client/renderer/Rect2i;"
+    },
+    {
+      "from": "net.createmod.ponder.render.VirtualRenderHelper",
+      "to": "net.createmod.catnip.impl.neoforge.render.VirtualRenderHelper",
+      "targetSource": "net/createmod/catnip/impl/neoforge/render/VirtualRenderHelper.class",
+      "targetSourceSha256": "e4602aef15b478ece0ec319f096b3f8dfeedf58490f1733d3d8a34cc897764e4",
+      "retainedMember": "VIRTUAL_DATALnet/neoforged/neoforge/model/data/ModelData;"
+    }
+  ]
+}

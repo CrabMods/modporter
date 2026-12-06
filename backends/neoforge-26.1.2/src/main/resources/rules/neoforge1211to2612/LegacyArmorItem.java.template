@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.base.Suppliers;
+import java.util.function.Supplier;
+import net.minecraft.core.Holder;
+import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
+import net.minecraft.world.item.equipment.ArmorType;
+
+/**
+ * The 1.21.1 {@code net.minecraft.world.item.ArmorItem} of this mod's armour. 26.1.2 removed the class: vanilla
+ * armour is a plain Item whose components carry slot, sound, asset, repair and enchantability, which
+ * {@link LegacyArmorMaterial#armorProperties} sets here. The attribute modifiers stay the item's default
+ * modifiers (IItemExtension#getDefaultAttributeModifiers(ItemStack), consulted when a stack has no
+ * ATTRIBUTE_MODIFIERS component in both versions), so subclass overrides keep applying exactly as in 1.21.1.
+ */
+public class LegacyArmorItem extends Item {
+    protected final ArmorType type;
+    protected final LegacyArmorMaterial material;
+    private final Supplier<ItemAttributeModifiers> defaultModifiers;
+
+    public LegacyArmorItem(LegacyArmorMaterial material, ArmorType type, Item.Properties properties) {
+        super(material.armorProperties(properties, type));
+        this.material = material;
+        this.type = type;
+        // 1.21.1 ArmorItem memoized the same modifiers: id minecraft:armor.<type>, ARMOR = defense, ARMOR_TOUGHNESS =
+        // toughness, KNOCKBACK_RESISTANCE only when positive, all ADD_VALUE in EquipmentSlotGroup.bySlot(type slot).
+        this.defaultModifiers = Suppliers.memoize(() -> material.value().createAttributes(type));
+    }
+
+    public ArmorType getType() {
+        return this.type;
+    }
+
+    public LegacyArmorMaterial getMaterial() {
+        return this.material;
+    }
+
+    public ItemAttributeModifiers getDefaultAttributeModifiers() {
+        return this.defaultModifiers.get();
+    }
+
+    @Override
+    public ItemAttributeModifiers getDefaultAttributeModifiers(ItemStack stack) {
+        return this.getDefaultAttributeModifiers();
+    }
+
+    public int getDefense() {
+        return this.material.value().defense().getOrDefault(this.type, 0);
+    }
+
+    public float getToughness() {
+        return this.material.value().toughness();
+    }
+
+    public EquipmentSlot getEquipmentSlot() {
+        return this.type.getSlot();
+    }
+
+    public Holder<SoundEvent> getEquipSound() {
+        return this.material.value().equipSound();
+    }
+
+    /**
+     * 1.21.1 {@code IItemExtension#getArmorTexture}: the layer texture this stack draws instead of the layer's own, or
+     * null for the layer's own. The 26.1.2 client extension of the item asks it (LegacyArmorTextures); 26.1.2 passes no
+     * wearer, so the port keeps only overrides that never read it.
+     */
+    public Identifier getArmorTexture(ItemStack stack, Entity entity, EquipmentSlot slot, LegacyArmorMaterial.Layer layer, boolean innerModel) {
+        return null;
+    }
+}

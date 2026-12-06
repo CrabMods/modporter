@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.zip.ZipFile
+
+// The outer mod remains the runtime owner of XaeroLib. Extract its reviewed nested bytes for javac only.
+def worldMap = configurations.detachedConfiguration(dependencies.create('@WORLDMAP@'))
+worldMap.transitive = false
+
+def nestedName = 'xaerolib-neoforge-26.1.2-1.8.5.jar'
+def compileLibrary = layout.buildDirectory.file("modporter/compile-libraries/${nestedName}")
+def extractLibrary = tasks.register('modporterExtractXaeroLib') {
+    inputs.files(worldMap)
+    outputs.file(compileLibrary)
+    doLast {
+        byte[] contents = new ZipFile(worldMap.singleFile).withCloseable { archive ->
+            def entry = archive.getEntry("META-INF/jarjar/${nestedName}")
+            if (entry == null || entry.isDirectory() || entry.size != 588620L) {
+                throw new GradleException("The pinned Xaero World Map artifact has an unexpected embedded library")
+            }
+            archive.getInputStream(entry).withCloseable { it.bytes }
+        }
+        def actual = HexFormat.of().formatHex(MessageDigest.getInstance('SHA-256').digest(contents))
+        if (actual != '1f5cf7d3b2bcbc3bfae915a8344a066361d9d5984c4e348c0cf0c02f9279a664') {
+            throw new GradleException("XaeroLib inside the pinned World Map artifact differs from the reviewed compiler input")
+        }
+        def output = compileLibrary.get().asFile.toPath()
+        Files.createDirectories(output.parent)
+        def staging = Files.createTempFile(output.parent, 'xaerolib-', '.tmp')
+        try {
+            Files.write(staging, contents)
+            try {
+                Files.move(staging, output, StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING)
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(staging, output, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(staging)
+        }
+    }
+}
+
+dependencies.add('compileOnly', files(compileLibrary).builtBy(extractLibrary))

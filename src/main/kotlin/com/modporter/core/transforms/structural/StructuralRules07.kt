@@ -2773,7 +2773,6 @@ internal fun StructuralRefactorPass.migrateLegacyItemConstructorsAndProperties(s
         val properties = args[3].trim()
         "new SwordItem($tier, $properties.attributes(SwordItem.createAttributes($tier, $damage, $speed)))"
     }
-    result = migrateLegacyRecordItemRegistrations(result)
     if (Regex("""\bextends\s+SwordItem\b""").containsMatchIn(maskJavaCommentsAndLiterals(result))) {
         result = rewriteExecutableSuperConstructorCalls(result) { args ->
             if (args.size != 4) return@rewriteExecutableSuperConstructorCalls null
@@ -3181,30 +3180,6 @@ internal fun StructuralRefactorPass.legacyTierMiningLevelTag(levelText: String):
         null -> null
         else -> "BlockTags.INCORRECT_FOR_NETHERITE_TOOL"
     }
-
-internal fun StructuralRefactorPass.migrateLegacyRecordItemRegistrations(source: String): String {
-    if (!source.contains("new RecordItem(") && !source.contains(".jukeboxPlayable(")) return source
-    val modIdExpression = Regex(
-        """DeferredRegister\s*<\s*Item\s*>\s+[A-Z][A-Z0-9_]*\s*=\s*DeferredRegister\.create\([^,\r\n]+,\s*([^)]+?)\s*\)"""
-    ).find(source)?.groupValues?.get(1)?.trim()
-        ?: Regex("""\b([A-Za-z_$][\w$]*\.(?:MODID|MOD_ID|ID))\b""").find(source)?.groupValues?.get(1)
-        ?: return source
-    var changed = false
-    val result = Regex(
-        """ITEMS\.register\(\s*"([^"]+)"\s*,\s*\(\s*\)\s*->\s*new\s+RecordItem\(\s*[^,]+,\s*[^,]+,\s*(new\s+Item\.Properties\(\)(?:\.[A-Za-z_$][\w$]*\([^)]*\))*)\s*,\s*[^)]+\)\s*\)"""
-    ).replace(source) { match ->
-        val name = match.groupValues[1]
-        val properties = match.groupValues[2]
-        changed = true
-        "ITEMS.register(\"$name\", () -> new Item($properties.jukeboxPlayable(ResourceKey.create(Registries.JUKEBOX_SONG, ResourceLocation.fromNamespaceAndPath($modIdExpression, \"$name\")))))"
-    }
-    if (!changed) return source
-    var migrated = addImportIfMissing(result, "net.minecraft.resources.ResourceKey")
-    migrated = addImportIfMissing(migrated, "net.minecraft.core.registries.Registries")
-    migrated = addImportIfMissing(migrated, "net.minecraft.resources.ResourceLocation")
-    migrated = addImportIfMissing(migrated, "net.minecraft.world.item.Item")
-    return migrated
-}
 
 internal fun StructuralRefactorPass.migrateLegacyCustomRecipeSource(source: String): String {
     if (!source.contains("extends CustomRecipe")) return source

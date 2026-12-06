@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.color.ColorLerper;
+import net.minecraft.client.model.geom.EntityModelSet;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.ARGB;
+import net.minecraft.world.entity.animal.sheep.Sheep;
+import net.minecraft.world.item.DyeColor;
+
+/**
+ * The 1.21.1 sheep fur layer: the 1.21.1 fur model (its 1.21.1 vanilla definition) tinted with the wool color, the
+ * 1.21.1 jeb_ cycle (offset by the entity id, 25 ticks per color) and the outline of an invisible glowing sheep. The
+ * 1.21.1 fur texture is the 26.1.2 {@code sheep_wool.png} (pixel-identical 64x32 image); wool colors are the
+ * 26.1.2 sheep color table, whose values are the 1.21.1 Sheep.getColor values.
+ */
+public class LegacySheepFurLayer extends LegacyRenderLayer<Sheep, LegacySheepModel<Sheep>> {
+    private static final Identifier SHEEP_FUR_LOCATION = Identifier.withDefaultNamespace("textures/entity/sheep/sheep_wool.png");
+    private final LegacySheepFurModel<Sheep> model;
+
+    public LegacySheepFurLayer(LegacyRenderLayerParent<Sheep, LegacySheepModel<Sheep>> renderer, EntityModelSet models) {
+        super(renderer);
+        this.model = new LegacySheepFurModel<>(LegacySheepFurModel.createFurLayer().bakeRoot());
+    }
+
+    @Override
+    public void render(PoseStack poseStack, MultiBufferSource buffers, int packedLight, Sheep entity, float limbSwing, float limbSwingAmount,
+                       float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
+        if (entity.isSheared()) {
+            return;
+        }
+        if (entity.isInvisible()) {
+            if (Minecraft.getInstance().shouldEntityAppearGlowing(entity)) {
+                this.getParentModel().copyPropertiesTo(this.model);
+                this.model.prepareMobModel(entity, limbSwing, limbSwingAmount, partialTick);
+                this.model.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+                VertexConsumer buffer = buffers.getBuffer(RenderTypes.outline(SHEEP_FUR_LOCATION));
+                this.model.renderToBuffer(poseStack, buffer, packedLight, LegacyLivingEntityRenderer.getOverlayCoords(entity, 0.0F), -16777216);
+            }
+            return;
+        }
+        int color;
+        if (entity.hasCustomName() && "jeb_".equals(entity.getName().getString())) {
+            int step = entity.tickCount / 25 + entity.getId();
+            int count = DyeColor.values().length;
+            float progress = ((float) (entity.tickCount % 25) + partialTick) / 25.0F;
+            int from = ColorLerper.Type.SHEEP.getColor(DyeColor.byId(step % count));
+            int to = ColorLerper.Type.SHEEP.getColor(DyeColor.byId((step + 1) % count));
+            color = ARGB.srgbLerp(progress, from, to);
+        } else {
+            color = ColorLerper.Type.SHEEP.getColor(entity.getColor());
+        }
+        coloredCutoutModelCopyLayerRender(this.getParentModel(), this.model, SHEEP_FUR_LOCATION, poseStack, buffers, packedLight, entity,
+            limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch, partialTick, color);
+    }
+}

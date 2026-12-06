@@ -147,8 +147,14 @@ class ResourceMigrationPass(
     private val mappingDb: MappingDatabase,
     private val addToolCredit: Boolean = false,
     private val toolCreditName: String = "ModPorter",
-    private val toolCreditUrl: String = "https://github.com/CrabMods/modporter"
+    private val toolCreditUrl: String = "https://github.com/CrabMods/modporter",
+    private val targetProfile: com.modporter.platforms.PlatformProfile = com.modporter.platforms.PlatformProfiles.neo1211
 ) : Pass {
+    init {
+        require(targetProfile.coordinate == com.modporter.platforms.PlatformProfiles.neo1211.coordinate) {
+            "Legacy resource rules only implement neoforge@1.21.1; requested ${targetProfile.platform}"
+        }
+    }
     override val name = "Resource Migration"
     override val order = 5
 
@@ -1546,13 +1552,13 @@ class ResourceMigrationPass(
                     "neoforge" -> {
                         lines[i] = line.replace(
                             Regex("""versionRange\s*=\s*"[^"]*""""),
-                            """versionRange="[21.1,)""""
+                            """versionRange="${targetProfile.loaderRange}""""
                         )
                     }
                     "minecraft" -> {
                         lines[i] = line.replace(
                             Regex("""versionRange\s*=\s*"\[1\.20[^"]*""""),
-                            """versionRange="[1.21.1,1.22)""""
+                            """versionRange="${targetProfile.minecraftRange}""""
                         )
                     }
                     "mysterious_mountain_lib" -> {
@@ -3203,17 +3209,41 @@ class ResourceMigrationPass(
             ?.takeIf { it.isString }
             ?.content
             ?: return null
-        val nbt = (element["nbt"] as? JsonPrimitive)
-            ?.takeIf { it.isString }
-            ?.content
-            ?: return null
-        val components = partialNbtToComponents(nbt) ?: return null
+        val components = when (val rawNbt = element["nbt"]) {
+            is JsonPrimitive -> rawNbt.takeIf { it.isString }?.content?.let(::partialNbtToComponents)
+            is JsonObject -> partialNbtObjectToComponents(rawNbt)
+            else -> null
+        } ?: return null
+        if (components.isEmpty()) return null
 
         val migrated = linkedMapOf<String, JsonElement>()
         migrated["type"] = JsonPrimitive("neoforge:components")
         migrated["components"] = components
         migrated["items"] = JsonPrimitive(item)
         return JsonObject(migrated)
+    }
+
+    private fun partialNbtObjectToComponents(nbt: JsonObject): JsonObject? {
+        if (nbt.isEmpty()) return null
+        val components = linkedMapOf<String, JsonElement>()
+        val customData = linkedMapOf<String, JsonElement>()
+        for ((key, value) in nbt) {
+            when (key) {
+                "Damage" -> {
+                    val damage = (value as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: continue
+                    if (damage >= 0) components["minecraft:damage"] = JsonPrimitive(damage)
+                }
+                "Potion" -> {
+                    val potion = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+                    components["minecraft:potion_contents"] = JsonObject(mapOf("potion" to JsonPrimitive(potion)))
+                }
+                else -> customData[key] = value
+            }
+        }
+        if (customData.isNotEmpty()) {
+            components["minecraft:custom_data"] = JsonObject(customData)
+        }
+        return JsonObject(components)
     }
 
     private fun parseSnbtCompoundJson(value: String): JsonObject? {
@@ -4973,13 +5003,14 @@ class ResourceMigrationPass(
         // Use 48 as primary (higher value) with supported_formats range
         content = content.replace(
             Regex(""""pack_format"\s*:\s*\d+"""),
-            "\"pack_format\": 48"
+            "\"pack_format\": ${targetProfile.dataPackFormat}"
         )
         // Add supported_formats range if not already present
         if (!content.contains("supported_formats")) {
             content = content.replace(
-                "\"pack_format\": 48",
-                "\"pack_format\": 48, \"supported_formats\": {\"min_inclusive\": 34, \"max_inclusive\": 48}"
+                "\"pack_format\": ${targetProfile.dataPackFormat}",
+                "\"pack_format\": ${targetProfile.dataPackFormat}, \"supported_formats\": " +
+                    "{\"min_inclusive\": ${targetProfile.resourcePackFormat}, \"max_inclusive\": ${targetProfile.dataPackFormat}}"
             )
         }
         file.writeText(content)

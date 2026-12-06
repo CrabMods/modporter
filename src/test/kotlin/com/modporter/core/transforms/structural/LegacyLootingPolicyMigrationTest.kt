@@ -51,6 +51,8 @@ class LegacyLootingPolicyMigrationTest {
         val policy = writes.values.single {
             it.relativePath.endsWith("/ModporterLegacyLootingPolicy.java")
         }.after!!.decodeToString()
+        policy shouldContain "package org.example.salvage.compat.looting;"
+        policy shouldContain "public static boolean applies(DamageSource source)"
         policy shouldContain "source.is(org.example.salvage.HazardKeys.PULVERIZE)"
         policy shouldContain "instanceof LootItemEntityPropertyCondition requirement"
 
@@ -485,11 +487,13 @@ class LegacyLootingPolicyMigrationTest {
     @Test
     fun `generated type collisions receive deterministic suffixes`() {
         val project = fixtureProject()
-        project.resolve(
-            "src/main/java/org/example/salvage/mixin/ModporterLegacyLootingPolicy.java"
-        ).writeText(
+        val collision = project.resolve(
+            "src/main/java/org/example/salvage/compat/looting/ModporterLegacyLootingPolicy.java"
+        )
+        collision.parent.createDirectories()
+        collision.writeText(
             """
-            package org.example.salvage.mixin;
+            package org.example.salvage.compat.looting;
             final class ModporterLegacyLootingPolicy {}
             """.trimIndent()
         )
@@ -500,7 +504,7 @@ class LegacyLootingPolicyMigrationTest {
         )
 
         plan.evidence.generatedTypes.contains(
-            "org.example.salvage.mixin.ModporterLegacyLootingPolicy2"
+            "org.example.salvage.compat.looting.ModporterLegacyLootingPolicy2"
         ) shouldBe true
     }
 

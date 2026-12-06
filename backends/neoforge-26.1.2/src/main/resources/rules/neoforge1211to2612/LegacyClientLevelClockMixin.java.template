@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.multiplayer.ClientLevel;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * 1.21.1 client level day time (round 14 design D, user decision 5b): a new client level starts with a fresh ClientLevelData (day time 0,
+ * doDaylightCycle on), and {@code ClientLevel#tickTime} (1.21.1 ClientLevel.java:247-251, 26.1.2 :330-332, both called from the level's
+ * tick before NeoForge's ClientTickEvent.Post) advances the day time by one while doDaylightCycle is on. Only legacy clock levels change.
+ */
+@Mixin(ClientLevel.class)
+public abstract class LegacyClientLevelClockMixin {
+    @Inject(method = "<init>", at = @At("TAIL"), require = 1)
+    private void modporter$freshLevelData(CallbackInfo callback) {
+        @CLIENT_CLOCKS@.reset();
+    }
+
+    @Inject(method = "tickTime", at = @At("TAIL"), require = 1)
+    private void modporter$tickDayTime(CallbackInfo callback) {
+        @CLIENT_CLOCKS@.tick((ClientLevel) (Object) this);
+    }
+}

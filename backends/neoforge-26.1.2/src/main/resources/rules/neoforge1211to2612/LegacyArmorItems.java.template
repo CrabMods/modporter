@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.base.Suppliers;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.function.Supplier;
+import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.equipment.ArmorType;
+import net.neoforged.neoforge.common.Tags;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * 1.21.1 {@code instanceof net.minecraft.world.item.ArmorItem} on an item of unknown origin, and the ArmorItem members
+ * read from it. 26.1.2 removed the class; an armour item is a plain Item with components.
+ *
+ * <ul>
+ * <li>This mod's armour: the LegacyArmorItem it ports to, with its material and type.</li>
+ * <li>Vanilla: the fixed list of 1.21.1 vanilla ArmorItem instances (30 items: the six humanoid sets, the turtle
+ * helmet, and the AnimalArmorItem wolf and horse armours), with their 1.21.1 materials and types.</li>
+ * <li>Every other item: 26.1.2 knows no ArmorItem identity for it. The platform's own humanoid armour is the vanilla
+ * tags {@code #minecraft:head_armor}, {@code chest_armor}, {@code leg_armor} and {@code foot_armor} (they define
+ * armour enchantability and trimmability), and its horse and wolf armour (1.21.1 AnimalArmorItem) is NeoForge's
+ * {@code #c:armors/horse} and {@code #c:armors/wolf} (which hold the vanilla horse armours and wolf armour); the tag
+ * gives the slot (BODY for animal armour), and the material is a foreign material that equals no known material.</li>
+ * </ul>
+ */
+public final class LegacyArmorItems {
+    /** The ArmorItem view of an item: its 1.21.1 material and type. */
+    public record View(Item item, LegacyArmorMaterial material, ArmorType type) {
+        public LegacyArmorMaterial getMaterial() {
+            return this.material;
+        }
+
+        public ArmorType getType() {
+            return this.type;
+        }
+
+        public EquipmentSlot getEquipmentSlot() {
+            return this.type.getSlot();
+        }
+
+        public DataComponentMap components() {
+            return this.item.components();
+        }
+    }
+
+    private static final Supplier<Map<Item, View>> VANILLA = Suppliers.memoize(() -> {
+        Map<Item, View> views = new IdentityHashMap<>();
+        set(views, LegacyArmorMaterials.LEATHER, Items.LEATHER_HELMET, Items.LEATHER_CHESTPLATE, Items.LEATHER_LEGGINGS, Items.LEATHER_BOOTS);
+        set(views, LegacyArmorMaterials.CHAIN, Items.CHAINMAIL_HELMET, Items.CHAINMAIL_CHESTPLATE, Items.CHAINMAIL_LEGGINGS, Items.CHAINMAIL_BOOTS);
+        set(views, LegacyArmorMaterials.IRON, Items.IRON_HELMET, Items.IRON_CHESTPLATE, Items.IRON_LEGGINGS, Items.IRON_BOOTS);
+        set(views, LegacyArmorMaterials.DIAMOND, Items.DIAMOND_HELMET, Items.DIAMOND_CHESTPLATE, Items.DIAMOND_LEGGINGS, Items.DIAMOND_BOOTS);
+        set(views, LegacyArmorMaterials.GOLD, Items.GOLDEN_HELMET, Items.GOLDEN_CHESTPLATE, Items.GOLDEN_LEGGINGS, Items.GOLDEN_BOOTS);
+        set(views, LegacyArmorMaterials.NETHERITE, Items.NETHERITE_HELMET, Items.NETHERITE_CHESTPLATE, Items.NETHERITE_LEGGINGS, Items.NETHERITE_BOOTS);
+        views.put(Items.TURTLE_HELMET, new View(Items.TURTLE_HELMET, LegacyArmorMaterials.TURTLE, ArmorType.HELMET));
+        views.put(Items.WOLF_ARMOR, new View(Items.WOLF_ARMOR, LegacyArmorMaterials.ARMADILLO, ArmorType.BODY));
+        views.put(Items.IRON_HORSE_ARMOR, new View(Items.IRON_HORSE_ARMOR, LegacyArmorMaterials.IRON, ArmorType.BODY));
+        views.put(Items.GOLDEN_HORSE_ARMOR, new View(Items.GOLDEN_HORSE_ARMOR, LegacyArmorMaterials.GOLD, ArmorType.BODY));
+        views.put(Items.DIAMOND_HORSE_ARMOR, new View(Items.DIAMOND_HORSE_ARMOR, LegacyArmorMaterials.DIAMOND, ArmorType.BODY));
+        views.put(Items.LEATHER_HORSE_ARMOR, new View(Items.LEATHER_HORSE_ARMOR, LegacyArmorMaterials.LEATHER, ArmorType.BODY));
+        return views;
+    });
+
+    private LegacyArmorItems() {
+    }
+
+    private static void set(Map<Item, View> views, LegacyArmorMaterial material, Item helmet, Item chestplate, Item leggings, Item boots) {
+        views.put(helmet, new View(helmet, material, ArmorType.HELMET));
+        views.put(chestplate, new View(chestplate, material, ArmorType.CHESTPLATE));
+        views.put(leggings, new View(leggings, material, ArmorType.LEGGINGS));
+        views.put(boots, new View(boots, material, ArmorType.BOOTS));
+    }
+
+    /** The ArmorItem view of [item], or null where 1.21.1 {@code item instanceof ArmorItem} was false. */
+    public static @Nullable View view(Item item) {
+        if (item instanceof LegacyArmorItem armor) {
+            return new View(item, armor.getMaterial(), armor.getType());
+        }
+        View vanilla = VANILLA.get().get(item);
+        if (vanilla != null) {
+            return vanilla;
+        }
+        // Every armour item of this mod is a LegacyArmorItem.
+        if ("@MODID@".equals(BuiltInRegistries.ITEM.getKey(item).getNamespace())) {
+            return null;
+        }
+        Holder<Item> holder = item.builtInRegistryHolder();
+        // 1.21.1 AnimalArmorItem (an ArmorItem of type BODY) was equestrian or canine armour; NeoForge 26.1.2's common tags
+        // c:armors/horse and c:armors/wolf hold the platform's horse and wolf armour (data/c/tags/item/armors/*.json).
+        ArmorType type = holder.is(ItemTags.HEAD_ARMOR) ? ArmorType.HELMET
+            : holder.is(ItemTags.CHEST_ARMOR) ? ArmorType.CHESTPLATE
+            : holder.is(ItemTags.LEG_ARMOR) ? ArmorType.LEGGINGS
+            : holder.is(ItemTags.FOOT_ARMOR) ? ArmorType.BOOTS
+            : holder.is(Tags.Items.ARMORS_HORSE) || holder.is(Tags.Items.ARMORS_WOLF) ? ArmorType.BODY : null;
+        return type == null ? null : new View(item, LegacyArmorMaterial.foreign(item), type);
+    }
+}

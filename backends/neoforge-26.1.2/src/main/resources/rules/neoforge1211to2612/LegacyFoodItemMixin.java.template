@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * 1.21.1 Item#use (line 154), #finishUsingItem (line 168) and #getUseDuration (line 285) asked
+ * IItemExtension#getFoodProperties(ItemStack, LivingEntity). For a project item with such an override the 26.1.2
+ * Item defaults (Consumable#startConsuming, Consumable#onConsume, Consumable#consumeTicks) ask its hook instead.
+ * Overrides of these methods that do not call super are unaffected, as in 1.21.1.
+ */
+@Mixin(Item.class)
+public abstract class LegacyFoodItemMixin {
+    @Inject(method = "use(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;",
+        at = @At("HEAD"), cancellable = true)
+    private void modporter$legacyFoodUse(Level level, Player player, InteractionHand hand, CallbackInfoReturnable<InteractionResult> callback) {
+        if ((Object) this instanceof @FOOD_ITEM@ food) {
+            callback.setReturnValue(@FOODS@.use(food, player, hand));
+        }
+    }
+
+    @Inject(method = "finishUsingItem(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;)Lnet/minecraft/world/item/ItemStack;",
+        at = @At("HEAD"), cancellable = true)
+    private void modporter$legacyFoodFinish(ItemStack stack, Level level, LivingEntity entity, CallbackInfoReturnable<ItemStack> callback) {
+        if ((Object) this instanceof @FOOD_ITEM@ food) {
+            callback.setReturnValue(@FOODS@.finishUsingItem(food, stack, level, entity));
+        }
+    }
+
+    @Inject(method = "getUseDuration(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/LivingEntity;)I",
+        at = @At("HEAD"), cancellable = true)
+    private void modporter$legacyFoodDuration(ItemStack stack, LivingEntity user, CallbackInfoReturnable<Integer> callback) {
+        if ((Object) this instanceof @FOOD_ITEM@ food) {
+            callback.setReturnValue(@FOODS@.useDuration(food, stack));
+        }
+    }
+}

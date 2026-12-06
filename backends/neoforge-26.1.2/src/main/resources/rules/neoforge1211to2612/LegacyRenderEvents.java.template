@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.client.model.HeadedModel;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.entity.EntityRenderer;
+import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.context.ContextKey;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RenderArmEvent;
+import net.neoforged.neoforge.client.event.RenderHandEvent;
+import net.neoforged.neoforge.client.event.RenderLivingEvent;
+import net.neoforged.neoforge.client.event.RenderPlayerEvent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * 1.21.1 RenderLivingEvent, RenderPlayerEvent, RenderArmEvent and RenderHandEvent listener bodies on the 26.1.2 events.
+ *
+ * 1.21.1 LivingEntityRenderer#render posted RenderLivingEvent.Pre at its start and .Post at its end (LivingEntityRenderer.java:53/:139),
+ * PlayerRenderer#render RenderPlayerEvent.Pre/.Post around its super render (PlayerRenderer.java:71/:73), each with the rendered
+ * entity. 26.1.2 LivingEntityRenderer#submit posts the same events at the same points (LivingEntityRenderer.java:75/:113, before its
+ * push; AvatarRenderer.java:161-162 for RenderPlayerEvent), with the render state the entity was extracted into: the entity is the
+ * one the render state modifier of LegacyVanillaLayers stored at extraction. 26.1.2 also posts them for entities 1.21.1 never rendered
+ * (the 26.1.2 vanilla types 1.21.1 did not have, mannequins included, whose avatar renderer posts RenderPlayerEvent too): a 1.21.1
+ * listener body does not run for them, as it never ran in 1.21.1. The first-person RenderArmEvent and RenderHandEvent are posted at
+ * the same points of the hand render in both versions, with a submit collector where 1.21.1 handed the hand render's buffer source.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyRenderEvents {
+    /**
+     * The 26.1.2 vanilla living entity types 1.21.1 did not have (EntityRenderers and EntityType of both versions): the types
+     * LegacyVanillaLayers adds no 1.21.1 layer to, and the mannequin (EntityRenderDispatcher#mannequinRenderers).
+     */
+    private static final Set<EntityType<?>> ADDED = Set.of(EntityType.CAMEL_HUSK, EntityType.COPPER_GOLEM, EntityType.CREAKING,
+        EntityType.HAPPY_GHAST, EntityType.NAUTILUS, EntityType.PARCHED, EntityType.ZOMBIE_NAUTILUS, EntityType.MANNEQUIN);
+
+    /** Head/hat visibility proxy captured for a 1.21.1 RenderLivingEvent.Pre listener. */
+    public static final ContextKey<VisibilityOverride> VISIBILITY_OVERRIDE =
+        new ContextKey<>(Identifier.fromNamespaceAndPath("@MODID@", "modporter_model_visibility"));
+
+    public record VisibilityOverride(Object targetModel, Object returnedModel, @Nullable ModelPart head, @Nullable ModelPart hat,
+                                     boolean savedHead, boolean savedHat, boolean isLegacy) {
+    }
+
+    private static ModelPart emptyPart() {
+        return new ModelPart(List.of(), Map.of());
+    }
+
+    private static ModelPart dummyHumanoidRoot() {
+        return new ModelPart(List.of(), Map.of(
+            "head", emptyPart(),
+            "hat", emptyPart(),
+            "body", emptyPart(),
+            "right_arm", emptyPart(),
+            "left_arm", emptyPart(),
+            "right_leg", emptyPart(),
+            "left_leg", emptyPart()
+        ));
+    }
+
+    /**
+     * 1.21.1 RenderLivingEvent.Pre#getRenderer().getModel() when only head/hat part visibility is written:
+     * returns the legacy model for a legacy renderer (restoring its pre-render visibility in Post) or a proxy
+     * model whose head/hat visibility is applied during ModelFeatureRenderer#renderModel for the exact renderer model.
+     */
+    public static @Nullable Object modelForVisibility(RenderLivingEvent.Pre<?, ?, ?> event) {
+        LivingEntityRenderer<?, ?, ?> renderer = event.getRenderer();
+        LivingEntityRenderState state = event.getRenderState();
+        if (renderer instanceof LegacyRenderLayerParent<?, ?> legacy) {
+            Object model = legacy.legacyModel();
+            VisibilityOverride existing = state.getRenderData(VISIBILITY_OVERRIDE);
+            if (existing != null && existing.targetModel() == model) {
+                return existing.returnedModel();
+            }
+            if (model instanceof HeadedModel headed) {
+                ModelPart head = headed.getHead();
+                ModelPart hat = model instanceof LegacyHumanoidModel<?> h ? h.hat : null;
+                state.setRenderData(VISIBILITY_OVERRIDE,
+                    new VisibilityOverride(model, model, head, hat, head.visible, hat != null && hat.visible, true));
+            }
+            return model;
+        }
+        Object model = renderer.getModel();
+        VisibilityOverride existing = state.getRenderData(VISIBILITY_OVERRIDE);
+        if (existing != null && existing.targetModel() == model) {
+            return existing.returnedModel();
+        }
+        if (model instanceof HumanoidModel<?> humanoid) {
+            LegacyHumanoidModel<LivingEntity> proxy = new LegacyHumanoidModel<>(dummyHumanoidRoot());
+            proxy.head.visible = humanoid.head.visible;
+            proxy.hat.visible = state instanceof AvatarRenderState avatar ? avatar.showHat : humanoid.hat.visible;
+            state.setRenderData(VISIBILITY_OVERRIDE,
+                new VisibilityOverride(model, proxy, proxy.head, proxy.hat, true, true, false));
+            return proxy;
+        }
+        if (model instanceof HeadedModel headed) {
+            ModelPart headProxy = emptyPart();
+            headProxy.visible = headed.getHead().visible;
+            HeadedModel returned = () -> headProxy;
+            state.setRenderData(VISIBILITY_OVERRIDE,
+                new VisibilityOverride(model, returned, headProxy, null, true, true, false));
+            return returned;
+        }
+        return null;
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void restoreLegacyVisibility(RenderLivingEvent.Post<?, ?, ?> event) {
+        VisibilityOverride override = event.getRenderState().getRenderData(VISIBILITY_OVERRIDE);
+        if (override != null && override.isLegacy()) {
+            if (override.head() != null) {
+                override.head().visible = override.savedHead();
+            }
+            if (override.hat() != null) {
+                override.hat().visible = override.savedHat();
+            }
+        }
+    }
+
+    private LegacyRenderEvents() {
+    }
+
+    private static LivingEntity extracted(RenderLivingEvent<?, ?, ?> event) {
+        LivingEntity entity = event.getRenderState().getRenderData(LegacyVanillaLayers.ENTITY);
+        if (entity == null) {
+            throw new IllegalStateException("A living render state without its extracted entity: " + event.getRenderer().getClass().getName());
+        }
+        return entity;
+    }
+
+    /** Whether 1.21.1 posted this event at all: a player for RenderPlayerEvent, a living entity of a 1.21.1 type otherwise. */
+    public static boolean legacy(RenderLivingEvent<?, ?, ?> event) {
+        LivingEntity entity = extracted(event);
+        if (event instanceof RenderPlayerEvent<?>) {
+            return entity instanceof AbstractClientPlayer;
+        }
+        return !ADDED.contains(entity.getType());
+    }
+
+    /** 1.21.1 RenderLivingEvent#getEntity (RenderPlayerEvent: the player). */
+    @SuppressWarnings("unchecked")
+    public static <E extends LivingEntity> E entity(RenderLivingEvent<?, ?, ?> event) {
+        return (E) extracted(event);
+    }
+
+    /** 1.21.1 RenderLivingEvent#getPackedLight: the light 1.21.1 handed the render, which 26.1.2 extracts into the state. */
+    public static int light(RenderLivingEvent<?, ?, ?> event) {
+        return event.getRenderState().lightCoords;
+    }
+
+    /**
+     * A listener body drawing into the 1.21.1 event's buffers: legacy buffers of the event's collector with the state's outline
+     * color (1.21.1 handed the possibly outline buffer source of the render), and a legacy submission of the entity, with the
+     * camera state the posting submit received (LegacyLivingSubmitCamera, LegacyAvatarSubmitCamera), for the legacy render bodies
+     * it calls; what it drew is submitted when the body ends.
+     */
+    public static Body open(RenderLivingEvent<?, ?, ?> event) {
+        LegacyEntityBuffers buffers = new LegacyEntityBuffers(event.getSubmitNodeCollector(), event.getRenderState().outlineColor);
+        return new Body(LegacySubmissions.push(event.getRenderState(), extracted(event), event.getSubmitNodeCollector(), LegacySubmissions.livingCamera(),
+            buffers), buffers);
+    }
+
+    /** A first-person listener body drawing into the 1.21.1 event's buffers: legacy buffers of the event's collector. */
+    public static FirstPerson open(RenderArmEvent event) {
+        return new FirstPerson(new LegacyEntityBuffers(event.getSubmitNodeCollector(), 0));
+    }
+
+    /** A first-person listener body drawing into the 1.21.1 event's buffers: legacy buffers of the event's collector. */
+    public static FirstPerson open(RenderHandEvent event) {
+        return new FirstPerson(new LegacyEntityBuffers(event.getSubmitNodeCollector(), 0));
+    }
+
+    /**
+     * 1.21.1 {@code renderer.render(entity, yaw, partialTick, poseStack, buffers, light)} of a legacy renderer inside a listener
+     * body that draws into the event's buffers: the renderer's own render only (EntityRenderer#render is no dispatcher render: no
+     * render offset, fire, shadow or hitbox). The renderer's 26.1.2 extraction of the entity gives the state its submit runs the
+     * 1.21.1 render body from, with the given yaw and light and the outline color of the body's buffers, into the body's collector
+     * with the camera state of the posting submit (the dispatcher camera 1.21.1's render read).
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void render(EntityRenderer renderer, Entity entity, float yaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers,
+                              int packedLight) {
+        LegacySubmissions.Active active = LegacySubmissions.current();
+        if (active.buffers() != buffers) {
+            throw new IllegalStateException("A 1.21.1 renderer render inside a render event body must draw into that body's buffers");
+        }
+        CameraRenderState camera = active.camera();
+        if (camera == null) {
+            throw new IllegalStateException("A render event body without the camera state of its posting submit");
+        }
+        EntityRenderState state = renderer.createRenderState(entity, partialTick);
+        if (!(state instanceof LegacySubmissions.Yawed yawed)) {
+            throw new IllegalStateException("The renderer " + renderer.getClass().getName() + " is no legacy renderer, so its 1.21.1 render has no 26.1.2 form");
+        }
+        yawed.modporterYaw(yaw);
+        state.lightCoords = packedLight;
+        state.outlineColor = active.buffers().outlineColor();
+        renderer.submit(state, poseStack, active.collector(), camera);
+    }
+
+    public static final class Body implements AutoCloseable {
+        private final LegacySubmissions.Active active;
+        private final LegacyEntityBuffers buffers;
+
+        private Body(LegacySubmissions.Active active, LegacyEntityBuffers buffers) {
+            this.active = active;
+            this.buffers = buffers;
+        }
+
+        /** 1.21.1 RenderLivingEvent#getMultiBufferSource. */
+        public MultiBufferSource buffers() {
+            return this.buffers;
+        }
+
+        @Override
+        public void close() {
+            LegacySubmissions.pop(this.active);
+            this.buffers.submit();
+        }
+    }
+
+    public static final class FirstPerson implements AutoCloseable {
+        private final LegacyEntityBuffers buffers;
+
+        private FirstPerson(LegacyEntityBuffers buffers) {
+            this.buffers = buffers;
+        }
+
+        /** 1.21.1 RenderArmEvent#getMultiBufferSource, RenderHandEvent#getMultiBufferSource. */
+        public MultiBufferSource buffers() {
+            return this.buffers;
+        }
+
+        @Override
+        public void close() {
+            this.buffers.submit();
+        }
+    }
+}

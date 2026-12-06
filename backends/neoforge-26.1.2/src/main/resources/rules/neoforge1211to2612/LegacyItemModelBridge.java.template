@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.item.CuboidItemModelWrapper;
+import net.minecraft.client.renderer.item.ItemModel;
+import net.minecraft.client.renderer.item.ItemModelResolver;
+import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.resources.model.cuboid.ItemTransform;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.ItemOwner;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.HalfTransparentBlock;
+import net.minecraft.world.level.block.StainedGlassPaneBlock;
+import org.joml.Matrix4f;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A 1.21.1 baked model installed for an item, rendered as 1.21.1 ItemRenderer did: getModel resolved the
+ * model's overrides (ItemRenderer :213-226), render applied the display transform (applyTransform, :122-124)
+ * and drew, for every render pass and every render type of the pass, the pass's quads of every face with the
+ * random seeded 42 (:125-152, renderModelLists :89-100), with the stack's foil and item colours. Each pass and
+ * render type becomes one 26.1.2 layer whose quads draw with the 26.1.2 item sheet of the same translucency.
+ * The display transform is the 26.1.2 ItemTransform of the same values: 26.1.2 applies it with the trailing
+ * translate(-0.5) that 1.21.1 ItemRenderer.render applied after applyTransform.
+ */
+public final class LegacyItemModelBridge implements ItemModel {
+    private static final Direction[] FACES = Direction.values();
+    private final LegacyBakedModel legacy;
+
+    public LegacyItemModelBridge(LegacyBakedModel legacy) {
+        this.legacy = legacy;
+    }
+
+    public LegacyBakedModel legacy() {
+        return this.legacy;
+    }
+
+    @Override
+    public void update(ItemStackRenderState output, ItemStack item, ItemModelResolver resolver, ItemDisplayContext displayContext,
+                       @Nullable ClientLevel level, @Nullable ItemOwner owner, int seed) {
+        LivingEntity entity = owner == null ? null : owner.asLivingEntity();
+        LegacyBakedModel resolved = this.legacy.getOverrides().resolve(this.legacy, item, level, entity, seed);
+        if (resolved == null) {
+            throw new IllegalStateException("1.21.1 item overrides of " + item + " resolved to no model; 1.21.1 drew the missing model");
+        }
+        // 1.21.1 drew every frame; the 26.1.2 GUI cache must not keep a stale frame of a model it cannot key.
+        output.appendModelIdentityElement(this);
+        output.setAnimated();
+        PoseStack poseStack = new PoseStack();
+        Matrix4f before = new Matrix4f(poseStack.last().pose());
+        LegacyBakedModel transformed;
+        ItemTransform transform;
+        try (LegacyItemTransforms.Recording recording = LegacyItemTransforms.record(poseStack)) {
+            transformed = resolved.applyTransform(displayContext, poseStack, displayContext.leftHand());
+            if (recording.applied.size() > 1 || !poseStack.last().pose().equals(before)) {
+                throw new IllegalStateException("1.21.1 applyTransform of " + resolved.getClass().getName()
+                    + " changed the pose beyond one ItemTransform; 26.1.2 item layers take exactly one display transform");
+            }
+            transform = recording.applied.isEmpty() ? ItemTransform.NO_TRANSFORM : recording.applied.getFirst();
+        }
+        if (transformed.isCustomRenderer()) {
+            custom(output, item, displayContext, transform, resolved, transformed);
+            return;
+        }
+        boolean fabulous;
+        if (displayContext != ItemDisplayContext.GUI && !displayContext.firstPerson() && item.getItem() instanceof BlockItem blockItem) {
+            Block block = blockItem.getBlock();
+            fabulous = !(block instanceof HalfTransparentBlock) && !(block instanceof StainedGlassPaneBlock);
+        } else {
+            fabulous = true;
+        }
+        RandomSource random = RandomSource.create();
+        for (LegacyBakedModel pass : transformed.getRenderPasses(item, fabulous)) {
+            for (RenderType type : pass.getRenderTypes(item, fabulous)) {
+                boolean translucent = LegacyRenderTypes.translucentItem(type);
+                List<BakedQuad> quads = new ArrayList<>();
+                int tints = 0;
+                for (Direction face : FACES) {
+                    random.setSeed(42L);
+                    for (LegacyBakedQuad quad : pass.getQuads(null, face, random)) tints = add(quads, quad, translucent, tints);
+                }
+                random.setSeed(42L);
+                for (LegacyBakedQuad quad : pass.getQuads(null, null, random)) tints = add(quads, quad, translucent, tints);
+                ItemStackRenderState.LayerRenderState layer = output.newLayer();
+                if (item.hasFoil()) {
+                    ItemStackRenderState.FoilType foil = item.is(ItemTags.COMPASSES) || item.is(Items.CLOCK)
+                        ? ItemStackRenderState.FoilType.SPECIAL : ItemStackRenderState.FoilType.STANDARD;
+                    layer.setFoilType(foil);
+                }
+                for (int tint = 0; tint < tints; tint++) layer.tintLayers().add(@ITEM_COLOR@);
+                List<BakedQuad> copy = List.copyOf(quads);
+                layer.setExtents(() -> CuboidItemModelWrapper.computeExtents(copy));
+                layer.setUsesBlockLight(resolved.usesBlockLight());
+                layer.setParticleMaterial(new Material.Baked(resolved.getParticleIcon(), false));
+                layer.setItemTransform(transform);
+                layer.prepareQuadList().addAll(copy);
+            }
+        }
+    }
+
+    /** 1.21.1 ItemRenderer.render (:154): a custom-renderer model drew through the item's client extension renderer. */
+    private static void custom(ItemStackRenderState output, ItemStack item, ItemDisplayContext displayContext, ItemTransform transform,
+                               LegacyBakedModel resolved, LegacyBakedModel transformed) {
+        @CUSTOM_RENDERER@
+    }
+
+    /** Adds the quad drawn with the 26.1.2 item sheet of its atlas and the render type's translucency; returns the tint count. */
+    private static int add(List<BakedQuad> quads, LegacyBakedQuad legacy, boolean translucent, int tints) {
+        BakedQuad quad = legacy.toQuad();
+        BakedQuad.MaterialInfo info = quad.materialInfo();
+        boolean blocks = info.sprite().atlasLocation().equals(TextureAtlas.LOCATION_BLOCKS);
+        RenderType sheet = translucent ? (blocks ? Sheets.translucentBlockItemSheet() : Sheets.translucentItemSheet())
+            : (blocks ? Sheets.cutoutBlockItemSheet() : Sheets.cutoutItemSheet());
+        if (info.itemRenderType() != sheet) {
+            info = new BakedQuad.MaterialInfo(info.sprite(), info.layer(), sheet, info.tintIndex(), info.shade(), info.lightEmission(), info.ambientOcclusion());
+            quad = new BakedQuad(quad.position0(), quad.position1(), quad.position2(), quad.position3(), quad.packedUV0(), quad.packedUV1(),
+                quad.packedUV2(), quad.packedUV3(), quad.direction(), info, quad.bakedNormals(), quad.bakedColors());
+        }
+        quads.add(quad);
+        return Math.max(tints, info.tintIndex() + 1);
+    }
+}

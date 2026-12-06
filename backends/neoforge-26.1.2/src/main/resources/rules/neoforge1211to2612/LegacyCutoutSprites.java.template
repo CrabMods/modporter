@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.serialization.Dynamic;
+import com.mojang.serialization.JsonOps;
+import com.mojang.serialization.MapCodec;
+import java.io.BufferedReader;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+import net.minecraft.client.model.geom.builders.UVPair;
+import net.minecraft.client.renderer.texture.SpriteContents;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.texture.atlas.SpriteResourceLoader;
+import net.minecraft.client.renderer.texture.atlas.SpriteSource;
+import net.minecraft.client.renderer.texture.atlas.SpriteSources;
+import net.minecraft.client.resources.metadata.animation.FrameSize;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.metadata.MetadataSectionType;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.util.StrictJsonParser;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterSpriteSourcesEvent;
+import net.neoforged.neoforge.client.event.TextureAtlasStitchedEvent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Alpha-binarized copies of blocks-atlas sprites for 1.21.1 cutout quads. 1.21.1 cutout discarded alpha below
+ * 0.1 (bytes 0..25) and drew the rest opaque; 26.1.2 CUTOUT discards below 0.5 (bytes 0..127). For every sprite of
+ * the blocks atlas with a texel alpha in 26..127, this source adds a copy whose alpha is 0 for 0..25 and 255 for
+ * 26..255 (RGB, frames, animation and texture metadata re-read from the same resource), so a legacy model's
+ * cutout quad drawn with the copy in 26.1.2 CUTOUT keeps exactly the 1.21.1 texels at mip level 0.
+ * <p>
+ * The copies are stitched with the blocks atlas (assets/minecraft/atlases/blocks.json of this mod lists this
+ * source after its own sources, so it runs after the vanilla ones and this jar's), which completes before model baking (ModelManager.reload joins the blocks
+ * stitch before ModelBakery runs), and are published when that atlas is uploaded (TextureAtlasStitchedEvent),
+ * before any chunk can be meshed with the new models. Sprites without such alpha get no copy and keep their own.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyCutoutSprites implements SpriteSource {
+    public static final int MATERIAL_CONTRACT_VERSION = 1;
+    public static final Identifier TYPE = Identifier.fromNamespaceAndPath("@MODID@", "modporter_cutout_copies");
+    private static final String PREFIX = "modporter_cutout/";
+    private static final String MATERIAL_PREFIX = "modporter_cutout_materials/";
+    private static final boolean LEGACY_COPIES = @LEGACY_COPIES@;
+    private static final Identifier BLOCKS = Identifier.withDefaultNamespace("atlases/blocks.json");
+    private static final LegacyCutoutSprites INSTANCE = new LegacyCutoutSprites();
+    private static final MapCodec<LegacyCutoutSprites> CODEC = MapCodec.unit(INSTANCE);
+    private static final ThreadLocal<Boolean> RUNNING = ThreadLocal.withInitial(() -> false);
+    private static volatile Map<Identifier, TextureAtlasSprite> copies = Map.of();
+
+    private LegacyCutoutSprites() {}
+
+    @SubscribeEvent
+    static void register(RegisterSpriteSourcesEvent event) {
+        event.register(TYPE, CODEC);
+    }
+
+    @SubscribeEvent
+    static void stitched(TextureAtlasStitchedEvent event) {
+        if (!event.getAtlas().location().equals(TextureAtlas.LOCATION_BLOCKS)) return;
+        Map<Identifier, TextureAtlasSprite> found = new HashMap<>();
+        for (Map.Entry<Identifier, TextureAtlasSprite> entry : event.getAtlas().getTextures().entrySet()) {
+            Identifier id = entry.getKey();
+            if (!id.getNamespace().equals("@MODID@") || !id.getPath().startsWith(PREFIX)) continue;
+            String original = id.getPath().substring(PREFIX.length());
+            int slash = original.indexOf('/');
+            found.put(Identifier.fromNamespaceAndPath(original.substring(0, slash), original.substring(slash + 1)), entry.getValue());
+        }
+        copies = Map.copyOf(found);
+    }
+
+    /** The binarized copy of a blocks-atlas sprite with texel alpha in 26..127, or the sprite itself. */
+    public static TextureAtlasSprite cutout(TextureAtlasSprite sprite) {
+        if (!sprite.atlasLocation().equals(TextureAtlas.LOCATION_BLOCKS)) return sprite;
+        TextureAtlasSprite copy = copies.get(sprite.contents().name());
+        return copy != null ? copy : sprite;
+    }
+
+    /** Draw the same texels of the coverage copy without changing the quad's positions, tint or lighting. */
+    public static BakedQuad binarized(BakedQuad quad) {
+        TextureAtlasSprite sprite = quad.materialInfo().sprite();
+        TextureAtlasSprite copy = cutout(sprite);
+        if (copy == sprite) return quad;
+        long[] uvs = new long[4];
+        for (int vertex = 0; vertex < 4; vertex++) {
+            long packed = quad.packedUV(vertex);
+            float u = (UVPair.unpackU(packed) - sprite.getU0()) / (sprite.getU1() - sprite.getU0());
+            float v = (UVPair.unpackV(packed) - sprite.getV0()) / (sprite.getV1() - sprite.getV0());
+            uvs[vertex] = UVPair.pack(copy.getU(u), copy.getV(v));
+        }
+        BakedQuad.MaterialInfo info = quad.materialInfo();
+        return new BakedQuad(quad.position0(), quad.position1(), quad.position2(), quad.position3(), uvs[0], uvs[1], uvs[2], uvs[3], quad.direction(),
+            new BakedQuad.MaterialInfo(copy, info.layer(), info.itemRenderType(), info.tintIndex(), info.shade(), info.lightEmission(), info.ambientOcclusion()),
+            quad.bakedNormals(), quad.bakedColors());
+    }
+
+    @Override
+    public MapCodec<? extends SpriteSource> codec() {
+        return CODEC;
+    }
+
+    @Override
+    public void run(ResourceManager resourceManager, SpriteSource.Output output) {
+        run(resourceManager, output, Set.of());
+    }
+
+    @Override
+    public void run(ResourceManager resourceManager, SpriteSource.Output output, Set<MetadataSectionType<?>> additionalMetadata) {
+        // Another port's copy source re-runs this atlas too: copies are made from the vanilla and mod sources only.
+        if (RUNNING.get()) return;
+        RUNNING.set(true);
+        Capture capture = new Capture();
+        try {
+            for (Resource entry : resourceManager.getResourceStack(BLOCKS)) {
+                List<SpriteSource> sources;
+                try (BufferedReader reader = entry.openAsReader()) {
+                    // SpriteSourceList.load (:85-91): a file that does not parse contributes nothing.
+                    sources = SpriteSources.FILE_CODEC.parse(new Dynamic<JsonElement>(JsonOps.INSTANCE, StrictJsonParser.parse(reader))).getOrThrow();
+                } catch (Exception failure) {
+                    continue;
+                }
+                for (SpriteSource source : sources) {
+                    if (isCopySource(source)) continue;
+                    source.run(resourceManager, capture, additionalMetadata);
+                }
+            }
+            if (LEGACY_COPIES) for (Map.Entry<Identifier, Captured> entry : capture.entries.entrySet()) {
+                Identifier id = entry.getKey();
+                Identifier copy = Identifier.fromNamespaceAndPath("@MODID@", PREFIX + id.getNamespace() + "/" + id.getPath());
+                Captured captured = entry.getValue();
+                output.add(copy, new SpriteSource.DiscardableLoader() {
+                    @Override
+                    public @Nullable SpriteContents get(SpriteResourceLoader loader) {
+                        return captured.copy(copy, loader);
+                    }
+
+                    @Override
+                    public void discard() {
+                        if (captured.loader != null) captured.loader.discard();
+                    }
+                });
+            }
+            // Datagen binds each request to the consumer's versioned contract. Resolve the original atlas
+            // entry, including pack overrides/removals. Resource-backed copies preserve all metadata;
+            // arbitrary DiscardableLoaders cannot be invoked a second time and are refused here.
+            Map<Identifier, MaterialRequest> materials = new LinkedHashMap<>();
+            for (Map.Entry<Identifier, Resource> entry : resourceManager.listResources("modporter/cutout-materials",
+                    id -> id.getNamespace().equals("@MODID@") && id.getPath().endsWith(".json")).entrySet()) {
+                try (BufferedReader reader = entry.getValue().openAsReader()) {
+                    JsonObject json = JsonParser.parseReader(reader).getAsJsonObject();
+                    if (json.get("version").getAsInt() != MATERIAL_CONTRACT_VERSION) throw new IllegalStateException("Unknown cutout material version");
+                    for (JsonElement element : json.getAsJsonArray("sprites")) {
+                        JsonObject value = element.getAsJsonObject();
+                        Identifier id = Identifier.parse(value.get("sprite").getAsString());
+                        Identifier source = Identifier.parse(value.get("source").getAsString());
+                        int cutoff = value.get("cutoff").getAsInt();
+                        Identifier expected = Identifier.fromNamespaceAndPath("@MODID@", MATERIAL_PREFIX + cutoff + "/" + source.getNamespace() + "/" + source.getPath());
+                        if ((cutoff != 26 && cutoff != 128) || !id.equals(expected)) throw new IllegalStateException("Invalid cutout material request " + id);
+                        MaterialRequest request = new MaterialRequest(source, cutoff);
+                        MaterialRequest previous = materials.putIfAbsent(id, request);
+                        if (previous != null && !previous.equals(request)) throw new IllegalStateException("Conflicting cutout material " + id);
+                    }
+                } catch (Exception failure) {
+                    throw new IllegalStateException("Cannot read cutout material requests " + entry.getKey(), failure);
+                }
+            }
+            materials.forEach((id, request) -> {
+                Captured source = capture.entries.get(request.source());
+                if (source == null || source.resource() == null) throw new IllegalStateException("Cutout material " + id + " needs a resource-backed atlas sprite " + request.source());
+                output.add(id, new SpriteSource.DiscardableLoader() {
+                    @Override
+                    public @Nullable SpriteContents get(SpriteResourceLoader loader) {
+                        return loader.loadSprite(id, source.resource(), (name, frameSize, image, animation, extra, texture) -> {
+                            binarize(image, request.cutoff());
+                            return new SpriteContents(name, frameSize, image, animation, extra, texture);
+                        });
+                    }
+                });
+            });
+        } finally {
+            try {
+                if (!LEGACY_COPIES) for (Captured captured : capture.entries.values()) {
+                    if (captured.loader() != null) captured.loader().discard();
+                }
+            } finally {
+                RUNNING.set(false);
+            }
+        }
+    }
+
+    /** Every ported mod generates its copy source as a class of this simple name. */
+    private static boolean isCopySource(SpriteSource source) {
+        return source.getClass().getSimpleName().equals(LegacyCutoutSprites.class.getSimpleName());
+    }
+
+    /** Whether any texel alpha lies in 26..127. */
+    private static boolean partial(NativeImage image) {
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                int alpha = image.getPixel(x, y) >>> 24;
+                if (alpha >= 26 && alpha <= 127) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 1.21.1 cutout coverage: alpha 0..25 discarded, 26..255 drawn opaque; RGB unchanged. */
+    private static void binarize(NativeImage image) {
+        binarize(image, 26);
+    }
+
+    private static void binarize(NativeImage image, int cutoff) {
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                int pixel = image.getPixel(x, y);
+                int alpha = pixel >>> 24;
+                image.setPixel(x, y, (pixel & 0x00FFFFFF) | (alpha >= cutoff ? 0xFF000000 : 0));
+            }
+        }
+    }
+
+    private record MaterialRequest(Identifier source, int cutoff) {}
+
+    /** A sprite another source of the blocks atlas adds: its resource, or its loader. */
+    private record Captured(@Nullable Resource resource, SpriteSource.@Nullable DiscardableLoader loader) {
+        @Nullable SpriteContents copy(Identifier id, SpriteResourceLoader spriteLoader) {
+            Resource resource = this.resource;
+            if (resource != null) {
+                return spriteLoader.loadSprite(id, resource, (name, frameSize, image, animation, extra, texture) -> {
+                    if (!partial(image)) {
+                        image.close();
+                        return null;
+                    }
+                    binarize(image);
+                    return new SpriteContents(name, frameSize, image, animation, extra, texture);
+                });
+            }
+            SpriteContents contents = this.loader.get(spriteLoader);
+            if (contents == null) return null;
+            try {
+                // Vanilla and NeoForge loaders build single-frame contents with default metadata
+                // (Unstitcher :97, PalettedPermutations :143); a copy keeps its frame size.
+                NativeImage original = contents.getOriginalImage();
+                if (!partial(original)) return null;
+                NativeImage copy = original.mappedCopy(pixel -> pixel);
+                binarize(copy);
+                return new SpriteContents(id, new FrameSize(contents.width(), contents.height()), copy);
+            } finally {
+                contents.close();
+            }
+        }
+    }
+
+    /** SpriteSourceList's output (:46-78): a later add replaces an earlier one, removeAll removes. */
+    private static final class Capture implements SpriteSource.Output {
+        final Map<Identifier, Captured> entries = new LinkedHashMap<>();
+
+        @Override
+        public void add(Identifier id, Resource resource) {
+            Captured previous = this.entries.put(id, new Captured(resource, null));
+            if (previous != null && previous.loader() != null) previous.loader().discard();
+        }
+
+        @Override
+        public void add(Identifier id, SpriteSource.DiscardableLoader sprite) {
+            Captured previous = this.entries.put(id, new Captured(null, sprite));
+            if (previous != null && previous.loader() != null) previous.loader().discard();
+        }
+
+        @Override
+        public void removeAll(Predicate<Identifier> predicate) {
+            this.entries.entrySet().removeIf(entry -> {
+                if (!predicate.test(entry.getKey())) return false;
+                if (entry.getValue().loader() != null) entry.getValue().loader().discard();
+                return true;
+            });
+        }
+    }
+}

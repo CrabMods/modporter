@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.crafting.Recipe;
+
+public final class LegacyRecipeIds {
+    private LegacyRecipeIds() {}
+
+    public static ResourceKey<Recipe<?>> recipeKey(Identifier id) {
+        return ResourceKey.create(Registries.RECIPE, id);
+    }
+
+    public static ResourceKey<Recipe<?>> recipeKey(ResourceKey<Recipe<?>> key) {
+        return key;
+    }
+}

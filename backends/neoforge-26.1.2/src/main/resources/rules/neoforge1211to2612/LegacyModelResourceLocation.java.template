@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Comparator;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+
+/**
+ * The 1.21.1 ModelResourceLocation: a model id and its variant (`inventory` for item models, `standalone` for
+ * additional models, the block state properties otherwise; ModelResourceLocation :10-32,
+ * BlockModelShaper.stateToModelLocation :53-78).
+ */
+public record LegacyModelResourceLocation(Identifier id, String variant) {
+    public static final String INVENTORY_VARIANT = "inventory";
+    public static final String STANDALONE_VARIANT = "standalone";
+
+    public static LegacyModelResourceLocation vanilla(String path, String variant) {
+        return new LegacyModelResourceLocation(Identifier.withDefaultNamespace(path), variant);
+    }
+
+    public static LegacyModelResourceLocation inventory(Identifier id) {
+        return new LegacyModelResourceLocation(id, INVENTORY_VARIANT);
+    }
+
+    public static LegacyModelResourceLocation standalone(Identifier id) {
+        return new LegacyModelResourceLocation(id, STANDALONE_VARIANT);
+    }
+
+    public static LegacyModelResourceLocation stateToModelLocation(Identifier block, BlockState state) {
+        return new LegacyModelResourceLocation(block, statePropertiesToString(state));
+    }
+
+    /** Properties in 1.21.1 StateDefinition order (an ImmutableSortedMap by name), `name=value` joined by commas. */
+    public static String statePropertiesToString(BlockState state) {
+        StringBuilder builder = new StringBuilder();
+        state.getProperties().stream().sorted(Comparator.comparing(Property::getName)).forEach(property -> {
+            if (!builder.isEmpty()) builder.append(',');
+            builder.append(property.getName()).append('=').append(value(state, property));
+        });
+        return builder.toString();
+    }
+
+    private static <T extends Comparable<T>> String value(BlockState state, Property<T> property) {
+        return property.getName(state.getValue(property));
+    }
+
+    public boolean isInventory() {
+        return INVENTORY_VARIANT.equals(this.variant);
+    }
+
+    public boolean isStandalone() {
+        return STANDALONE_VARIANT.equals(this.variant);
+    }
+
+    @Override
+    public String toString() {
+        return this.id + "#" + this.variant;
+    }
+}

@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.Map;
+import java.util.regex.Pattern;
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.block.FluidModel;
+import net.minecraft.client.renderer.block.FluidRenderer;
+import net.minecraft.client.renderer.block.FluidStateModelSet;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.FluidState;
+import net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtensions;
+import net.neoforged.neoforge.client.fluid.CustomFluidRenderer;
+import net.neoforged.neoforge.client.fluid.FluidTintSource;
+import net.neoforged.neoforge.fluids.FluidStack;
+import org.joml.Vector3f;
+import org.joml.Vector4f;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The NeoForge 1.21.1 IClientFluidTypeExtensions texture, tint and fog colour accessors, which 26.1.2 moved into the
+ * baked FluidModel (RegisterFluidModelsEvent) and a writable RGBA fog colour. Implementations keep their 1.21.1
+ * answers; LegacyFluidModels registers a FluidModel of them for every fluid of their type. Readers get the registered
+ * implementation, another ported mod's or library's 1.21.1 accessors (Ported), or for any other fluid (vanilla water
+ * and lava, other mods) a view of its 26.1.2 FluidModel, whose materials and tint are what the 1.21.1 extensions of
+ * that fluid answered (NeoForge 1.21.1 ClientNeoForgeMod water/lava/milk extensions, 26.1.2 FluidStateModelSet and
+ * ClientNeoForgeMod#onRegisterFluidModels). The level of the positional accessors is the 1.21.1 BlockAndTintGetter
+ * seen as the BlockGetter both versions share; a level-dependent tint of another fluid needs the 26.1.2 client
+ * BlockAndTintGetter and fails for any other level.
+ */
+public interface LegacyClientFluidTypeExtensions extends IClientFluidTypeExtensions {
+    /** 1.21.1 IClientFluidTypeExtensions.of(FluidState): the extensions of the state's fluid type. */
+    static LegacyClientFluidTypeExtensions of(FluidState state) {
+        return of(state.getType());
+    }
+
+    /** 1.21.1 IClientFluidTypeExtensions.of(Fluid). */
+    static LegacyClientFluidTypeExtensions of(Fluid fluid) {
+        IClientFluidTypeExtensions registered = IClientFluidTypeExtensions.of(fluid);
+        if (registered instanceof LegacyClientFluidTypeExtensions legacy) return legacy;
+        LegacyClientFluidTypeExtensions ported = Ported.of(registered);
+        return ported != null ? ported : new ModelView(fluid);
+    }
+
+    default int getTintColor() {
+        return 0xFFFFFFFF;
+    }
+
+    default @Nullable Identifier getStillTexture() {
+        return null;
+    }
+
+    default @Nullable Identifier getFlowingTexture() {
+        return null;
+    }
+
+    default @Nullable Identifier getOverlayTexture() {
+        return null;
+    }
+
+    default @Nullable Identifier getStillTexture(FluidState state, BlockGetter getter, BlockPos pos) {
+        return this.getStillTexture();
+    }
+
+    default @Nullable Identifier getFlowingTexture(FluidState state, BlockGetter getter, BlockPos pos) {
+        return this.getFlowingTexture();
+    }
+
+    default @Nullable Identifier getOverlayTexture(FluidState state, BlockGetter getter, BlockPos pos) {
+        return this.getOverlayTexture();
+    }
+
+    default int getTintColor(FluidState state, BlockGetter getter, BlockPos pos) {
+        return this.getTintColor();
+    }
+
+    default int getTintColor(FluidStack stack) {
+        return this.getTintColor();
+    }
+
+    default @Nullable Identifier getStillTexture(FluidStack stack) {
+        return this.getStillTexture();
+    }
+
+    default @Nullable Identifier getFlowingTexture(FluidStack stack) {
+        return this.getFlowingTexture();
+    }
+
+    default @Nullable Identifier getOverlayTexture(FluidStack stack) {
+        return this.getOverlayTexture();
+    }
+
+    /** 1.21.1 IClientFluidTypeExtensions#modifyFogColor: the RGB fog colour while the camera is inside the fluid. */
+    default Vector3f modifyFogColor(Camera camera, float partialTick, ClientLevel level, int renderDistance, float darkenWorldAmount, Vector3f fluidFogColor) {
+        return fluidFogColor;
+    }
+
+    /**
+     * 26.1.2 ClientHooks#getFogColor sets the RGBA destination to the computed colour with alpha 1 and hands it to this
+     * hook under the same camera condition where 1.21.1 handed a fresh RGB vector and kept the returned one: the 1.21.1
+     * hook answers, its RGB replaces the destination's (the alpha stays 1, the 1.21.1 shader fog alpha), and
+     * ViewportEvent.ComputeFogColor then sees that colour, as in 1.21.1. 1.21.1 then stored the event's colour in the
+     * vector the hook returned; LegacyFogColorMixin does so after the 26.1.2 event (FogColors).
+     */
+    @Override
+    default void modifyFogColor(Camera camera, float partialTick, ClientLevel level, int renderDistance, float darkenWorldAmount, Vector4f fluidFogColor) {
+        Vector3f result = this.modifyFogColor(camera, partialTick, level, renderDistance, darkenWorldAmount,
+            new Vector3f(fluidFogColor.x(), fluidFogColor.y(), fluidFogColor.z()));
+        fluidFogColor.set(result.x(), result.y(), result.z(), fluidFogColor.w());
+        FogColors.returned = result;
+    }
+
+    /** The vector the 1.21.1 fog colour hook returned during the current fog colour computation (render thread only). */
+    final class FogColors {
+        static @Nullable Vector3f returned;
+
+        private FogColors() {}
+
+        /** 1.21.1 ClientHooks#getFogColor: fluidFogColor.set(event.getRed(), event.getGreen(), event.getBlue()). */
+        public static void afterEvent(Vector4f color) {
+            Vector3f result = returned;
+            returned = null;
+            if (result != null) result.set(color.x(), color.y(), color.z());
+        }
+    }
+
+    /**
+     * The 26.1.2 fluid model tint of 1.21.1 extensions: FluidRenderer#tesselate reads colorInWorld where 1.21.1
+     * LiquidBlockRenderer read getTintColor(state, level, pos), and FluidContentsTint reads colorAsStack where 1.21.1
+     * DynamicFluidContainerModel read getTintColor(stack). Every read reaches the extensions, as in 1.21.1.
+     */
+    static FluidTintSource tint(LegacyClientFluidTypeExtensions extensions) {
+        return new FluidTintSource() {
+            @Override
+            public int color(FluidState state) {
+                return extensions.getTintColor();
+            }
+
+            @Override
+            public int colorInWorld(FluidState fluidState, BlockState blockState, net.minecraft.client.renderer.block.BlockAndTintGetter level, BlockPos pos) {
+                return extensions.getTintColor(fluidState, level, pos);
+            }
+
+            @Override
+            public int colorAsStack(FluidStack stack) {
+                return extensions.getTintColor(stack);
+            }
+        };
+    }
+
+    /**
+     * 1.21.1 LiquidBlockRenderer#tesselate read the overlay, still and flowing texture of the fluid at the drawn position
+     * (FluidSpriteCache#getFluidSprites: the blocks atlas sprite, its missing sprite for an unknown texture, a
+     * NullPointerException for a null still or flowing texture) and then its positional tint, once per tesselation.
+     * 26.1.2 SectionCompiler hands every tesselation of the fluid to this renderer, which reads the same accessors in the
+     * same order and draws with vanilla FluidRenderer#tesselate over a model of those sprites and that tint, in the
+     * registered model's layer; the 26.1.2 tesselation itself is the one vanilla fluids get.
+     */
+    static CustomFluidRenderer renderer(LegacyClientFluidTypeExtensions extensions) {
+        return (fluidRenderer, fluidState, getter, pos, output, blockState) -> {
+            Identifier overlay = extensions.getOverlayTexture(fluidState, getter, pos);
+            Identifier still = extensions.getStillTexture(fluidState, getter, pos);
+            Identifier flowing = extensions.getFlowingTexture(fluidState, getter, pos);
+            Material.Baked stillMaterial = new Material.Baked(sprite(still), false);
+            Material.Baked flowingMaterial = new Material.Baked(sprite(flowing), false);
+            Material.Baked overlayMaterial = overlay == null ? null : new Material.Baked(sprite(overlay), false);
+            int tint = extensions.getTintColor(fluidState, getter, pos);
+            FluidModel registered = Minecraft.getInstance().getModelManager().getFluidStateModelSet().get(fluidState);
+            FluidModel model = new FluidModel(registered.layer(), stillMaterial, flowingMaterial, overlayMaterial, new FluidTintSource() {
+                @Override
+                public int color(FluidState state) {
+                    return tint;
+                }
+            }, null);
+            new FluidRenderer(new FluidStateModelSet(Map.of(), model)).tesselate(getter, pos, output, blockState, fluidState);
+            return true;
+        };
+    }
+
+    /** 1.21.1 FluidSpriteCache: textures.getOrDefault(texture, missingSprite) over the immutable blocks atlas map. */
+    private static TextureAtlasSprite sprite(@Nullable Identifier texture) {
+        if (texture == null) throw new NullPointerException("1.21.1 FluidSpriteCache looked up a null fluid texture");
+        return LegacyAtlases.block(texture);
+    }
+
+    /**
+     * The 1.21.1 accessors of another ported mod's or library's extensions: their registered object implements the
+     * LegacyClientFluidTypeExtensions of its own generated package, the same 1.21.1 IClientFluidTypeExtensions methods.
+     * 1.21.1 readers called those methods on the registered object; this view calls the same methods on it.
+     */
+    final class Ported implements LegacyClientFluidTypeExtensions {
+        private static final Pattern NAME = Pattern.compile("com\\.modporter\\.generated\\.[A-Za-z0-9_]+\\.v2612\\.client\\.render\\.LegacyClientFluidTypeExtensions");
+        private static final ClassValue<Class<?>> LEGACY = new ClassValue<>() {
+            @Override
+            protected @Nullable Class<?> computeValue(Class<?> type) {
+                for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+                    for (Class<?> direct : current.getInterfaces()) {
+                        Class<?> found = legacy(direct);
+                        if (found != null) return found;
+                    }
+                }
+                return null;
+            }
+
+            private @Nullable Class<?> legacy(Class<?> type) {
+                if (NAME.matcher(type.getName()).matches()) return type;
+                for (Class<?> parent : type.getInterfaces()) {
+                    Class<?> found = legacy(parent);
+                    if (found != null) return found;
+                }
+                return null;
+            }
+        };
+        private final Object extensions;
+        private final Class<?> legacy;
+
+        private Ported(Object extensions, Class<?> legacy) {
+            this.extensions = extensions;
+            this.legacy = legacy;
+        }
+
+        /** The view of [registered] when it is another port's legacy extensions, else null. */
+        public static @Nullable LegacyClientFluidTypeExtensions of(IClientFluidTypeExtensions registered) {
+            Class<?> legacy = LEGACY.get(registered.getClass());
+            return legacy == null ? null : new Ported(registered, legacy);
+        }
+
+        private Object call(String name, Class<?>[] types, Object... arguments) {
+            try {
+                Method method = this.legacy.getMethod(name, types);
+                return method.invoke(this.extensions, arguments);
+            } catch (InvocationTargetException failure) {
+                if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
+                if (failure.getCause() instanceof Error error) throw error;
+                throw new IllegalStateException(failure.getCause());
+            } catch (ReflectiveOperationException failure) {
+                throw new IllegalStateException("Ported fluid extensions " + this.legacy.getName() + " lack the 1.21.1 accessor " + name, failure);
+            }
+        }
+
+        private static final Class<?>[] NONE = new Class<?>[0];
+        private static final Class<?>[] POSITIONAL = { FluidState.class, BlockGetter.class, BlockPos.class };
+        private static final Class<?>[] STACK = { FluidStack.class };
+
+        @Override
+        public int getTintColor() {
+            return (Integer) this.call("getTintColor", NONE);
+        }
+
+        @Override
+        public @Nullable Identifier getStillTexture() {
+            return (Identifier) this.call("getStillTexture", NONE);
+        }
+
+        @Override
+        public @Nullable Identifier getFlowingTexture() {
+            return (Identifier) this.call("getFlowingTexture", NONE);
+        }
+
+        @Override
+        public @Nullable Identifier getOverlayTexture() {
+            return (Identifier) this.call("getOverlayTexture", NONE);
+        }
+
+        @Override
+        public @Nullable Identifier getStillTexture(FluidState state, BlockGetter getter, BlockPos pos) {
+            return (Identifier) this.call("getStillTexture", POSITIONAL, state, getter, pos);
+        }
+
+        @Override
+        public @Nullable Identifier getFlowingTexture(FluidState state, BlockGetter getter, BlockPos pos) {
+            return (Identifier) this.call("getFlowingTexture", POSITIONAL, state, getter, pos);
+        }
+
+        @Override
+        public @Nullable Identifier getOverlayTexture(FluidState state, BlockGetter getter, BlockPos pos) {
+            return (Identifier) this.call("getOverlayTexture", POSITIONAL, state, getter, pos);
+        }
+
+        @Override
+        public int getTintColor(FluidState state, BlockGetter getter, BlockPos pos) {
+            return (Integer) this.call("getTintColor", POSITIONAL, state, getter, pos);
+        }
+
+        @Override
+        public int getTintColor(FluidStack stack) {
+            return (Integer) this.call("getTintColor", STACK, stack);
+        }
+
+        @Override
+        public @Nullable Identifier getStillTexture(FluidStack stack) {
+            return (Identifier) this.call("getStillTexture", STACK, stack);
+        }
+
+        @Override
+        public @Nullable Identifier getFlowingTexture(FluidStack stack) {
+            return (Identifier) this.call("getFlowingTexture", STACK, stack);
+        }
+
+        @Override
+        public @Nullable Identifier getOverlayTexture(FluidStack stack) {
+            return (Identifier) this.call("getOverlayTexture", STACK, stack);
+        }
+
+        @Override
+        public Vector3f modifyFogColor(Camera camera, float partialTick, ClientLevel level, int renderDistance, float darkenWorldAmount, Vector3f fluidFogColor) {
+            return (Vector3f) this.call("modifyFogColor", new Class<?>[] { Camera.class, float.class, ClientLevel.class, int.class, float.class, Vector3f.class },
+                camera, partialTick, level, renderDistance, darkenWorldAmount, fluidFogColor);
+        }
+    }
+
+    /** The 1.21.1 accessors of a fluid without 1.21.1 extensions of a ported mod, read from its 26.1.2 FluidModel. */
+    final class ModelView implements LegacyClientFluidTypeExtensions {
+        private final Fluid fluid;
+
+        ModelView(Fluid fluid) {
+            this.fluid = fluid;
+        }
+
+        private FluidModel model() {
+            return Minecraft.getInstance().getModelManager().getFluidStateModelSet().get(this.fluid.defaultFluidState());
+        }
+
+        @Override
+        public int getTintColor() {
+            FluidTintSource tint = this.model().fluidTintSource();
+            return tint == null ? -1 : tint.color(this.fluid.defaultFluidState());
+        }
+
+        @Override
+        public int getTintColor(FluidStack stack) {
+            FluidTintSource tint = this.model().fluidTintSource();
+            return tint == null ? -1 : tint.colorAsStack(stack);
+        }
+
+        @Override
+        public int getTintColor(FluidState state, BlockGetter getter, BlockPos pos) {
+            FluidTintSource tint = this.model().fluidTintSource();
+            if (tint == null) return -1;
+            if (!(getter instanceof net.minecraft.client.renderer.block.BlockAndTintGetter level)) {
+                throw new IllegalStateException("The 26.1.2 tint of " + this.fluid + " reads a client BlockAndTintGetter; got " + getter);
+            }
+            return tint.colorInWorld(state, level.getBlockState(pos), level, pos);
+        }
+
+        @Override
+        public Identifier getStillTexture() {
+            return this.model().stillMaterial().sprite().contents().name();
+        }
+
+        @Override
+        public Identifier getFlowingTexture() {
+            return this.model().flowingMaterial().sprite().contents().name();
+        }
+
+        @Override
+        public @Nullable Identifier getOverlayTexture() {
+            var overlay = this.model().overlayMaterial();
+            return overlay == null ? null : overlay.sprite().contents().name();
+        }
+    }
+}

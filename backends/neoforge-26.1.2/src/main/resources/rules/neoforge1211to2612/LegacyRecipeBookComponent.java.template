@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Renderable;
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.narration.NarratableEntry;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.inventory.RecipeBookMenu;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.display.RecipeDisplay;
+import org.jspecify.annotations.Nullable;
+
+/** 1.21.1 RecipeBookComponent contract surface for custom recipe-book screens on 26.1.2. */
+public class LegacyRecipeBookComponent implements GuiEventListener, Renderable, NarratableEntry {
+    @Nullable
+    protected LegacyStateSwitchingButton filterButton;
+    protected final LegacyGhostRecipe ghostRecipe = new LegacyGhostRecipe();
+    @Nullable
+    protected RecipeBookMenu menu;
+    @Nullable
+    protected Minecraft minecraft;
+    private boolean visible;
+    private boolean focused;
+
+    public LegacyRecipeBookComponent() {
+    }
+
+    public void init(int width, int height, Minecraft minecraft, boolean widthTooNarrow, RecipeBookMenu menu) {
+        this.minecraft = minecraft;
+        this.menu = menu;
+        this.filterButton = new LegacyStateSwitchingButton(0, 0, 26, 16, false);
+        this.initFilterButtonTextures();
+    }
+
+    protected void initFilterButtonTextures() {
+    }
+
+    protected Component getRecipeFilterName() {
+        return CommonComponents.EMPTY;
+    }
+
+    public int updateScreenPosition(int width, int imageWidth) {
+        if (this.visible && width >= 379) {
+            return 177 + (width - imageWidth - 200) / 2;
+        }
+        return (width - imageWidth) / 2;
+    }
+
+    public void toggleVisibility() {
+        this.setVisible(!this.isVisible());
+    }
+
+    public boolean isVisible() {
+        return this.visible;
+    }
+
+    protected void setVisible(boolean visible) {
+        this.visible = visible;
+    }
+
+    public void slotClicked(@Nullable Slot slot) {
+    }
+
+    public void tick() {
+    }
+
+    public void recipesUpdated() {
+    }
+
+    public void setupGhostRecipe(RecipeHolder<?> recipe, List<Slot> slots) {
+    }
+
+    public void fillGhostRecipe(RecipeDisplay display) {
+    }
+
+    public void render(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        this.render(graphics, mouseX, mouseY, partialTick);
+    }
+
+    public void renderGhostRecipe(GuiGraphicsExtractor graphics, int leftPos, int topPos, boolean singleItem, float partialTick) {
+    }
+
+    public void renderTooltip(GuiGraphicsExtractor graphics, int renderX, int renderY, int mouseX, int mouseY) {
+    }
+
+    public boolean hasClickedOutside(double mouseX, double mouseY, int guiLeft, int guiTop, int width, int height, int button) {
+        return true;
+    }
+
+    @Override
+    public void setFocused(boolean focused) {
+        this.focused = focused;
+    }
+
+    @Override
+    public boolean isFocused() {
+        return this.focused;
+    }
+
+    @Override
+    public NarrationPriority narrationPriority() {
+        return NarrationPriority.NONE;
+    }
+
+    @Override
+    public void updateNarration(NarrationElementOutput output) {
+    }
+
+    public static final class LegacyGhostRecipe {
+        public void clear() {
+        }
+
+        public void setRecipe(@Nullable RecipeHolder<?> recipe) {
+        }
+
+        public void addIngredient(Ingredient ingredient, int x, int y) {
+        }
+    }
+}

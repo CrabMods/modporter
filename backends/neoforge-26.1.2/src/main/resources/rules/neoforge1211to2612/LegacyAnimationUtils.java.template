@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.item.CrossbowItem;
+
+/**
+ * The 1.21.1 AnimationUtils: its crossbow charge reads the entity's use item and whole use ticks (26.1.2
+ * takes a charge duration and partial use ticks), its weapon swing reads the mob's main arm.
+ */
+public final class LegacyAnimationUtils {
+    private LegacyAnimationUtils() {
+    }
+
+    public static void animateCrossbowHold(ModelPart rightArm, ModelPart leftArm, ModelPart head, boolean rightHanded) {
+        ModelPart holding = rightHanded ? rightArm : leftArm;
+        ModelPart other = rightHanded ? leftArm : rightArm;
+        holding.yRot = (rightHanded ? -0.3F : 0.3F) + head.yRot;
+        other.yRot = (rightHanded ? 0.6F : -0.6F) + head.yRot;
+        holding.xRot = (float) (-Math.PI / 2) + head.xRot + 0.1F;
+        other.xRot = -1.5F + head.xRot;
+    }
+
+    public static void animateCrossbowCharge(ModelPart rightArm, ModelPart leftArm, LivingEntity entity, boolean rightHanded) {
+        ModelPart holding = rightHanded ? rightArm : leftArm;
+        ModelPart pulling = rightHanded ? leftArm : rightArm;
+        holding.yRot = rightHanded ? -0.8F : 0.8F;
+        holding.xRot = -0.97079635F;
+        pulling.xRot = holding.xRot;
+        float duration = (float) CrossbowItem.getChargeDuration(entity.getUseItem(), entity);
+        float used = Mth.clamp((float) entity.getTicksUsingItem(), 0.0F, duration);
+        float progress = used / duration;
+        pulling.yRot = Mth.lerp(progress, 0.4F, 0.85F) * (float) (rightHanded ? 1 : -1);
+        pulling.xRot = Mth.lerp(progress, pulling.xRot, (float) (-Math.PI / 2));
+    }
+
+    public static <T extends Mob> void swingWeaponDown(ModelPart rightArm, ModelPart leftArm, T mob, float attackTime, float ageInTicks) {
+        float swing = Mth.sin(attackTime * (float) Math.PI);
+        float lift = Mth.sin((1.0F - (1.0F - attackTime) * (1.0F - attackTime)) * (float) Math.PI);
+        rightArm.zRot = 0.0F;
+        leftArm.zRot = 0.0F;
+        rightArm.yRot = (float) (Math.PI / 20);
+        leftArm.yRot = (float) (-Math.PI / 20);
+        if (mob.getMainArm() == HumanoidArm.RIGHT) {
+            rightArm.xRot = -1.8849558F + Mth.cos(ageInTicks * 0.09F) * 0.15F;
+            leftArm.xRot = -0.0F + Mth.cos(ageInTicks * 0.19F) * 0.5F;
+            rightArm.xRot += swing * 2.2F - lift * 0.4F;
+            leftArm.xRot += swing * 1.2F - lift * 0.4F;
+        } else {
+            rightArm.xRot = -0.0F + Mth.cos(ageInTicks * 0.19F) * 0.5F;
+            leftArm.xRot = -1.8849558F + Mth.cos(ageInTicks * 0.09F) * 0.15F;
+            rightArm.xRot += swing * 1.2F - lift * 0.4F;
+            leftArm.xRot += swing * 2.2F - lift * 0.4F;
+        }
+        bobArms(rightArm, leftArm, ageInTicks);
+    }
+
+    public static void bobModelPart(ModelPart part, float ageInTicks, float scale) {
+        part.zRot = part.zRot + scale * (Mth.cos(ageInTicks * 0.09F) * 0.05F + 0.05F);
+        part.xRot = part.xRot + scale * Mth.sin(ageInTicks * 0.067F) * 0.05F;
+    }
+
+    public static void bobArms(ModelPart rightArm, ModelPart leftArm, float ageInTicks) {
+        bobModelPart(rightArm, ageInTicks, 1.0F);
+        bobModelPart(leftArm, ageInTicks, -1.0F);
+    }
+
+    public static void animateZombieArms(ModelPart leftArm, ModelPart rightArm, boolean aggressive, float attackTime, float ageInTicks) {
+        float swing = Mth.sin(attackTime * (float) Math.PI);
+        float lift = Mth.sin((1.0F - (1.0F - attackTime) * (1.0F - attackTime)) * (float) Math.PI);
+        rightArm.zRot = 0.0F;
+        leftArm.zRot = 0.0F;
+        rightArm.yRot = -(0.1F - swing * 0.6F);
+        leftArm.yRot = 0.1F - swing * 0.6F;
+        float raise = (float) -Math.PI / (aggressive ? 1.5F : 2.25F);
+        rightArm.xRot = raise;
+        leftArm.xRot = raise;
+        rightArm.xRot += swing * 1.2F - lift * 0.4F;
+        leftArm.xRot += swing * 1.2F - lift * 0.4F;
+        bobArms(rightArm, leftArm, ageInTicks);
+    }
+}

@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.world.entity.LivingEntity;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 26.1.2 living render state of a legacy living renderer, with the live entity and the yaw the
+ * 1.21.1 level renderer passed. The vanilla fields are the 26.1.2 extraction of the same frame.
+ */
+public class LegacyLivingState<T extends LivingEntity> extends LivingEntityRenderState implements LegacySubmissions.Yawed {
+    public @Nullable T entity;
+    public float entityYaw;
+
+    @Override
+    public void modporterYaw(float yaw) {
+        this.entityYaw = yaw;
+    }
+}

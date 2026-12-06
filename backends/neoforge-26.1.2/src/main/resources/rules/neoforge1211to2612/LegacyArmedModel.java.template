@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.world.entity.HumanoidArm;
+
+/** The 1.21.1 ArmedModel: a model that moves a pose stack onto one of its hands (26.1.2 adds the render state). */
+public interface LegacyArmedModel {
+    void translateToHand(HumanoidArm arm, PoseStack poseStack);
+}

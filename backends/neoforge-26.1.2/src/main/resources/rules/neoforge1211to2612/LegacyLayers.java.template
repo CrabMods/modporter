@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.state.BlockState;
+
+/**
+ * 1.21.1 ItemBlockRenderTypes.getRenderLayers(state) for legacy models: this mod's blocks from its generated
+ * block layer table, vanilla blocks from the 1.21.1 ItemBlockRenderTypes table (vanilla-block-render-layers.json,
+ * LeavesBlock by the leaves option 26.1.2 uses in its place), and blocks of any other mod by the 26.1.2 layers of
+ * their own quads, as 26.1.2 itself renders them (their 1.21.1 registrations do not exist in 26.1.2).
+ */
+final class LegacyLayers {
+    /** 1.21.1 ItemBlockRenderTypes.TYPE_BY_BLOCK, by block id; vanilla blocks not listed were solid. */
+    private static final Map<String, String> VANILLA = Map.ofEntries(
+        @VANILLA_LAYERS@
+    );
+
+    private LegacyLayers() {}
+
+    static RenderType type(String layer) {
+        return switch (layer) {
+            case "SOLID" -> LegacyRenderTypes.SOLID;
+            case "CUTOUT_MIPPED", "CUTOUT_MIPPED_ALL" -> LegacyRenderTypes.CUTOUT_MIPPED;
+            case "CUTOUT" -> LegacyRenderTypes.CUTOUT;
+            case "TRANSLUCENT" -> LegacyRenderTypes.TRANSLUCENT;
+            case "TRIPWIRE" -> LegacyRenderTypes.TRIPWIRE;
+            default -> throw new IllegalArgumentException("Unknown 1.21.1 chunk layer " + layer);
+        };
+    }
+
+    static LegacyChunkRenderTypeSet blockLayers(BlockState state) {
+        Block block = state.getBlock();
+        Identifier id = BuiltInRegistries.BLOCK.getKey(block);@OWN_LAYERS@
+        if (Identifier.DEFAULT_NAMESPACE.equals(id.getNamespace())) {
+            if (block instanceof LeavesBlock) {
+                return LegacyChunkRenderTypeSet.of(Minecraft.getInstance().options.cutoutLeaves().get() ? LegacyRenderTypes.CUTOUT_MIPPED : LegacyRenderTypes.SOLID);
+            }
+            return LegacyChunkRenderTypeSet.of(type(VANILLA.getOrDefault(id.toString(), "SOLID")));
+        }
+        return platform(state);
+    }
+
+    /** The 26.1.2 chunk layers of the block's own quads, as the 1.21.1 types with the same pipeline state. */
+    static LegacyChunkRenderTypeSet platform(BlockState state) {
+        BlockStateModel model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
+        List<BlockStateModelPart> parts = new ArrayList<>();
+        model.collectParts(BlockAndTintGetter.EMPTY, BlockPos.ZERO, state, RandomSource.create(42), parts);
+        EnumSet<ChunkSectionLayer> layers = EnumSet.noneOf(ChunkSectionLayer.class);
+        for (BlockStateModelPart part : parts) {
+            for (Direction direction : Direction.values()) for (BakedQuad quad : part.getQuads(direction)) layers.add(quad.materialInfo().layer());
+            for (BakedQuad quad : part.getQuads(null)) layers.add(quad.materialInfo().layer());
+        }
+        List<RenderType> types = new ArrayList<>();
+        if (layers.contains(ChunkSectionLayer.SOLID)) types.add(LegacyRenderTypes.SOLID);
+        if (layers.contains(ChunkSectionLayer.CUTOUT)) types.add(LegacyRenderTypes.CUTOUT_MIPPED);
+        if (layers.contains(ChunkSectionLayer.TRANSLUCENT)) types.add(LegacyRenderTypes.TRANSLUCENT);
+        return types.isEmpty() ? LegacyChunkRenderTypeSet.of(LegacyRenderTypes.SOLID) : LegacyChunkRenderTypeSet.of(types);
+    }
+}

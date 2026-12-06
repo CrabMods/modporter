@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.platform.Transparency;
+import net.minecraft.client.resources.model.cuboid.CuboidFace;
+import net.minecraft.client.resources.model.cuboid.FaceBakery;
+import net.minecraft.client.resources.model.sprite.Material;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * 1.21.1 baked cuboid faces whose JSON UVs extend outside [0, 16] without failing model baking.
+ * 26.1.2 FaceBakery#computeMaterialTransparency passes unclamped UVs to SpriteContents#computeTransparency
+ * and throws IllegalArgumentException in NativeImage#computeTransparency. Clamp out-of-bounds UVs to [0, 1]
+ * while leaving all in-bounds [0, 16] faces untouched.
+ */
+@Mixin(FaceBakery.class)
+public abstract class LegacyFaceBakeryUvBoundsMixin {
+    @Inject(
+        method = "computeMaterialTransparency(Lnet/minecraft/client/resources/model/sprite/Material$Baked;Lnet/minecraft/client/resources/model/cuboid/CuboidFace$UVs;)Lcom/mojang/blaze3d/platform/Transparency;",
+        at = @At("HEAD"),
+        cancellable = true
+    )
+    private static void modporter$clampOutOfBoundsUvTransparency(Material.Baked material, CuboidFace.UVs uvs,
+                                                                 CallbackInfoReturnable<Transparency> cir) {
+        float rawMinU = Math.min(uvs.minU(), uvs.maxU());
+        float rawMinV = Math.min(uvs.minV(), uvs.maxV());
+        float rawMaxU = Math.max(uvs.minU(), uvs.maxU());
+        float rawMaxV = Math.max(uvs.minV(), uvs.maxV());
+        if (rawMinU >= 0.0F && rawMinV >= 0.0F && rawMaxU <= 16.0F && rawMaxV <= 16.0F) return;
+        cir.setReturnValue(material.forceTranslucent()
+            ? Transparency.TRANSLUCENT
+            : material.sprite().contents().computeTransparency(
+                Math.clamp(rawMinU / 16.0F, 0.0F, 1.0F),
+                Math.clamp(rawMinV / 16.0F, 0.0F, 1.0F),
+                Math.clamp(rawMaxU / 16.0F, 0.0F, 1.0F),
+                Math.clamp(rawMaxV / 16.0F, 0.0F, 1.0F)));
+    }
+}

@@ -1,0 +1,22 @@
+{
+  "target": "neoforge@26.1.2",
+  "plugin": "net.neoforged.gradle.userdev",
+  "version": "7.1.25",
+  "evidence": [
+    "https://github.com/tterrag1098/Registrate/blob/dcc30fa67b71f9bbe5a6e01d60b1035328262bef/build.gradle (NeoGradle userdev 7.1.25 builds neo_version 26.1.2.17-beta, published as Registrate MC26.1-1.5.7 on https://maven.gegy.dev/releases)",
+    "https://github.com/tterrag1098/Registrate/blob/80807a93c679acb5e99cc34e0950e6f1976ac984/build.gradle (the same plugin version on the NeoForge 1.21.1 line: its run named data becomes clientData on 26.1)",
+    "https://github.com/tterrag1098/Registrate/blob/dcc30fa67b71f9bbe5a6e01d60b1035328262bef/gradle.properties (no neogradle.subsystems.parchment.* on 26.1; the game is unobfuscated)"
+  ],
+  "runRenames": {
+    "data": "clientData"
+  },
+  "removedPropertyPrefixes": [
+    "neogradle.subsystems.parchment."
+  ],
+  "runtimeDuplicate": {
+    "file": "mixinextras-neoforge-0.5.5.jar",
+    "container": "neoforge-26.1.2.126-universal.jar",
+    "entry": "META-INF/jarjar/mixinextras-neoforge-0.5.5.jar",
+    "sha256": "f0c3e3c1ad835b80e70cb3f78359b71f107f74689523b4fb391f160ee487cfbf"
+  }
+}

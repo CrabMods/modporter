@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.client.gui.render.TextureSetup;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.state.gui.GuiElementRenderState;
+import org.joml.Matrix3x2f;
+
+/** The original direction fan on the GUI pipeline, and an isolated pose for a block preview. */
+public final class LegacyWrenchMenu {
+    private static final float[] EDGE_X = {5, 3, 0, -3, -5};
+    private static final float[] EDGE_Y = {-5, -4.5F, -4.2F, -4.5F, -5};
+
+    private LegacyWrenchMenu() {}
+
+    public interface PreviewContext {
+        GuiGraphicsExtractor modporter$wrenchPreview();
+    }
+
+    public static GuiGraphicsExtractor previewContext(GuiGraphicsExtractor graphics) {
+        return ((PreviewContext) (Object) graphics).modporter$wrenchPreview();
+    }
+
+    public static void indicator(GuiGraphicsExtractor graphics, double theta, int innerRadius) {
+        var pose = new Matrix3x2f(graphics.pose()).rotate((float) -theta).translate(0, innerRadius + 3);
+        var bounds = new ScreenRectangle(-5, -5, 10, 5).transformMaxBounds(pose);
+        var scissor = graphics.peekScissorStack();
+        if (scissor != null) bounds = bounds.intersection(scissor);
+        if (bounds != null) graphics.submitGuiElementRenderState(new DirectionFan(pose, scissor, bounds));
+    }
+
+    private record DirectionFan(Matrix3x2f pose, ScreenRectangle scissorArea, ScreenRectangle bounds) implements GuiElementRenderState {
+        @Override public RenderPipeline pipeline() { return RenderPipelines.GUI; }
+        @Override public TextureSetup textureSetup() { return TextureSetup.noTexture(); }
+
+        @Override public void buildVertices(VertexConsumer out) {
+            // Each fan triangle is a quad with a degenerate second triangle.
+            for (int next = 1; next < EDGE_X.length; next++) {
+                out.addVertexWith2DPose(pose, 0, 0).setColor(0xBFCCCCCC);
+                edge(out, next - 1);
+                edge(out, next);
+                edge(out, next);
+            }
+        }
+
+        private void edge(VertexConsumer out, int index) {
+            out.addVertexWith2DPose(pose, EDGE_X[index], EDGE_Y[index]).setColor(0x66CCCCCC);
+        }
+    }
+}

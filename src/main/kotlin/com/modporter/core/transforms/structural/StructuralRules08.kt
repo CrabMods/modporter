@@ -1,6 +1,7 @@
 package com.modporter.core.transforms.structural
 
 import com.modporter.core.pipeline.*
+import com.modporter.core.transforms.shared.LegacyArmorTextureOverrides
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
@@ -775,32 +776,25 @@ internal fun StructuralRefactorPass.migrateLegacyItemExtensionAndProjectileApis(
         }
     }
 
-    var legacyArmorLayerParameter: String? = null
-    result = Regex(
-        """public\s+String\s+getArmorTexture\s*\(\s*ItemStack\s+($id)\s*,\s*Entity\s+($id)\s*,\s*EquipmentSlot\s+($id)\s*,\s*(?:@\w+(?:\.\w+)*\s+)?String\s+($id)\s*\)"""
-    ).replace(result) { match ->
-        legacyArmorLayerParameter = match.groupValues[4]
+    // The legacy `type` keeps its exact 1.20.1 value in the body (LegacyArmorTextureOverrides).
+    val armorTextureOverrides = LegacyArmorTextureOverrides.rewrite(result)
+    if (armorTextureOverrides.methods.isNotEmpty()) {
         needsArmorMaterial = true
         needsResourceLocation = true
-        "public ResourceLocation getArmorTexture(ItemStack ${match.groupValues[1]}, Entity ${match.groupValues[2]}, EquipmentSlot ${match.groupValues[3]}, ArmorMaterial.Layer ${match.groupValues[4]}, boolean innerModel)"
-    }
-    legacyArmorLayerParameter?.let { layerParameter ->
-        result = Regex("""\b${Regex.escape(layerParameter)}\s*==\s*null\b""")
-            .replace(result, "$layerParameter.dyeable()")
-        result = Regex("""\b${Regex.escape(layerParameter)}\s*!=\s*null\b""")
-            .replace(result, "!$layerParameter.dyeable()")
-        val armorTextureMethod = javaDeclaredMethodText(result, "getArmorTexture")
-        if (armorTextureMethod != null) {
+        val rewritten = StringBuilder(armorTextureOverrides.source)
+        for (method in armorTextureOverrides.methods.asReversed()) {
+            val armorTextureMethod = rewritten.substring(method.first, method.last + 1)
             val replacement = Regex("""return\s+([^;\r\n]+);""").replace(armorTextureMethod) { match ->
                 val expression = match.groupValues[1].trim()
                 if (expression == "null" || expression.startsWith("ResourceLocation.")) {
                     match.value
                 } else {
-                    "return ResourceLocation.parse($expression);"
+                    "return ${LegacyArmorTextureOverrides.resourceLocationReturn(expression)};"
                 }
             }
-            result = result.replace(armorTextureMethod, replacement)
+            rewritten.replace(method.first, method.last + 1, replacement)
         }
+        result = rewritten.toString()
         val withoutNullableImport = removeImport(result, "org.jetbrains.annotations.Nullable")
         if (!Regex("""@Nullable\b""").containsMatchIn(withoutNullableImport)) {
             result = withoutNullableImport

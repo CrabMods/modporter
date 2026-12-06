@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @GUI@.LegacyCreatePanorama;
+import net.minecraft.client.renderer.Panorama;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(Panorama.class)
+interface LegacyCreateVanillaSpin extends LegacyCreatePanorama.VanillaSpin {
+    @Override @Accessor("spin") float modporter$getPanoramaSpin();
+    @Override @Accessor("spin") void modporter$setPanoramaSpin(float spin);
+}

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.equipment.EquipmentAsset;
+import net.minecraft.world.item.equipment.trim.ArmorTrim;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
+
+/**
+ * Trim palettes of this mod's per-item equipment assets. 1.21.1 chose a trim's palette override by the armour item's
+ * material ({@code TrimMaterial#overrideArmorMaterials}, e.g. netherite_darker for the netherite material); 26.1.2 chooses
+ * it by the drawn equipment asset ({@code MaterialAssetGroup#assetId}). A per-item asset of this mod stands for an item of a
+ * vanilla material, so the palette lookup receives that material's asset ({@code @HELPER@.LegacyArmorMaterial#trimPaletteAsset});
+ * every other asset is passed through unchanged.
+ */
+@Mixin(ArmorTrim.class)
+public abstract class @CLASS@ {
+    @ModifyArg(method = "layerAssetId", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/item/equipment/trim/MaterialAssetGroup;assetId(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/item/equipment/trim/MaterialAssetGroup$AssetInfo;"))
+    private ResourceKey<EquipmentAsset> modporter$materialPalette(ResourceKey<EquipmentAsset> asset) {
+        return @HELPER@.LegacyArmorMaterial.trimPaletteAsset(asset);
+    }
+}

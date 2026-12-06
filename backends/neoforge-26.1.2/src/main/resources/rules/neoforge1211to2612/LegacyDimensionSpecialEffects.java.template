@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Map;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.attribute.EnvironmentAttribute;
+import net.minecraft.world.attribute.EnvironmentAttributeLayer;
+import net.minecraft.world.attribute.EnvironmentAttributeSystem;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.level.CardinalLighting;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.dimension.DimensionType;
+
+/**
+ * The 1.21.1 {@code DimensionSpecialEffects} values a project carried from a dimension type's {@code effects} id
+ * ({@code DimensionType#effectsLocation()}, NeoForge 21.1 {@code DimensionSpecialEffectsManager#getForType}) into an override of
+ * {@code ClientLevel#effects()}. 26.1.2 removed the id, the effects and {@code ClientLevel#effects()}; a dimension type describes its look
+ * itself (skybox, cardinal light, environment attributes, timelines: DimensionType.java:30-46). The transported id is the source
+ * level's dimension type key, and an effects value names that type.
+ *
+ * <p>While the project's override ({@code @PROVIDER@}) names a type for a client level, the generated mixins give that level the 1.21.1
+ * effects-decided look of the type:
+ * <ul>
+ * <li>its dimension-layer fog, sky and cloud colours, cloud height and fog distances, as a layer right after the level's own dimension
+ * layer (EnvironmentAttributeSystem.java:62-72), sampled each tick (1.21.1 read {@code effects()} on every call);</li>
+ * <li>timeline tracks the type's 1.21.1 effects made independent of the time of day are skipped: NetherEffects returned the fog colour
+ * unchanged and EndEffects a constant 0.15 scale of it ({@code getBrightnessDependentFogColor}, 1.21.1 DimensionSpecialEffects.java:105-131),
+ * EndEffects had no sunrise colour ({@code getSunriseColor} null);</li>
+ * <li>its skybox (SkyRenderer.java:281) and cardinal light (ClientLevel.java:827, GameRenderer.java:881; 1.21.1 read
+ * {@code constantAmbientLight()} per frame and per block shade).</li>
+ * </ul>
+ * The level keeps its own ambient light, sky light and time, as 1.21.1 did (they came from the level's own type and day time).
+ */
+public final class LegacyDimensionSpecialEffects {
+    /** 1.21.1 effects of the dimension types whose look an override can name: the vanilla types and the project's own. */
+    private static final Map<String, String> EFFECTS = Map.ofEntries(@EFFECTS@);
+    private static final ThreadLocal<Level> BUILDING = new ThreadLocal<>();
+
+    private final ResourceKey<DimensionType> type;
+
+    private LegacyDimensionSpecialEffects(ResourceKey<DimensionType> type) {
+        this.type = type;
+    }
+
+    /** 1.21.1 {@code DimensionSpecialEffectsManager#getForType(id)}, called with a transported dimension type key. */
+    public static LegacyDimensionSpecialEffects forType(Identifier type) {
+        return new LegacyDimensionSpecialEffects(ResourceKey.create(Registries.DIMENSION_TYPE, type));
+    }
+
+    /** The dimension type this value names. */
+    public ResourceKey<DimensionType> type() {
+        return this.type;
+    }
+
+    /** The effects value the project's 1.21.1 {@code ClientLevel#effects()} override returns for [level], or null for the level's own. */
+    public static LegacyDimensionSpecialEffects of(Level level) {
+        if (!(level instanceof ClientLevel client)) {
+            return null;
+        }
+        return @PROVIDER@(client);
+    }
+
+    private static DimensionType resolve(Level level, LegacyDimensionSpecialEffects effects) {
+        return level.registryAccess().lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(effects.type).value();
+    }
+
+    /** The named type's 1.21.1 effects id, or null for another mod's type, whose 1.21.1 effects this port does not know. */
+    private static String legacyEffects(LegacyDimensionSpecialEffects effects) {
+        return EFFECTS.get(effects.type.identifier().toString());
+    }
+
+    /** Adds the named type's dimension-layer value of each effects-decided attribute right after the level's own dimension layer. */
+    public static void addSourceLayers(EnvironmentAttributeSystem.Builder builder, Level level) {
+        if (!(level instanceof ClientLevel)) {
+            return;
+        }
+        addSourceLayer(builder, level, EnvironmentAttributes.FOG_COLOR);
+        addSourceLayer(builder, level, EnvironmentAttributes.FOG_START_DISTANCE);
+        addSourceLayer(builder, level, EnvironmentAttributes.FOG_END_DISTANCE);
+        addSourceLayer(builder, level, EnvironmentAttributes.SKY_FOG_END_DISTANCE);
+        addSourceLayer(builder, level, EnvironmentAttributes.CLOUD_FOG_END_DISTANCE);
+        addSourceLayer(builder, level, EnvironmentAttributes.SKY_COLOR);
+        addSourceLayer(builder, level, EnvironmentAttributes.CLOUD_COLOR);
+        addSourceLayer(builder, level, EnvironmentAttributes.CLOUD_HEIGHT);
+    }
+
+    private static <V> void addSourceLayer(EnvironmentAttributeSystem.Builder builder, Level level, EnvironmentAttribute<V> attribute) {
+        builder.addTimeBasedLayer(attribute, (base, tick) -> {
+            LegacyDimensionSpecialEffects effects = of(level);
+            if (effects == null) {
+                return base;
+            }
+            // The dimension layer is the first layer: it starts from the attribute's default (EnvironmentAttributeSystem.java:204-262).
+            return resolve(level, effects).attributes().applyModifier(attribute, attribute.defaultValue());
+        });
+    }
+
+    /** Marks the level whose default layers are being built (EnvironmentAttributeSystem#addDefaultLayers). */
+    public static void building(Level level) {
+        if (level instanceof ClientLevel) {
+            BUILDING.set(level);
+        } else {
+            BUILDING.remove();
+        }
+    }
+
+    public static void built() {
+        BUILDING.remove();
+    }
+
+    /** A timeline track layer of the level being built, skipped while the named type's 1.21.1 effects ignored the time of day for it. */
+    public static <V> EnvironmentAttributeLayer.TimeBased<V> timelineLayer(EnvironmentAttribute<V> attribute, EnvironmentAttributeLayer.TimeBased<V> layer) {
+        Level level = BUILDING.get();
+        if (level == null || (attribute != EnvironmentAttributes.FOG_COLOR && attribute != EnvironmentAttributes.SUNRISE_SUNSET_COLOR)) {
+            return layer;
+        }
+        return (base, tick) -> masked(level, attribute) ? base : layer.applyTimeBased(base, tick);
+    }
+
+    private static boolean masked(Level level, EnvironmentAttribute<?> attribute) {
+        LegacyDimensionSpecialEffects effects = of(level);
+        if (effects == null) {
+            return false;
+        }
+        String id = legacyEffects(effects);
+        if (id == null) {
+            // Another mod's type (round 14 lead decision 2): its owner's 26.1.2 definition decides which attributes follow the time of day, so
+            // a track of the level's own timelines applies only where the named type's timelines also have one for that attribute.
+            return resolve(level, effects).timelines().stream().noneMatch(timeline -> timeline.value().attributes().contains(attribute));
+        }
+        if (id.equals("minecraft:the_nether")) {
+            return attribute == EnvironmentAttributes.FOG_COLOR;
+        }
+        if (id.equals("minecraft:the_end")) {
+            return attribute == EnvironmentAttributes.FOG_COLOR || attribute == EnvironmentAttributes.SUNRISE_SUNSET_COLOR;
+        }
+        return false;
+    }
+
+    /** The skybox SkyRenderer#extractRenderState draws for [level]. */
+    public static DimensionType.Skybox skybox(ClientLevel level, DimensionType own) {
+        LegacyDimensionSpecialEffects effects = of(level);
+        return effects == null ? own.skybox() : resolve(level, effects).skybox();
+    }
+
+    /** The cardinal light of [level]'s blocks and entities. */
+    public static CardinalLighting.Type cardinalLightType(Level level, DimensionType own) {
+        LegacyDimensionSpecialEffects effects = of(level);
+        return effects == null ? own.cardinalLightType() : resolve(level, effects).cardinalLightType();
+    }
+}

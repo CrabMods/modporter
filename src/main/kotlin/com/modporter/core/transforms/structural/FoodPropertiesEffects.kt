@@ -4,11 +4,16 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.modporter.mapping.TargetMembers
 import com.modporter.core.transforms.util.JavaSourceText
@@ -67,6 +72,56 @@ internal object FoodPropertiesEffects {
         }
         LexicalPreservingPrinter.setup(unit)
         var changed = false
+        val iteratorEdits = mutableListOf<Pair<IntRange, String>>()
+
+        // Forge 1.20.1 getEffects eagerly evaluated every supplier into a fresh, mutable Pair list.
+        // Raw Iterator.next casts still compile after a simple effects() rename, but fail at runtime because
+        // 1.21.1 stores PossibleEffect records. Preserve the source list at the iterator producer; the old
+        // null checks, random draws, repeated Pair reads and explicit copy constructors then stay untouched.
+        for (variable in unit.findAll(VariableDeclarator::class.java)) {
+            val iteratorType = variable.type as? ClassOrInterfaceType ?: continue
+            if (!typing.isTypeName(iteratorType.toString().substringBefore('<'), "java.util.Iterator")) continue
+            val iterator = variable.initializer.orElse(null) as? MethodCallExpr ?: continue
+            if (iterator.nameAsString != "iterator" || iterator.arguments.isNotEmpty()) continue
+            val effects = iterator.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (effects.nameAsString != "effects" || effects.arguments.isNotEmpty()) continue
+            val receiver = effects.scope.orElse(null) ?: continue
+            val receiverOffset = offset(receiver, lineStarts)
+            if (receiverOffset < 0 || !isFoodPropertiesValue(receiver, receiverOffset, typing, pass, lineStarts)) continue
+            val owner = variable.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            val casts = owner.findAll(CastExpr::class.java).filter { cast ->
+                cast.findAncestor(MethodDeclaration::class.java).orElse(null) === owner &&
+                    typing.isTypeName(cast.type.toString().substringBefore('<'), PAIR) &&
+                    (cast.expression as? MethodCallExpr)?.let { next ->
+                        next.nameAsString == "next" && next.arguments.isEmpty() &&
+                            (next.scope.orElse(null) as? NameExpr)?.nameAsString == variable.nameAsString
+                    } == true
+            }
+            if (casts.isEmpty()) continue
+            require(casts.all { supportedIteratorElement(it, typing) }) {
+                "Legacy food-effect iterator element escapes the proven null/probability/copy operations: ${variable.nameAsString}"
+            }
+            var name = "modporterFoodEffect"
+            var suffix = 0
+            while (Regex("\\b${Regex.escape(name)}\\b").containsMatchIn(renamed)) name = "modporterFoodEffect${++suffix}"
+            val from = offset(effects, lineStarts)
+            val receiverEnd = effects.range.map { lineStarts[it.end.line - 1] + it.end.column }.orElse(-1)
+            require(from >= 0 && receiverEnd > from) { "Food iterator producer has no stable source span: $iterator" }
+            val originalProducer = renamed.substring(from, receiverEnd)
+            val pairs = "$originalProducer.stream().map($name -> $PAIR.of(" +
+                    "$name.effectSupplier() != null ? $name.effectSupplier().get() : null, $name.probability()))" +
+                    ".collect(java.util.stream.Collectors.toList())"
+            require(parser.parseExpression<Expression>(pairs).isSuccessful) { "Cannot parse source food-effect Pair view: $pairs" }
+            // LPP drops comments around a scope replacement. Edit only the exact producer span, keeping the separator
+            // and its authored comments untouched, then reparse before planning any typed-loop AST edits.
+            iteratorEdits += (from until receiverEnd) to pairs
+        }
+        if (iteratorEdits.isNotEmpty()) {
+            val staged = iteratorEdits.sortedByDescending { it.first.first }.fold(renamed) { text, (range, replacement) ->
+                text.replaceRange(range, replacement)
+            }
+            return migrate(pass, staged)
+        }
 
         for (loop in unit.findAll(ForEachStmt::class.java).toList()) {
             val variable = loop.variable.variables.singleOrNull() ?: continue
@@ -100,6 +155,36 @@ internal object FoodPropertiesEffects {
             changed = true
         }
         return if (changed) LexicalPreservingPrinter.print(unit) else renamed
+    }
+
+    private fun supportedIteratorElement(cast: CastExpr, typing: SourceValueTypes): Boolean {
+        val element = cast.parentNode.orElse(null) as? VariableDeclarator ?: return false
+        if (element.initializer.orElse(null) !== cast || !isLegacyEffectPair(element.type as? ClassOrInterfaceType, typing)) return false
+        val block = element.findAncestor(BlockStmt::class.java).orElse(null) ?: return false
+        val references = block.findAll(NameExpr::class.java).filter { it.nameAsString == element.nameAsString }
+        return references.all { reference ->
+            val call = reference.parentNode.orElse(null) as? MethodCallExpr ?: return@all false
+            if (call.scope.orElse(null) !== reference || call.arguments.isNotEmpty()) return@all false
+            when (call.nameAsString) {
+                "getFirst" -> {
+                    val parent = call.parentNode.orElse(null)
+                    val nullCheck = parent is BinaryExpr && parent.operator in setOf(BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS) &&
+                        (parent.left.isNullLiteralExpr || parent.right.isNullLiteralExpr)
+                    val argument = if (parent is CastExpr && typing.isTypeName(parent.type.toString(), MOB_EFFECT_INSTANCE)) parent else call
+                    val copy = argument.parentNode.orElse(null) as? ObjectCreationExpr
+                    nullCheck || (copy != null && copy.arguments.size == 1 && copy.getArgument(0) === argument &&
+                        typing.isTypeName(copy.type.toString(), MOB_EFFECT_INSTANCE))
+                }
+                "getSecond" -> {
+                    val parent = call.parentNode.orElse(null)
+                    val value = if (parent is CastExpr && typing.isTypeName(parent.type.toString(), "java.lang.Float")) parent else call
+                    val comparison = value.parentNode.orElse(null) as? BinaryExpr
+                    comparison?.operator in setOf(BinaryExpr.Operator.LESS, BinaryExpr.Operator.LESS_EQUALS,
+                        BinaryExpr.Operator.GREATER, BinaryExpr.Operator.GREATER_EQUALS)
+                }
+                else -> false
+            }
+        }
     }
 
     private fun isLegacyEffectPair(type: ClassOrInterfaceType?, typing: SourceValueTypes): Boolean {

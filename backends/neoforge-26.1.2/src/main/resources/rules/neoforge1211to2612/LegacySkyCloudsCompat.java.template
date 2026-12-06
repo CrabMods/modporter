@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.Tesselator;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.client.CloudStatus;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.client.renderer.rendertype.RenderSetup;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.attribute.GaussianSampler;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+import org.joml.Matrix4f;
+import org.jspecify.annotations.Nullable;
+
+/** 1.21.1 sky/cloud {@code LevelRenderer} state, {@code CubicSampler}, and {@code RenderLevelStageEvent.Stage} compat. */
+public final class LegacySkyCloudsCompat {
+    public enum Stage {
+        AFTER_SKY,
+        AFTER_SOLID_BLOCKS,
+        AFTER_CUTOUT_MIPPED_BLOCKS_BLOCKS,
+        AFTER_CUTOUT_BLOCKS,
+        AFTER_ENTITIES,
+        AFTER_BLOCK_ENTITIES,
+        AFTER_TRANSLUCENT_BLOCKS,
+        AFTER_TRIPWIRE_BLOCKS,
+        AFTER_PARTICLES,
+        AFTER_WEATHER,
+        AFTER_LEVEL
+    }
+
+    @FunctionalInterface
+    public interface CubicVec3Fetcher {
+        Vec3 fetch(int x, int y, int z);
+    }
+
+    private static final class LevelRendererState {
+        @Nullable LegacyVertexBuffer starBuffer;
+        @Nullable LegacyVertexBuffer cloudBuffer;
+        @Nullable CloudStatus prevCloudsType = CloudStatus.FANCY;
+        boolean generateClouds = true;
+    }
+
+    private static final Map<LevelRenderer, LevelRendererState> RENDERER_STATES =
+        Collections.synchronizedMap(new WeakHashMap<>());
+    private static final RenderType CLOUDS_TYPE = RenderType.create(
+        "modporter_legacy_clouds",
+        RenderSetup.builder(RenderPipelines.CLOUDS).createRenderSetup()
+    );
+    private static final RenderType CLOUDS_DEPTH_TYPE = RenderType.create(
+        "modporter_legacy_clouds_depth",
+        RenderSetup.builder(RenderPipelines.FLAT_CLOUDS).createRenderSetup()
+    );
+    private static final RenderType SUNRISE_TYPE = RenderType.create(
+        "modporter_legacy_sunrise_fan",
+        RenderSetup.builder(RenderPipelines.SUNRISE_SUNSET).createRenderSetup()
+    );
+    private static final RenderType COLOR_QUADS_TYPE = RenderType.create(
+        "modporter_legacy_sky_quads",
+        RenderSetup.builder(RenderPipelines.DEBUG_QUADS).createRenderSetup()
+    );
+    private static final Map<Identifier, RenderType> CELESTIAL_TYPES = new ConcurrentHashMap<>();
+    private static @Nullable Identifier currentShaderTexture;
+
+    private LegacySkyCloudsCompat() {
+    }
+
+    private static LevelRendererState state(LevelRenderer renderer) {
+        synchronized (RENDERER_STATES) {
+            return RENDERER_STATES.computeIfAbsent(renderer, ignored -> new LevelRendererState());
+        }
+    }
+
+    public static Frustum frustum(RenderLevelStageEvent event) {
+        return new Frustum(new Matrix4f(event.getModelViewMatrix()), new Matrix4f()) {
+            @Override
+            public boolean isVisible(AABB box) {
+                return true;
+            }
+        };
+    }
+
+    public static LegacyVertexBuffer getSkyBuffer(LevelRenderer renderer) {
+        return LegacyVertexBuffer.sky(renderer);
+    }
+
+    public static LegacyVertexBuffer getDarkBuffer(LevelRenderer renderer) {
+        return LegacyVertexBuffer.dark(renderer);
+    }
+
+    public static LegacyVertexBuffer getStarBuffer(LevelRenderer renderer) {
+        LevelRendererState st = state(renderer);
+        if (st.starBuffer == null) {
+            st.starBuffer = new LegacyVertexBuffer(LegacyVertexBuffer.Usage.STATIC);
+        }
+        return st.starBuffer;
+    }
+
+    public static @Nullable LegacyVertexBuffer getCloudBuffer(LevelRenderer renderer) {
+        return state(renderer).cloudBuffer;
+    }
+
+    public static void setCloudBuffer(LevelRenderer renderer, @Nullable LegacyVertexBuffer buf) {
+        state(renderer).cloudBuffer = buf;
+    }
+
+    public static @Nullable CloudStatus getPrevCloudsType(LevelRenderer renderer) {
+        return state(renderer).prevCloudsType;
+    }
+
+    public static void setPrevCloudsType(LevelRenderer renderer, @Nullable CloudStatus status) {
+        state(renderer).prevCloudsType = status;
+    }
+
+    public static boolean isGenerateClouds(LevelRenderer renderer) {
+        return state(renderer).generateClouds;
+    }
+
+    public static void setGenerateClouds(LevelRenderer renderer, boolean generate) {
+        state(renderer).generateClouds = generate;
+    }
+
+    public static MeshData buildClouds(Tesselator tesselator, double x, double y, double z, Vec3 color) {
+        BufferBuilder builder = tesselator.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+        float r = (float) color.x();
+        float g = (float) color.y();
+        float b = (float) color.z();
+        float y0 = (float) y;
+        builder.addVertex(-32.0F, y0, -32.0F).setColor(r, g, b, 0.8F);
+        builder.addVertex(-32.0F, y0, 32.0F).setColor(r, g, b, 0.8F);
+        builder.addVertex(32.0F, y0, 32.0F).setColor(r, g, b, 0.8F);
+        builder.addVertex(32.0F, y0, -32.0F).setColor(r, g, b, 0.8F);
+        return builder.buildOrThrow();
+    }
+
+    public static RenderType clouds() {
+        return CLOUDS_TYPE;
+    }
+
+    public static RenderType cloudsDepthOnly() {
+        return CLOUDS_DEPTH_TYPE;
+    }
+
+    public static void setShaderTexture(int unit, @Nullable Identifier texture) {
+        if (unit == 0) {
+            currentShaderTexture = texture;
+        }
+    }
+
+    public static void drawWithShader(MeshData mesh) {
+        MeshData.DrawState drawState = mesh.drawState();
+        if (drawState.format() == DefaultVertexFormat.POSITION_COLOR) {
+            RenderType type = drawState.mode() == VertexFormat.Mode.TRIANGLE_FAN ? SUNRISE_TYPE : COLOR_QUADS_TYPE;
+            type.draw(mesh);
+            return;
+        }
+        Identifier tex = currentShaderTexture;
+        if (drawState.format() == DefaultVertexFormat.POSITION_TEX && tex != null) {
+            RenderType type = CELESTIAL_TYPES.computeIfAbsent(
+                tex,
+                id -> RenderType.create(
+                    "modporter_legacy_celestial_" + Math.abs(id.hashCode()),
+                    RenderSetup.builder(RenderPipelines.CELESTIAL).withTexture("Sampler0", id).createRenderSetup()
+                )
+            );
+            type.draw(mesh);
+            return;
+        }
+        COLOR_QUADS_TYPE.draw(mesh);
+    }
+
+    public static Vec3 gaussianSampleVec3(Vec3 pos, CubicVec3Fetcher fetcher) {
+        double[] acc = new double[3];
+        GaussianSampler.sample(pos, fetcher::fetch, (weight, sample) -> {
+            acc[0] += weight * sample.x();
+            acc[1] += weight * sample.y();
+            acc[2] += weight * sample.z();
+        });
+        return new Vec3(acc[0], acc[1], acc[2]);
+    }
+
+    public static float getSunAngle(Level level, float partialTick) {
+        long dayTime = level.dimensionType().defaultClock().isPresent()
+            ? level.getDefaultClockTime()
+            : (level.dimension() == Level.NETHER ? 18000L : 6000L);
+        double d0 = Mth.frac((double) dayTime / 24000.0D - 0.25D);
+        double d1 = 0.5D - Math.cos(d0 * Math.PI) / 2.0D;
+        float tod = (float) (d0 * 2.0D + d1) / 3.0F;
+        return tod * ((float) Math.PI * 2.0F);
+    }
+
+    public static float getStarBrightness(ClientLevel level, float partialTick) {
+        Float value = level.environmentAttributes().getValue(EnvironmentAttributes.STAR_BRIGHTNESS, BlockPos.ZERO);
+        return value == null ? 0.0F : value;
+    }
+
+    public static int getSkyColor(net.minecraft.world.level.biome.Biome biome) {
+        Integer color = biome.getAttributes().applyModifier(EnvironmentAttributes.SKY_COLOR, 0x78A7FF);
+        return color == null ? 0x78A7FF : color;
+    }
+
+    public static Vec3 fromRGB24(int packed) {
+        return new Vec3(net.minecraft.util.ARGB.vector3fFromRGB24(packed));
+    }
+}

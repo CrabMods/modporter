@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import net.minecraft.client.resources.model.cuboid.CuboidModel;
+import net.minecraft.util.GsonHelper;
+import net.neoforged.neoforge.client.model.ExtraFaceData;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * Restores 1.21.1 unequal per-layer block/sky light emission on generated item models deserialized in 26.1.2.
+ * Entries containing {@code modporter_block_light} / {@code modporter_sky_light} inside {@code textures.layerN.neoforge_data}
+ * would otherwise match {@link ExtraFaceData#DEFAULT} and be dropped by {@code deserializeItemLayerFaceData}.
+ */
+@Mixin(CuboidModel.Deserializer.class)
+public abstract class LegacyItemLayerFaceLightMixin {
+    @WrapOperation(
+        method = "deserialize(Lcom/google/gson/JsonElement;Ljava/lang/reflect/Type;Lcom/google/gson/JsonDeserializationContext;)Lnet/minecraft/client/resources/model/cuboid/CuboidModel;",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/neoforged/neoforge/client/model/NeoForgeModelProperties;deserializeItemLayerFaceData(Lcom/google/gson/JsonObject;)Lit/unimi/dsi/fastutil/ints/Int2ObjectMap;"
+        )
+    )
+    private static Int2ObjectMap<ExtraFaceData> modporter$readLegacyItemLayerLight(JsonObject object,
+                                                                                   Operation<Int2ObjectMap<ExtraFaceData>> original) {
+        Int2ObjectMap<ExtraFaceData> base = original.call(object);
+        if (!object.has("textures")) return base;
+        JsonElement rawTextures = object.get("textures");
+        if (!(rawTextures instanceof JsonObject textures)) return base;
+        Int2ObjectOpenHashMap<ExtraFaceData> copy = null;
+        for (int layerIndex = 0; layerIndex < 5; layerIndex++) {
+            JsonElement rawEntry = textures.get("layer" + layerIndex);
+            if (!(rawEntry instanceof JsonObject entry)) continue;
+            JsonElement rawData = entry.get("neoforge_data");
+            if (!(rawData instanceof JsonObject data)) continue;
+            if (!data.has("modporter_block_light") && !data.has("modporter_sky_light")) continue;
+            int block = GsonHelper.getAsInt(data, "modporter_block_light", 0);
+            int sky = GsonHelper.getAsInt(data, "modporter_sky_light", 0);
+            if (block < 0 || block > 15 || sky < 0 || sky > 15) {
+                throw new JsonParseException("modporter_block_light (" + block + ") and modporter_sky_light (" + sky + ") must be within 0..15");
+            }
+            if (block == 0 && sky == 0) continue;
+            if (copy == null) copy = new Int2ObjectOpenHashMap<>(base);
+            ExtraFaceData prev = base.getOrDefault(layerIndex, ExtraFaceData.DEFAULT);
+            copy.put(layerIndex, new ExtraFaceData(prev.color(), 0x100 | (sky << 4) | block, prev.ambientOcclusion()));
+        }
+        return copy == null ? base : Int2ObjectMaps.unmodifiable(copy);
+    }
+}

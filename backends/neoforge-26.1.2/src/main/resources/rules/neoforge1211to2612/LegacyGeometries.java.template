@@ -1,0 +1,610 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonDeserializationContext;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.mojang.math.MatrixUtil;
+import com.mojang.math.Transformation;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.lang.reflect.Type;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.SingleVariant;
+import net.minecraft.client.renderer.block.dispatch.Variant;
+import net.minecraft.client.renderer.block.dispatch.WeightedVariants;
+import net.minecraft.client.renderer.item.ItemModel;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.ResolvableModel;
+import net.minecraft.client.resources.model.ResolvedModel;
+import net.minecraft.client.resources.model.cuboid.ItemTransforms;
+import net.minecraft.client.resources.model.geometry.UnbakedGeometry;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.client.resources.model.sprite.TextureSlots;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.random.Weighted;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ModelEvent;
+import net.neoforged.neoforge.client.event.RegisterBlockStateModels;
+import net.neoforged.neoforge.client.event.RegisterItemModelsEvent;
+import net.neoforged.neoforge.client.model.AbstractUnbakedModel;
+import net.neoforged.neoforge.client.model.NeoForgeModelProperties;
+import net.neoforged.neoforge.client.model.StandardModelParameters;
+import net.neoforged.neoforge.client.model.block.CustomUnbakedBlockStateModel;
+import org.joml.Matrix4fc;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The NeoForge 21.1 custom geometry of this mod on 26.1.2.
+ * <ul>
+ * <li>{@link #register} is 1.21.1 ModelEvent.RegisterGeometryLoaders#register: the 26.1.2 model loader of the same id
+ * reads a model JSON with that `loader` as 1.21.1 did (ExtendedBlockModelDeserializer: the standard model parameters,
+ * and the legacy geometry the loader reads from the whole object, with the 1.21.1 element types deserializable).
+ * 26.1.2 model JSON geometry is static; the dynamic baked model of 1.21.1 lives at the block state level.</li>
+ * <li>The block state model type {@link #BLOCK_TYPE} ({@code model}, {@code x}, {@code y}, {@code uvlock}: a 1.21.1
+ * variant) bakes its model as 1.21.1 ModelBakery did for a block state: the geometry of the nearest model of its
+ * parent chain that has one (BlockGeometryBakingContext.getCustomGeometry) with the context of the variant's model,
+ * the variant's model state and the model's (empty) overrides, once per model, rotation and UV lock (1.21.1
+ * ModelBakery's baked cache), and installs it per block state as a LegacyBlockModelBridge.</li>
+ * <li>The item model type {@link #ITEM_TYPE} ({@code model}) bakes an item's model with X0_Y0 (1.21.1 inventory
+ * models) and renders it as a LegacyItemModelBridge.</li>
+ * </ul>
+ * The resource rewrite gives every variant and item definition whose model reaches registered custom geometry
+ * these types; a static 26.1.2 bake of such a model has no 1.21.1 counterpart and fails.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyGeometries {
+    public static final Identifier BLOCK_TYPE = Identifier.fromNamespaceAndPath("@MODID@", "modporter_legacy_geometry");
+    public static final Identifier ITEM_TYPE = Identifier.fromNamespaceAndPath("@MODID@", "modporter_legacy_geometry_item");
+    /** This mod's models reaching custom geometry: the render_type 1.21.1 resolved through their parents, or empty. */
+    private static final Map<String, String> HINTS = mapOf(
+        @GEOMETRY_HINTS@
+    );
+
+    /**
+     * The model ids each 1.21.1 geometry class (binary name) bakes through its ModelBaker: the compile-time ids of its
+     * ModelBaker#bake calls, space-separated. 1.21.1 ModelBakery loaded them on demand (:146-173, :271-282); 26.1.2
+     * bakes only models discovered before baking, so the models of the class mark them as dependencies.
+     */
+    private static final Map<String, String> DEPENDENCIES = mapOf(
+        @GEOMETRY_DEPENDENCIES@
+    );
+    /** 1.21.1 ItemModelGenerator.LAYERS (:20). */
+    private static final List<String> LAYERS = List.of("layer0", "layer1", "layer2", "layer3", "layer4");
+    /** Vanilla generated item parents whose builtin/generated slot particle -> #layer0 is unresolved without layer0. */
+    private static final Set<Identifier> GENERATED_ITEM_PARENTS = Set.of(
+        Identifier.withDefaultNamespace("builtin/generated"),
+        Identifier.withDefaultNamespace("item/generated"),
+        Identifier.withDefaultNamespace("item/handheld"),
+        Identifier.withDefaultNamespace("item/handheld_rod"),
+        Identifier.withDefaultNamespace("item/handheld_mace")
+    );
+
+    private LegacyGeometries() {}
+
+    private static Map<String, String> mapOf(String... entries) {
+        Map<String, String> result = new HashMap<>();
+        for (int index = 0; index < entries.length; index += 2) result.put(entries[index], entries[index + 1]);
+        return Map.copyOf(result);
+    }
+
+    private static JsonObject parametersJson(JsonObject json) {
+        if (!json.has("parent") || !json.get("parent").isJsonPrimitive() || !json.get("parent").getAsJsonPrimitive().isString()) return json;
+        Identifier parent = Identifier.tryParse(json.get("parent").getAsString());
+        if (parent == null || !GENERATED_ITEM_PARENTS.contains(parent)) return json;
+        JsonObject textures = json.has("textures") && json.get("textures").isJsonObject() ? json.getAsJsonObject("textures") : null;
+        if (textures != null && (textures.has("layer0") || textures.has("particle"))) return json;
+        JsonObject copy = new JsonObject();
+        for (Map.Entry<String, JsonElement> entry : json.entrySet()) copy.add(entry.getKey(), entry.getValue());
+        JsonObject texturesCopy = new JsonObject();
+        if (textures != null) {
+            for (Map.Entry<String, JsonElement> entry : textures.entrySet()) texturesCopy.add(entry.getKey(), entry.getValue());
+        }
+        texturesCopy.addProperty("particle", MissingTextureAtlasSprite.getLocation().toString());
+        copy.add("textures", texturesCopy);
+        return copy;
+    }
+
+    /** 1.21.1 ModelEvent.RegisterGeometryLoaders#register. */
+    public static void register(ModelEvent.RegisterLoaders event, Identifier id, LegacyGeometryLoader<?> loader) {
+        event.register(id, (json, context) -> new Model(id, StandardModelParameters.parse(parametersJson(json), context), loader.read(json, legacy(context))));
+    }
+
+    @SubscribeEvent
+    static void blockStateModels(RegisterBlockStateModels event) {
+        event.registerModel(BLOCK_TYPE, BlockStateGeometry.CODEC);
+    }
+
+    @SubscribeEvent
+    static void itemModels(RegisterItemModelsEvent event) {
+        event.register(ITEM_TYPE, ItemGeometry.CODEC);
+    }
+
+    /** 1.21.1 ExtendedBlockModelDeserializer.INSTANCE's element types; every other type from the 26.1.2 model context. */
+    private static JsonDeserializationContext legacy(JsonDeserializationContext context) {
+        return new JsonDeserializationContext() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> T deserialize(JsonElement json, Type type) throws JsonParseException {
+                if (type == LegacyBlockElement.class) return (T) new LegacyBlockElement.Deserializer().deserialize(json, type, this);
+                if (type == LegacyBlockElementFace.class) return (T) new LegacyBlockElementFace.Deserializer().deserialize(json, type, this);
+                if (type == LegacyBlockFaceUV.class) return (T) new LegacyBlockFaceUV.Deserializer().deserialize(json, type, this);
+                return context.deserialize(json, type);
+            }
+        };
+    }
+
+    /** A model JSON with a registered 1.21.1 loader: its standard parameters and its legacy geometry. */
+    static final class Model extends AbstractUnbakedModel {
+        final Identifier loader;
+        final LegacyUnbakedGeometry<?> geometry;
+        /** The models the geometry may bake: marked as 26.1.2 dependencies of this model. */
+        final Set<Identifier> dependencies = new HashSet<>();
+        /** The models whose parents 1.21.1 linked through the geometry's resolveParents (LegacyBlockModel). */
+        final Set<Identifier> resolvedParents = new HashSet<>();
+
+        Model(Identifier loader, StandardModelParameters parameters, LegacyUnbakedGeometry<?> geometry) {
+            super(parameters);
+            this.loader = loader;
+            this.geometry = geometry;
+        }
+
+        /** The model's own standard parameters (its JSON, without its parents). */
+        StandardModelParameters own() {
+            return this.parameters;
+        }
+
+        /**
+         * 1.21.1 ModelBakery called the geometry's resolveParents while loading models (BlockModel :197-199) and loaded
+         * a model a bake named on demand; 26.1.2 resolves every model before baking, so this model marks the compile-time
+         * ids its geometry class bakes and runs resolveParents with a getter marking each model it names.
+         */
+        @Override
+        public void resolveDependencies(ResolvableModel.Resolver resolver) {
+            for (Class<?> type = this.geometry.getClass(); type != null; type = type.getSuperclass()) {
+                String ids = DEPENDENCIES.get(type.getName());
+                if (ids == null) continue;
+                for (String id : ids.split(" ")) new Discovery(resolver, this).apply(Identifier.parse(id));
+            }
+            this.geometry.resolveParents(new Discovery(resolver, this), DISCOVERY);
+        }
+
+        @Override
+        public UnbakedGeometry geometry() {
+            return (slots, baker, state, name) -> {
+                throw new IllegalStateException("1.21.1 custom geometry of loader " + this.loader + " in " + name.debugName()
+                    + " is baked by its block state and item model types only; 26.1.2 asked for static quads");
+            };
+        }
+    }
+
+    /** The 1.21.1 model getter of resolveParents at 26.1.2 dependency discovery: each model it names becomes a dependency. */
+    static final class Discovery implements Function<Identifier, ModelBaker.UnbakedModel> {
+        private final ResolvableModel.Resolver resolver;
+        private final Model model;
+
+        Discovery(ResolvableModel.Resolver resolver, Model model) {
+            this.resolver = resolver;
+            this.model = model;
+        }
+
+        /** The 26.1.2 dependency resolver, for the inline children a legacy composite resolves (LegacyCompositeModel). */
+        ResolvableModel.Resolver resolver() {
+            return this.resolver;
+        }
+
+        @Override
+        public ModelBaker.UnbakedModel apply(Identifier id) {
+            this.resolver.markDependency(id);
+            this.model.dependencies.add(id);
+            return new Discovered(id);
+        }
+    }
+
+    /** A model named while 1.21.1 resolved parents; 26.1.2 resolves it with its whole parent chain. */
+    record Discovered(Identifier id) implements ModelBaker.UnbakedModel {}
+
+    /**
+     * 1.21.1 BlockModel#resolveParents (:165-195) of a BlockModel with a parent: it linked the parent and then the
+     * parent's own chain (once, for every later reader), so the parent bakes with its parents.
+     */
+    static void resolveParentChain(Function<Identifier, ModelBaker.UnbakedModel> getter, Identifier parent) {
+        if (!(getter instanceof Discovery discovery)) {
+            throw new IllegalStateException("1.21.1 BlockModel#resolveParents of " + parent + " with a getter other than the one ModelBakery handed resolveParents");
+        }
+        discovery.apply(parent);
+        discovery.model.resolvedParents.add(parent);
+    }
+
+    /** The baking context 1.21.1 handed resolveParents (the loading model's); 26.1.2 discovers dependencies before any model resolves. */
+    private static final LegacyGeometryBakingContext DISCOVERY = new LegacyGeometryBakingContext() {
+        private IllegalStateException unresolved(String method) {
+            return new IllegalStateException("1.21.1 resolveParents read IGeometryBakingContext#" + method
+                + "; 26.1.2 discovers model dependencies before any model resolves");
+        }
+
+        @Override public String getModelName() { throw unresolved("getModelName"); }
+        @Override public boolean hasMaterial(String name) { throw unresolved("hasMaterial"); }
+        @Override public @RENDER_PACKAGE@.LegacyMaterials.Material getMaterial(String name) { throw unresolved("getMaterial"); }
+        @Override public boolean isGui3d() { throw unresolved("isGui3d"); }
+        @Override public boolean useBlockLight() { throw unresolved("useBlockLight"); }
+        @Override public boolean useAmbientOcclusion() { throw unresolved("useAmbientOcclusion"); }
+        @Override public ItemTransforms getTransforms() { throw unresolved("getTransforms"); }
+        @Override public Transformation getRootTransform() { throw unresolved("getRootTransform"); }
+        @Override public @Nullable Identifier getRenderTypeHint() { throw unresolved("getRenderTypeHint"); }
+        @Override public boolean isComponentVisible(String component, boolean fallback) { throw unresolved("isComponentVisible"); }
+        @Override public LegacyRenderTypeGroup getRenderType(Identifier name) { throw unresolved("getRenderType"); }
+    };
+
+    /** The 1.21.1 model bake of a model id, model state and UV lock (ModelBakery's BakedCacheKey). */
+    record BakeKey(Identifier model, Variant.SimpleModelState state) implements net.minecraft.client.resources.model.ModelBaker.SharedOperationKey<LegacyBakedModel> {
+        @Override
+        public LegacyBakedModel compute(net.minecraft.client.resources.model.ModelBaker baker) {
+            ResolvedModel resolved = baker.getModel(this.model);
+            Model owner = null;
+            for (ResolvedModel current = resolved; current != null && owner == null; current = current.parent()) {
+                if (current.wrapped() instanceof Model model) owner = model;
+            }
+            if (owner == null) throw new IllegalStateException("Model " + this.model + " reaches no 1.21.1 custom geometry");
+            // 1.21.1 ModelBakerImpl#bakeUncached (:291-299) baked a model with an item/generated root through
+            // ItemModelGenerator#generateBlockModel (:23-46): a parentless copy keeping only the model's own geometry,
+            // root transform, visibility and render type (BlockGeometryBakingContext#copyFrom), gui3d false.
+            boolean generated = false;
+            for (ResolvedModel current = resolved; current != null; current = current.parent()) {
+                if (current.wrapped() instanceof net.minecraft.client.resources.model.cuboid.ItemModelGenerator) generated = true;
+            }
+            if (generated && resolved.wrapped() != owner) {
+                throw new IllegalStateException("1.21.1 baked model " + this.model + " (item/generated root) as a plain generated item model: "
+                    + "it inherits its custom geometry, which ItemModelGenerator did not copy");
+            }
+            Context context = new Context(this.model, resolved, baker, generated ? owner : null);
+            Function<@RENDER_PACKAGE@.LegacyMaterials.Material, TextureAtlasSprite> sprites = context::sprite;
+            ModelBaker.ModelState state = new LegacyModelStates.Variant(this.state);
+            return owner.geometry.bake(context, new Baker(sprites, owner, baker), sprites, state, LegacyItemOverrides.EMPTY);
+        }
+    }
+
+    /** 1.21.1 ModelBaker#bake of a JSON model by custom geometry, keyed as ModelBakery's baked cache (id, rotation, UV lock). */
+    record JsonBakeKey(Identifier model, Variant.SimpleModelState state, boolean parentsResolved)
+        implements net.minecraft.client.resources.model.ModelBaker.SharedOperationKey<LegacyBakedModel> {
+        @Override
+        public LegacyBakedModel compute(net.minecraft.client.resources.model.ModelBaker baker) {
+            return LegacyBakedModels.bakeJson(baker.getModel(this.model), baker, this.model, this.state.asModelState(), this.parentsResolved);
+        }
+    }
+
+    /**
+     * The NeoForge 21.1 BlockGeometryBakingContext of the model being baked, from its 26.1.2 resolved parent chain; for a
+     * model with an item/generated root ([generated], the model itself), the context of its ItemModelGenerator copy.
+     */
+    static final class Context implements LegacyGeometryBakingContext {
+        private final Identifier id;
+        private final ResolvedModel resolved;
+        private final net.minecraft.client.resources.model.ModelBaker baker;
+        private final TextureSlots slots;
+        private final @Nullable Model generated;
+        /** A legacy composite's inline child: its 1.21.1 model name and the render_type its own chain resolved. */
+        private final boolean inline;
+        private final String name;
+        private final @Nullable String inlineHint;
+        private @Nullable Map<String, @RENDER_PACKAGE@.LegacyMaterials.Material> layers;
+
+        Context(Identifier id, ResolvedModel resolved, net.minecraft.client.resources.model.ModelBaker baker, @Nullable Model generated) {
+            this(id, resolved, baker, generated, false, id.toString(), null);
+        }
+
+        /** An inline child of a legacy composite (LegacyCompositeModel): 1.21.1 deserialized it without a name. */
+        Context(Identifier id, ResolvedModel resolved, net.minecraft.client.resources.model.ModelBaker baker, @Nullable Model generated, String name, @Nullable String hint) {
+            this(id, resolved, baker, generated, true, name, hint);
+        }
+
+        private Context(Identifier id, ResolvedModel resolved, net.minecraft.client.resources.model.ModelBaker baker, @Nullable Model generated,
+                        boolean inline, String name, @Nullable String hint) {
+            this.id = id;
+            this.resolved = resolved;
+            this.baker = baker;
+            this.slots = resolved.getTopTextureSlots();
+            this.generated = generated;
+            this.inline = inline;
+            this.name = name;
+            this.inlineHint = hint;
+        }
+
+        /** 1.21.1 BlockModel.getMaterial through the parents' textures: a reference ('#' optional), the missing texture otherwise. */
+        private @RENDER_PACKAGE@.LegacyMaterials.Material chainMaterial(String name) {
+            Material material = this.slots.getMaterial(name.startsWith("#") ? name.substring(1) : name);
+            return new @RENDER_PACKAGE@.LegacyMaterials.Material(TextureAtlas.LOCATION_BLOCKS, material == null ? MissingTextureAtlasSprite.getLocation() : material.sprite());
+        }
+
+        private static boolean missing(@RENDER_PACKAGE@.LegacyMaterials.Material material) {
+            return MissingTextureAtlasSprite.getLocation().equals(material.texture());
+        }
+
+        /** The textures of the ItemModelGenerator copy: the leading layers the model has, and its particle or else layer0. */
+        private Map<String, @RENDER_PACKAGE@.LegacyMaterials.Material> layers() {
+            if (this.layers == null) {
+                Map<String, @RENDER_PACKAGE@.LegacyMaterials.Material> result = new HashMap<>();
+                for (String layer : LAYERS) {
+                    @RENDER_PACKAGE@.LegacyMaterials.Material material = chainMaterial(layer);
+                    if (missing(material)) break;
+                    result.put(layer, material);
+                }
+                @RENDER_PACKAGE@.LegacyMaterials.Material particle = chainMaterial("particle");
+                @RENDER_PACKAGE@.LegacyMaterials.Material copied = missing(particle) ? result.get("layer0") : particle;
+                if (copied != null) result.put("particle", copied);
+                this.layers = result;
+            }
+            return this.layers;
+        }
+
+        TextureAtlasSprite sprite(@RENDER_PACKAGE@.LegacyMaterials.Material material) {
+            if (!material.atlasLocation().equals(TextureAtlas.LOCATION_BLOCKS)) {
+                throw new IllegalStateException("1.21.1 model " + this.id + " baked a sprite of atlas " + material.atlasLocation()
+                    + "; 1.21.1 model sprites came from the blocks atlas only");
+            }
+            return this.baker.materials().get(new Material(material.texture()), this.resolved).sprite();
+        }
+
+        @Override
+        public String getModelName() {
+            return this.name;
+        }
+
+        /**
+         * 1.21.1 BlockModel.getMaterial: a reference ('#' optional) through the parents' textures, the missing texture
+         * otherwise; the ItemModelGenerator copy has only its layer and particle textures.
+         */
+        @Override
+        public @RENDER_PACKAGE@.LegacyMaterials.Material getMaterial(String name) {
+            if (this.generated == null) return chainMaterial(name);
+            @RENDER_PACKAGE@.LegacyMaterials.Material material = layers().get(name.startsWith("#") ? name.substring(1) : name);
+            return material != null ? material : new @RENDER_PACKAGE@.LegacyMaterials.Material(TextureAtlas.LOCATION_BLOCKS, MissingTextureAtlasSprite.getLocation());
+        }
+
+        @Override
+        public boolean hasMaterial(String name) {
+            return !missing(getMaterial(name));
+        }
+
+        /** The ItemModelGenerator copy was flat (ItemModelGenerator :44); custom geometry of any other model never is. */
+        @Override
+        public boolean isGui3d() {
+            return this.generated == null;
+        }
+
+        @Override
+        public boolean useBlockLight() {
+            return this.resolved.getTopGuiLight().lightLikeBlock();
+        }
+
+        /** The ItemModelGenerator copy was built without ambient occlusion (ItemModelGenerator :41). */
+        @Override
+        public boolean useAmbientOcclusion() {
+            return this.generated == null && this.resolved.getTopAmbientOcclusion();
+        }
+
+        @Override
+        public ItemTransforms getTransforms() {
+            return this.resolved.getTopTransforms();
+        }
+
+        /** The nearest `transform` of the parent chain (a child's property replaces its parent's); the copy's own only. */
+        @Override
+        public Transformation getRootTransform() {
+            Transformation transform = this.generated != null ? this.generated.own().rootTransform()
+                : this.resolved.getTopAdditionalProperties().getOptional(NeoForgeModelProperties.TRANSFORM);
+            return transform != null ? transform : Transformation.IDENTITY;
+        }
+
+        /** The render type 1.21.1 resolved through the parents; the copy's own `render_type` only. */
+        @Override
+        public @Nullable Identifier getRenderTypeHint() {
+            if (this.generated != null) {
+                String own = LegacyBakedModels.ownRenderType(this.id);
+                return own == null ? null : Identifier.parse(own);
+            }
+            if (this.inline) return this.inlineHint == null ? null : Identifier.parse(this.inlineHint);
+            String hint = HINTS.get(this.id.toString());
+            if (hint == null) throw new IllegalStateException("Model " + this.id + " has no 1.21.1 render type record in this port");
+            return hint.isEmpty() ? null : Identifier.parse(hint);
+        }
+
+        /** The nearest `visibility` entry of the part in the parent chain, the fallback otherwise; the copy's own only. */
+        @Override
+        public boolean isComponentVisible(String component, boolean fallback) {
+            Map<String, Boolean> visibility = this.generated != null ? this.generated.own().partVisibility()
+                : this.resolved.getTopAdditionalProperties().getOptional(NeoForgeModelProperties.PART_VISIBILITY);
+            return visibility == null ? fallback : visibility.getOrDefault(component, fallback);
+        }
+    }
+
+    /**
+     * The 1.21.1 ModelBaker a geometry bake receives (ModelBakery.ModelBakerImpl :242-300). Its texture getter is the
+     * bake's sprite getter; bake(id, state[, sprites]) bakes a JSON model the geometry's models discovered, with the
+     * bake's own sprite getter and a variant's model state; other methods have no transport.
+     */
+    record Baker(Function<@RENDER_PACKAGE@.LegacyMaterials.Material, TextureAtlasSprite> sprites, Model owner,
+                 net.minecraft.client.resources.model.ModelBaker models) implements ModelBaker {
+        private IllegalStateException unsupported(String method) {
+            return new IllegalStateException("1.21.1 ModelBaker#" + method + " has no transport in a legacy geometry bake");
+        }
+
+        @Override
+        public ModelBaker.UnbakedModel getModel(Identifier location) {
+            throw unsupported("getModel");
+        }
+
+        /** 1.21.1 bake(id, state) baked with the baker's own texture getter (:266-268). */
+        @Override
+        public @Nullable LegacyBakedModel bake(Identifier location, ModelBaker.ModelState state) {
+            return bake(location, state, this.sprites);
+        }
+
+        @Override
+        public ModelBaker.@Nullable UnbakedModel getTopLevelModel(LegacyModelResourceLocation location) {
+            throw unsupported("getTopLevelModel");
+        }
+
+        /**
+         * 1.21.1 bake(id, state, sprites) (:271-282): the baked cache of the id, rotation and UV lock, or the model
+         * ModelBakery loaded baked uncached (LegacyBakedModels.bakeJson).
+         */
+        @Override
+        public @Nullable LegacyBakedModel bake(Identifier location, ModelBaker.ModelState state, Function<@RENDER_PACKAGE@.LegacyMaterials.Material, TextureAtlasSprite> sprites) {
+            if (sprites != this.sprites) {
+                throw new IllegalStateException("1.21.1 ModelBaker#bake of " + location + " with a sprite getter other than the bake's own; 26.1.2 bakes JSON model sprites from the atlases only");
+            }
+            if (!(state instanceof LegacyModelStates.Variant variant)) {
+                throw new IllegalStateException("1.21.1 ModelBaker#bake of " + location + " with a model state other than a block state variant's or the item rotation");
+            }
+            if (!this.owner.dependencies.contains(location)) {
+                throw new IllegalStateException("1.21.1 ModelBaker#bake of " + location + ", which is no compile-time model id of the geometry's bake or resolveParents; "
+                    + "26.1.2 bakes only models discovered before baking");
+            }
+            return this.models.compute(new JsonBakeKey(location, variant.state(), this.owner.resolvedParents.contains(location)));
+        }
+
+        @Override
+        public @Nullable LegacyBakedModel bakeUncached(ModelBaker.UnbakedModel model, ModelBaker.ModelState state, Function<@RENDER_PACKAGE@.LegacyMaterials.Material, TextureAtlasSprite> sprites) {
+            throw unsupported("bakeUncached");
+        }
+
+        @Override
+        public Function<@RENDER_PACKAGE@.LegacyMaterials.Material, TextureAtlasSprite> getModelTextureGetter() {
+            return this.sprites;
+        }
+    }
+
+    /**
+     * Whether [location] resolves to an unbaked model owned by this mod's {@link LegacyGeometries} (or its parent chain),
+     * used when a native datagen run emits vanilla SingleVariant or CuboidItemModelWrapper wrappers around it.
+     */
+    public static boolean reachesOwnGeometry(net.minecraft.client.resources.model.ModelBaker baker, Identifier location) {
+        for (ResolvedModel current = baker.getModel(location); current != null; current = current.parent()) {
+            if (current.wrapped() instanceof Model) return true;
+        }
+        return false;
+    }
+
+    /** Bake a single block-state variant whose model reaches {@link Model} through {@link LegacyBlockModelBridge}. */
+    public static BlockStateModel bakeBlockVariant(Variant variant, BlockState state, net.minecraft.client.resources.model.ModelBaker baker) {
+        return new LegacyBlockModelBridge(baker.compute(new BakeKey(variant.modelLocation(), variant.modelState())), state);
+    }
+
+    /**
+     * Bake a weighted block-state variant list when at least one entry uses {@link BlockStateGeometry} or a plain
+     * {@link SingleVariant.Unbaked} reaching {@link Model}, binding each legacy bridge to {@code state}.
+     */
+    public static @Nullable BlockStateModel bakeWeightedVariants(
+            WeightedVariants.Unbaked weighted,
+            BlockState state,
+            net.minecraft.client.resources.model.ModelBaker baker) {
+        boolean anyLegacy = false;
+        for (Weighted<BlockStateModel.Unbaked> entry : weighted.entries().unwrap()) {
+            BlockStateModel.Unbaked unbaked = entry.value();
+            if (unbaked instanceof BlockStateGeometry
+                    || (unbaked instanceof SingleVariant.Unbaked single && reachesOwnGeometry(baker, single.variant().modelLocation()))) {
+                anyLegacy = true;
+                break;
+            }
+        }
+        if (!anyLegacy) return null;
+        return new WeightedVariants(weighted.entries().map(unbaked -> {
+            if (unbaked instanceof BlockStateGeometry geometry) {
+                return new LegacyBlockModelBridge(baker.compute(new BakeKey(geometry.model(), geometry.state())), state);
+            }
+            if (unbaked instanceof SingleVariant.Unbaked single && reachesOwnGeometry(baker, single.variant().modelLocation())) {
+                return bakeBlockVariant(single.variant(), state, baker);
+            }
+            return unbaked.bake(baker);
+        }));
+    }
+
+    /** Bake an item model whose model reaches {@link Model} through {@link LegacyItemModelBridge}. */
+    public static ItemModel bakeItemModel(Identifier model, ItemModel.BakingContext context, Matrix4fc transformation) {
+        return new ItemGeometry(model).bake(context, transformation);
+    }
+
+    /** A block state variant whose model reaches 1.21.1 custom geometry. */
+    record BlockStateGeometry(Identifier model, Variant.SimpleModelState state) implements CustomUnbakedBlockStateModel {
+        static final MapCodec<BlockStateGeometry> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
+                Identifier.CODEC.fieldOf("model").forGetter(BlockStateGeometry::model),
+                Variant.SimpleModelState.MAP_CODEC.forGetter(BlockStateGeometry::state))
+            .apply(instance, BlockStateGeometry::new));
+
+        @Override
+        public MapCodec<? extends CustomUnbakedBlockStateModel> codec() {
+            return CODEC;
+        }
+
+        @Override
+        public void resolveDependencies(ResolvableModel.Resolver resolver) {
+            resolver.markDependency(this.model);
+        }
+
+        /** A weighted or multipart entry bakes without its block state, which the 1.21.1 bridge needs. */
+        @Override
+        public BlockStateModel bake(net.minecraft.client.resources.model.ModelBaker baker) {
+            throw new IllegalStateException("1.21.1 custom geometry of " + this.model + " in a weighted or multipart block state entry has no 26.1.2 transport");
+        }
+
+        @Override
+        public BlockStateModel.UnbakedRoot asRoot() {
+            BlockStateGeometry unbaked = this;
+            return new BlockStateModel.UnbakedRoot() {
+                @Override
+                public void resolveDependencies(ResolvableModel.Resolver resolver) {
+                    unbaked.resolveDependencies(resolver);
+                }
+
+                @Override
+                public BlockStateModel bake(BlockState state, net.minecraft.client.resources.model.ModelBaker baker) {
+                    return new LegacyBlockModelBridge(baker.compute(new BakeKey(unbaked.model, unbaked.state)), state);
+                }
+
+                /** 1.21.1 ModelGroupCollector grouped block states by equal unbaked block state models. */
+                @Override
+                public Object visualEqualityGroup(BlockState state) {
+                    return unbaked;
+                }
+            };
+        }
+    }
+
+    /** An item whose model reaches 1.21.1 custom geometry. */
+    record ItemGeometry(Identifier model) implements ItemModel.Unbaked {
+        static final MapCodec<ItemGeometry> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
+                Identifier.CODEC.fieldOf("model").forGetter(ItemGeometry::model))
+            .apply(instance, ItemGeometry::new));
+
+        @Override
+        public MapCodec<? extends ItemModel.Unbaked> type() {
+            return CODEC;
+        }
+
+        @Override
+        public void resolveDependencies(ResolvableModel.Resolver resolver) {
+            resolver.markDependency(this.model);
+        }
+
+        @Override
+        public ItemModel bake(ItemModel.BakingContext context, Matrix4fc transformation) {
+            if (!MatrixUtil.isIdentity(transformation)) {
+                throw new IllegalStateException("1.21.1 item model " + this.model + " with custom geometry is transformed by an enclosing 26.1.2 item model");
+            }
+            return new LegacyItemModelBridge(context.blockModelBaker().compute(new BakeKey(this.model, Variant.SimpleModelState.DEFAULT)));
+        }
+    }
+}

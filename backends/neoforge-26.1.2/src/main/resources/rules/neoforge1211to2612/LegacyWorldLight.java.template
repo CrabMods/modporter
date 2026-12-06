@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.LightCoordsUtil;
+import net.minecraft.world.level.BlockAndLightGetter;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.state.BlockState;
+
+public final class LegacyWorldLight {
+    private LegacyWorldLight() {}
+
+    public static int getLightColor(BlockAndLightGetter level, BlockPos pos) {
+        return getLightColor(level, level.getBlockState(pos), pos);
+    }
+
+    public static int getLightColor(BlockAndLightGetter level, BlockState state, BlockPos pos) {
+        if (state.emissiveRendering(level, pos)) {
+            return LightCoordsUtil.FULL_BRIGHT;
+        }
+        int sky = level.getBrightness(LightLayer.SKY, pos);
+        int block = level.getBrightness(LightLayer.BLOCK, pos);
+        int emission = state.getLightEmission(level, pos);
+        return LightCoordsUtil.pack(Math.max(block, emission), sky);
+    }
+}

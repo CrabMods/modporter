@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import java.util.function.Function;
+import net.createmod.catnip.api.config.definition.ConfigValue;
+import net.createmod.catnip.api.config.validator.RangeValidator;
+import net.createmod.catnip.impl.config.CatnipModConfig;
+import net.createmod.catnip.impl.neoforge.service.NeoForgeCatnipConfigRegistry;
+import net.neoforged.neoforge.common.ModConfigSpec;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(value = NeoForgeCatnipConfigRegistry.class, remap = false)
+abstract class LegacyCatnipClientConfigFile {
+    @Inject(method = "define", at = @At("HEAD"), cancellable = true, require = 1)
+    private static void modporter$bindPlacementConfig(ModConfigSpec.Builder builder, ConfigValue<?> value,
+            CallbackInfoReturnable<Runnable> result) {
+        var client = CatnipModConfig.INSTANCE;
+        if (value == client.placementIndicator) {
+            var type = client.placementIndicator;
+            var fileValue = builder.comment(type.comment()).defineEnum(type.path.components, type.defaultValue);
+            result.setReturnValue(modporter$bind(type, fileValue, item -> item, item -> item));
+        } else if (value == client.indicatorScale) {
+            var scale = client.indicatorScale;
+            var range = (RangeValidator<?>) scale.validator;
+            // NightConfig parses decimal TOML values as doubles. Catnip exposes the configured scale as a float.
+            var fileValue = builder.comment(scale.comment()).defineInRange(scale.path.components,
+                scale.defaultValue.doubleValue(), range.min().doubleValue(), range.max().doubleValue());
+            result.setReturnValue(modporter$bind(scale, fileValue, Double::floatValue, Float::doubleValue));
+        }
+    }
+
+    @Unique
+    private static <T, F> Runnable modporter$bind(ConfigValue<T> value, ModConfigSpec.ConfigValue<F> file,
+            Function<F, T> read, Function<T, F> write) {
+        value.registerChangeCallback((previous, updated) -> {
+            if (!Objects.equals(read.apply(file.get()), updated)) {
+                file.set(write.apply(updated));
+                file.save();
+            }
+        });
+        return () -> value.set(read.apply(file.get()));
+    }
+}

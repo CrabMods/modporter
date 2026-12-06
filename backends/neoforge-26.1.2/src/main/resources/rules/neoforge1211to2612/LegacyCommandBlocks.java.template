@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import net.minecraft.commands.CommandSource;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.vehicle.minecart.MinecartCommandBlock;
+import net.minecraft.world.level.BaseCommandBlock;
+import net.minecraft.world.level.block.entity.CommandBlockEntity;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * NeoForge 1.21.1 {@code BaseCommandBlock} was the {@code CommandSource} of its own command stacks and answered
+ * {@code getLevel()}, {@code getPosition()} and {@code sendSystemMessage(Component)} itself. 26.1.2 passes a per-execution
+ * source (or {@code CommandSource.NULL} without output tracking) and drops those members. The generated
+ * {@code LegacyCommandBlockSourceMixin} hands every execution's source to the stack inside a
+ * {@link LegacyCommandBlockSource} that names its block, and the owner mixins bind each command block to the block
+ * entity or minecart that owns it, whose live level and position the 1.21.1 members returned.
+ */
+public final class LegacyCommandBlocks {
+    /** 1.21.1 BaseCommandBlock.TIME_FORMAT, a default-locale formatter shared by every message. */
+    private static final SimpleDateFormat TIME_FORMAT = new SimpleDateFormat("HH:mm:ss");
+
+    private LegacyCommandBlocks() {
+    }
+
+    /** The command block a 1.21.1 {@code CommandSourceStack.source} was, or null when the source is not a command block's. */
+    public static BaseCommandBlock of(CommandSource source) {
+        return source instanceof LegacyCommandBlockSource legacy ? legacy.block() : null;
+    }
+
+    /** 1.21.1 {@code getLevel()}: the owning block entity's level, or the owning minecart's level, cast to ServerLevel. */
+    public static ServerLevel getLevel(BaseCommandBlock block) {
+        Object owner = owner(block);
+        if (owner instanceof CommandBlockEntity entity) {
+            return (ServerLevel) entity.getLevel();
+        }
+        return (ServerLevel) ((MinecartCommandBlock) owner).level();
+    }
+
+    /** 1.21.1 {@code getPosition()}: the owning block entity's block centre, or the owning minecart's position. */
+    public static Vec3 getPosition(BaseCommandBlock block) {
+        Object owner = owner(block);
+        if (owner instanceof CommandBlockEntity entity) {
+            return Vec3.atCenterOf(entity.getBlockPos());
+        }
+        return ((MinecartCommandBlock) owner).position();
+    }
+
+    /**
+     * 1.21.1 {@code sendSystemMessage(Component)}: with output tracking on, the time-stamped message becomes the last
+     * output and the owner is updated (a block entity sends a block update in its level; a minecart copies the command
+     * and last output into its entity data and reads no level).
+     */
+    public static void sendSystemMessage(BaseCommandBlock block, Component message) {
+        if (block.isTrackOutput()) {
+            block.setLastOutput(Component.literal("[" + TIME_FORMAT.format(new Date()) + "] ").append(message));
+            Object owner = owner(block);
+            block.onUpdated(owner instanceof CommandBlockEntity ? getLevel(block)
+                : ((MinecartCommandBlock) owner).level() instanceof ServerLevel level ? level : null);
+        }
+    }
+
+    private static Object owner(BaseCommandBlock block) {
+        Object owner = ((LegacyCommandBlockOwner) block).modporter$owner();
+        if (owner == null) {
+            throw new IllegalStateException("Command block " + block.getClass().getName()
+                + " belongs to neither a command block entity nor a command block minecart; its 1.21.1 level and position are unknown");
+        }
+        return owner;
+    }
+}

@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.simibubi.create.infrastructure.gametest.CreateGameTests;
+import com.simibubi.create.infrastructure.gametest.CreateTestFunction;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Consumer;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.gametest.framework.FunctionGameTestInstance;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestInfo;
+import net.minecraft.gametest.framework.GameTestInstance;
+import net.minecraft.gametest.framework.TestData;
+import net.minecraft.gametest.framework.TestEnvironmentDefinition;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.RegisterGameTestsEvent;
+import net.neoforged.neoforge.gametest.GameTestHooks;
+import net.neoforged.neoforge.registries.RegisterEvent;
+
+@EventBusSubscriber(modid = "create")
+public final class LegacyCreateGameTests {
+    private LegacyCreateGameTests() {}
+
+    private static class Definitions {
+        static final Map<Identifier, LegacyCreateTestDefinition> TESTS = collect();
+
+        private static Map<Identifier, LegacyCreateTestDefinition> collect() {
+            Map<Identifier, LegacyCreateTestDefinition> tests = new LinkedHashMap<>();
+            for (LegacyCreateTestDefinition test : CreateGameTests.generateTests()) {
+                Identifier id = identity(test);
+                if (tests.putIfAbsent(id, test) != null) throw new IllegalStateException("Duplicate Create GameTest " + id);
+            }
+            return java.util.Collections.unmodifiableMap(tests);
+        }
+    }
+
+    private static Identifier identity(LegacyCreateTestDefinition test) {
+        Identifier structure = Identifier.parse(test.structureName());
+        return Identifier.fromNamespaceAndPath(structure.getNamespace(), test.testName().toLowerCase(Locale.ROOT));
+    }
+
+    public static boolean isLegacy(GameTestInfo info) {
+        return isLegacyId(info.id());
+    }
+
+    public static boolean isLegacyId(Identifier id) {
+        return Definitions.TESTS.containsKey(id);
+    }
+
+    public static ResourceKey<GameTestInstance> keyForLegacyName(String name) {
+        // The original reflective scan populates the names used in the project's test block data.
+        if (Definitions.TESTS.isEmpty()) throw new IllegalStateException("Create GameTest generator has no tests");
+        CreateTestFunction test = CreateTestFunction.NAMES_TO_FUNCTIONS.get(name);
+        if (test == null) throw new IllegalStateException("Create test block references missing test " + name);
+        return ResourceKey.create(Registries.TEST_INSTANCE, identity(test.modporter$asTestFunction()));
+    }
+
+    @SubscribeEvent
+    public static void registerFunctions(RegisterEvent event) {
+        if (!event.getRegistryKey().equals(Registries.TEST_FUNCTION) || !GameTestHooks.isGametestEnabled()) return;
+        Definitions.TESTS.forEach((id, test) -> {
+            Consumer<GameTestHelper> function = test.function();
+            event.register(Registries.TEST_FUNCTION, id, () -> function);
+        });
+    }
+
+    @SubscribeEvent
+    public static void registerTests(RegisterGameTestsEvent event) {
+        Map<String, Holder<TestEnvironmentDefinition<?>>> environments = new LinkedHashMap<>();
+        Definitions.TESTS.forEach((id, test) -> {
+            Holder<TestEnvironmentDefinition<?>> environment = environments.computeIfAbsent(test.batchName(),
+                batch -> event.registerEnvironment(Identifier.fromNamespaceAndPath("create", "legacy_batch_" + environments.size())));
+            event.registerTest(id, new FunctionGameTestInstance(ResourceKey.create(Registries.TEST_FUNCTION, id),
+                new TestData<>(environment, Identifier.parse(test.structureName()), test.maxTicks(),
+                    Math.toIntExact(test.setupTicks()), test.required(), test.rotation(), test.manualOnly(),
+                    test.maxAttempts(), test.requiredSuccesses(), test.skyAccess(), 0)));
+        });
+    }
+}

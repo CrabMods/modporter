@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.Objects;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.ToolMaterial;
+import net.minecraft.world.item.component.Tool;
+import net.minecraft.world.level.block.Block;
+
+/** Loaded-native-tag boundary for the removed 1.21.1 Tier#createToolProperties boolean consumer. */
+public final class LegacyToolDropQueries {
+    private LegacyToolDropQueries() {}
+
+    public static Tool create(ToolMaterial material, TagKey<Block> minesEfficiently) {
+        // Java evaluates the receiver and mining tag before entering this method, so the old null check belongs here.
+        Objects.requireNonNull(material, "material");
+        TagKey<Block> incorrectKey = material.incorrectBlocksForDrops();
+        HolderSet.Named<Block> incorrect = nativeTag(incorrectKey);
+        float speed = material.speed();
+        HolderSet.Named<Block> efficient = nativeTag(minesEfficiently);
+        // The fourth target-only field is not read by Tool#isCorrectForDrops; true is the target codec default.
+        return new Tool(List.of(Tool.Rule.deniesDrops(incorrect), Tool.Rule.minesAndDrops(efficient, speed)), 1.0F, 1, true);
+    }
+
+    private static HolderSet.Named<Block> nativeTag(TagKey<Block> key) {
+        final java.util.Optional<HolderSet.Named<Block>> loaded;
+        try {
+            loaded = BuiltInRegistries.BLOCK.get(key);
+        } catch (IllegalStateException failure) {
+            throw new IllegalStateException("Legacy tool-drop tags are not bound: " + key, failure);
+        }
+        HolderSet.Named<Block> tag = loaded.orElseThrow(
+            () -> new IllegalStateException("Legacy tool-drop tag is not loaded: " + key));
+        if (!tag.isBound()) {
+            throw new IllegalStateException("Legacy tool-drop tag is not bound: " + key);
+        }
+        return tag;
+    }
+}

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.Map;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.recipes.RecipeCategory;
+import net.minecraft.data.recipes.SmithingTrimRecipeBuilder;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.equipment.trim.TrimPattern;
+
+/** Source template-item bindings, carried from 1.21.1 pattern resources into the explicit 26.1.2 recipe pattern. */
+public final class LegacySmithingTrimRecipes {
+    private LegacySmithingTrimRecipes() {}
+    private static final Map<String, List<String>> PATTERNS = Map.ofEntries(
+        @TRIM_PATTERNS@
+    );
+    public static SmithingTrimRecipeBuilder smithingTrim(HolderLookup.Provider registries, Ingredient template,
+            Ingredient base, Ingredient addition, RecipeCategory category) {
+        if (template.isCustom()) throw new IllegalArgumentException("Smithing trim template has a custom predicate, no singleton source pattern");
+        var items = template.getValues().unwrap().right().orElseThrow(() ->
+            new IllegalArgumentException("Smithing trim template is a tag, no singleton source pattern"));
+        if (items.size() != 1) throw new IllegalArgumentException("Smithing trim template is not one direct item");
+        var itemKey = items.get(0).unwrapKey().orElseThrow(() -> new IllegalArgumentException("Unregistered trim template"));
+        List<String> patterns = PATTERNS.getOrDefault(itemKey.identifier().toString(), List.of());
+        if (patterns.size() != 1) throw new IllegalArgumentException("No unique source trim pattern for " + itemKey.identifier() + ": " + patterns);
+        ResourceKey<TrimPattern> key = ResourceKey.create(Registries.TRIM_PATTERN, Identifier.parse(patterns.get(0)));
+        var lookup = registries.lookupOrThrow(Registries.TRIM_PATTERN);
+        Holder<TrimPattern> pattern = lookup.getOrThrow(key);
+        return SmithingTrimRecipeBuilder.smithingTrim(template, base, addition, pattern, category);
+    }
+}

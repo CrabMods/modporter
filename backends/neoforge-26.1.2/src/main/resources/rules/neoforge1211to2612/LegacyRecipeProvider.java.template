@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.Sets;
+import com.mojang.serialization.DynamicOps;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
+import net.minecraft.advancements.Advancement;
+import net.minecraft.advancements.AdvancementHolder;
+import net.minecraft.advancements.CriteriaTriggers;
+import net.minecraft.advancements.criterion.ImpossibleTrigger;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.HolderOwner;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.CachedOutput;
+import net.minecraft.data.DataProvider;
+import net.minecraft.data.PackOutput;
+import net.minecraft.data.recipes.RecipeBuilder;
+import net.minecraft.data.recipes.RecipeOutput;
+import net.minecraft.data.recipes.RecipeProvider;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.crafting.Recipe;
+import net.neoforged.neoforge.common.conditions.ICondition;
+import net.neoforged.neoforge.common.conditions.WithConditions;
+
+/**
+ * The NeoForge 1.21.1 RecipeProvider of a source provider that retains its DataProvider identity and virtual name.
+ *
+ * <p>1.21.1 RecipeProvider (RecipeProvider.java:48-127, 746-749) was the DataProvider: constructed at gather time from a
+ * PackOutput and the registry future; {@code run(CachedOutput)} composed on that future and called the overridable
+ * {@code run(CachedOutput, HolderLookup.Provider)}, which wrote every accepted recipe and advancement and called
+ * {@code buildRecipes(RecipeOutput, HolderLookup.Provider)} and so {@code buildRecipes(RecipeOutput)};
+ * {@code buildAdvancement} wrote one advancement; {@code getName()} was "Recipes". This class keeps exactly that surface.
+ *
+ * <p>A 26.1.2 RecipeProvider is bound to one run's registries and recipe output when it is constructed
+ * (RecipeProvider.java:96-100), and its Runner is the DataProvider (RecipeProvider.java:864-933). Here the 26.1.2 fields
+ * {@code registries}, {@code items} and {@code output} read the run that is executing: they are bound to that run's
+ * registries and recipe output for the duration of its build, and any use outside a run fails. Recipes and advancements
+ * are written as the 26.1.2 Runner writes them (RecipeProvider.java:878-927), to the path providers 1.21.1 created in its
+ * constructor from the same PackOutput.
+ */
+public abstract class LegacyRecipeProvider extends RecipeProvider implements DataProvider {
+    protected final PackOutput.PathProvider recipePathProvider;
+    protected final PackOutput.PathProvider advancementPathProvider;
+    private final CompletableFuture<HolderLookup.Provider> registryFuture;
+    private final Run run;
+
+    protected LegacyRecipeProvider(PackOutput output, CompletableFuture<HolderLookup.Provider> registries) {
+        this(output, registries, new Run());
+    }
+
+    private LegacyRecipeProvider(PackOutput output, CompletableFuture<HolderLookup.Provider> registries, Run run) {
+        super(run.registries, run.output);
+        this.recipePathProvider = output.createRegistryElementsPathProvider(Registries.RECIPE);
+        this.advancementPathProvider = output.createRegistryElementsPathProvider(Registries.ADVANCEMENT);
+        this.registryFuture = registries;
+        this.run = run;
+    }
+
+    @Override
+    public final CompletableFuture<?> run(CachedOutput cache) {
+        return this.registryFuture.thenCompose(registries -> this.run(cache, registries));
+    }
+
+    protected CompletableFuture<?> run(final CachedOutput cache, final HolderLookup.Provider registries) {
+        final Set<ResourceKey<Recipe<?>>> allRecipes = Sets.newHashSet();
+        final List<CompletableFuture<?>> tasks = new ArrayList<>();
+        RecipeOutput recipeOutput = new RecipeOutput() {
+            @Override
+            public void accept(ResourceKey<Recipe<?>> id, Recipe<?> recipe, AdvancementHolder advancementHolder, ICondition... conditions) {
+                if (!allRecipes.add(id)) {
+                    throw new IllegalStateException("Duplicate recipe " + id.identifier());
+                }
+                tasks.add(DataProvider.saveStable(cache, registries, Recipe.CONDITIONAL_CODEC, Optional.of(new WithConditions<>(recipe, conditions)),
+                    LegacyRecipeProvider.this.recipePathProvider.json(id.identifier())));
+                if (advancementHolder != null) {
+                    this.saveAdvancement(advancementHolder, conditions);
+                }
+            }
+
+            @Override
+            public Advancement.Builder advancement() {
+                return Advancement.Builder.recipeAdvancement().parent(RecipeBuilder.ROOT_RECIPE_ADVANCEMENT);
+            }
+
+            @Override
+            public void includeRootAdvancement() {
+                AdvancementHolder root = Advancement.Builder.recipeAdvancement()
+                    .addCriterion("impossible", CriteriaTriggers.IMPOSSIBLE.createCriterion(new ImpossibleTrigger.TriggerInstance()))
+                    .build(RecipeBuilder.ROOT_RECIPE_ADVANCEMENT);
+                this.saveAdvancement(root);
+            }
+
+            private void saveAdvancement(AdvancementHolder advancementHolder, ICondition... conditions) {
+                tasks.add(DataProvider.saveStable(cache, registries, Advancement.CONDITIONAL_CODEC,
+                    Optional.of(new WithConditions<>(advancementHolder.value(), conditions)),
+                    LegacyRecipeProvider.this.advancementPathProvider.json(advancementHolder.id())));
+            }
+        };
+        this.modporterBuildRecipesInRun(recipeOutput, registries);
+        return CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new));
+    }
+
+    protected final void modporterBuildRecipesInRun(RecipeOutput recipeOutput, HolderLookup.Provider registries) {
+        this.run.bind(registries, recipeOutput);
+        try {
+            this.buildRecipes(recipeOutput, registries);
+        } finally {
+            this.run.unbind();
+        }
+    }
+
+    /** The actual lookup identity for this run, so per-run component defaults do not cache a forwarding lookup. */
+    protected final HolderLookup.Provider modporterCurrentRegistries() {
+        return this.run.registries();
+    }
+
+    protected CompletableFuture<?> buildAdvancement(CachedOutput cache, HolderLookup.Provider registries, AdvancementHolder advancement) {
+        return this.buildAdvancement(cache, registries, advancement, new ICondition[0]);
+    }
+
+    protected CompletableFuture<?> buildAdvancement(CachedOutput cache, HolderLookup.Provider registries, AdvancementHolder advancement, ICondition... conditions) {
+        return DataProvider.saveStable(cache, registries, Advancement.CONDITIONAL_CODEC, Optional.of(new WithConditions<>(advancement.value(), conditions)),
+            this.advancementPathProvider.json(advancement.id()));
+    }
+
+    protected void buildRecipes(RecipeOutput recipeOutput, HolderLookup.Provider registries) {
+        this.buildRecipes(recipeOutput);
+    }
+
+    protected void buildRecipes(RecipeOutput recipeOutput) {
+    }
+
+    /** The 26.1.2 entry point: the same 1.21.1 chain on the run this provider is bound to. */
+    @Override
+    protected final void buildRecipes() {
+        this.buildRecipes(this.output, this.registries);
+    }
+
+    @Override
+    public String getName() {
+        return "Recipes";
+    }
+
+    /** The registries and recipe output of the run that is executing. */
+    private static final class Run {
+        private volatile HolderLookup.Provider boundRegistries;
+        private volatile RecipeOutput boundOutput;
+        final HolderLookup.Provider registries = new DeferredRegistries(this);
+        final RecipeOutput output = new DeferredOutput(this);
+
+        void bind(HolderLookup.Provider registries, RecipeOutput output) {
+            if (this.boundRegistries != null) {
+                throw new IllegalStateException("Recipe provider is already running");
+            }
+            this.boundOutput = output;
+            this.boundRegistries = registries;
+        }
+
+        void unbind() {
+            this.boundRegistries = null;
+            this.boundOutput = null;
+        }
+
+        HolderLookup.Provider registries() {
+            HolderLookup.Provider registries = this.boundRegistries;
+            if (registries == null) {
+                throw new IllegalStateException("Recipe provider registries are read outside a data run");
+            }
+            return registries;
+        }
+
+        RecipeOutput output() {
+            RecipeOutput output = this.boundOutput;
+            if (output == null) {
+                throw new IllegalStateException("Recipe provider output is used outside a data run");
+            }
+            return output;
+        }
+    }
+
+    private static final class DeferredRegistries implements HolderLookup.Provider {
+        private final Run run;
+
+        DeferredRegistries(Run run) {
+            this.run = run;
+        }
+
+        @Override
+        public Stream<ResourceKey<? extends Registry<?>>> listRegistryKeys() {
+            return this.run.registries().listRegistryKeys();
+        }
+
+        @Override
+        public <T> Optional<? extends HolderLookup.RegistryLookup<T>> lookup(ResourceKey<? extends Registry<? extends T>> key) {
+            HolderLookup.Provider registries = this.run.boundRegistries;
+            // RecipeProvider's constructor takes the item lookup before any run: that lookup reads the running registries.
+            return registries != null ? registries.lookup(key) : Optional.of(new DeferredLookup<T>(this.run, key));
+        }
+
+        @Override
+        public <V> RegistryOps<V> createSerializationContext(DynamicOps<V> parent) {
+            return this.run.registries().createSerializationContext(parent);
+        }
+    }
+
+    private static final class DeferredLookup<T> implements HolderLookup.RegistryLookup.Delegate<T> {
+        private final Run run;
+        private final ResourceKey<? extends Registry<? extends T>> key;
+
+        DeferredLookup(Run run, ResourceKey<? extends Registry<? extends T>> key) {
+            this.run = run;
+            this.key = key;
+        }
+
+        @Override
+        public HolderLookup.RegistryLookup<T> parent() {
+            return this.run.registries().lookupOrThrow(this.key);
+        }
+
+        @Override
+        public boolean canSerializeIn(HolderOwner<T> owner) {
+            return this.parent().canSerializeIn(owner);
+        }
+    }
+
+    private static final class DeferredOutput implements RecipeOutput {
+        private final Run run;
+
+        DeferredOutput(Run run) {
+            this.run = run;
+        }
+
+        @Override
+        public void accept(ResourceKey<Recipe<?>> id, Recipe<?> recipe, AdvancementHolder advancement, ICondition... conditions) {
+            this.run.output().accept(id, recipe, advancement, conditions);
+        }
+
+        @Override
+        public Advancement.Builder advancement() {
+            return this.run.output().advancement();
+        }
+
+        @Override
+        public void includeRootAdvancement() {
+            this.run.output().includeRootAdvancement();
+        }
+    }
+}

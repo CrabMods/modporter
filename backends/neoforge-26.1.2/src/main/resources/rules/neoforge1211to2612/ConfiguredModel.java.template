@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.IntStream;
+
+/**
+ * A model with block state placement. The target variant codec reads the same {@code model}, {@code x},
+ * {@code y}, {@code uvlock} and {@code weight} fields; rotations are quarter turns modulo 360.
+ */
+public final class ConfiguredModel {
+    public static final int DEFAULT_WEIGHT = 1;
+
+    public final ModelFile model;
+    public final int rotationX;
+    public final int rotationY;
+    public final boolean uvLock;
+    public final int weight;
+
+    private static IntStream validRotations() {
+        return IntStream.range(0, 4).map(i -> i * 90);
+    }
+
+    public static ConfiguredModel[] allYRotations(ModelFile model, int x, boolean uvlock) {
+        return allYRotations(model, x, uvlock, DEFAULT_WEIGHT);
+    }
+
+    public static ConfiguredModel[] allYRotations(ModelFile model, int x, boolean uvlock, int weight) {
+        return validRotations().mapToObj(y -> new ConfiguredModel(model, x, y, uvlock, weight)).toArray(ConfiguredModel[]::new);
+    }
+
+    public static ConfiguredModel[] allRotations(ModelFile model, boolean uvlock) {
+        return allRotations(model, uvlock, DEFAULT_WEIGHT);
+    }
+
+    public static ConfiguredModel[] allRotations(ModelFile model, boolean uvlock, int weight) {
+        return validRotations().mapToObj(x -> allYRotations(model, x, uvlock, weight)).flatMap(Arrays::stream).toArray(ConfiguredModel[]::new);
+    }
+
+    public ConfiguredModel(ModelFile model, int rotationX, int rotationY, boolean uvLock, int weight) {
+        this.model = Objects.requireNonNull(model);
+        checkRotation(rotationX, rotationY);
+        this.rotationX = rotationX;
+        this.rotationY = rotationY;
+        this.uvLock = uvLock;
+        checkWeight(weight);
+        this.weight = weight;
+    }
+
+    public ConfiguredModel(ModelFile model, int rotationX, int rotationY, boolean uvLock) {
+        this(model, rotationX, rotationY, uvLock, DEFAULT_WEIGHT);
+    }
+
+    public ConfiguredModel(ModelFile model) {
+        this(model, 0, 0, false);
+    }
+
+    static void checkRotation(int rotationX, int rotationY) {
+        if (Math.floorMod(rotationX, 90) != 0 || Math.floorMod(rotationY, 90) != 0) {
+            throw new IllegalArgumentException("Invalid model rotation x=" + rotationX + ", y=" + rotationY);
+        }
+    }
+
+    static void checkWeight(int weight) {
+        if (weight < 1) throw new IllegalArgumentException("Model weight must be greater than or equal to 1. Found: " + weight);
+    }
+
+    JsonObject toJson(boolean includeWeight) {
+        JsonObject json = new JsonObject();
+        json.addProperty("model", model.getLocation().toString());
+        if (rotationX != 0) json.addProperty("x", rotationX);
+        if (rotationY != 0) json.addProperty("y", rotationY);
+        if (uvLock) json.addProperty("uvlock", true);
+        if (includeWeight && weight != DEFAULT_WEIGHT) json.addProperty("weight", weight);
+        return json;
+    }
+
+    public static Builder<?> builder() {
+        return new Builder<>(null, List.of());
+    }
+
+    static Builder<VariantBlockStateBuilder> builder(VariantBlockStateBuilder outer, VariantBlockStateBuilder.PartialBlockstate state) {
+        return new Builder<>(models -> outer.setModels(state, models), List.of());
+    }
+
+    static Builder<MultiPartBlockStateBuilder.PartBuilder> builder(MultiPartBlockStateBuilder outer) {
+        return new Builder<>(models -> outer.addPart(models), List.of());
+    }
+
+    public static class Builder<T> {
+        private ModelFile model;
+        private final Function<ConfiguredModel[], T> callback;
+        private final List<ConfiguredModel> otherModels;
+        private int rotationX;
+        private int rotationY;
+        private boolean uvLock;
+        private int weight = DEFAULT_WEIGHT;
+
+        Builder(Function<ConfiguredModel[], T> callback, List<ConfiguredModel> otherModels) {
+            this.callback = callback;
+            this.otherModels = otherModels;
+        }
+
+        public Builder<T> modelFile(ModelFile model) {
+            this.model = Objects.requireNonNull(model, "Model must not be null");
+            return this;
+        }
+
+        public Builder<T> rotationX(int value) {
+            checkRotation(value, rotationY);
+            rotationX = value;
+            return this;
+        }
+
+        public Builder<T> rotationY(int value) {
+            checkRotation(rotationX, value);
+            rotationY = value;
+            return this;
+        }
+
+        public Builder<T> uvLock(boolean value) {
+            uvLock = value;
+            return this;
+        }
+
+        public Builder<T> weight(int value) {
+            checkWeight(value);
+            weight = value;
+            return this;
+        }
+
+        public ConfiguredModel buildLast() {
+            return new ConfiguredModel(model, rotationX, rotationY, uvLock, weight);
+        }
+
+        public ConfiguredModel[] build() {
+            List<ConfiguredModel> all = new ArrayList<>(otherModels);
+            all.add(buildLast());
+            return all.toArray(ConfiguredModel[]::new);
+        }
+
+        public T addModel() {
+            Objects.requireNonNull(callback, "Cannot use addModel() without an owning builder present");
+            return callback.apply(build());
+        }
+
+        public Builder<T> nextModel() {
+            return new Builder<>(callback, Arrays.asList(build()));
+        }
+    }
+}

@@ -7,8 +7,8 @@ gradle/** -text
 src/test/resources/fixtures/** -whitespace
 third_party/** -text -whitespace
 # Kotlin generators embed tab-indented Java reference snippets.
-*.kt whitespace=-space-before-tab
-*.ktfrag whitespace=-space-before-tab
+*.kt whitespace=-space-before-tab,cr-at-eol
+*.ktfrag whitespace=-space-before-tab,cr-at-eol
 .agents/** -text
 .minecraft-mod-testing/** -text
 # Managed build launchers also retain their exact bytes.

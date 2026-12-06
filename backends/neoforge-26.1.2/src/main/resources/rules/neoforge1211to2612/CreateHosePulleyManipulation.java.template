@@ -1,0 +1,26 @@
+private record SearchState(BoundingBox area, BlockPos root, boolean infinite, boolean counterpartActed,
+                           List<BlockPosEntry> frontier, Set<BlockPos> visited, int revalidateIn) {}
+
+private final @TRANSACTION@.SnapshotJournal<SearchState> searchJournal = new @TRANSACTION@.SnapshotJournal<>() {
+    @Override protected SearchState createSnapshot() {
+        return new SearchState(@JOURNAL@.copyArea(affectedArea), rootPos, infinite, counterpartActed,
+            List.copyOf(frontier), Set.copyOf(visited), revalidateIn);
+    }
+
+    @Override protected void revertToSnapshot(SearchState state) {
+        affectedArea = state.area();
+        rootPos = state.root();
+        infinite = state.infinite();
+        counterpartActed = state.counterpartActed();
+        frontier.clear();
+        frontier.addAll(state.frontier());
+        visited.clear();
+        visited.addAll(state.visited());
+        revalidateIn = state.revalidateIn();
+    }
+};
+
+protected void modporterSnapshotSearch() {
+    var transaction = @TRANSACTION@.Transaction.getCurrentOpenedTransaction();
+    if (transaction != null) searchJournal.updateSnapshots(transaction);
+}

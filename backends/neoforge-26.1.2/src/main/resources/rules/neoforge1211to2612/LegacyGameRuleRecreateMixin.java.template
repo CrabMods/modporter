@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.gamerules.GameRuleMap;
+import net.minecraft.world.level.saveddata.SavedDataType;
+import net.minecraft.world.level.storage.LevelStorageSource;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * The world's 1.21.1 values of this mod's game rules when the world is re-created. 26.1.2 WorldOpenFlows#recreateWorldData
+ * (WorldOpenFlows.java:215-221) reads {@code data/minecraft/game_rules.dat} through LevelStorageSource#readExistingSavedData
+ * (LevelStorageSource.java:176-189), which parses the stored {@code data} compound with GameRuleMap.CODEC without the
+ * data fixer or SavedDataStorage. A world the 26.1.2 file fixer upgraded (LevelDatToSavedDataFileFix.java:96 moves the
+ * fixed level.dat rules, 1.21.1 names of unknown rules kept) but that was never loaded since still holds the 1.21.1 name,
+ * which the codec rejects (and with it every rule). The same values move to the registered ids here as on load
+ * ({@code @HELPER@#migrate}, LegacyGameRuleFileMixin); a file already holding the ids is unchanged.
+ */
+@Mixin(LevelStorageSource.class)
+public abstract class LegacyGameRuleRecreateMixin {
+    @WrapOperation(method = "readExistingSavedData", at = @At(value = "INVOKE", target = "Lnet/minecraft/nbt/CompoundTag;getCompoundOrEmpty(Ljava/lang/String;)Lnet/minecraft/nbt/CompoundTag;", ordinal = 0))
+    private static CompoundTag modporter$legacyGameRules(CompoundTag fileContents, String key, Operation<CompoundTag> original,
+                                                         @Local(argsOnly = true) SavedDataType<?> type) {
+        CompoundTag data = original.call(fileContents, key);
+        if (type == GameRuleMap.TYPE) {
+            @HELPER@.migrate(data);
+        }
+        return data;
+    }
+}

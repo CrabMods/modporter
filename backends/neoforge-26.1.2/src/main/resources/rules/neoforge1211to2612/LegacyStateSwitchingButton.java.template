@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.WidgetSprites;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.network.chat.CommonComponents;
+import org.jspecify.annotations.Nullable;
+
+/** 1.21.1 StateSwitchingButton contract adapted onto 26.1.2 AbstractWidget. */
+public class LegacyStateSwitchingButton extends AbstractWidget {
+    @Nullable
+    protected WidgetSprites sprites;
+    protected boolean isStateTriggered;
+
+    public LegacyStateSwitchingButton(int x, int y, int width, int height, boolean initialState) {
+        super(x, y, width, height, CommonComponents.EMPTY);
+        this.isStateTriggered = initialState;
+    }
+
+    public void initTextureValues(WidgetSprites sprites) {
+        this.sprites = sprites;
+    }
+
+    public void setStateTriggered(boolean triggered) {
+        this.isStateTriggered = triggered;
+    }
+
+    public boolean isStateTriggered() {
+        return this.isStateTriggered;
+    }
+
+    @Override
+    public void setPosition(int x, int y) {
+        super.setPosition(x, y);
+    }
+
+    public void renderWidget(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        if (this.sprites != null) {
+            graphics.blitSprite(
+                    RenderPipelines.GUI_TEXTURED,
+                    this.sprites.get(this.isStateTriggered, this.isHoveredOrFocused()),
+                    this.getX(),
+                    this.getY(),
+                    this.width,
+                    this.height
+            );
+        }
+    }
+
+    @Override
+    protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        this.renderWidget(graphics, mouseX, mouseY, partialTick);
+    }
+
+    @Override
+    protected void updateWidgetNarration(NarrationElementOutput output) {
+        this.defaultButtonNarrationText(output);
+    }
+}

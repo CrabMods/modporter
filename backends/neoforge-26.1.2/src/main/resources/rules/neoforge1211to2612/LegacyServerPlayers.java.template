@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.MapMaker;
+import java.util.Collections;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.world.entity.Relative;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.portal.TeleportTransition;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * NeoForge 1.21.1 {@code ServerPlayer#teleportTo(ServerLevel, double, double, double, float, float)}: {@code setCamera(this)},
+ * {@code stopRiding()}, then on the player's own level {@code connection.teleport(x, y, z, yRot, xRot)} (no relative
+ * axes: record the awaited position, count the teleport id, {@code absMoveTo}, send the absolute position packet),
+ * otherwise {@code changeDimension(new DimensionTransition(level, position, Vec3.ZERO, yRot, xRot, DO_NOTHING))}.
+ *
+ * <p>26.1.2 positions every teleport through {@code Entity#teleportSetPosition}, which also writes the head rotation and
+ * delta movement and clears the tick's movements, and its dimension change also removes the vehicle again, stops item
+ * use and moves spectators. Only for the teleports started here, the generated {@code LegacyTeleportConnectionMixin}
+ * runs the 1.21.1 connection body in the base {@code ServerGamePacketListenerImpl#teleport} (connection subclasses that
+ * override teleport keep their override, as in 1.21.1), and {@code LegacyTeleportPlayerMixin} skips the three added
+ * dimension-change steps.
+ *
+ * <p>Every transition a 1.21.1 dimension change of this project hands to the 26.1.2 platform is marked here (by identity):
+ * this teleport's, and the ones {@code LegacyDimensions} marks for {@code changeDimension} and project portals.
+ */
+public final class LegacyServerPlayers {
+    private static final ThreadLocal<ServerGamePacketListenerImpl> CONNECTION = new ThreadLocal<>();
+    private static final Set<TeleportTransition> LEGACY = Collections.newSetFromMap(new MapMaker().weakKeys().makeMap());
+    /**
+     * 1.21.1 {@code TicketType.POST_TELEPORT} (TicketType.java:18: timeout 5, keyed by entity id, only ever added): a region
+     * ticket that loads and simulates and counts down every purge (DistanceManager.java:68-80). Tickets of one type and level
+     * that are only added cover the same ticks keyed or merged (26.1.2 refreshes the merged ticket, TicketStorage.java:150-158).
+     */
+    private static final TicketType POST_TELEPORT = new TicketType(5L,
+        TicketType.FLAG_LOADING | TicketType.FLAG_SIMULATION | TicketType.FLAG_CAN_EXPIRE_IF_UNLOADED);
+
+    private LegacyServerPlayers() {
+    }
+
+    /**
+     * NeoForge 1.21.1 {@code ServerPlayer#teleportTo(ServerLevel, double, double, double, Set<RelativeMovement>, float, float)}
+     * (ServerPlayer.java:1502-1520) with no relative axes: the post-teleport ticket at distance 1, {@code stopRiding()}, waking
+     * a sleeper, then on the player's own level {@code connection.teleport(x, y, z, yRot, xRot)} (ServerGamePacketListenerImpl.java:1022)
+     * and otherwise the six-argument teleport, and finally the head rotation.
+     */
+    public static boolean teleportTo(ServerPlayer player, ServerLevel level, double x, double y, double z, Set<Relative> relatives, float yRot, float xRot) {
+        if (!relatives.isEmpty()) {
+            throw new IllegalStateException("A 1.21.1 absolute teleport carries relative axes " + relatives);
+        }
+        level.getChunkSource().addTicketWithRadius(POST_TELEPORT, ChunkPos.containing(BlockPos.containing(x, y, z)), 1);
+        player.stopRiding();
+        if (player.isSleeping()) {
+            player.stopSleepInBed(true, true);
+        }
+        if (level == player.level()) {
+            ServerGamePacketListenerImpl connection = player.connection;
+            connectionTeleport(connection, () -> connection.teleport(x, y, z, yRot, xRot));
+        } else {
+            teleportTo(player, level, x, y, z, yRot, xRot);
+        }
+        player.setYHeadRot(yRot);
+        return true;
+    }
+
+    public static void teleportTo(ServerPlayer player, ServerLevel level, double x, double y, double z, float yRot, float xRot) {
+        player.setCamera(player);
+        player.stopRiding();
+        if (level == player.level()) {
+            ServerGamePacketListenerImpl connection = player.connection;
+            connectionTeleport(connection, () -> connection.teleport(x, y, z, yRot, xRot));
+        } else {
+            player.teleport(mark(new TeleportTransition(level, new Vec3(x, y, z), Vec3.ZERO, yRot, xRot, TeleportTransition.DO_NOTHING)));
+        }
+    }
+
+    /** Runs {@code teleport}, a dispatch to {@code connection}'s teleport that the 1.21.1 body must serve. */
+    public static void connectionTeleport(ServerGamePacketListenerImpl connection, Runnable teleport) {
+        ServerGamePacketListenerImpl outer = CONNECTION.get();
+        CONNECTION.set(connection);
+        try {
+            teleport.run();
+        } finally {
+            CONNECTION.set(outer);
+        }
+    }
+
+    /** Whether the base teleport of {@code connection} serves a 1.21.1 teleport started here; the first base call consumes it. */
+    public static boolean consumeConnectionTeleport(ServerGamePacketListenerImpl connection) {
+        if (connection == null || CONNECTION.get() != connection) {
+            return false;
+        }
+        CONNECTION.set(null);
+        return true;
+    }
+
+    /** Marks {@code transition} (null stays null) as one that 26.1.2 must perform with the 1.21.1 dimension-change semantics. */
+    public static TeleportTransition mark(TeleportTransition transition) {
+        if (transition != null) {
+            LEGACY.add(transition);
+        }
+        return transition;
+    }
+
+    /** Whether {@code transition} carries a 1.21.1 dimension change of this project. */
+    public static boolean isLegacy(TeleportTransition transition) {
+        return transition != null && LEGACY.contains(transition);
+    }
+}

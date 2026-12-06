@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.Consumer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import org.jspecify.annotations.Nullable;
+
+public final class LegacyNeighborOrigins {
+    private static final ThreadLocal<Request> REQUEST = new ThreadLocal<>();
+    private static final ThreadLocal<Notice> DISPATCH = new ThreadLocal<>();
+
+    private LegacyNeighborOrigins() {}
+
+    public interface QueuedNotice {
+        void modporter$captureOrigin(Level level, BlockPos target);
+    }
+
+    private record Notice(Level level, BlockPos target, Block block, BlockPos origin) {
+        boolean matches(Level level, BlockPos target, Block block) {
+            return this.level == level && this.block == block && this.target.equals(target);
+        }
+    }
+
+    private static final class Request {
+        final Notice notice;
+        boolean claimed;
+
+        Request(Notice notice) {
+            this.notice = notice;
+        }
+    }
+
+    public static void neighborChanged(Level level, BlockPos target, Block block, BlockPos origin) {
+        withOrigin(level, target, block, origin, () -> level.neighborChanged(target, block, null));
+    }
+
+    public static void neighborChanged(Level level, BlockState state, BlockPos target, Block block,
+                                       BlockPos origin, boolean movedByPiston) {
+        withOrigin(level, target, block, origin, () -> level.neighborChanged(state, target, block, null, movedByPiston));
+    }
+
+    public static void withOrigin(Level level, BlockPos target, Block block, @Nullable BlockPos origin, Runnable send) {
+        Request previous = REQUEST.get();
+        restore(REQUEST, origin == null ? null : new Request(new Notice(level, target, block, origin)));
+        try {
+            send.run();
+        } finally {
+            restore(REQUEST, previous);
+        }
+    }
+
+    public static @Nullable BlockPos capture(Level level, BlockPos target, Block block) {
+        Request request = REQUEST.get();
+        if (request == null || request.claimed || !request.notice.matches(level, target, block)) return null;
+        request.claimed = true;
+        return request.notice.origin().immutable();
+    }
+
+    public static void dispatch(Level level, BlockPos target, Block block, @Nullable BlockPos origin, Runnable callback) {
+        Notice previous = DISPATCH.get();
+        restore(DISPATCH, origin == null ? null : new Notice(level, target, block, origin));
+        try {
+            callback.run();
+        } finally {
+            restore(DISPATCH, previous);
+        }
+    }
+
+    public static @Nullable BlockPos origin(Level level, BlockPos target, Block block) {
+        Notice notice = DISPATCH.get();
+        return notice != null && notice.matches(level, target, block) ? notice.origin() : null;
+    }
+
+    public static void ifKnown(@Nullable BlockPos origin, Consumer<BlockPos> callback) {
+        if (origin != null) callback.accept(origin);
+    }
+
+    private static <T> void restore(ThreadLocal<T> slot, @Nullable T value) {
+        if (value == null) slot.remove();
+        else slot.set(value);
+    }
+}

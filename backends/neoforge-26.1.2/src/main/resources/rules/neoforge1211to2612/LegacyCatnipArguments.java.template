@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.brigadier.arguments.ArgumentType;
+import java.util.function.Supplier;
+import net.createmod.catnip.impl.command.argument.ConfigIdArgument;
+import net.createmod.catnip.impl.command.argument.ConfigPathArgument;
+import net.createmod.catnip.impl.command.argument.ModIdArgument;
+import net.minecraft.commands.synchronization.ArgumentTypeInfos;
+import net.minecraft.commands.synchronization.SingletonArgumentInfo;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.registries.RegisterEvent;
+
+/** Catnip 1.0.52+mc26.1.2 installs its config command without registering these context-free arguments. */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyCatnipArguments {
+    private LegacyCatnipArguments() {}
+
+    @SubscribeEvent
+    public static void register(RegisterEvent event) {
+        if (!event.getRegistryKey().equals(Registries.COMMAND_ARGUMENT_TYPE)) return;
+        register(event, "catnip_config_id", ConfigIdArgument.class, ConfigIdArgument::configId);
+        register(event, "catnip_config_path", ConfigPathArgument.class, ConfigPathArgument::path);
+        register(event, "catnip_mod_id", ModIdArgument.class, ModIdArgument::modId);
+    }
+
+    private static <T extends ArgumentType<?>> void register(RegisterEvent event, String id, Class<T> type, Supplier<T> factory) {
+        if (ArgumentTypeInfos.isClassRecognized(type)) return;
+        event.register(Registries.COMMAND_ARGUMENT_TYPE, Identifier.fromNamespaceAndPath("@MODID@", id),
+            () -> ArgumentTypeInfos.registerByClass(type, SingletonArgumentInfo.contextFree(factory)));
+    }
+}

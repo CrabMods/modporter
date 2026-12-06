@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.level.storage.ServerLevelData;
+
+/** The exact wrapped data of a target DerivedLevelData, exposed by a source-pinned generated accessor mixin. */
+public interface LegacyDerivedWeatherDataAccess {
+    ServerLevelData modporter$legacyWeatherWrapped();
+}

@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+import org.objectweb.asm.Opcodes;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * 1.21.1 LivingEntity#updateUsingItem (3075-3086) ran the use effects after the item's use tick and before counting the
+ * use down; #completeUsingItem (3195-3212) ran them once more before copying and finishing the stack. 26.1.2
+ * #updateUsingItem (3504-3511) and #completeUsingItem (3603-3619) keep the same steps without the effects. For a
+ * project item with 1.21.1 use effects they run here, at the same two points.
+ */
+@Mixin(LivingEntity.class)
+public abstract class LegacyUseEffectsMixin {
+    @Inject(method = "updateUsingItem(Lnet/minecraft/world/item/ItemStack;)V", at = @At(value = "FIELD",
+        target = "Lnet/minecraft/world/entity/LivingEntity;useItemRemaining:I", opcode = Opcodes.GETFIELD, ordinal = 0))
+    private void modporter$legacyUseTick(ItemStack useItem, CallbackInfo callback) {
+        LivingEntity self = (LivingEntity) (Object) this;
+        if (@EFFECTS@.owns(useItem) && @EFFECTS@.shouldTrigger(self)) {
+            @EFFECTS@.trigger(self, useItem, 5);
+        }
+    }
+
+    @Inject(method = "completeUsingItem()V", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/item/ItemStack;copy()Lnet/minecraft/world/item/ItemStack;", ordinal = 0))
+    private void modporter$legacyFinishEffects(CallbackInfo callback) {
+        LivingEntity self = (LivingEntity) (Object) this;
+        ItemStack useItem = self.getUseItem();
+        if (@EFFECTS@.owns(useItem)) {
+            @EFFECTS@.trigger(self, useItem, 16);
+        }
+    }
+}

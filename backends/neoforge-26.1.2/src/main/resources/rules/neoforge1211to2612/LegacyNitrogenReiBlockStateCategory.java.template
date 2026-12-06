@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.integration.rei.categories.block.AbstractBlockStateRecipeCategory (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import com.aetherteam.nitrogen.recipe.BlockPropertyPair;
+import com.aetherteam.nitrogen.recipe.recipes.AbstractBlockStateRecipe;
+import java.util.List;
+import me.shedaniel.math.Point;
+import me.shedaniel.math.Rectangle;
+import me.shedaniel.rei.api.client.gui.Renderer;
+import me.shedaniel.rei.api.client.gui.widgets.Tooltip;
+import me.shedaniel.rei.api.client.gui.widgets.Widget;
+import me.shedaniel.rei.api.client.gui.widgets.Widgets;
+import me.shedaniel.rei.api.common.category.CategoryIdentifier;
+
+public abstract class @CLASS@<R extends AbstractBlockStateRecipe> extends @RECIPE_CATEGORY@<@BLOCK_DISPLAY@<R>> {
+    public @CLASS@(String id, CategoryIdentifier<@BLOCK_DISPLAY@<R>> uid, int width, int height, Renderer icon) {
+        super(id, uid, width, height, icon);
+    }
+
+    @Override
+    public List<Widget> setupDisplay(@BLOCK_DISPLAY@<R> display, Rectangle bounds) {
+        R recipe = display.getRecipe();
+        BlockPropertyPair result = recipe.getResult();
+        BlockPropertyPair[] pairs = recipe.getIngredient().getPairs();
+        List<Widget> widgets = super.setupDisplay(display, bounds);
+        Point startPoint = this.startingOffset(bounds);
+        if (pairs != null) {
+            widgets.add(Widgets.createSlot(new Point(startPoint.x + 8, startPoint.y + 6))
+                    .markInput()
+                    .entries(@REI_CLIENT_UTILS@.setupRendering(display.getInputEntries().get(0), pairs, tooltip -> this.populateTooltip(display, tooltip))));
+            widgets.add(Widgets.createArrow(new Point(bounds.getCenterX() - 12, bounds.getCenterY() - 8)));
+            widgets.add(Widgets.createSlot(new Point(startPoint.x + 60, startPoint.y + 6))
+                    .markOutput()
+                    .entries(@REI_CLIENT_UTILS@.setupRendering(display.getOutputEntries().get(0), result, null)));
+        }
+        return widgets;
+    }
+
+    protected void populateTooltip(@BLOCK_DISPLAY@<R> display, Tooltip tooltip) {
+    }
+}

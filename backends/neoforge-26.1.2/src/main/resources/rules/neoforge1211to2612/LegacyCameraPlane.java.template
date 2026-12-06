@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
+import net.minecraft.world.phys.Vec3;
+
+/** Reproduces the 1.21.1 camera near plane without consulting the target camera projection. */
+public final class LegacyCameraPlane {
+    private LegacyCameraPlane() {}
+
+    public static Plane nearPlane(EntityRenderDispatcher dispatcher) {
+        Camera camera = Objects.requireNonNull(dispatcher.camera);
+        Minecraft minecraft = Minecraft.getInstance();
+        double aspectRatio = (double)minecraft.getWindow().getWidth() / (double)minecraft.getWindow().getHeight();
+        double planeHeight = Math.tan((double)((float)minecraft.options.fov().get().intValue() * (float) (Math.PI / 180.0)) / 2.0) * 0.05F;
+        double planeWidth = planeHeight * aspectRatio;
+        Vec3 forward = new Vec3(camera.forwardVector()).scale(0.05F);
+        Vec3 left = new Vec3(camera.leftVector()).scale(planeWidth);
+        Vec3 up = new Vec3(camera.upVector()).scale(planeHeight);
+        return new Plane(forward, left, up);
+    }
+
+    /** Immutable source-shaped result; it cannot escape as a target Camera.NearPlane identity. */
+    public static final class Plane {
+        private final Vec3 forward;
+        private final Vec3 left;
+        private final Vec3 up;
+
+        private Plane(Vec3 forward, Vec3 left, Vec3 up) {
+            this.forward = forward;
+            this.left = left;
+            this.up = up;
+        }
+
+        public Vec3 getTopLeft() {
+            return this.forward.add(this.up).add(this.left);
+        }
+
+        public Vec3 getTopRight() {
+            return this.forward.add(this.up).subtract(this.left);
+        }
+
+        public Vec3 getBottomLeft() {
+            return this.forward.subtract(this.up).add(this.left);
+        }
+
+        public Vec3 getBottomRight() {
+            return this.forward.subtract(this.up).subtract(this.left);
+        }
+
+        public Vec3 getPointOnPlane(float leftScale, float upScale) {
+            return this.forward.add(this.up.scale((double)upScale)).subtract(this.left.scale((double)leftScale));
+        }
+    }
+}

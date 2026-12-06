@@ -1,0 +1,8 @@
+{
+  "sourceList": "data/neoforge/loot_modifiers/global_loot_modifiers.json",
+  "archiveList": "META-INF/modporter/neoforge-26.1.2/legacy-global-loot-modifiers.json",
+  "disabledRoot": "META-INF/modporter/neoforge-26.1.2/disabled-loot-modifiers",
+  "defaultPriority": 1000,
+  "sourceContract": "NeoForge 21.1 LootModifierManager consumes the ordered entries list; replace=false appends this pack's contribution.",
+  "targetContract": "NeoForge 26.1.2.126 LootModifierManager discovers every loot_modifiers JSON and sorts by descending IGlobalLootModifier.priority(). LootModifier.codecStart reads priority with DEFAULT_PRIORITY=1000."
+}

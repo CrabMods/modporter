@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.Function;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+
+/**
+ * The 1.21.1 entity model contract: the per-frame animation inputs a living renderer writes
+ * (attack time, riding, young) and the entity-typed animation hooks. Its default render type is
+ * the 1.21.1 no-cull cutout entity type, which 26.1.2 names {@code entityCutout}.
+ */
+public abstract class LegacyEntityModel<T extends Entity> extends LegacyModel {
+    public float attackTime;
+    public boolean riding;
+    public boolean young = true;
+
+    protected LegacyEntityModel() {
+        this(RenderTypes::entityCutout);
+    }
+
+    protected LegacyEntityModel(Function<Identifier, RenderType> renderType) {
+        super(renderType);
+    }
+
+    public abstract void setupAnim(T entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch);
+
+    public void prepareMobModel(T entity, float limbSwing, float limbSwingAmount, float partialTick) {
+    }
+
+    public void copyPropertiesTo(LegacyEntityModel<T> other) {
+        other.attackTime = this.attackTime;
+        other.riding = this.riding;
+        other.young = this.young;
+    }
+}

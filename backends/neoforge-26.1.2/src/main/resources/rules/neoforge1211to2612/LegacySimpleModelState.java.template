@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.math.Transformation;
+
+/** The NeoForge 21.1 SimpleModelState (SimpleModelState :17-41): a transformation and the UV lock flag. */
+public final class LegacySimpleModelState implements ModelBaker.ModelState {
+    private final Transformation transformation;
+    private final boolean uvLocked;
+
+    public LegacySimpleModelState(Transformation transformation, boolean uvLocked) {
+        this.transformation = transformation;
+        this.uvLocked = uvLocked;
+    }
+
+    public LegacySimpleModelState(Transformation transformation) {
+        this(transformation, false);
+    }
+
+    @Override
+    public Transformation getRotation() {
+        return this.transformation;
+    }
+
+    @Override
+    public boolean isUvLocked() {
+        return this.uvLocked;
+    }
+}

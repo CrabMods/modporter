@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.AddressMode;
+import com.mojang.blaze3d.textures.FilterMode;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.rendertype.OutputTarget;
+import net.minecraft.client.renderer.rendertype.RenderSetup;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.client.NeoForgeRenderPipelines;
+import net.neoforged.neoforge.model.data.ModelData;
+
+/**
+ * The 1.21.1 chunk render types RenderType.solid/cutoutMipped/cutout/translucent/tripwire as distinct 26.1.2
+ * RenderType values, in 1.21.1 RenderType.chunkBufferLayers order. 26.1.2 has no chunk RenderType; these keep the
+ * identities legacy model code compares and passes, and draw with the 26.1.2 moving-block pipeline of the same
+ * pipeline state when legacy code buffers them directly. Tripwire has no 26.1.2 pipeline counterpart.
+ */
+public final class LegacyRenderTypes {
+    public static final RenderType SOLID = RenderType.create("modporter_legacy_solid", setup(RenderPipelines.SOLID_BLOCK, false, true));
+    public static final RenderType CUTOUT_MIPPED = RenderType.create("modporter_legacy_cutout_mipped", setup(RenderPipelines.CUTOUT_BLOCK, false, true));
+    public static final RenderType CUTOUT = RenderType.create("modporter_legacy_cutout", setup(@CUTOUT_PIPELINE@, false, false));
+    public static final RenderType TRANSLUCENT = RenderType.create("modporter_legacy_translucent", setup(RenderPipelines.TRANSLUCENT_BLOCK, true, true));
+    public static final RenderType TRIPWIRE = RenderType.create("modporter_legacy_tripwire", setup(RenderPipelines.TRANSLUCENT_BLOCK, true, true));
+    static final List<RenderType> CHUNK = List.of(SOLID, CUTOUT_MIPPED, CUTOUT, TRANSLUCENT, TRIPWIRE);
+    /**
+     * 1.21.1 Sheets.translucentCullBlockSheet(), RenderType.entityTranslucentCull(blocks atlas) (RenderType :113-124): the
+     * entity translucent cull pipeline into the main target with lightmap, overlay, crumbling, outline and sorting.
+     * 26.1.2 keeps that pipeline only with the item entity target (RenderTypes.entityTranslucentCullItemTarget).
+     */
+    public static final RenderType TRANSLUCENT_CULL_BLOCK_SHEET = RenderType.create("modporter_legacy_entity_translucent_cull",
+        translucentCull(TextureAtlas.LOCATION_BLOCKS));
+    /**
+     * NeoForge 21.1 NeoForgeRenderTypes.ITEM_LAYERED_SOLID / _CUTOUT / _CUTOUT_MIPPED / _TRANSLUCENT of the blocks atlas
+     * (NeoForgeRenderTypes :25-28, Internal :193-244), the item render types of the vanilla named render types
+     * (NamedRenderTypeManager :44-52): the entity solid, cutout, smooth cutout and translucent (sorted) shaders, each
+     * culled, with lightmap, overlay, crumbling and outline. 26.1.2 keeps each pipeline state: ENTITY_SOLID,
+     * ENTITY_CUTOUT_CULL and NeoForge's culled ENTITY_SMOOTH_CUTOUT_CULL / ENTITY_TRANSLUCENT_CULL.
+     */
+    public static final RenderType ITEM_LAYERED_SOLID = RenderType.create("modporter_legacy_item_entity_solid",
+        itemLayered(RenderPipelines.ENTITY_SOLID, TextureAtlas.LOCATION_BLOCKS, false));
+    public static final RenderType ITEM_LAYERED_CUTOUT = RenderType.create("modporter_legacy_item_entity_cutout",
+        itemLayered(RenderPipelines.ENTITY_CUTOUT_CULL, TextureAtlas.LOCATION_BLOCKS, false));
+    public static final RenderType ITEM_LAYERED_CUTOUT_MIPPED = RenderType.create("modporter_legacy_item_entity_cutout_mipped",
+        itemLayered(NeoForgeRenderPipelines.ENTITY_SMOOTH_CUTOUT_CULL, TextureAtlas.LOCATION_BLOCKS, false));
+    public static final RenderType ITEM_LAYERED_TRANSLUCENT = RenderType.create("modporter_legacy_item_entity_translucent_cull",
+        itemLayered(NeoForgeRenderPipelines.ENTITY_TRANSLUCENT_CULL, TextureAtlas.LOCATION_BLOCKS, true));
+    /**
+     * The same render types binding the 26.1.2 items atlas: 1.21.1 stitched every model sprite into the blocks atlas,
+     * 26.1.2 stitches a model texture the blocks atlas does not hold into the items atlas (ModelManager :289-292).
+     */
+    private static final Map<RenderType, RenderType> ITEMS_ATLAS = Map.of(
+        TRANSLUCENT_CULL_BLOCK_SHEET, RenderType.create("modporter_legacy_entity_translucent_cull_items", translucentCull(TextureAtlas.LOCATION_ITEMS)),
+        ITEM_LAYERED_SOLID, RenderType.create("modporter_legacy_item_entity_solid_items", itemLayered(RenderPipelines.ENTITY_SOLID, TextureAtlas.LOCATION_ITEMS, false)),
+        ITEM_LAYERED_CUTOUT, RenderType.create("modporter_legacy_item_entity_cutout_items", itemLayered(RenderPipelines.ENTITY_CUTOUT_CULL, TextureAtlas.LOCATION_ITEMS, false)),
+        ITEM_LAYERED_CUTOUT_MIPPED, RenderType.create("modporter_legacy_item_entity_cutout_mipped_items",
+            itemLayered(NeoForgeRenderPipelines.ENTITY_SMOOTH_CUTOUT_CULL, TextureAtlas.LOCATION_ITEMS, false)),
+        ITEM_LAYERED_TRANSLUCENT, RenderType.create("modporter_legacy_item_entity_translucent_cull_items",
+            itemLayered(NeoForgeRenderPipelines.ENTITY_TRANSLUCENT_CULL, TextureAtlas.LOCATION_ITEMS, true)),
+        solidBlockSheet(), RenderTypes.entitySolid(TextureAtlas.LOCATION_ITEMS),
+        Sheets.cutoutBlockSheet(), RenderTypes.entityCutoutCull(TextureAtlas.LOCATION_ITEMS),
+        Sheets.translucentBlockSheet(), RenderTypes.entityTranslucentCullItemTarget(TextureAtlas.LOCATION_ITEMS));
+
+    private LegacyRenderTypes() {}
+
+    /** 1.21.1 RenderType.entityTranslucentCull (RenderType :113-124) of an atlas. */
+    private static RenderSetup translucentCull(Identifier atlas) {
+        return RenderSetup.builder(RenderPipelines.ENTITY_TRANSLUCENT_CULL)
+            .withTexture("Sampler0", atlas)
+            .useLightmap()
+            .useOverlay()
+            .affectsCrumbling()
+            .sortOnUpload()
+            .setOutline(RenderSetup.OutlineProperty.AFFECTS_OUTLINE)
+            .createRenderSetup();
+    }
+
+    /** NeoForge 21.1 NeoForgeRenderTypes.Internal layered item render type of an atlas. */
+    private static RenderSetup itemLayered(RenderPipeline pipeline, Identifier atlas, boolean sorted) {
+        RenderSetup.RenderSetupBuilder setup = RenderSetup.builder(pipeline)
+            .withTexture("Sampler0", atlas)
+            .useLightmap()
+            .useOverlay()
+            .affectsCrumbling()
+            .setOutline(RenderSetup.OutlineProperty.AFFECTS_OUTLINE);
+        if (sorted) setup.sortOnUpload();
+        return setup.createRenderSetup();
+    }
+
+    /**
+     * The render type drawing a quad whose sprite 26.1.2 stitched into [atlas] as 1.21.1 drew it with [type] from the
+     * blocks atlas: the type itself for the blocks atlas, else the same pipeline state binding the items atlas. A type
+     * without such a counterpart (chunk types, whose cutout copies exist for the blocks atlas only, and render types of
+     * other code) fails.
+     */
+    public static RenderType forAtlas(RenderType type, Identifier atlas) {
+        if (atlas.equals(TextureAtlas.LOCATION_BLOCKS)) return type;
+        RenderType items = atlas.equals(TextureAtlas.LOCATION_ITEMS) ? ITEMS_ATLAS.get(type) : null;
+        if (items == null) {
+            throw new IllegalStateException("1.21.1 drew every model sprite from the blocks atlas with " + type + "; 26.1.2 stitches this sprite into "
+                + atlas + ", and that render type has no counterpart binding it in this port");
+        }
+        return items;
+    }
+
+    /** NeoForge 21.1 RenderTypeGroup#entity of a vanilla named render type (NamedRenderTypeManager :44-52), by 1.21.1 hint. */
+    public static RenderType itemLayered(String hint) {
+        return switch (hint) {
+            case "SOLID" -> ITEM_LAYERED_SOLID;
+            case "CUTOUT", "CUTOUT_MIPPED" -> ITEM_LAYERED_CUTOUT;
+            case "CUTOUT_MIPPED_ALL" -> ITEM_LAYERED_CUTOUT_MIPPED;
+            case "TRANSLUCENT", "TRIPWIRE" -> ITEM_LAYERED_TRANSLUCENT;
+            default -> throw new IllegalArgumentException("Unknown 1.21.1 named render type " + hint);
+        };
+    }
+
+    /** 1.21.1 Sheets.translucentItemSheet() (RenderType.itemEntityTranslucentCull of the blocks atlas, the item entity target). */
+    public static RenderType translucentItemSheet() {
+        return Sheets.translucentBlockSheet();
+    }
+
+    /** 1.21.1 Sheets.translucentCullBlockSheet(). */
+    public static RenderType translucentCullBlockSheet() {
+        return TRANSLUCENT_CULL_BLOCK_SHEET;
+    }
+
+    /** 1.21.1 Sheets.solidBlockSheet(): the opaque entity pipeline using the blocks atlas. */
+    public static RenderType solidBlockSheet() {
+        return RenderTypes.entitySolid(TextureAtlas.LOCATION_BLOCKS);
+    }
+
+    /**
+     * NeoForge 21.1 RenderTypeHelper.getEntityRenderType(chunkRenderType, cull) (:28-32): non-translucent chunk types draw
+     * with Sheets.cutoutBlockSheet() (RenderType.entityCutout, 26.1.2 RenderTypes.entityCutoutCull: the same culled
+     * entity cutout pipeline); translucent with Sheets.translucentCullBlockSheet(), or under shader transparency
+     * Sheets.translucentItemSheet() (RenderType.itemEntityTranslucentCull: the item entity target, which 26.1.2 draws
+     * with Sheets.translucentBlockSheet()).
+     */
+    public static RenderType entity(RenderType chunkRenderType, boolean cull) {
+        if (chunkRenderType != TRANSLUCENT) return Sheets.cutoutBlockSheet();
+        return cull || !net.minecraft.client.Minecraft.useShaderTransparency() ? TRANSLUCENT_CULL_BLOCK_SHEET : Sheets.translucentBlockSheet();
+    }
+
+    /** 26.1.2 moving block setup with the original chunk layer's atlas mipmapping. */
+    private static RenderSetup setup(RenderPipeline pipeline, boolean translucent, boolean mipmapped) {
+        RenderSetup.RenderSetupBuilder setup = RenderSetup.builder(pipeline)
+            .useLightmap()
+            .withTexture("Sampler0", TextureAtlas.LOCATION_BLOCKS,
+                () -> RenderSystem.getSamplerCache().getSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE,
+                    mipmapped ? FilterMode.LINEAR : FilterMode.NEAREST, FilterMode.NEAREST, mipmapped))
+            .affectsCrumbling()
+            .setOutline(RenderSetup.OutlineProperty.AFFECTS_OUTLINE);
+        if (translucent) {
+            setup.sortOnUpload();
+            setup.setOutputTarget(OutputTarget.ITEM_ENTITY_TARGET);
+        }
+        return setup.createRenderSetup();
+    }
+
+    public static RenderType solid() {
+        return SOLID;
+    }
+
+    public static RenderType cutoutMipped() {
+        return CUTOUT_MIPPED;
+    }
+
+    public static RenderType cutout() {
+        return CUTOUT;
+    }
+
+    public static RenderType translucent() {
+        return TRANSLUCENT;
+    }
+
+    public static RenderType tripwire() {
+        return TRIPWIRE;
+    }
+
+    public static List<RenderType> chunkBufferLayers() {
+        return CHUNK;
+    }
+
+    /** The 1.21.1 chunk layer id of the render type, or -1 when it is not a chunk render type. */
+    public static int chunkIndex(RenderType type) {
+        return CHUNK.indexOf(type);
+    }
+
+    /**
+     * NeoForge 21.1 RenderTypeHelper.getFallbackItemRenderType (:54-62): a block item whose block model renders
+     * translucent draws with getEntityRenderType(translucent, cull), other block items with Sheets.cutoutBlockSheet(),
+     * other items with Sheets.translucentCullBlockSheet() when culled, else Sheets.translucentItemSheet(), as the
+     * render types of the same pipeline state ({@link #entity}). LegacyItemModelBridge reads the result as translucent
+     * or not (RenderType.hasBlending); LegacyBlockRenderer draws with it.
+     */
+    public static RenderType fallbackItem(ItemStack stack, LegacyBakedModel model, boolean cull) {
+        if (stack.getItem() instanceof BlockItem blockItem) {
+            LegacyChunkRenderTypeSet layers = model.getRenderTypes(blockItem.getBlock().defaultBlockState(), RandomSource.create(42), ModelData.EMPTY);
+            return layers.contains(TRANSLUCENT) ? entity(TRANSLUCENT, cull) : Sheets.cutoutBlockSheet();
+        }
+        return cull ? TRANSLUCENT_CULL_BLOCK_SHEET : translucentItemSheet();
+    }
+
+    /** Whether a 1.21.1 item render type blended: the translucent sheets and the translucent chunk types. */
+    public static boolean translucentItem(RenderType type) {
+        return type == TRANSLUCENT || type == TRIPWIRE || (chunkIndex(type) < 0 && type.hasBlending());
+    }
+}

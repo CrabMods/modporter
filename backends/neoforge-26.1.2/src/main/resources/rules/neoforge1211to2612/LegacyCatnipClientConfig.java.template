@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import net.createmod.catnip.api.config.CatnipConfigRegistry;
+import net.createmod.catnip.api.config.ConfigId;
+import net.createmod.catnip.api.config.ConfigSide;
+import net.createmod.catnip.impl.client.CatnipClient;
+import net.createmod.catnip.impl.config.CatnipModConfig;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(value = CatnipClient.class, remap = false)
+abstract class LegacyCatnipClientConfig {
+    @Inject(method = "preInit", at = @At("HEAD"), require = 1)
+    private static void modporter$registerBeforeClientConfigLoad(CallbackInfo ci) {
+        if (!modporter$skipRegisteredClientConfig()) return;
+        var config = CatnipModConfig.INSTANCE;
+        // The NeoForge loading listener calls ConfigValue.set, which requires an initial value.
+        ((LegacyCatnipConfigValue) (Object) config.placementIndicator).modporter$initializeValue(config.placementIndicator.defaultValue);
+        ((LegacyCatnipConfigValue) (Object) config.indicatorScale).modporter$initializeValue(config.indicatorScale.defaultValue);
+        CatnipModConfig.register();
+    }
+
+    @WrapWithCondition(method = "init",
+        at = @At(value = "INVOKE", target = "Lnet/createmod/catnip/impl/config/CatnipModConfig;register()V"),
+        require = 1)
+    private static boolean modporter$skipRegisteredClientConfig() {
+        return CatnipConfigRegistry.INSTANCE.get(new ConfigId("catnip", ConfigSide.CLIENT)).isEmpty();
+    }
+}

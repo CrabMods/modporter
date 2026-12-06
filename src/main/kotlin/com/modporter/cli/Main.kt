@@ -10,12 +10,11 @@ import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.path
 import com.modporter.AppInfo
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
-import com.modporter.mapping.MappingDatabase
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.PipelineRegistry
 import com.modporter.report.ReportGenerator
+import com.modporter.routes.MigrationEngine
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 
@@ -24,7 +23,10 @@ fun main(args: Array<String>) {
         PortCommand(),
         AnalyzeCommand(),
         ValidateCommand(),
-        ListCommand()
+        ListCommand(),
+        InspectCommand(),
+        RoutesCommand(),
+        PlanCommand()
     ).main(args)
 }
 
@@ -45,17 +47,21 @@ class ModPorter : CliktCommand(
 
 class PortCommand : CliktCommand(
     name = "port",
-    help = "Port a mod from one framework/version to another"
+    help = "Migrate mod source between loader@Minecraft platforms"
 ) {
     private val src by option("--src", help = "Source mod project directory")
         .path(mustExist = true, canBeFile = false)
         .required()
 
-    private val out by option("--out", help = "Output directory (default: <src>-neoforge)")
+    private val out by option("--out", help = "Output directory (default: <src>-<loader>-<Minecraft version>)")
         .path()
 
-    private val pipelineId by option("--pipeline", "-p", help = "Pipeline ID (e.g., forge2neo). Auto-detects if omitted.")
-        .default("auto")
+    private val experimental by option("--experimental", help = "Enable routes whose strict acceptance is still in progress").flag()
+    private val from by option("--from", help = "Source loader@Minecraft version, or auto")
+    private val to by option("--to", help = "Target loader@Minecraft version")
+    private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
+    private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
+        .path(mustExist = true, canBeDir = false)
 
     private val dryRun by option("--dry-run", help = "Preview changes without modifying files")
         .flag(default = false)
@@ -86,8 +92,12 @@ class PortCommand : CliktCommand(
         .flag(default = false)
 
     override fun run() {
-        val pipelineDef = resolvePipeline(pipelineId, src)
-        val projectDir = out ?: src.resolveSibling("${src.fileName}-neoforge")
+        val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
+        val context = request.context
+        val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
+        val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
+        val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")
+        if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val confidence = parseConfidence(minConfidence)
 
         if (!dryRun && confidence != Confidence.LOW) {
@@ -99,6 +109,9 @@ class PortCommand : CliktCommand(
         }
 
         if (!dryRun && projectDir != src) {
+            val sourcePath = src.toRealPath()
+            val outputPath = projectDir.toAbsolutePath().normalize()
+            if (outputPath.startsWith(sourcePath)) throw UsageError("Output must not be inside the source project")
             echo("Copying project to $projectDir ...")
             copyProject(src, projectDir)
         }
@@ -107,12 +120,13 @@ class PortCommand : CliktCommand(
         val options = PipelineOptions(
             offline = offline,
             resolveDeps = resolveDeps,
-            addToolCredit = addToolCredit
+            addToolCredit = addToolCredit,
+            portCandidates = candidates
         )
 
         echo("===========================================")
         echo("  ${AppInfo.name} v${AppInfo.version}")
-        echo("  Pipeline: ${pipelineDef.displayName}")
+        echo("  Route: ${context.route.id}")
         echo("  Source: $src")
         echo("  Target: $targetDir")
         echo("  Mode: ${if (dryRun) "DRY RUN" else "APPLY"}")
@@ -122,15 +136,7 @@ class PortCommand : CliktCommand(
         echo("===========================================")
         echo()
 
-        val mappingDb = MappingDatabase.load(pipelineDef.mappingsPrefix)
-        val pipeline = Pipeline(
-            passes = pipelineDef.passFactory(mappingDb, options),
-            minConfidence = confidence,
-            dryRun = dryRun,
-            pipelineName = pipelineDef.displayName
-        )
-
-        val result = pipeline.run(targetDir)
+        val result = MigrationEngine.run(targetDir, context, options, dryRun, confidence)
         echo(result.summary())
 
         val reportPath = report
@@ -144,11 +150,7 @@ class PortCommand : CliktCommand(
     }
 
     private fun copyProject(src: Path, dest: Path) {
-        dest.createDirectories()
-        src.toFile().copyRecursively(dest.toFile(), overwrite = true) { _, e ->
-            echo("Warning: ${e.message}")
-            OnErrorAction.SKIP
-        }
+        migrationUsage { com.modporter.core.pipeline.ProjectCopy.copy(src, dest) }
     }
 
     private fun parseConfidence(value: String): Confidence = when (value.lowercase()) {
@@ -167,24 +169,23 @@ class AnalyzeCommand : CliktCommand(
         .path(mustExist = true, canBeFile = false)
         .required()
 
-    private val pipelineId by option("--pipeline", "-p", help = "Pipeline ID (e.g., forge2neo). Auto-detects if omitted.")
-        .default("auto")
+    private val experimental by option("--experimental", help = "Enable routes whose strict acceptance is still in progress").flag()
+    private val from by option("--from", help = "Source loader@Minecraft version, or auto")
+    private val to by option("--to", help = "Target loader@Minecraft version")
+    private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
+    private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
+        .path(mustExist = true, canBeDir = false)
 
     private val report by option("--report", help = "Write report to file")
         .path()
 
     override fun run() {
-        val pipelineDef = resolvePipeline(pipelineId, src)
-        echo("Analyzing mod at: $src (pipeline: ${pipelineDef.displayName})")
-
-        val mappingDb = MappingDatabase.load(pipelineDef.mappingsPrefix)
-        val pipeline = Pipeline(
-            passes = pipelineDef.passFactory(mappingDb, PipelineOptions()),
-            dryRun = true,
-            pipelineName = pipelineDef.displayName
-        )
-
-        val result = pipeline.run(src)
+        val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
+        val context = request.context
+        if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
+        val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
+        echo("Analyzing mod at: $src (route: ${context.route.id})")
+        val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates), dryRun = true)
         echo(result.summary())
 
         val reportPath = report
@@ -206,19 +207,30 @@ class ValidateCommand : CliktCommand(
         .path(mustExist = true, canBeFile = false)
         .required()
 
-    private val pipelineId by option("--pipeline", "-p", help = "Pipeline ID (e.g., forge2neo). Auto-detects if omitted.")
-        .default("auto")
+    private val from by option("--from", help = "Source loader@Minecraft version of the applied route")
+    private val to by option("--to", help = "Target loader@Minecraft version of the applied route")
+    private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
 
     override fun run() {
-        val pipelineDef = resolvePipeline(pipelineId, src)
-        echo("Validating mod at: $src (pipeline: ${pipelineDef.displayName})")
-
-        val patterns = pipelineDef.validationPatterns
+        val patterns = if (from != null || to != null) migrationUsage {
+            require(from != null && to != null && from != "auto" && pipelineId == null) {
+                "Validation requires explicit --from and --to; do not combine them with --pipeline"
+            }
+            val source = com.modporter.platforms.PlatformCoordinate.parse(from!!)
+            val target = com.modporter.platforms.PlatformCoordinate.parse(to!!)
+            val context = MigrationEngine.context(com.modporter.routes.MigrationRoutes.planner.plan(source, target))
+            com.modporter.platforms.ProjectInspector.inspect(src).resolve(target)
+            echo("Validating residual references at: $src (route: ${context.route.id})")
+            context.route.rulePacks.flatMap { com.modporter.rules.RulePacks.descriptor(it).validationPatterns }.distinct()
+        } else {
+            val pipelineDef = resolvePipeline(pipelineId ?: "auto", src)
+            echo("Validating residual references at: $src (deprecated pipeline: ${pipelineDef.displayName})")
+            pipelineDef.validationPatterns
+        }
 
         var found = 0
-        java.nio.file.Files.walk(src)
-            .filter { it.toString().endsWith(".java") }
-            .forEach { file ->
+        java.nio.file.Files.walk(src).use { files ->
+            files.filter { it.toString().endsWith(".java") }.forEach { file ->
                 val content = file.toFile().readText()
                 for (pattern in patterns) {
                     if (content.contains(pattern)) {
@@ -227,6 +239,7 @@ class ValidateCommand : CliktCommand(
                     }
                 }
             }
+        }
 
         if (found == 0) {
             echo("No remaining source framework references found.")
@@ -242,7 +255,7 @@ class ListCommand : CliktCommand(
     help = "List available migration pipelines"
 ) {
     override fun run() {
-        echo("Available pipelines:")
+        echo("Legacy pipeline list. Use 'modporter routes' for versioned routes and their implementation status.")
         echo()
         for (p in PipelineRegistry.list()) {
             echo("  ${p.id.padEnd(20)} ${p.displayName}")
@@ -260,7 +273,7 @@ private fun resolvePipeline(pipelineId: String, projectDir: Path) =
             ?: throw UsageError("No pipeline detected from project contents. Use --pipeline to specify one explicitly.")
     } else {
         PipelineRegistry.get(pipelineId)
-            ?: error("Unknown pipeline: $pipelineId. Use 'modporter list' to see available pipelines.")
+            ?: throw UsageError("Unknown pipeline: $pipelineId. Use 'modporter routes' to see available routes.")
     }
 
 private fun failOnBlockingMigrationResult(result: PipelineResult) {

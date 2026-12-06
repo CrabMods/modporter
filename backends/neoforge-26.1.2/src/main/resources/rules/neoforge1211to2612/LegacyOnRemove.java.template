@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+
+/**
+ * The 1.21.1 Block#onRemove contract of a project block: called by the generated LevelChunk mixin on the server for
+ * every state change, at the point 1.21.1 LevelChunk#setBlockState called BlockState#onRemove (after the section write
+ * and light update, before any block entity handling), with the same arguments.
+ */
+public interface LegacyOnRemove {
+    /**
+     * The 1.21.1 BlockBehaviour#onRemove body: a changed entity block loses its block entity. The block entity is removed
+     * from the chunk, as 26.1.2 LevelChunk#setBlockState removes it (no comparator notification), and its contents are not
+     * dropped, as in 1.21.1.
+     */
+    default void modporterOnRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
+        if (state.hasBlockEntity() && !state.is(newState.getBlock())) {
+            level.getChunkAt(pos).removeBlockEntity(pos);
+        }
+    }
+}

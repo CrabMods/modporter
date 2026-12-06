@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @ENTITY_PACKAGE@.LegacyCulling;
+import com.google.common.collect.Lists;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.List;
+import java.util.function.Supplier;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.entity.@SUPER@;
+import net.minecraft.client.renderer.entity.layers.RenderLayer;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.ARGB;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.event.RenderLivingEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A 1.21.1 living renderer that is a 26.1.2 {@code @SUPER@}: 26.1.2 extracts the state (with
+ * render state modifiers), applies the sleeping offset, entity scale, base rotations, (-1, -1, 1)
+ * flip and 1.501 model offset, overlay, invisibility tint and outline, posts RenderLivingEvent, runs
+ * the layers that 26.1.2 code adds, and draws name tag, leash, shadow and fire. The legacy model's
+ * animation inputs (attack time, riding, young, body and head rotation, walk position and speed),
+ * the legacy model draw, the source layers and every 1.21.1 hook a source renderer overrides keep
+ * the 1.21.1 computation; each 26.1.2 state hook calls the 1.21.1 hook, whose default is the 26.1.2
+ * behaviour.
+ */
+public abstract class @CLASS@<T extends @ENTITY@, M extends LegacyEntityModel<T>> extends @SUPER@<T, LegacyLivingState<T>, LegacyModelHandle<T>>
+    implements LegacyRenderLayerParent.Target<T, M> {
+    /** The legacy model; the 26.1.2 model slot holds its handle. */
+    protected M model;
+    /** The source layers; they draw after the model and before the layers 26.1.2 code adds. */
+    protected final List<LegacyRenderLayer<T, M>> layers = Lists.newArrayList();
+    private LegacySubmissions.@Nullable Active submission;
+    private @Nullable LegacyLivingState<T> current;
+
+    public @CLASS@(EntityRendererProvider.Context context, M model, float shadowRadius) {
+        super(context, new LegacyModelHandle<>(model), shadowRadius);
+        this.model = model;
+        this.getModel().bind(this::replayPose);
+    }
+
+    // @CONSTRUCTORS@
+    /**
+     * The 1.21.1 getModel(): source calls name this accessor and a source override of getModel() overrides it.
+     * As in 1.21.1, the render draws the {@code model} field and layers read their parent's model through it;
+     * the 26.1.2 model slot keeps the handle of the constructor's model.
+     */
+    @Override
+    public M legacyModel() {
+        return this.model;
+    }
+
+    @Override
+    public final boolean addLayer(LegacyRenderLayer<T, M> layer) {
+        return this.layers.add(layer);
+    }
+
+    /**
+     * 1.21.1 layers.removeIf: the 1.21.1 list held the layers a 1.21.1 superclass constructor added and the source layers;
+     * here those are the 26.1.2 layers the 26.1.2 superclass added and the source layers, so both lists are filtered.
+     */
+    protected final boolean removeLayers(java.util.function.Predicate<Object> filter) {
+        boolean source = this.layers.removeIf(filter);
+        boolean added = super.layers.removeIf(filter);
+        return source | added;
+    }
+
+    @Override
+    public abstract Identifier getTextureLocation(T entity);
+
+    @Override
+    public final Identifier getTextureLocation(LegacyLivingState<T> state) {
+        return this.getTextureLocation(entityOf(state));
+    }
+
+    public static int getOverlayCoords(LivingEntity entity, float whiteOverlayProgress) {
+        return OverlayTexture.pack(OverlayTexture.u(whiteOverlayProgress), OverlayTexture.v(entity.hurtTime > 0 || entity.deathTime > 0));
+    }
+
+    private static <E extends LivingEntity> E entityOf(LegacyLivingState<E> state) {
+        E entity = state.entity;
+        if (entity == null) {
+            throw new IllegalStateException("Legacy living render state has no entity");
+        }
+        return entity;
+    }
+
+    private LegacyLivingState<T> currentState() {
+        LegacyLivingState<T> state = this.current;
+        if (state == null) {
+            throw new IllegalStateException("Legacy living renderer hook ran outside its own state");
+        }
+        return state;
+    }
+
+    private <R> R withState(LegacyLivingState<T> state, Supplier<R> call) {
+        LegacyLivingState<T> previous = this.current;
+        this.current = state;
+        try {
+            return call.get();
+        } finally {
+            this.current = previous;
+        }
+    }
+
+    private LegacyLivingValues legacyValues(T entity, float partialTick) {
+        return LegacyLivingValues.of(entity, partialTick, this.getAttackAnim(entity, partialTick), this.getBob(entity, partialTick), this.isEntityUpsideDown(entity));
+    }
+
+    /** The legacy pose for a 26.1.2 draw of the model handle (render layers that 26.1.2 code adds). */
+    private void replayPose(LegacyLivingState<T> state) {
+        T entity = entityOf(state);
+        this.withState(state, () -> {
+            LegacyLivingValues values = this.legacyValues(entity, state.partialTick);
+            this.model.attackTime = values.attackTime();
+            this.model.riding = values.riding();
+            this.model.young = values.young();
+            this.model.prepareMobModel(entity, values.limbSwing(), values.limbSwingAmount(), state.partialTick);
+            this.model.setupAnim(entity, values.limbSwing(), values.limbSwingAmount(), values.bob(), values.netHeadYaw(), values.headPitch());
+            return null;
+        });
+    }
+
+    @Override
+    public LegacyLivingState<T> createRenderState() {
+        return new LegacyLivingState<>();
+    }
+
+    @Override
+    public void extractRenderState(T entity, LegacyLivingState<T> state, float partialTicks) {
+        state.entity = entity;
+        super.extractRenderState(entity, state, partialTicks);
+        state.entityYaw = Mth.lerp(partialTicks, entity.yRotO, entity.getYRot());
+    }
+
+    @Override
+    public final void submit(LegacyLivingState<T> state, PoseStack poseStack, SubmitNodeCollector collector, CameraRenderState camera) {
+        T entity = state.entity;
+        if (entity == null) {
+            return;
+        }
+        LegacyEntityBuffers buffers = new LegacyEntityBuffers(collector, state.outlineColor);
+        LegacySubmissions.Active previous = this.submission;
+        LegacyLivingState<T> previousState = this.current;
+        LegacySubmissions.Active active = LegacySubmissions.push(state, entity, collector, camera, buffers);
+        this.submission = active;
+        this.current = state;
+        try {
+            this.render(entity, state.entityYaw, state.partialTick, poseStack, buffers, state.lightCoords);
+        } finally {
+            LegacySubmissions.pop(active);
+            this.submission = previous;
+            this.current = previousState;
+        }
+        buffers.submit();
+    }
+
+    /** 1.21.1 LivingEntityRenderer.render with the 26.1.2 pieces that produce the same result. */
+    @SuppressWarnings("unchecked")
+    public void render(T entity, float entityYaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight) {
+        /* @LIVING_ROOT_HEAD@ */
+        LegacySubmissions.Active active = LegacySubmissions.own(this.submission, entity, buffers);
+        LegacyLivingState<T> state = this.currentState();
+        if (NeoForge.EVENT_BUS.post(new RenderLivingEvent.Pre<>(state, this, state.partialTick, poseStack, active.collector())).isCanceled()) {
+            return;
+        }
+        poseStack.pushPose();
+        LegacyLivingValues values = this.legacyValues(entity, partialTick);
+        this.model.attackTime = values.attackTime();
+        this.model.riding = values.riding();
+        this.model.young = values.young();
+        if (state.hasPose(Pose.SLEEPING)) {
+            Direction bedOrientation = state.bedOrientation;
+            if (bedOrientation != null) {
+                float headOffset = state.eyeHeight - 0.1F;
+                poseStack.translate(-bedOrientation.getStepX() * headOffset, 0.0F, -bedOrientation.getStepZ() * headOffset);
+            }
+        }
+        float entityScale = state.scale;
+        poseStack.scale(entityScale, entityScale, entityScale);
+        this.setupRotations(entity, poseStack, values.bob(), values.bodyRot(), partialTick, entityScale);
+        poseStack.scale(-1.0F, -1.0F, 1.0F);
+        this.scale(entity, poseStack, partialTick);
+        poseStack.translate(0.0F, -1.501F, 0.0F);
+        this.model.prepareMobModel(entity, values.limbSwing(), values.limbSwingAmount(), partialTick);
+        this.model.setupAnim(entity, values.limbSwing(), values.limbSwingAmount(), values.bob(), values.netHeadYaw(), values.headPitch());
+        boolean bodyVisible = this.isBodyVisible(entity);
+        boolean translucent = !bodyVisible && !state.isInvisibleToPlayer;
+        RenderType renderType = this.getRenderType(entity, bodyVisible, translucent, state.appearsGlowing());
+        if (renderType != null) {
+            VertexConsumer buffer = buffers.getBuffer(renderType);
+            int overlay = getOverlayCoords(state, this.getWhiteOverlayProgress(entity, partialTick));
+            int color = ARGB.multiply(translucent ? 654311423 : -1, this.getModelTint(state));
+            this.model.renderToBuffer(poseStack, buffer, packedLight, overlay, color);
+        }
+        if (!entity.isSpectator()) {
+            for (LegacyRenderLayer<T, M> layer : this.layers) {
+                layer.render(poseStack, buffers, packedLight, entity, values.limbSwing(), values.limbSwingAmount(), partialTick, values.bob(),
+                    values.netHeadYaw(), values.headPitch());
+            }
+        }
+        List<RenderLayer<LegacyLivingState<T>, LegacyModelHandle<T>>> added = super.layers;
+        if (this.shouldRenderLayers(state) && !added.isEmpty()) {
+            for (RenderLayer<LegacyLivingState<T>, LegacyModelHandle<T>> layer : added) {
+                layer.submit(poseStack, active.collector(), state.lightCoords, state, state.yRot, state.xRot);
+            }
+        }
+        poseStack.popPose();
+        LegacySubmissions.leashAndName(active, poseStack, packedLight,
+            (named, pose, collector, camera) -> this.submitNameDisplay((LegacyLivingState<T>) named, pose, collector, camera));
+        NeoForge.EVENT_BUS.post(new RenderLivingEvent.Post<>(state, this, state.partialTick, poseStack, active.collector()));
+    }
+
+    // 1.21.1 hooks. Their defaults are the 26.1.2 behaviour of the same frame.
+
+    protected @Nullable RenderType getRenderType(T entity, boolean bodyVisible, boolean translucent, boolean glowing) {
+        return super.getRenderType(this.currentState(), bodyVisible, translucent, glowing);
+    }
+
+    protected boolean isBodyVisible(T entity) {
+        return super.isBodyVisible(this.currentState());
+    }
+
+    protected boolean isShaking(T entity) {
+        return super.isShaking(this.currentState());
+    }
+
+    protected void setupRotations(T entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float entityScale) {
+        super.setupRotations(this.currentState(), poseStack, bodyRot, entityScale);
+    }
+
+    protected float getAttackAnim(T entity, float partialTick) {
+        return entity.getAttackAnim(partialTick);
+    }
+
+    protected float getBob(T entity, float partialTick) {
+        return (float) entity.tickCount + partialTick;
+    }
+
+    protected float getFlipDegrees(T entity) {
+        return super.getFlipDegrees();
+    }
+
+    protected float getWhiteOverlayProgress(T entity, float partialTick) {
+        return super.getWhiteOverlayProgress(this.currentState());
+    }
+
+    protected void scale(T entity, PoseStack poseStack, float partialTick) {
+        super.scale(this.currentState(), poseStack);
+    }
+
+    protected boolean shouldShowName(T entity) {
+        return super.shouldShowName(entity, this.entityRenderDispatcher.distanceToSqr(entity));
+    }
+
+    protected float getShadowRadius(T entity) {
+        return super.getShadowRadius(this.currentState());
+    }
+
+    public Vec3 getRenderOffset(T entity, float partialTick) {
+        return super.getRenderOffset(this.currentState());
+    }
+
+    // 26.1.2 state hooks, answered by the 1.21.1 hooks.
+
+    @Override
+    protected final @Nullable RenderType getRenderType(LegacyLivingState<T> state, boolean bodyVisible, boolean translucent, boolean glowing) {
+        return this.withState(state, () -> this.getRenderType(entityOf(state), bodyVisible, translucent, glowing));
+    }
+
+    @Override
+    protected final boolean isBodyVisible(LegacyLivingState<T> state) {
+        return this.withState(state, () -> this.isBodyVisible(entityOf(state)));
+    }
+
+    @Override
+    protected final boolean isShaking(LegacyLivingState<T> state) {
+        return this.withState(state, () -> this.isShaking(entityOf(state)));
+    }
+
+    @Override
+    protected final void setupRotations(LegacyLivingState<T> state, PoseStack poseStack, float bodyRot, float entityScale) {
+        T entity = entityOf(state);
+        this.withState(state, () -> {
+            this.setupRotations(entity, poseStack, this.getBob(entity, state.partialTick), bodyRot, state.partialTick, entityScale);
+            return null;
+        });
+    }
+
+    @Override
+    protected final float getFlipDegrees() {
+        return this.getFlipDegrees(entityOf(this.currentState()));
+    }
+
+    @Override
+    protected final float getWhiteOverlayProgress(LegacyLivingState<T> state) {
+        return this.withState(state, () -> this.getWhiteOverlayProgress(entityOf(state), state.partialTick));
+    }
+
+    @Override
+    protected final void scale(LegacyLivingState<T> state, PoseStack poseStack) {
+        this.withState(state, () -> {
+            this.scale(entityOf(state), poseStack, state.partialTick);
+            return null;
+        });
+    }
+
+    @Override
+    protected final boolean shouldShowName(T entity, double distanceToCameraSq) {
+        return this.shouldShowName(entity);
+    }
+
+    @Override
+    protected final float getShadowRadius(LegacyLivingState<T> state) {
+        return state.entity == null ? 0.0F : this.withState(state, () -> this.getShadowRadius(entityOf(state)));
+    }
+
+    @Override
+    public final Vec3 getRenderOffset(LegacyLivingState<T> state) {
+        return state.entity == null ? Vec3.ZERO : this.withState(state, () -> this.getRenderOffset(entityOf(state), state.partialTick));
+    }
+
+    @Override
+    protected boolean affectedByCulling(T entity) {
+        return !(entity instanceof LegacyCulling culling && culling.modporterNoCulling()) && super.affectedByCulling(entity);
+    }
+
+    @Override
+    protected AABB getBoundingBoxForCulling(T entity) {
+        AABB box = entity instanceof LegacyCulling culling ? culling.modporterCullingBox() : null;
+        return box != null ? box : super.getBoundingBoxForCulling(entity);
+    }
+}

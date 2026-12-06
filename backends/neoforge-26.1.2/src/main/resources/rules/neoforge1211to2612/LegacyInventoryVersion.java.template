@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
+import net.neoforged.neoforge.transfer.transaction.SnapshotJournal;
+import net.neoforged.neoforge.transfer.transaction.Transaction;
+
+/** Keep the source counter visible during an operation and restore it with its transaction. */
+@SuppressWarnings("deprecation")
+public final class LegacyInventoryVersion {
+    private final SnapshotJournal<Integer> journal;
+
+    public LegacyInventoryVersion(IntSupplier read, IntConsumer restore) {
+        journal = new SnapshotJournal<>() {
+            @Override protected Integer createSnapshot() { return read.getAsInt(); }
+            @Override protected void revertToSnapshot(Integer version) { restore.accept(version); }
+        };
+    }
+
+    public static boolean active() {
+        return Transaction.getCurrentOpenedTransaction() != null;
+    }
+
+    public void beforeIncrement() {
+        var transaction = Transaction.getCurrentOpenedTransaction();
+        if (transaction != null) journal.updateSnapshots(transaction);
+    }
+}

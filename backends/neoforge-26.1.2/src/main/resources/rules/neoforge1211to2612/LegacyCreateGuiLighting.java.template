@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.blaze3d.buffers.Std140Builder;
+import com.mojang.blaze3d.systems.RenderSystem;
+import java.nio.ByteBuffer;
+import net.minecraft.client.renderer.DynamicUniformStorage;
+import org.joml.Vector3f;
+import org.joml.Vector3fc;
+
+/** Put the two source light vectors on the same frame lifetime as the game's dynamic uniforms. */
+public final class LegacyCreateGuiLighting {
+    private LegacyCreateGuiLighting() {}
+
+    public interface Uniforms {
+        GpuBufferSlice modporter$writeGuiLights(Directions directions);
+    }
+
+    public static void apply(Vector3fc first, Vector3fc second) {
+        var uniforms = (Uniforms) RenderSystem.getDynamicUniforms();
+        RenderSystem.setShaderLights(uniforms.modporter$writeGuiLights(new Directions(first, second)));
+    }
+
+    public record Directions(Vector3fc first, Vector3fc second) implements DynamicUniformStorage.DynamicUniform {
+        public Directions {
+            first = new Vector3f(first);
+            second = new Vector3f(second);
+        }
+
+        @Override public void write(ByteBuffer target) {
+            Std140Builder.intoBuffer(target).putVec3(first).putVec3(second);
+        }
+    }
+}

@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Stream;
+import net.minecraft.client.model.geom.ModelPart;
+
+/** 1.21.1 ModelPart operations that 26.1.2 removed or reordered. */
+public final class LegacyModelParts {
+    private LegacyModelParts() {
+    }
+
+    /** 1.21.1 ModelPart.copyFrom: offset, rotation and scale, field by field. */
+    public static void copyFrom(ModelPart target, ModelPart source) {
+        target.xScale = source.xScale;
+        target.yScale = source.yScale;
+        target.zScale = source.zScale;
+        target.xRot = source.xRot;
+        target.yRot = source.yRot;
+        target.zRot = source.zRot;
+        target.x = source.x;
+        target.y = source.y;
+        target.z = source.z;
+    }
+
+    /**
+     * The 1.21.1 part stream: a part, then each child's subtree in child order. 26.1.2 lists a part,
+     * then all its direct children, then their descendants; the direct children are the shortest
+     * prefix whose subtrees account for every listed part.
+     */
+    public static Stream<ModelPart> allParts(ModelPart root) {
+        List<ModelPart> parts = new ArrayList<>();
+        appendDepthFirst(root, parts);
+        return parts.stream();
+    }
+
+    private static void appendDepthFirst(ModelPart part, List<ModelPart> output) {
+        output.add(part);
+        List<ModelPart> listed = part.getAllParts();
+        int covered = 1;
+        int children = 0;
+        while (covered < listed.size()) {
+            ModelPart child = listed.get(1 + children);
+            covered += child.getAllParts().size();
+            children++;
+        }
+        if (covered != listed.size()) {
+            throw new IllegalStateException("ModelPart tree listing does not partition into child subtrees");
+        }
+        for (int index = 1; index <= children; index++) {
+            appendDepthFirst(listed.get(index), output);
+        }
+    }
+}

@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.LongTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.RandomizableContainer;
+import net.minecraft.world.level.storage.loot.LootTable;
+
+/** Retain source compound mutation, exact NBT types and getter/setter order, without a lossy ValueInput conversion. */
+public final class LegacyLootTables {
+    private LegacyLootTables() {}
+
+    public static boolean tryLoadLootTable(RandomizableContainer container, CompoundTag tag) {
+        Objects.requireNonNull(container);
+        if (tag.get("LootTable") instanceof StringTag table) {
+            container.setLootTable(ResourceKey.create(Registries.LOOT_TABLE, Identifier.parse(table.value())));
+            container.setLootTableSeed(tag.get("LootTableSeed") instanceof LongTag seed ? seed.value() : 0L);
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean trySaveLootTable(RandomizableContainer container, CompoundTag tag) {
+        Objects.requireNonNull(container);
+        ResourceKey<LootTable> table = container.getLootTable();
+        if (table == null) {
+            return false;
+        }
+        tag.putString("LootTable", table.identifier().toString());
+        long seed = container.getLootTableSeed();
+        if (seed != 0L) {
+            tag.putLong("LootTableSeed", seed);
+        }
+        return true;
+    }
+}

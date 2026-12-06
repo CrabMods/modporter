@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.ImmutableList;
+import java.util.List;
+import java.util.function.Supplier;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.food.FoodConstants;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.Consumable;
+import net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect;
+import net.minecraft.world.item.consume_effects.ConsumeEffect;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 FoodProperties value an IItemExtension#getFoodProperties(ItemStack, LivingEntity) override returned:
+ * nutrition, saturation, canAlwaysEat, eatSeconds and the effect suppliers, built exactly as the 1.21.1
+ * FoodProperties.Builder built them (eatSeconds 1.6, 0.8 after fast(); saturation = nutrition * modifier * 2).
+ * The 1.21.1 usingConvertsTo step has no counterpart here; a hook that used it refuses at migration.
+ */
+public record LegacyFoodProperties(int nutrition, float saturation, boolean canAlwaysEat, float eatSeconds,
+    List<LegacyFoodProperties.PossibleEffect> effects) {
+    public int eatDurationTicks() {
+        return (int)(this.eatSeconds * 20.0F);
+    }
+
+    /** The three values retained by the 26.1.2 FoodProperties component. */
+    public FoodProperties asFoodProperties() {
+        return new FoodProperties(this.nutrition, this.saturation, this.canAlwaysEat);
+    }
+
+    /**
+     * 1.21.1 `stack.get(DataComponents.FOOD)`: nutrition, saturation, canAlwaysEat, eatSeconds and effects. The port keeps
+     * nutrition, saturation and canAlwaysEat in the 26.1.2 FOOD component and moves eatSeconds and the effects of every food
+     * into its CONSUMABLE (Consumables.defaultFood().consumeSeconds(eatSeconds), one ApplyStatusEffectsConsumeEffect
+     * (effect, probability) per effect in order), so the 1.21.1 value is rebuilt from both. A stack whose FOOD has no
+     * CONSUMABLE of that shape has no 1.21.1 value and stops the caller.
+     */
+    public static @Nullable LegacyFoodProperties component(ItemStack stack) {
+        FoodProperties food = stack.get(DataComponents.FOOD);
+        if (food == null) {
+            return null;
+        }
+        Consumable consumable = stack.get(DataComponents.CONSUMABLE);
+        if (consumable == null) {
+            throw new IllegalStateException("26.1.2 food of " + stack + " has no CONSUMABLE; it has no 1.21.1 FoodProperties value");
+        }
+        ImmutableList.Builder<PossibleEffect> effects = ImmutableList.builder();
+        for (ConsumeEffect effect : consumable.onConsumeEffects()) {
+            if (!(effect instanceof ApplyStatusEffectsConsumeEffect apply) || apply.effects().size() != 1) {
+                throw new IllegalStateException("26.1.2 consume effect " + effect + " of " + stack + " is not a 1.21.1 food effect");
+            }
+            MobEffectInstance instance = apply.effects().get(0);
+            effects.add(new PossibleEffect(() -> instance, apply.probability()));
+        }
+        return new LegacyFoodProperties(food.nutrition(), food.saturation(), food.canAlwaysEat(), consumable.consumeSeconds(), effects.build());
+    }
+
+    public static class Builder {
+        private int nutrition;
+        private float saturationModifier;
+        private boolean canAlwaysEat;
+        private float eatSeconds = 1.6F;
+        private final ImmutableList.Builder<PossibleEffect> effects = ImmutableList.builder();
+
+        public Builder nutrition(int nutrition) {
+            this.nutrition = nutrition;
+            return this;
+        }
+
+        public Builder saturationModifier(float saturationModifier) {
+            this.saturationModifier = saturationModifier;
+            return this;
+        }
+
+        public Builder alwaysEdible() {
+            this.canAlwaysEat = true;
+            return this;
+        }
+
+        public Builder fast() {
+            this.eatSeconds = 0.8F;
+            return this;
+        }
+
+        @Deprecated
+        public Builder effect(MobEffectInstance effect, float probability) {
+            this.effects.add(new PossibleEffect(() -> effect, probability));
+            return this;
+        }
+
+        public Builder effect(Supplier<MobEffectInstance> effect, float probability) {
+            this.effects.add(new PossibleEffect(effect, probability));
+            return this;
+        }
+
+        public LegacyFoodProperties build() {
+            float saturation = FoodConstants.saturationByModifier(this.nutrition, this.saturationModifier);
+            return new LegacyFoodProperties(this.nutrition, saturation, this.canAlwaysEat, this.eatSeconds, this.effects.build());
+        }
+    }
+
+    public record PossibleEffect(Supplier<MobEffectInstance> effectSupplier, float probability) {
+        public MobEffectInstance effect() {
+            return new MobEffectInstance(this.effectSupplier.get());
+        }
+    }
+}

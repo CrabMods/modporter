@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.components.CommandSuggestions;
+import net.minecraft.client.renderer.Rect2i;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(CommandSuggestions.SuggestionsList.class)
+public interface LegacyAddressPopupBounds {
+    @Accessor("rect")
+    Rect2i modporter$addressPopupBounds();
+}

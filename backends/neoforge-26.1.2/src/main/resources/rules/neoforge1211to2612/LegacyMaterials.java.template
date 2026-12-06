@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.Comparator;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.sprite.SpriteId;
+import net.minecraft.resources.Identifier;
+import org.jspecify.annotations.Nullable;
+
+/** Holder of the 1.21.1 client Material, which 26.1.2 split into SpriteId and a model Material without an atlas. */
+public final class LegacyMaterials {
+    /**
+     * The sprites this project's own 1.21.1 assets/minecraft/atlases/chests.json stitches into the chest atlas
+     * (`minecraft:single` sources); the same file, codec and atlas location stitch them in 26.1.2.
+     */
+    private static final Set<String> CHEST_SPRITES = Set.of(@CHEST_SPRITES@);
+    private static final Map<Identifier, Set<String>> SHEET_SPRITES = Map.ofEntries(@SHEET_SPRITES@);
+    private static final Set<String> VANILLA_CHEST_SPRITES = Set.of(
+        "minecraft:entity/chest/ender",
+        "minecraft:entity/chest/normal",
+        "minecraft:entity/chest/normal_left",
+        "minecraft:entity/chest/normal_right",
+        "minecraft:entity/chest/trapped",
+        "minecraft:entity/chest/trapped_left",
+        "minecraft:entity/chest/trapped_right",
+        "minecraft:entity/chest/christmas",
+        "minecraft:entity/chest/christmas_left",
+        "minecraft:entity/chest/christmas_right"
+    );
+
+    private LegacyMaterials() {}
+
+    /** Port of 1.21.1 Sheets#chooseMaterial(BlockEntity, ChestType, boolean) onto 26.1.2 Sheets#chooseSprite. */
+    public static Material chooseChestMaterial(
+        net.minecraft.world.level.block.entity.BlockEntity blockEntity,
+        net.minecraft.world.level.block.state.properties.ChestType chestType,
+        boolean holiday
+    ) {
+        net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType type;
+        if (blockEntity instanceof net.minecraft.world.level.block.entity.EnderChestBlockEntity) {
+            type = net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType.ENDER_CHEST;
+        } else if (holiday) {
+            type = net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType.CHRISTMAS;
+        } else if (blockEntity instanceof net.minecraft.world.level.block.entity.TrappedChestBlockEntity) {
+            type = net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType.TRAPPED;
+        } else {
+            type = net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType.REGULAR;
+        }
+        SpriteId sprite = Sheets.chooseSprite(type, chestType);
+        return new Material(sprite.atlasLocation(), sprite.texture());
+    }
+
+    /**
+     * 1.21.1 net.minecraft.client.resources.model.Material of a blocks atlas texture, member for member: the first
+     * render type factory a material is asked for stays its render type, buffer wraps the buffer of that type with the
+     * sprite, and the sprite is the blocks atlas lookup of LegacyAtlases (the same texture on both sides, or a failure).
+     * A material of another atlas is a 1.21.1 value (atlas and texture, as the baked model runtime resolves it through its
+     * texture getter); its sprite here has no proven 26.1.2 counterpart and fails.
+     */
+    public static final class Material {
+        public static final Comparator<Material> COMPARATOR = Comparator.comparing(Material::atlasLocation).thenComparing(Material::texture);
+        private final Identifier atlasLocation;
+        private final Identifier texture;
+        private @Nullable RenderType renderType;
+
+        public Material(Identifier atlasLocation, Identifier texture) {
+            this.atlasLocation = atlasLocation;
+            this.texture = texture;
+        }
+
+        private void requireBlocks() {
+            if (!this.atlasLocation.equals(TextureAtlas.LOCATION_BLOCKS)) {
+                throw new IllegalStateException("Atlas " + this.atlasLocation + " of 1.21.1 material " + this.texture + " has no proven 26.1.2 sprite counterpart");
+            }
+        }
+
+        public Identifier atlasLocation() {
+            return this.atlasLocation;
+        }
+
+        public Identifier texture() {
+            return this.texture;
+        }
+
+        public TextureAtlasSprite sprite() {
+            if (Sheets.CHEST_SHEET.equals(this.atlasLocation)
+                && (CHEST_SPRITES.contains(this.texture.toString()) || VANILLA_CHEST_SPRITES.contains(this.texture.toString()))) {
+                return net.minecraft.client.Minecraft.getInstance().getAtlasManager().get(new SpriteId(this.atlasLocation, this.texture));
+            }
+            Set<String> sheetSprites = SHEET_SPRITES.get(this.atlasLocation);
+            if (sheetSprites != null && sheetSprites.contains(this.texture.toString())) {
+                return net.minecraft.client.Minecraft.getInstance().getAtlasManager().get(new SpriteId(this.atlasLocation, this.texture));
+            }
+            this.requireBlocks();
+            return LegacyAtlases.block(this.texture);
+        }
+
+        /**
+         * The 26.1.2 SpriteId of a chest sheet material (Sheets.CHEST_SHEET, "minecraft:textures/atlas/chest.png" in both
+         * versions) for ChestRenderer#getCustomSprite: only a texture this project's chest atlas definition stitches.
+         */
+        public SpriteId spriteId() {
+            if (!this.atlasLocation.equals(Sheets.CHEST_SHEET) || !CHEST_SPRITES.contains(this.texture.toString())) {
+                throw new IllegalStateException("1.21.1 material " + this.texture + " of atlas " + this.atlasLocation
+                    + " is not a chest sprite this project's assets/minecraft/atlases/chests.json stitches: no proven 26.1.2 SpriteId");
+            }
+            return new SpriteId(this.atlasLocation, this.texture);
+        }
+
+        public RenderType renderType(Function<Identifier, RenderType> factory) {
+            if (this.renderType == null) {
+                this.renderType = factory.apply(this.atlasLocation);
+            }
+            return this.renderType;
+        }
+
+        public VertexConsumer buffer(MultiBufferSource buffers, Function<Identifier, RenderType> factory) {
+            return this.sprite().wrap(buffers.getBuffer(this.renderType(factory)));
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            } else if (other != null && this.getClass() == other.getClass()) {
+                Material material = (Material) other;
+                return this.atlasLocation.equals(material.atlasLocation) && this.texture.equals(material.texture);
+            } else {
+                return false;
+            }
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(this.atlasLocation, this.texture);
+        }
+
+        @Override
+        public String toString() {
+            return "Material{atlasLocation=" + this.atlasLocation + ", texture=" + this.texture + "}";
+        }
+    }
+}

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+
+/** Virtual dispatch for source elytra callbacks retained on {@link LegacyElytraItem}. */
+public final class LegacyElytraFlight {
+    private LegacyElytraFlight() {}
+
+    public static boolean isLegacy(ItemStack stack) {
+        return stack.getItem() instanceof LegacyElytraItem;
+    }
+
+    public static boolean canElytraFly(ItemStack stack, LivingEntity entity) {
+        return stack.getItem() instanceof LegacyElytraItem item && item.canElytraFly(stack, entity);
+    }
+
+    public static boolean elytraFlightTick(ItemStack stack, LivingEntity entity, int flightTicks) {
+        return stack.getItem() instanceof LegacyElytraItem item && item.elytraFlightTick(stack, entity, flightTicks);
+    }
+}

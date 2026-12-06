@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.texture.TextureManager;
+import net.minecraft.client.resources.model.sprite.AtlasManager;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.PreparableReloadListener;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterTextureAtlasesEvent;
+
+/**
+ * 1.21.1 {@code TextureAtlasHolder} facade over 26.1.2 {@code AtlasManager} and {@code RegisterTextureAtlasesEvent}.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public abstract class LegacyTextureAtlasHolder implements PreparableReloadListener, AutoCloseable {
+    private static final List<AtlasManager.AtlasConfig> REGISTERED = List.of(
+@DISCOVERED_ATLASES@
+    );
+
+    private final Identifier textureAtlasLocation;
+
+    protected LegacyTextureAtlasHolder(TextureManager textureManager, Identifier textureAtlasLocation, Identifier atlasInfoLocation) {
+        this.textureAtlasLocation = textureAtlasLocation;
+    }
+
+    @SubscribeEvent
+    public static void registerAtlases(RegisterTextureAtlasesEvent event) {
+        for (AtlasManager.AtlasConfig config : REGISTERED) {
+            event.register(config);
+        }
+    }
+
+    protected TextureAtlasSprite getSprite(Identifier location) {
+        return Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(this.textureAtlasLocation).getSprite(location);
+    }
+
+    @Override
+    public CompletableFuture<Void> reload(
+        PreparableReloadListener.SharedState sharedState,
+        Executor backgroundExecutor,
+        PreparableReloadListener.PreparationBarrier preparationBarrier,
+        Executor gameExecutor
+    ) {
+        return CompletableFuture.<Void>completedFuture(null).thenCompose(preparationBarrier::wait);
+    }
+
+    @Override
+    public void close() {
+    }
+}

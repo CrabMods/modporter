@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Set;
+import net.minecraft.world.item.Item;
+
+/** 1.21.1 AbstractFurnaceRecipeBookComponent bridge extending {@link LegacyRecipeBookComponent}. */
+public class LegacyFurnaceRecipeBookComponent extends LegacyRecipeBookComponent {
+    protected Set<Item> getFuelItems() {
+        return Set.of();
+    }
+}

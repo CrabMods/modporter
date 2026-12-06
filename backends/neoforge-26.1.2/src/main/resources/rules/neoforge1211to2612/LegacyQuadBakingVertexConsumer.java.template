@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
+import java.util.Arrays;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.core.Direction;
+import net.neoforged.neoforge.client.textures.UnitTextureAtlasSprite;
+
+/**
+ * NeoForge 21.1 QuadBakingVertexConsumer (client/model/pipeline/QuadBakingVertexConsumer.java): collects one quad in
+ * the 1.21.1 BLOCK vertex layout (8 ints per vertex: position, ABGR colour, UV0, packed light, packed normal; BLOCK
+ * has no UV1) and bakes it as a 1.21.1 BakedQuad (LegacyBakedQuad) with the tint index, face, sprite, shade and
+ * ambient occlusion flag set on it (defaults -1, DOWN, the unit sprite, false, false). The vertex setters write what
+ * 1.21.1 wrote, and the 1.21.1 VertexConsumer default conversions (float and packed colour, light, overlay, the
+ * eleven-argument addVertex) are declared here with their 1.21.1 bodies, so 26.1.2's defaults are never used.
+ */
+public class LegacyQuadBakingVertexConsumer implements VertexConsumer {
+    private static final int STRIDE = LegacyBakedQuad.INTS_PER_VERTEX;
+    private static final int POSITION = 0, COLOR = 3, UV0 = 4, UV2 = 6, NORMAL = 7;
+
+    private final int[] quadData = new int[STRIDE * 4];
+    private int vertexIndex = 0;
+    private boolean building = false;
+    private int tintIndex = -1;
+    private Direction direction = Direction.DOWN;
+    private TextureAtlasSprite sprite = UnitTextureAtlasSprite.INSTANCE;
+    private boolean shade;
+    private boolean hasAmbientOcclusion;
+
+    @Override
+    public VertexConsumer addVertex(float x, float y, float z) {
+        if (this.building) {
+            if (++this.vertexIndex > 4) {
+                throw new IllegalStateException("Expected quad export after fourth vertex");
+            }
+        }
+        this.building = true;
+        int offset = this.vertexIndex * STRIDE + POSITION;
+        this.quadData[offset] = Float.floatToRawIntBits(x);
+        this.quadData[offset + 1] = Float.floatToRawIntBits(y);
+        this.quadData[offset + 2] = Float.floatToRawIntBits(z);
+        return this;
+    }
+
+    @Override
+    public VertexConsumer setNormal(float x, float y, float z) {
+        int offset = this.vertexIndex * STRIDE + NORMAL;
+        this.quadData[offset] = ((int) (x * 127.0f) & 0xFF) | (((int) (y * 127.0f) & 0xFF) << 8) | (((int) (z * 127.0f) & 0xFF) << 16);
+        return this;
+    }
+
+    @Override
+    public VertexConsumer setColor(int r, int g, int b, int a) {
+        int offset = this.vertexIndex * STRIDE + COLOR;
+        this.quadData[offset] = ((a & 0xFF) << 24) | ((b & 0xFF) << 16) | ((g & 0xFF) << 8) | (r & 0xFF);
+        return this;
+    }
+
+    /** 1.21.1 VertexConsumer#setColor(int): the ARGB components. */
+    @Override
+    public VertexConsumer setColor(int color) {
+        return setColor(color >> 16 & 0xFF, color >> 8 & 0xFF, color & 0xFF, color >>> 24);
+    }
+
+    /** 1.21.1 VertexConsumer#setColor(float, float, float, float): each component times 255, truncated. */
+    @Override
+    public VertexConsumer setColor(float r, float g, float b, float a) {
+        return setColor((int) (r * 255.0F), (int) (g * 255.0F), (int) (b * 255.0F), (int) (a * 255.0F));
+    }
+
+    @Override
+    public VertexConsumer setUv(float u, float v) {
+        int offset = this.vertexIndex * STRIDE + UV0;
+        this.quadData[offset] = Float.floatToRawIntBits(u);
+        this.quadData[offset + 1] = Float.floatToRawIntBits(v);
+        return this;
+    }
+
+    /** The 1.21.1 BLOCK layout has no UV1: ignored, as 1.21.1 did. */
+    @Override
+    public VertexConsumer setUv1(int u, int v) {
+        return this;
+    }
+
+    @Override
+    public VertexConsumer setUv2(int u, int v) {
+        int offset = this.vertexIndex * STRIDE + UV2;
+        this.quadData[offset] = (u & 0xFFFF) | ((v & 0xFFFF) << 16);
+        return this;
+    }
+
+    /** 1.21.1 VertexConsumer#setLight. */
+    @Override
+    public VertexConsumer setLight(int packedLight) {
+        return setUv2(packedLight & 65535, packedLight >> 16 & 65535);
+    }
+
+    /** 1.21.1 VertexConsumer#setOverlay. */
+    @Override
+    public VertexConsumer setOverlay(int packedOverlay) {
+        return setUv1(packedOverlay & 65535, packedOverlay >> 16 & 65535);
+    }
+
+    /** 1.21.1 VertexConsumer had no line width; nothing 1.21.1 code wrote reaches here. */
+    @Override
+    public VertexConsumer setLineWidth(float width) {
+        throw new UnsupportedOperationException("1.21.1 QuadBakingVertexConsumer has no line width");
+    }
+
+    /** 1.21.1 VertexConsumer#addVertex(x, y, z, color, u, v, overlay, light, nx, ny, nz). */
+    @Override
+    public void addVertex(float x, float y, float z, int color, float u, float v, int packedOverlay, int packedLight, float normalX, float normalY, float normalZ) {
+        addVertex(x, y, z);
+        setColor(color);
+        setUv(u, v);
+        setOverlay(packedOverlay);
+        setLight(packedLight);
+        setNormal(normalX, normalY, normalZ);
+    }
+
+    /** 1.21.1 QuadBakingVertexConsumer#misc: raw data of an element of the BLOCK layout at its int offset; other elements are ignored. */
+    @Override
+    public VertexConsumer misc(VertexFormatElement element, int... rawData) {
+        int base = element == VertexFormatElement.POSITION ? POSITION : element == VertexFormatElement.COLOR ? COLOR
+            : element == VertexFormatElement.UV0 ? UV0 : element == VertexFormatElement.UV2 ? UV2 : element == VertexFormatElement.NORMAL ? NORMAL : -1;
+        if (base >= 0) System.arraycopy(rawData, 0, this.quadData, this.vertexIndex * STRIDE + base, rawData.length);
+        return this;
+    }
+
+    public void setTintIndex(int tintIndex) {
+        this.tintIndex = tintIndex;
+    }
+
+    public void setDirection(Direction direction) {
+        this.direction = direction;
+    }
+
+    public void setSprite(TextureAtlasSprite sprite) {
+        this.sprite = sprite;
+    }
+
+    public void setShade(boolean shade) {
+        this.shade = shade;
+    }
+
+    public void setHasAmbientOcclusion(boolean hasAmbientOcclusion) {
+        this.hasAmbientOcclusion = hasAmbientOcclusion;
+    }
+
+    public LegacyBakedQuad bakeQuad() {
+        if (!this.building || ++this.vertexIndex != 4) {
+            throw new IllegalStateException("Not enough vertices available. Vertices in buffer: " + this.vertexIndex);
+        }
+        LegacyBakedQuad quad = new LegacyBakedQuad(this.quadData.clone(), this.tintIndex, this.direction, this.sprite, this.shade, this.hasAmbientOcclusion);
+        this.vertexIndex = 0;
+        this.building = false;
+        Arrays.fill(this.quadData, 0);
+        return quad;
+    }
+}

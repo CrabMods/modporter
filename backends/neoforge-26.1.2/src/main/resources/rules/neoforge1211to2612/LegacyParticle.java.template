@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.Camera;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.particle.Particle;
+import net.minecraft.world.phys.AABB;
+
+/**
+ * The 1.21.1 Particle members a direct project subclass with its own geometry reaches and 26.1.2 Particle no longer
+ * declares (1.21.1 Particle.java:44-49,63-74,93-101,135,252-254). Its {@link #render} is called by
+ * {@link LegacyParticleGroups} where 1.21.1 ParticleEngine#render called it, into a buffer of the 1.21.1 batch format.
+ */
+public abstract class LegacyParticle extends Particle {
+    protected float rCol = 1.0F;
+    protected float gCol = 1.0F;
+    protected float bCol = 1.0F;
+    protected float alpha = 1.0F;
+    protected float roll;
+    protected float oRoll;
+
+    protected LegacyParticle(ClientLevel level, double x, double y, double z) {
+        super(level, x, y, z);
+    }
+
+    /** 1.21.1 Particle(ClientLevel, double...): the velocity spread drawn from Math.random, not the particle's random. */
+    protected LegacyParticle(ClientLevel level, double x, double y, double z, double xa, double ya, double za) {
+        super(level, x, y, z);
+        this.xd = xa + (Math.random() * 2.0 - 1.0) * 0.4F;
+        this.yd = ya + (Math.random() * 2.0 - 1.0) * 0.4F;
+        this.zd = za + (Math.random() * 2.0 - 1.0) * 0.4F;
+        double speed = (Math.random() + Math.random() + 1.0) * 0.15F;
+        double length = Math.sqrt(this.xd * this.xd + this.yd * this.yd + this.zd * this.zd);
+        this.xd = this.xd / length * speed * 0.4F;
+        this.yd = this.yd / length * speed * 0.4F + 0.1F;
+        this.zd = this.zd / length * speed * 0.4F;
+    }
+
+    public void setColor(float r, float g, float b) {
+        this.rCol = r;
+        this.gCol = g;
+        this.bCol = b;
+    }
+
+    protected void setAlpha(float alpha) {
+        this.alpha = alpha;
+    }
+
+    /** 1.21.1 Particle#render: the particle's vertices of one frame, in its render type's batch. */
+    public abstract void render(VertexConsumer buffer, Camera camera, float partialTick);
+
+    /** NeoForge 21.1 Particle#getRenderBoundingBox: the box 1.21.1 ParticleEngine#render culled against the frustum. */
+    public AABB getRenderBoundingBox(float partialTicks) {
+        return this.getBoundingBox().inflate(1.0);
+    }
+}

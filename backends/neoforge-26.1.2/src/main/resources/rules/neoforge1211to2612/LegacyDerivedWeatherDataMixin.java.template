@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.level.storage.DerivedLevelData;
+import net.minecraft.world.level.storage.ServerLevelData;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+/** Source-pinned access to the wrapped ServerLevelData whose boolean weather a 1.21.1 DerivedLevelData read. */
+@Mixin(DerivedLevelData.class)
+public interface LegacyDerivedWeatherDataMixin extends @ACCESS@ {
+    @Override
+    @Accessor("wrapped")
+    ServerLevelData modporter$legacyWeatherWrapped();
+}

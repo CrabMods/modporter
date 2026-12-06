@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.PartPose;
+import net.minecraft.client.model.geom.builders.CubeListBuilder;
+import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.model.geom.builders.MeshDefinition;
+import net.minecraft.client.model.geom.builders.PartDefinition;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
+
+/** The 1.21.1 spider model: its 64x32 mesh and its eight-leg walk animation and head look. */
+public class LegacySpiderModel<T extends Entity> extends LegacyHierarchicalModel<T> {
+    private final ModelPart root;
+    private final ModelPart head;
+    private final ModelPart rightHindLeg;
+    private final ModelPart leftHindLeg;
+    private final ModelPart rightMiddleHindLeg;
+    private final ModelPart leftMiddleHindLeg;
+    private final ModelPart rightMiddleFrontLeg;
+    private final ModelPart leftMiddleFrontLeg;
+    private final ModelPart rightFrontLeg;
+    private final ModelPart leftFrontLeg;
+
+    public LegacySpiderModel(ModelPart root) {
+        this.root = root;
+        this.head = root.getChild("head");
+        this.rightHindLeg = root.getChild("right_hind_leg");
+        this.leftHindLeg = root.getChild("left_hind_leg");
+        this.rightMiddleHindLeg = root.getChild("right_middle_hind_leg");
+        this.leftMiddleHindLeg = root.getChild("left_middle_hind_leg");
+        this.rightMiddleFrontLeg = root.getChild("right_middle_front_leg");
+        this.leftMiddleFrontLeg = root.getChild("left_middle_front_leg");
+        this.rightFrontLeg = root.getChild("right_front_leg");
+        this.leftFrontLeg = root.getChild("left_front_leg");
+    }
+
+    public static LayerDefinition createSpiderBodyLayer() {
+        MeshDefinition mesh = new MeshDefinition();
+        PartDefinition root = mesh.getRoot();
+        root.addOrReplaceChild("head", CubeListBuilder.create().texOffs(32, 4).addBox(-4.0F, -4.0F, -8.0F, 8.0F, 8.0F, 8.0F),
+            PartPose.offset(0.0F, 15.0F, -3.0F));
+        root.addOrReplaceChild("body0", CubeListBuilder.create().texOffs(0, 0).addBox(-3.0F, -3.0F, -3.0F, 6.0F, 6.0F, 6.0F),
+            PartPose.offset(0.0F, 15.0F, 0.0F));
+        root.addOrReplaceChild("body1", CubeListBuilder.create().texOffs(0, 12).addBox(-5.0F, -4.0F, -6.0F, 10.0F, 8.0F, 12.0F),
+            PartPose.offset(0.0F, 15.0F, 9.0F));
+        CubeListBuilder right = CubeListBuilder.create().texOffs(18, 0).addBox(-15.0F, -1.0F, -1.0F, 16.0F, 2.0F, 2.0F);
+        CubeListBuilder left = CubeListBuilder.create().texOffs(18, 0).mirror().addBox(-1.0F, -1.0F, -1.0F, 16.0F, 2.0F, 2.0F);
+        root.addOrReplaceChild("right_hind_leg", right, PartPose.offset(-4.0F, 15.0F, 2.0F));
+        root.addOrReplaceChild("left_hind_leg", left, PartPose.offset(4.0F, 15.0F, 2.0F));
+        root.addOrReplaceChild("right_middle_hind_leg", right, PartPose.offset(-4.0F, 15.0F, 1.0F));
+        root.addOrReplaceChild("left_middle_hind_leg", left, PartPose.offset(4.0F, 15.0F, 1.0F));
+        root.addOrReplaceChild("right_middle_front_leg", right, PartPose.offset(-4.0F, 15.0F, 0.0F));
+        root.addOrReplaceChild("left_middle_front_leg", left, PartPose.offset(4.0F, 15.0F, 0.0F));
+        root.addOrReplaceChild("right_front_leg", right, PartPose.offset(-4.0F, 15.0F, -1.0F));
+        root.addOrReplaceChild("left_front_leg", left, PartPose.offset(4.0F, 15.0F, -1.0F));
+        return LayerDefinition.create(mesh, 64, 32);
+    }
+
+    @Override
+    public ModelPart root() {
+        return this.root;
+    }
+
+    @Override
+    public void setupAnim(T entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch) {
+        this.head.yRot = netHeadYaw * (float) (Math.PI / 180.0);
+        this.head.xRot = headPitch * (float) (Math.PI / 180.0);
+        this.rightHindLeg.zRot = (float) (-Math.PI / 4);
+        this.leftHindLeg.zRot = (float) (Math.PI / 4);
+        this.rightMiddleHindLeg.zRot = -0.58119464F;
+        this.leftMiddleHindLeg.zRot = 0.58119464F;
+        this.rightMiddleFrontLeg.zRot = -0.58119464F;
+        this.leftMiddleFrontLeg.zRot = 0.58119464F;
+        this.rightFrontLeg.zRot = (float) (-Math.PI / 4);
+        this.leftFrontLeg.zRot = (float) (Math.PI / 4);
+        this.rightHindLeg.yRot = (float) (Math.PI / 4);
+        this.leftHindLeg.yRot = (float) (-Math.PI / 4);
+        this.rightMiddleHindLeg.yRot = (float) (Math.PI / 8);
+        this.leftMiddleHindLeg.yRot = (float) (-Math.PI / 8);
+        this.rightMiddleFrontLeg.yRot = (float) (-Math.PI / 8);
+        this.leftMiddleFrontLeg.yRot = (float) (Math.PI / 8);
+        this.rightFrontLeg.yRot = (float) (-Math.PI / 4);
+        this.leftFrontLeg.yRot = (float) (Math.PI / 4);
+        float hindSwing = -(Mth.cos(limbSwing * 0.6662F * 2.0F + 0.0F) * 0.4F) * limbSwingAmount;
+        float middleHindSwing = -(Mth.cos(limbSwing * 0.6662F * 2.0F + (float) Math.PI) * 0.4F) * limbSwingAmount;
+        float middleFrontSwing = -(Mth.cos(limbSwing * 0.6662F * 2.0F + (float) (Math.PI / 2)) * 0.4F) * limbSwingAmount;
+        float frontSwing = -(Mth.cos(limbSwing * 0.6662F * 2.0F + (float) (Math.PI * 3.0 / 2.0)) * 0.4F) * limbSwingAmount;
+        float hindLift = Math.abs(Mth.sin(limbSwing * 0.6662F + 0.0F) * 0.4F) * limbSwingAmount;
+        float middleHindLift = Math.abs(Mth.sin(limbSwing * 0.6662F + (float) Math.PI) * 0.4F) * limbSwingAmount;
+        float middleFrontLift = Math.abs(Mth.sin(limbSwing * 0.6662F + (float) (Math.PI / 2)) * 0.4F) * limbSwingAmount;
+        float frontLift = Math.abs(Mth.sin(limbSwing * 0.6662F + (float) (Math.PI * 3.0 / 2.0)) * 0.4F) * limbSwingAmount;
+        this.rightHindLeg.yRot += hindSwing;
+        this.leftHindLeg.yRot += -hindSwing;
+        this.rightMiddleHindLeg.yRot += middleHindSwing;
+        this.leftMiddleHindLeg.yRot += -middleHindSwing;
+        this.rightMiddleFrontLeg.yRot += middleFrontSwing;
+        this.leftMiddleFrontLeg.yRot += -middleFrontSwing;
+        this.rightFrontLeg.yRot += frontSwing;
+        this.leftFrontLeg.yRot += -frontSwing;
+        this.rightHindLeg.zRot += hindLift;
+        this.leftHindLeg.zRot += -hindLift;
+        this.rightMiddleHindLeg.zRot += middleHindLift;
+        this.leftMiddleHindLeg.zRot += -middleHindLift;
+        this.rightMiddleFrontLeg.zRot += middleFrontLift;
+        this.leftMiddleFrontLeg.zRot += -middleFrontLift;
+        this.rightFrontLeg.zRot += frontLift;
+        this.leftFrontLeg.zRot += -frontLift;
+    }
+}

@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.sounds.Music;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.world.attribute.AmbientAdditionsSettings;
+import net.minecraft.world.attribute.AmbientMoodSettings;
+import net.minecraft.world.attribute.AmbientParticle;
+import net.minecraft.world.attribute.AmbientSounds;
+import net.minecraft.world.attribute.BackgroundMusic;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeSpecialEffects;
+import org.jspecify.annotations.Nullable;
+
+public final class LegacyBiomeCompat {
+    private static final class PendingAttributes {
+        @Nullable Integer fogColor;
+        @Nullable Integer waterFogColor;
+        @Nullable Integer skyColor;
+        final List<AmbientParticle> particles = new ArrayList<>();
+        @Nullable Holder<SoundEvent> loopSound;
+        @Nullable AmbientMoodSettings moodSound;
+        final List<AmbientAdditionsSettings> additions = new ArrayList<>();
+        @Nullable BackgroundMusic backgroundMusic;
+
+        void applyTo(Biome.BiomeBuilder builder) {
+            if (this.fogColor != null) {
+                builder.setAttribute(EnvironmentAttributes.FOG_COLOR, this.fogColor);
+            }
+            if (this.waterFogColor != null) {
+                builder.setAttribute(EnvironmentAttributes.WATER_FOG_COLOR, this.waterFogColor);
+            }
+            if (this.skyColor != null) {
+                builder.setAttribute(EnvironmentAttributes.SKY_COLOR, this.skyColor);
+            }
+            if (!this.particles.isEmpty()) {
+                builder.setAttribute(EnvironmentAttributes.AMBIENT_PARTICLES, List.copyOf(this.particles));
+            }
+            if (this.loopSound != null || this.moodSound != null || !this.additions.isEmpty()) {
+                builder.setAttribute(
+                    EnvironmentAttributes.AMBIENT_SOUNDS,
+                    new AmbientSounds(Optional.ofNullable(this.loopSound), Optional.ofNullable(this.moodSound), List.copyOf(this.additions))
+                );
+            }
+            if (this.backgroundMusic != null) {
+                builder.setAttribute(EnvironmentAttributes.BACKGROUND_MUSIC, this.backgroundMusic);
+            }
+        }
+    }
+
+    private static final Map<BiomeSpecialEffects.Builder, PendingAttributes> BUILDER_ATTRS =
+        Collections.synchronizedMap(new IdentityHashMap<>());
+    private static final Map<BiomeSpecialEffects, PendingAttributes> EFFECTS_ATTRS =
+        Collections.synchronizedMap(new IdentityHashMap<>());
+
+    private LegacyBiomeCompat() {}
+
+    private static PendingAttributes pending(BiomeSpecialEffects.Builder builder) {
+        synchronized (BUILDER_ATTRS) {
+            return BUILDER_ATTRS.computeIfAbsent(builder, ignored -> new PendingAttributes());
+        }
+    }
+
+    public static BiomeSpecialEffects.Builder fogColor(BiomeSpecialEffects.Builder builder, int color) {
+        pending(builder).fogColor = color;
+        return builder;
+    }
+
+    public static BiomeSpecialEffects.Builder waterFogColor(BiomeSpecialEffects.Builder builder, int color) {
+        pending(builder).waterFogColor = color;
+        return builder;
+    }
+
+    public static BiomeSpecialEffects.Builder skyColor(BiomeSpecialEffects.Builder builder, int color) {
+        pending(builder).skyColor = color;
+        return builder;
+    }
+
+    public static BiomeSpecialEffects.Builder ambientParticle(BiomeSpecialEffects.Builder builder, AmbientParticle particle) {
+        pending(builder).particles.add(particle);
+        return builder;
+    }
+
+    public static BiomeSpecialEffects.Builder ambientParticle(BiomeSpecialEffects.Builder builder, ParticleOptions particle, float probability) {
+        return ambientParticle(builder, new AmbientParticle(particle, probability));
+    }
+
+    public static BiomeSpecialEffects.Builder ambientLoopSound(BiomeSpecialEffects.Builder builder, Holder<SoundEvent> sound) {
+        pending(builder).loopSound = sound;
+        return builder;
+    }
+
+    public static BiomeSpecialEffects.Builder ambientMoodSound(BiomeSpecialEffects.Builder builder, AmbientMoodSettings mood) {
+        pending(builder).moodSound = mood;
+        return builder;
+    }
+
+    public static BiomeSpecialEffects.Builder ambientAdditionsSound(BiomeSpecialEffects.Builder builder, AmbientAdditionsSettings additions) {
+        pending(builder).additions.add(additions);
+        return builder;
+    }
+
+    public static BiomeSpecialEffects.Builder backgroundMusic(BiomeSpecialEffects.Builder builder, @Nullable Music music) {
+        if (music != null) {
+            pending(builder).backgroundMusic = new BackgroundMusic(music);
+        }
+        return builder;
+    }
+
+    public static BiomeSpecialEffects buildEffects(BiomeSpecialEffects.Builder builder) {
+        BiomeSpecialEffects built = builder.build();
+        PendingAttributes attrs;
+        synchronized (BUILDER_ATTRS) {
+            attrs = BUILDER_ATTRS.remove(builder);
+        }
+        if (attrs != null) {
+            synchronized (EFFECTS_ATTRS) {
+                EFFECTS_ATTRS.put(built, attrs);
+            }
+        }
+        return built;
+    }
+
+    public static Biome.BiomeBuilder applySpecialEffects(Biome.BiomeBuilder biomeBuilder, BiomeSpecialEffects effects) {
+        biomeBuilder.specialEffects(effects);
+        PendingAttributes attrs;
+        synchronized (EFFECTS_ATTRS) {
+            attrs = EFFECTS_ATTRS.remove(effects);
+        }
+        if (attrs != null) {
+            attrs.applyTo(biomeBuilder);
+        }
+        return biomeBuilder;
+    }
+
+    public static Optional<Music> getBackgroundMusic(Biome biome) {
+        return Optional.empty();
+    }
+
+    public static boolean warmEnoughToRain(Biome biome, BlockPos pos) {
+        return biome.warmEnoughToRain(pos, 63);
+    }
+
+    public static Biome.Precipitation getPrecipitationAt(Biome biome, BlockPos pos) {
+        return biome.getPrecipitationAt(pos, 63);
+    }
+
+    public static boolean warmEnoughToRain(Biome biome, BlockPos pos, LevelReader level) {
+        return biome.warmEnoughToRain(pos, level.getSeaLevel());
+    }
+
+    public static void addDefaultSeagrass(net.minecraft.world.level.biome.BiomeGenerationSettings.Builder builder) {
+        if (!hasFeature(
+                builder,
+                net.minecraft.world.level.levelgen.GenerationStep.Decoration.VEGETAL_DECORATION,
+                net.minecraft.data.worldgen.placement.AquaticPlacements.SEAGRASS_NORMAL)) {
+            builder.addFeature(
+                net.minecraft.world.level.levelgen.GenerationStep.Decoration.VEGETAL_DECORATION,
+                net.minecraft.data.worldgen.placement.AquaticPlacements.SEAGRASS_NORMAL
+            );
+        }
+    }
+
+    private static boolean hasFeature(
+            net.minecraft.world.level.biome.BiomeGenerationSettings.PlainBuilder builder,
+            net.minecraft.world.level.levelgen.GenerationStep.Decoration step,
+            net.minecraft.resources.ResourceKey<net.minecraft.world.level.levelgen.placement.PlacedFeature> key) {
+        try {
+            java.lang.reflect.Field field =
+                net.minecraft.world.level.biome.BiomeGenerationSettings.PlainBuilder.class.getDeclaredField("features");
+            field.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            List<List<Holder<net.minecraft.world.level.levelgen.placement.PlacedFeature>>> steps =
+                (List<List<Holder<net.minecraft.world.level.levelgen.placement.PlacedFeature>>>) field.get(builder);
+            int idx = step.ordinal();
+            if (idx < steps.size()) {
+                for (Holder<net.minecraft.world.level.levelgen.placement.PlacedFeature> holder : steps.get(idx)) {
+                    if (holder.is(key)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return false;
+    }
+}

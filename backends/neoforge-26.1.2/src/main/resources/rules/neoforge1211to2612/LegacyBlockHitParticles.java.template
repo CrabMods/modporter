@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @ENGINE_ACCESS@;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.particle.ParticleEngine;
+import net.minecraft.client.particle.TerrainParticle;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+/** The old ParticleEngine#crack drew directly, without redispatching a client block-extension hook. */
+public final class LegacyBlockHitParticles {
+    private static final float MARGIN = 0.1F;
+
+    private LegacyBlockHitParticles() {}
+
+    public static void crack(ParticleEngine engine, BlockPos pos, Direction face) {
+        LegacyParticleEngineAccess access = (LegacyParticleEngineAccess) engine;
+        ClientLevel level = access.modporter$particleLevel();
+        BlockState state = level.getBlockState(pos);
+        if (state.getRenderShape() == RenderShape.INVISIBLE || !state.shouldSpawnTerrainParticles()) return;
+
+        Vec3 point = hitPoint(pos, state.getShape(level, pos).bounds(), face, access.modporter$particleRandom());
+        engine.add(new TerrainParticle(level, point.x, point.y, point.z, 0, 0, 0, state, pos)
+            .updateSprite(state, pos).setPower(0.2F).scale(0.6F));
+    }
+
+    private static Vec3 hitPoint(BlockPos pos, AABB bounds, Direction face, RandomSource random) {
+        // The old engine drew all three samples before moving one coordinate out to the hit face.
+        double x = sample(pos.getX(), bounds.minX, bounds.maxX, random);
+        double y = sample(pos.getY(), bounds.minY, bounds.maxY, random);
+        double z = sample(pos.getZ(), bounds.minZ, bounds.maxZ, random);
+        if (face != null) {
+            switch (face) {
+                case WEST -> x = pos.getX() + bounds.minX - MARGIN;
+                case EAST -> x = pos.getX() + bounds.maxX + MARGIN;
+                case DOWN -> y = pos.getY() + bounds.minY - MARGIN;
+                case UP -> y = pos.getY() + bounds.maxY + MARGIN;
+                case NORTH -> z = pos.getZ() + bounds.minZ - MARGIN;
+                case SOUTH -> z = pos.getZ() + bounds.maxZ + MARGIN;
+            }
+        }
+        return new Vec3(x, y, z);
+    }
+
+    private static double sample(int origin, double min, double max, RandomSource random) {
+        return origin + random.nextDouble() * (max - min - 2 * MARGIN) + MARGIN + min;
+    }
+}

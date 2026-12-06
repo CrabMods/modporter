@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.HumanoidModel.ArmPose;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.PartPose;
+import net.minecraft.client.model.geom.builders.CubeDeformation;
+import net.minecraft.client.model.geom.builders.CubeListBuilder;
+import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.model.geom.builders.PartDefinition;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.monster.EnderMan;
+import net.minecraft.world.entity.monster.Giant;
+import net.minecraft.world.entity.monster.skeleton.Bogged;
+import net.minecraft.world.entity.monster.zombie.Zombie;
+import net.minecraft.world.item.Items;
+
+/** 1.21.1 humanoid models needed by layers added to the corresponding vanilla renderers. */
+final class LegacyAdditionalHumanoidModels {
+    private LegacyAdditionalHumanoidModels() {}
+
+    static final class BoggedView extends LegacySkeletonModel<Bogged> {
+        private final ModelPart mushrooms;
+
+        BoggedView() {
+            super(root());
+            mushrooms = head.getChild("mushrooms");
+        }
+
+        private static ModelPart root() {
+            var mesh = createMesh(CubeDeformation.NONE, 0);
+            createDefaultSkeletonMesh(mesh.getRoot());
+            var fungi = mesh.getRoot().getChild("head").addOrReplaceChild("mushrooms", CubeListBuilder.create(), PartPose.ZERO);
+            mushrooms(fungi, "red_mushroom_", 1, 16, 3, -8, 3, false);
+            mushrooms(fungi, "brown_mushroom_", 1, 22, -3, -8, -3, false);
+            mushrooms(fungi, "brown_mushroom_", 3, 28, -2, -1, 4, true);
+            return LayerDefinition.create(mesh, 64, 32).bakeRoot();
+        }
+
+        private static void mushrooms(PartDefinition root, String name, int first, int v, int x, int y, int z, boolean flat) {
+            for (int index = 0; index < 2; index++) {
+                float angle = (float) ((1 + 2 * index) * Math.PI / 4.0);
+                var pose = flat ? PartPose.offsetAndRotation(x, y, z, (float) (-Math.PI / 2), 0, angle)
+                    : PartPose.offsetAndRotation(x, y, z, 0, angle, 0);
+                root.addOrReplaceChild(name + (first + index),
+                    CubeListBuilder.create().texOffs(50, v).addBox(-3, flat ? -4 : -3, 0, 6, 4, 0), pose);
+            }
+        }
+
+        @Override public void prepareMobModel(Bogged entity, float swing, float amount, float tick) {
+            mushrooms.visible = !entity.isSheared();
+            super.prepareMobModel(entity, swing, amount, tick);
+        }
+    }
+
+    static final class DrownedView extends LegacyZombieModel<Zombie> {
+        DrownedView() { super(root()); }
+
+        private static ModelPart root() {
+            var mesh = createMesh(CubeDeformation.NONE, 0);
+            var root = mesh.getRoot();
+            root.addOrReplaceChild("left_arm", CubeListBuilder.create().texOffs(32, 48).addBox(-1, -2, -2, 4, 12, 4), PartPose.offset(5, 2, 0));
+            root.addOrReplaceChild("left_leg", CubeListBuilder.create().texOffs(16, 48).addBox(-2, 0, -2, 4, 12, 4), PartPose.offset(1.9F, 12, 0));
+            return LayerDefinition.create(mesh, 64, 64).bakeRoot();
+        }
+
+        @Override public void prepareMobModel(Zombie entity, float swing, float amount, float tick) {
+            rightArmPose = leftArmPose = ArmPose.EMPTY;
+            if (entity.getItemInHand(InteractionHand.MAIN_HAND).is(Items.TRIDENT) && entity.isAggressive()) {
+                if (entity.getMainArm() == HumanoidArm.RIGHT) rightArmPose = ArmPose.THROW_TRIDENT;
+                else leftArmPose = ArmPose.THROW_TRIDENT;
+            }
+            super.prepareMobModel(entity, swing, amount, tick);
+        }
+
+        @Override public void setupAnim(Zombie entity, float swing, float amount, float age, float yaw, float pitch) {
+            super.setupAnim(entity, swing, amount, age, yaw, pitch);
+            if (leftArmPose == ArmPose.THROW_TRIDENT) pointTrident(leftArm);
+            if (rightArmPose == ArmPose.THROW_TRIDENT) pointTrident(rightArm);
+            if (swimAmount > 0) {
+                float angle = (float) (-4.0 * Math.PI / 5.0);
+                float wave = Mth.sin(0.1F * age);
+                rightArm.xRot = rotlerpRad(swimAmount, rightArm.xRot, angle) + swimAmount * 0.35F * wave;
+                leftArm.xRot = rotlerpRad(swimAmount, leftArm.xRot, angle) - swimAmount * 0.35F * wave;
+                rightArm.zRot = rotlerpRad(swimAmount, rightArm.zRot, -0.15F);
+                leftArm.zRot = rotlerpRad(swimAmount, leftArm.zRot, 0.15F);
+                leftLeg.xRot -= swimAmount * 0.55F * wave;
+                rightLeg.xRot += swimAmount * 0.55F * wave;
+                head.xRot = 0;
+            }
+        }
+
+        private static void pointTrident(ModelPart arm) {
+            arm.xRot = arm.xRot * 0.5F - (float) Math.PI;
+            arm.yRot = 0;
+        }
+    }
+
+    static final class GiantView extends LegacyAbstractZombieModel<Giant> {
+        GiantView() { super(LayerDefinition.create(createMesh(CubeDeformation.NONE, 0), 64, 64).bakeRoot()); }
+        @Override public boolean isAggressive(Giant entity) { return false; }
+    }
+
+    static final class EndermanView extends LegacyHumanoidModel<EnderMan> {
+        EndermanView() { super(root()); }
+
+        private static ModelPart root() {
+            var mesh = createMesh(CubeDeformation.NONE, -14);
+            var root = mesh.getRoot();
+            var headPose = PartPose.offset(0, -13, 0);
+            root.addOrReplaceChild("head", CubeListBuilder.create().texOffs(0, 0).addBox(-4, -8, -4, 8, 8, 8), headPose);
+            root.addOrReplaceChild("hat", CubeListBuilder.create().texOffs(0, 16).addBox(-4, -8, -4, 8, 8, 8, new CubeDeformation(-0.5F)), headPose);
+            root.addOrReplaceChild("body", CubeListBuilder.create().texOffs(32, 16).addBox(-4, 0, -2, 8, 12, 4), PartPose.offset(0, -14, 0));
+            limb(root, "right_arm", false, -5, -12, -2);
+            limb(root, "left_arm", true, 5, -12, -2);
+            limb(root, "right_leg", false, -2, -5, 0);
+            limb(root, "left_leg", true, 2, -5, 0);
+            return LayerDefinition.create(mesh, 64, 32).bakeRoot();
+        }
+
+        private static void limb(PartDefinition root, String name, boolean mirror, float x, float y, float meshY) {
+            root.addOrReplaceChild(name, CubeListBuilder.create().texOffs(56, 0).mirror(mirror).addBox(-1, meshY, -1, 2, 30, 2),
+                PartPose.offset(x, y, 0));
+        }
+
+        @Override public void setupAnim(EnderMan entity, float swing, float amount, float age, float yaw, float pitch) {
+            super.setupAnim(entity, swing, amount, age, yaw, pitch);
+            head.visible = true;
+            body.xRot = 0;
+            body.y = -14;
+            body.z = -0.0F;
+            rightArm.xRot = walk(rightArm);
+            leftArm.xRot = walk(leftArm);
+            rightLeg.xRot = walk(rightLeg);
+            leftLeg.xRot = walk(leftLeg);
+            if (entity.getCarriedBlock() != null) {
+                rightArm.xRot = leftArm.xRot = -0.5F;
+                rightArm.zRot = 0.05F;
+                leftArm.zRot = -0.05F;
+            }
+            rightLeg.z = leftLeg.z = 0;
+            rightLeg.y = leftLeg.y = -5;
+            head.z = -0.0F;
+            head.y = -13;
+            hat.setPos(head.x, head.y, head.z);
+            hat.xRot = head.xRot;
+            hat.yRot = head.yRot;
+            hat.zRot = head.zRot;
+            if (entity.isCreepy()) head.y -= 5;
+            rightArm.setPos(-5, -12, 0);
+            leftArm.setPos(5, -12, 0);
+        }
+
+        private static float walk(ModelPart limb) {
+            return Mth.clamp(limb.xRot * 0.5F, -0.4F, 0.4F);
+        }
+    }
+}

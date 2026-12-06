@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.client.renderer.block.FluidModel;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.Fluids;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ModelEvent;
+import net.neoforged.neoforge.client.event.RegisterFluidModelsEvent;
+import net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtensions;
+import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsEvent;
+import net.neoforged.neoforge.fluids.FluidType;
+import net.neoforged.neoforge.registries.NeoForgeRegistries;
+import org.jspecify.annotations.Nullable;
+@LIBRARY_IMPORTS@
+
+/**
+ * The 26.1.2 FluidModel of every fluid whose type has 1.21.1 client extensions of this mod (or, for this mod's own
+ * fluids, of a linked library). 1.21.1 LiquidBlockRenderer read the extensions' still, flowing and overlay textures
+ * at the drawn position from the blocks atlas (FluidSpriteCache) and multiplied every vertex by the positional
+ * getTintColor; the registered model's CustomFluidRenderer reads them the same way at every tesselation. The model's
+ * own materials are the constant textures (the port proved each accessor), read by 26.1.2 like the 1.21.1 bucket model
+ * read getStillTexture; the tint stays a call into the extensions, and the layer is the 1.21.1 one
+ * (LegacyFluidLayersMixin). A material the 26.1.2 blocks atlas answers differently from the 1.21.1 one fails.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyFluidModels {
+    private static final String NAMESPACE = "@MODID@";
+    private static final Identifier MISSING = MissingTextureAtlasSprite.getLocation();
+    /** Fluid -> the 1.21.1 still, flowing and overlay texture of its registered model. */
+    private static final Map<Fluid, Identifier[]> TEXTURES = new ConcurrentHashMap<>();
+
+    private LegacyFluidModels() {}
+
+    private static boolean own(FluidType type) {
+        Identifier key = NeoForgeRegistries.FLUID_TYPES.getKey(type);
+        return key != null && NAMESPACE.equals(key.getNamespace());
+    }
+
+    /**
+     * 1.21.1 ClientExtensionsManager.earlyInit called every registered fluid type's initializeClient before this event:
+     * every type of this mod's LegacyFluidType, and this mod's types built by a linked library's LegacyFluidType.
+     */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    static void registerClientExtensions(RegisterClientExtensionsEvent event) {
+        for (FluidType type : NeoForgeRegistries.FLUID_TYPES) {
+            if (type instanceof LegacyFluidType source@TYPE_FILTER@) {
+                source.initializeClient(extensions -> event.registerFluidType(extensions, type));
+                continue;
+            }
+@DISPATCH@
+        }
+    }
+
+    /** This mod's extensions, or a linked library's extensions of this mod's fluid; else null. */
+    private static @Nullable LegacyClientFluidTypeExtensions legacy(Fluid fluid, IClientFluidTypeExtensions registered) {
+@FLUID_FILTER@
+        if (registered instanceof LegacyClientFluidTypeExtensions legacy) return legacy;
+@LINKED_EXTENSIONS@
+        return null;
+    }
+
+    private static Identifier texture(@Nullable Identifier texture) {
+        return texture == null ? MISSING : texture;
+    }
+
+    private static @Nullable Identifier presentOverlay(@Nullable Identifier overlay) {
+        if (overlay == null || MISSING.equals(overlay)) return overlay;
+        Identifier resource = Identifier.fromNamespaceAndPath(overlay.getNamespace(), "textures/" + overlay.getPath() + ".png");
+        return net.minecraft.client.Minecraft.getInstance().getResourceManager().getResource(resource).isPresent() ? overlay : null;
+    }
+
+    @SubscribeEvent
+    static void registerFluidModels(RegisterFluidModelsEvent event) {
+        TEXTURES.clear();
+        for (Fluid fluid : BuiltInRegistries.FLUID) {
+            IClientFluidTypeExtensions registered = IClientFluidTypeExtensions.of(fluid);
+            LegacyClientFluidTypeExtensions legacy = legacy(fluid, registered);
+            if (legacy == null) {
+                if (fluid != Fluids.EMPTY && NAMESPACE.equals(BuiltInRegistries.FLUID.getKey(fluid).getNamespace())) {
+                    throw new IllegalStateException("Fluid " + BuiltInRegistries.FLUID.getKey(fluid) + " of this mod has no 1.21.1 client extensions of this mod: " + registered);
+                }
+                continue;
+            }
+            Identifier still = texture(legacy.getStillTexture());
+            Identifier flowing = texture(legacy.getFlowingTexture());
+            Identifier overlay = presentOverlay(legacy.getOverlayTexture());
+            event.register(new FluidModel.Unbaked(new Material(still), new Material(flowing), overlay == null ? null : new Material(overlay),
+                LegacyClientFluidTypeExtensions.tint(legacy), LegacyClientFluidTypeExtensions.renderer(legacy)), fluid);
+            TEXTURES.put(fluid, new Identifier[] { still, flowing, overlay });
+        }
+    }
+
+    @SubscribeEvent
+    static void verify(ModelEvent.BakingCompleted event) {
+        for (Map.Entry<Fluid, Identifier[]> entry : TEXTURES.entrySet()) {
+            FluidModel model = event.getModelManager().getFluidStateModelSet().get(entry.getKey().defaultFluidState());
+            Identifier[] textures = entry.getValue();
+            LegacyAtlases.check(textures[0], model.stillMaterial().sprite());
+            LegacyAtlases.check(textures[1], model.flowingMaterial().sprite());
+            if (textures[2] != null) LegacyAtlases.check(textures[2], model.overlayMaterial().sprite());
+        }
+    }
+}

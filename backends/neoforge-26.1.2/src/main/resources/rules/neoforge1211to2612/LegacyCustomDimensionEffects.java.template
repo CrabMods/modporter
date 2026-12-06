@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.client.Camera;
+import net.minecraft.client.CloudStatus;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.client.renderer.state.level.SkyRenderState;
+import net.minecraft.client.renderer.state.level.WeatherRenderState;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.CustomCloudsRenderer;
+import net.neoforged.neoforge.client.CustomSkyboxRenderer;
+import net.neoforged.neoforge.client.CustomWeatherEffectRenderer;
+import net.neoforged.neoforge.client.event.RegisterCustomEnvironmentEffectRendererEvent;
+import net.neoforged.neoforge.common.world.NeoForgeEnvironmentAttributes;
+import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
+import org.jspecify.annotations.Nullable;
+
+/** 1.21.1 {@code DimensionSpecialEffects} facade bridged to 26.1.2 custom environment effect renderers. */
+public abstract class LegacyCustomDimensionEffects implements CustomSkyboxRenderer, CustomWeatherEffectRenderer, CustomCloudsRenderer {
+    public enum SkyType {
+        NONE,
+        NORMAL,
+        END
+    }
+
+    private static final Map<Identifier, LegacyCustomDimensionEffects> REGISTRY = new ConcurrentHashMap<>();
+    private final float cloudLevel;
+    private final boolean hasGround;
+    private final SkyType skyType;
+    private final boolean forceBrightLightmap;
+    private final boolean constantAmbientLight;
+
+    protected LegacyCustomDimensionEffects(
+        float cloudLevel,
+        boolean hasGround,
+        SkyType skyType,
+        boolean forceBrightLightmap,
+        boolean constantAmbientLight
+    ) {
+        this.cloudLevel = cloudLevel;
+        this.hasGround = hasGround;
+        this.skyType = skyType;
+        this.forceBrightLightmap = forceBrightLightmap;
+        this.constantAmbientLight = constantAmbientLight;
+    }
+
+    public static class OverworldEffects extends LegacyCustomDimensionEffects {
+        public static final int CLOUD_LEVEL = 192;
+
+        public OverworldEffects() {
+            super(192.0F, true, SkyType.NORMAL, false, false);
+        }
+
+        @Override
+        public Vec3 getBrightnessDependentFogColor(Vec3 fogColor, float brightness) {
+            return fogColor.multiply(
+                (double) (brightness * 0.94F + 0.06F),
+                (double) (brightness * 0.94F + 0.06F),
+                (double) (brightness * 0.91F + 0.09F)
+            );
+        }
+
+        @Override
+        public boolean isFoggyAt(int x, int y) {
+            return false;
+        }
+    }
+
+    public static class NetherEffects extends LegacyCustomDimensionEffects {
+        public NetherEffects() {
+            super(Float.NaN, true, SkyType.NONE, false, true);
+        }
+
+        @Override
+        public Vec3 getBrightnessDependentFogColor(Vec3 fogColor, float brightness) {
+            return fogColor;
+        }
+
+        @Override
+        public boolean isFoggyAt(int x, int y) {
+            return true;
+        }
+    }
+
+    public static class EndEffects extends LegacyCustomDimensionEffects {
+        public EndEffects() {
+            super(Float.NaN, false, SkyType.END, true, false);
+        }
+
+        @Override
+        public Vec3 getBrightnessDependentFogColor(Vec3 fogColor, float brightness) {
+            return fogColor.scale(0.15F);
+        }
+
+        @Override
+        public boolean isFoggyAt(int x, int y) {
+            return false;
+        }
+    }
+
+    public static void register(
+        RegisterCustomEnvironmentEffectRendererEvent event,
+        Identifier id,
+        LegacyCustomDimensionEffects effects
+    ) {
+        REGISTRY.put(id, effects);
+        event.registerSkyboxRenderer(id, effects);
+        event.registerWeatherEffectRenderer(id, effects);
+        event.registerCloudRenderer(id, effects);
+    }
+
+    public static @Nullable LegacyCustomDimensionEffects getForType(Identifier id) {
+        return REGISTRY.get(id);
+    }
+
+    public static @Nullable LegacyCustomDimensionEffects forLevel(ClientLevel level) {
+        Identifier sky = level.environmentAttributes().getValue(NeoForgeEnvironmentAttributes.CUSTOM_SKYBOX, BlockPos.ZERO);
+        LegacyCustomDimensionEffects found = sky == null ? null : REGISTRY.get(sky);
+        if (found != null) {
+            return found;
+        }
+        Identifier weather = level.environmentAttributes().getValue(NeoForgeEnvironmentAttributes.CUSTOM_WEATHER_EFFECTS, BlockPos.ZERO);
+        found = weather == null ? null : REGISTRY.get(weather);
+        if (found != null) {
+            return found;
+        }
+        Identifier clouds = level.environmentAttributes().getValue(NeoForgeEnvironmentAttributes.CUSTOM_CLOUDS, BlockPos.ZERO);
+        return clouds == null ? null : REGISTRY.get(clouds);
+    }
+
+    public static Vec3 skyColor(ClientLevel level, Vec3 pos, float partialTick) {
+        int rgb = level.environmentAttributes().getValue(EnvironmentAttributes.SKY_COLOR, pos);
+        return new Vec3(((rgb >> 16) & 0xFF) / 255.0D, ((rgb >> 8) & 0xFF) / 255.0D, (rgb & 0xFF) / 255.0D);
+    }
+
+    public float getCloudHeight() {
+        return this.cloudLevel;
+    }
+
+    public boolean hasGround() {
+        return this.hasGround;
+    }
+
+    public SkyType skyType() {
+        return this.skyType;
+    }
+
+    public boolean forceBrightLightmap() {
+        return this.forceBrightLightmap;
+    }
+
+    public boolean constantAmbientLight() {
+        return this.constantAmbientLight;
+    }
+
+    public void adjustLightmapColors(
+        ClientLevel level,
+        float partialTicks,
+        float skyDarken,
+        float skyLight,
+        float blockLight,
+        int pixelX,
+        int pixelY,
+        org.joml.Vector3f colors
+    ) {
+    }
+
+    public float @Nullable [] getSunriseColor(float timeOfDay, float partialTicks) {
+        return null;
+    }
+
+    public abstract Vec3 getBrightnessDependentFogColor(Vec3 fogColor, float brightness);
+
+    public abstract boolean isFoggyAt(int x, int y);
+
+    public boolean renderClouds(
+        ClientLevel level,
+        int ticks,
+        float partialTick,
+        PoseStack poseStack,
+        double camX,
+        double camY,
+        double camZ,
+        Matrix4f modelViewMatrix,
+        Matrix4f projectionMatrix
+    ) {
+        return false;
+    }
+
+    public boolean renderSky(
+        ClientLevel level,
+        int ticks,
+        float partialTick,
+        Matrix4f modelViewMatrix,
+        Camera camera,
+        Matrix4f projectionMatrix,
+        boolean isFoggy,
+        Runnable setupFog
+    ) {
+        return false;
+    }
+
+    public boolean renderSnowAndRain(
+        ClientLevel level,
+        int ticks,
+        float partialTick,
+        LegacyLightTexture lightTexture,
+        double camX,
+        double camY,
+        double camZ
+    ) {
+        return false;
+    }
+
+    public boolean tickRain(ClientLevel level, int ticks, Camera camera) {
+        return false;
+    }
+
+    @Override
+    public boolean renderSky(
+        LevelRenderState levelRenderState,
+        SkyRenderState skyRenderState,
+        Matrix4fc frustumMatrix,
+        Runnable setupFog
+    ) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
+        if (level == null) {
+            return false;
+        }
+        float partialTick = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        return renderSky(
+            level,
+            (int) levelRenderState.gameTime,
+            partialTick,
+            new Matrix4f(frustumMatrix),
+            mc.gameRenderer.getMainCamera(),
+            new Matrix4f(),
+            false,
+            setupFog
+        );
+    }
+
+    @Override
+    public boolean renderSnowAndRain(
+        LevelRenderState levelRenderState,
+        WeatherRenderState weatherRenderState,
+        MultiBufferSource bufferSource,
+        Vec3 camPos
+    ) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
+        if (level == null) {
+            return false;
+        }
+        float partialTick = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        return renderSnowAndRain(
+            level,
+            (int) levelRenderState.gameTime,
+            partialTick,
+            LegacyLightTexture.INSTANCE,
+            camPos.x(),
+            camPos.y(),
+            camPos.z()
+        );
+    }
+
+    @Override
+    public boolean renderClouds(
+        LevelRenderState levelRenderState,
+        Vec3 camPos,
+        CloudStatus cloudStatus,
+        int cloudRange,
+        float rainLevel,
+        int cloudColor,
+        Matrix4fc modelViewMatrix
+    ) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
+        if (level == null) {
+            return false;
+        }
+        float partialTick = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        return renderClouds(
+            level,
+            (int) levelRenderState.gameTime,
+            partialTick,
+            new PoseStack(),
+            camPos.x(),
+            camPos.y(),
+            camPos.z(),
+            new Matrix4f(modelViewMatrix),
+            new Matrix4f()
+        );
+    }
+}

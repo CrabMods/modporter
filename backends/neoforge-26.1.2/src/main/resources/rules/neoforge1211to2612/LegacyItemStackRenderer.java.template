@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.geom.EntityModelSet;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * The 1.21.1 BlockEntityWithoutLevelRenderer contract a source item renderer subclasses. The
+ * source override draws; the 1.21.1 base only drew vanilla special items, which 26.1.2 draws
+ * through its own special item models.
+ */
+public abstract class LegacyItemStackRenderer implements ResourceManagerReloadListener {
+    protected LegacyItemStackRenderer(BlockEntityRenderDispatcher blockEntityRenderDispatcher, EntityModelSet entityModelSet) {
+    }
+
+    @Override
+    public void onResourceManagerReload(ResourceManager resourceManager) {
+    }
+
+    public abstract void renderByItem(ItemStack stack, ItemDisplayContext displayContext, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay);
+
+    /** 1.21.1 BlockEntityRenderDispatcher.renderItem: the block entity's renderer at partial tick 0, without level checks. */
+    public static <E extends BlockEntity> boolean renderBlockEntity(E blockEntity, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay) {
+        if (!(buffers instanceof LegacyBlockEntityRenderer.Buffers submission)) {
+            throw new IllegalStateException("Legacy block entity item rendering needs migrated item submission buffers");
+        }
+        BlockEntityRenderer<?, ?> found = Minecraft.getInstance().getBlockEntityRenderDispatcher().getRenderer(blockEntity);
+        if (found == null) {
+            return true;
+        }
+        // The dispatcher registered this renderer for the block entity's own type.
+        if (found instanceof LegacyBlockEntityRenderer<?>) {
+            @SuppressWarnings("unchecked")
+            LegacyBlockEntityRenderer<E> legacy = (LegacyBlockEntityRenderer<E>) (Object) found;
+            legacy.render(blockEntity, 0.0F, poseStack, buffers, light, overlay);
+        } else {
+            @SuppressWarnings("unchecked")
+            BlockEntityRenderer<E, BlockEntityRenderState> renderer = (BlockEntityRenderer<E, BlockEntityRenderState>) (Object) found;
+            BlockEntityRenderState state = renderer.createRenderState();
+            renderer.extractRenderState(blockEntity, state, 0.0F, Vec3.ZERO, null);
+            state.lightCoords = light;
+            renderer.submit(state, poseStack, submission.collector(), new CameraRenderState());
+        }
+        return false;
+    }
+}

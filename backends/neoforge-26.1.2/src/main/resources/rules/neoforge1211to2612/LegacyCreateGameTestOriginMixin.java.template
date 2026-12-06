@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.modporter.generated.gametest.mixin;
+
+import com.modporter.generated.gametest.LegacyGameTestCallback;
+import java.util.List;
+import net.minecraft.gametest.framework.GameTestBatch;
+import net.minecraft.gametest.framework.GameTestServer;
+import net.minecraft.util.RandomSource;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Redirect;
+
+@Mixin(GameTestServer.class)
+public abstract class LegacyGameTestOriginMixin {
+    @Shadow private List<GameTestBatch> testBatches;
+
+    @Redirect(method = "startTests(Lnet/minecraft/server/level/ServerLevel;)V",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/util/RandomSource;nextIntBetweenInclusive(II)I"), require = 2)
+    private int modporter$preserveLegacyOrigin(RandomSource random, int minimum, int maximum) {
+        return LegacyGameTestCallback.usesLegacyOrigin(this.testBatches) ? 0 : random.nextIntBetweenInclusive(minimum, maximum);
+    }
+}

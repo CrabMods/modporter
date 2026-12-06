@@ -1,0 +1,6 @@
+{
+  "source": "net/minecraft/world/item/ItemCooldowns.java",
+  "sourceSourceSha256": "0987af110a05ac1542e5a95b05dbff84d021ac8c4ea85efd9a4050e07bdf2a61",
+  "targetSourceSha256": "2f8a0c6c5841d42ba91270e184b2e7c3f15cb703b421556b5cf77089cd7e64d1",
+  "contract": "Source map keyed by Item; target map keyed by Identifier. Registered item ids give a bijection. Read the same native entries and tick counter with source float arithmetic; native id writes preserve the native start/end packet hooks. New per-stack cooldown-group selection is not used by the source by-Item API."
+}

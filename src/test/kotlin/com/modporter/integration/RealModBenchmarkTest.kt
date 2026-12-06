@@ -62,6 +62,7 @@ import kotlin.test.assertEquals
  *   MODPORTER_BENCHMARK_RUNCLIENTWORLD=true
  *                                           run runClientWorld and quick-load the smoke save
  *   MODPORTER_BENCHMARK_LOG_CLEAN=true    fail runtime gates on non-allowlisted WARN lines
+ *   MODPORTER_BENCHMARK_OFFLINE=true      resolve benchmark Gradle tasks from the populated local dependency cache
  *   MODPORTER_BENCHMARK_KEEP_WORK=true    keep temporary sources/outputs for debugging
  *   MODPORTER_BENCHMARK_RUN_ID=id          reserve a unique output root under build/real-mod-benchmark/runs
  *   MODPORTER_BENCHMARK_CASES=a,b         run only the listed manifest ids
@@ -555,10 +556,11 @@ class RealModBenchmarkTest {
                 implementation "local:example:1.0"
             }
         """.trimIndent() + "\n")
+        val configFile = projectDir.resolve("run/config/${"profile-".repeat(24)}/example-common.toml")
         val logFile = tempDir.resolve("target-config-correction.log")
         logFile.writeText("""
             [06:14:06] [modloading-worker-0/DEBUG] [ne.ne.fm.co.ConfigTracker/CONFIG]: Config file example-common.toml for example tracking
-            [06:14:06] [modloading-worker-0/WARN] [ne.ne.fm.co.ConfigTracker/CONFIG]: Configuration file ${projectDir.resolve("run/config/example-common.toml")} is not correct. Correcting
+            [06:14:06] [modloading-worker-0/WARN] [ne.ne.fm.co.ConfigTracker/CONFIG]: Configuration file $configFile is not correct. Correcting
         """.trimIndent() + "\n")
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
@@ -3158,6 +3160,11 @@ class RealModBenchmarkTest {
             }
             .joinToString("\n")
 
+    // Use a populated dependency cache without changing the requested build or runtime checks.
+    private fun benchmarkGradleOfflineArgs(): List<String> =
+        if (System.getenv("MODPORTER_BENCHMARK_OFFLINE").equals("true", ignoreCase = true)) listOf("--offline")
+        else emptyList()
+
     private fun runGradleTask(
         projectDir: Path,
         reportsDir: Path,
@@ -3171,7 +3178,7 @@ class RealModBenchmarkTest {
         val logFile = reportsDir.resolve("$caseId-$task.log")
 
         return runProcess(
-            command + listOf(task) + additionalArguments + listOf("--no-daemon", "--stacktrace"),
+            command + listOf(task) + additionalArguments + listOf("--no-daemon", "--stacktrace") + benchmarkGradleOfflineArgs(),
             projectDir,
             logFile,
             timeoutSeconds,
@@ -3206,7 +3213,7 @@ class RealModBenchmarkTest {
                 "--stacktrace",
                 "--console=plain",
                 "-PminecraftModTestingRuntimeDirectory=$normalizedRuntimeDirectory"
-            ),
+            ) + benchmarkGradleOfflineArgs(),
             MinecraftRuntimeLease.kindForTask(task),
             sessionReceipt = MinecraftRuntimeLease.SessionReceiptContract(
                 runtimeDirectory = normalizedRuntimeDirectory,
@@ -3261,7 +3268,7 @@ class RealModBenchmarkTest {
         val result = runRuntimeProcess(
             MinecraftRuntimeLease.guard(
                 projectDir,
-                command + listOf(task, "--no-daemon", "--stacktrace") + gameTestWorld?.gradleArguments.orEmpty(),
+                command + listOf(task, "--no-daemon", "--stacktrace") + benchmarkGradleOfflineArgs() + gameTestWorld?.gradleArguments.orEmpty(),
                 MinecraftRuntimeLease.kindForTask(task),
                 harnessReceipt
             ),
@@ -4246,6 +4253,8 @@ class RealModBenchmarkTest {
         serverDir.resolve("server.properties").writeText(
             """
             online-mode=false
+            server-ip=127.0.0.1
+            server-port=0
             level-name=$CLIENT_SMOKE_WORLD
             gamemode=creative
             force-gamemode=true
@@ -4687,6 +4696,8 @@ class RealModBenchmarkTest {
             serverProperties.writeText(
                 """
                 online-mode=true
+                server-ip=127.0.0.1
+                server-port=0
                 level-name=world
                 enable-status=false
                 motd=ModPorter benchmark
@@ -4912,7 +4923,8 @@ class RealModBenchmarkTest {
                     return@forEachIndexed
                 }
                 val kind = if (fatal) "fatal" else "warning"
-                findings.add("$kind line ${index + 1}: ${trimmed.take(240)}")
+                val excerpt = if (trimmed.length <= 240) trimmed else trimmed.take(119) + "..." + trimmed.takeLast(118)
+                findings.add("$kind line ${index + 1}: $excerpt")
             }
         }
 

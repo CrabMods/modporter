@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.AxeItem;
+import net.minecraft.world.item.HoeItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.ShovelItem;
+import net.minecraft.world.item.ToolMaterial;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * 1.21.1 `item instanceof TieredItem` and `TieredItem#getTier` (TieredItem 10-19). 1.21.1 TieredItems were the 30 vanilla
+ * swords, shovels, pickaxes, axes and hoes (Items 946-1036, vanilla-1211-items.json) and this mod's tools; 26.1.2 vanilla
+ * tools keep their ToolMaterial only in components, and 26.1.2 AxeItem, ShovelItem and HoeItem no longer store it. This
+ * mod's tools answer from LegacyTieredItem or from the material captured when the item was constructed; 1.21.1 vanilla
+ * tools from the 1.21.1 table (the 26.1.2 ToolMaterial constants WOOD..NETHERITE carry the 1.21.1 Tiers values); the
+ * vanilla tools new in 26.1.2 (copper tools, spears) from their 26.1.2 material (Items, vanilla-2612-tool-materials.json:
+ * platform data, 1.21.1 had no such items). Every other item, including another mod's items, answers null (not tiered):
+ * a held item never stops the caller.
+ */
+public final class LegacyTieredItems {
+    /** The 1.21.1 class a test named; SPEAR marks 26.1.2 spears, tiered for TieredItem tests only. */
+    public enum Kind { TIERED, SWORD, PICKAXE, AXE, SHOVEL, HOE, SPEAR }
+
+    private record Entry(Kind kind, ToolMaterial material) {}
+
+    /** Item does not override equals/hashCode, so this map is keyed by identity. */
+    private static final Map<Item, ToolMaterial> CAPTURED = new ConcurrentHashMap<>();
+    private static volatile @Nullable Map<Item, Entry> vanilla;
+
+    private LegacyTieredItems() {}
+
+    /** Records the 1.21.1 tier of a tool whose 26.1.2 class keeps none; returns the item. */
+    public static <T extends Item> T capture(T item, ToolMaterial material) {
+        CAPTURED.put(item, material);
+        return item;
+    }
+
+    private static Map<Item, Entry> vanilla() {
+        Map<Item, Entry> table = vanilla;
+        if (table == null) {
+            table = new IdentityHashMap<>();
+            @VANILLA_TOOLS@
+            vanilla = table;
+        }
+        return table;
+    }
+
+    private static boolean is(Item item, Kind kind) {
+        return switch (kind) {
+            case TIERED -> true;
+            case AXE -> item instanceof AxeItem;
+            case SHOVEL -> item instanceof ShovelItem;
+            case HOE -> item instanceof HoeItem;
+            case SWORD, PICKAXE, SPEAR -> false;
+        };
+    }
+
+    /** The 1.21.1 tier of [item] when it was an instance of [kind]; null when it was not or had no 1.21.1 identity. */
+    public static @Nullable ToolMaterial tier(Item item, Kind kind) {
+        if (item instanceof LegacyTieredItem tiered) {
+            return kind == Kind.TIERED || (kind == Kind.SWORD && item instanceof LegacySwordItem) ? tiered.getTier() : null;
+        }
+        ToolMaterial captured = CAPTURED.get(item);
+        if (captured != null) {
+            return is(item, kind) ? captured : null;
+        }
+        Entry entry = vanilla().get(item);
+        if (entry != null) {
+            return kind == Kind.TIERED || entry.kind() == kind ? entry.material() : null;
+        }
+        return null;
+    }
+
+    /** 1.21.1 `getTier()` of a tool of this mod. */
+    public static ToolMaterial tierOf(Item item) {
+        ToolMaterial tier = tier(item, Kind.TIERED);
+        if (tier == null) {
+            throw new IllegalStateException("1.21.1 tool " + BuiltInRegistries.ITEM.getKey(item) + " has no captured tier");
+        }
+        return tier;
+    }
+}

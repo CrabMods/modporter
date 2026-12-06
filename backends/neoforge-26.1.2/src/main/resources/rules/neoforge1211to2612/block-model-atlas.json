@@ -1,0 +1,7 @@
+{
+  "legacyTexturePrefix": "item/",
+  "aliasPrefix": "block/modporter_legacy_atlas/",
+  "atlas": "assets/minecraft/atlases/blocks.json",
+  "sourceType": "minecraft:single",
+  "evidence": "1.21.1 blocks atlas included item textures. 26.1.2 separates blocks/items; SimpleModelWrapper rejects item-atlas sprites for block models. SingleFile(resource,sprite) loads the original resource under a disjoint sprite id, preserving its PNG and animation metadata; AtlasManager rejects duplicate sprite ids across atlases. Material.CODEC names a sprite, not an atlas."
+}

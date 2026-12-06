@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.core.Direction;
+
+/**
+ * The NeoForge 21.1 UnbakedGeometryHelper members with a 26.1.2 transport: bakeElementFace (:239-241), one face of
+ * an element baked with the element's bounds, rotation and shade flag.
+ */
+public final class LegacyUnbakedGeometryHelper {
+    private static final LegacyFaceBakery FACE_BAKERY = new LegacyFaceBakery();
+
+    private LegacyUnbakedGeometryHelper() {}
+
+    public static LegacyBakedQuad bakeElementFace(LegacyBlockElement element, LegacyBlockElementFace face, TextureAtlasSprite sprite, Direction direction,
+                                                  ModelBaker.ModelState state) {
+        return FACE_BAKERY.bakeQuad(element.from, element.to, face, sprite, direction, state, element.rotation, element.shade);
+    }
+}

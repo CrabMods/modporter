@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import java.util.Set;
+import net.minecraft.core.Holder;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.clock.ServerClockManager;
+import net.minecraft.world.clock.WorldClock;
+import net.minecraft.world.level.saveddata.WeatherData;
+import net.minecraft.world.level.storage.DerivedLevelData;
+import net.neoforged.neoforge.common.util.ClockAdjustment;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 levels other than the overworld held a {@code DerivedLevelData} over the overworld's data (MinecraftServer.java:357-368),
+ * which ignored every write (DerivedLevelData.java:54-108): {@code ServerLevel#advanceWeatherCycle} and {@code #resetWeatherCycle}
+ * (ServerLevel.java:650-746) and the sleep's {@code setDayTime} (:349-351) changed nothing there, while the reads, random draws,
+ * events and broadcasts still ran. 26.1.2 writes the server-wide {@code WeatherData} from every level that can have weather
+ * (ServerLevel.java:719-761, :811-817) and applies the sleep's clock adjustment to the dimension's default clock (:368-375). For this
+ * mod's own derived levels (a dimension in its namespace or of a dimension type it declares) those writes are skipped again;
+ * every other level keeps 26.1.2's behaviour.
+ */
+@Mixin(ServerLevel.class)
+public abstract class LegacyDerivedLevelMixin {
+    @Unique
+    private static final Set<String> MODPORTER_NAMESPACES = Set.of(@NAMESPACES@);
+    @Unique
+    private static final Set<String> MODPORTER_DIMENSION_TYPES = Set.of(@DIMENSION_TYPES@);
+
+    @WrapOperation(method = {"advanceWeatherCycle", "resetWeatherCycle"}, at = {
+        @At(value = "INVOKE", target = "Lnet/minecraft/world/level/saveddata/WeatherData;setThunderTime(I)V"),
+        @At(value = "INVOKE", target = "Lnet/minecraft/world/level/saveddata/WeatherData;setRainTime(I)V"),
+        @At(value = "INVOKE", target = "Lnet/minecraft/world/level/saveddata/WeatherData;setClearWeatherTime(I)V")}, require = 5)
+    private void modporter$weatherTime(WeatherData weather, int value, Operation<Void> original) {
+        if (!this.modporter$legacyDerived()) {
+            original.call(weather, value);
+        }
+    }
+
+    @WrapOperation(method = {"advanceWeatherCycle", "resetWeatherCycle"}, at = {
+        @At(value = "INVOKE", target = "Lnet/minecraft/world/level/saveddata/WeatherData;setThundering(Z)V"),
+        @At(value = "INVOKE", target = "Lnet/minecraft/world/level/saveddata/WeatherData;setRaining(Z)V")}, require = 4)
+    private void modporter$weatherFlag(WeatherData weather, boolean value, Operation<Void> original) {
+        if (!this.modporter$legacyDerived()) {
+            original.call(weather, value);
+        }
+    }
+
+    @WrapOperation(method = "tick", at = @At(value = "INVOKE",
+        target = "Lnet/neoforged/neoforge/common/util/ClockAdjustment;apply(Lnet/minecraft/world/clock/ServerClockManager;Lnet/minecraft/core/Holder;)V"), require = 1)
+    private void modporter$sleepClock(ClockAdjustment adjustment, ServerClockManager clocks, Holder<WorldClock> clock, Operation<Void> original) {
+        if (!this.modporter$legacyDerived()) {
+            original.call(adjustment, clocks, clock);
+        }
+    }
+
+    /** A level of this mod that holds a vanilla {@code DerivedLevelData}, as 1.21.1 gave every level but the overworld. */
+    @Unique
+    private boolean modporter$legacyDerived() {
+        ServerLevel level = (ServerLevel) (Object) this;
+        if (level.getLevelData() == null || level.getLevelData().getClass() != DerivedLevelData.class) {
+            return false;
+        }
+        if (MODPORTER_NAMESPACES.contains(level.dimension().identifier().getNamespace())) {
+            return true;
+        }
+        return level.dimensionTypeRegistration().unwrapKey().map(key -> MODPORTER_DIMENSION_TYPES.contains(key.identifier().toString())).orElse(false);
+    }
+}

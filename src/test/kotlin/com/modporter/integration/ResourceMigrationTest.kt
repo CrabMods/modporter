@@ -1763,6 +1763,13 @@ class ResourceMigrationTest {
                   "type": "forge:nbt",
                   "item": "resmod:divine_shard",
                   "nbt": "{SMCShardChallenge:7}"
+                },
+                {
+                  "type": "neoforge:nbt",
+                  "item": "minecraft:water_bucket",
+                  "nbt": {
+                    "Purity": -1
+                  }
                 }
               ],
               "result": {
@@ -1777,8 +1784,10 @@ class ResourceMigrationTest {
         assertTrue(result.changes.any { it.ruleId == "res-recipe-partial-nbt-component-ingredient" })
         assertTrue(recipe.contains(""""type": "neoforge:components""""))
         assertTrue(recipe.contains(""""items": "resmod:divine_shard""""))
+        assertTrue(recipe.contains(""""items": "minecraft:water_bucket""""))
         assertTrue(recipe.contains(""""minecraft:custom_data": {"""))
         assertTrue(recipe.contains(""""SMCShardChallenge": 7"""))
+        assertTrue(recipe.contains(""""Purity": -1"""))
         assertFalse(recipe.contains(""""type": "neoforge:nbt""""))
         assertFalse(recipe.contains(""""type": "forge:nbt""""))
     }

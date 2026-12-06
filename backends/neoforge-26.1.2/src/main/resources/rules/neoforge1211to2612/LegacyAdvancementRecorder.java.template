@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import net.minecraft.advancements.Advancement;
+import net.minecraft.advancements.AdvancementHolder;
+import net.minecraft.advancements.AdvancementRequirements;
+import net.minecraft.advancements.AdvancementRewards;
+import net.minecraft.advancements.AdvancementType;
+import net.minecraft.advancements.Criterion;
+import net.minecraft.advancements.DisplayInfo;
+import net.minecraft.core.HolderGetter;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.level.ItemLike;
+
+/**
+ * An Advancement.Builder whose every read is a save during a data run, as ModPorter proved from the source.
+ * 1.21.1 built item predicates while the owning class initialized; 26.1.2 builds them from the data run's item
+ * lookup. Each call is recorded in its source order with its arguments evaluated when the source evaluated them;
+ * only criteria that need the item lookup are deferred. Saving replays every call onto a new Advancement.Builder
+ * with the data run's registries, so the saved advancement equals the one 1.21.1 saved.
+ */
+public final class LegacyAdvancementRecorder {
+    /** A criterion built with the data run's item lookup. */
+    @FunctionalInterface
+    public interface Deferred {
+        Criterion<?> create(HolderGetter<Item> items);
+
+        /** A criterion the source built without a lookup, already evaluated. */
+        static Deferred of(Criterion<?> criterion) {
+            return items -> criterion;
+        }
+    }
+
+    private final List<BiConsumer<Advancement.Builder, HolderLookup.Provider>> steps = new ArrayList<>();
+
+    private LegacyAdvancementRecorder() {
+    }
+
+    public static LegacyAdvancementRecorder advancement() {
+        return new LegacyAdvancementRecorder();
+    }
+
+    public LegacyAdvancementRecorder parent(AdvancementHolder parent) {
+        steps.add((builder, registries) -> builder.parent(parent));
+        return this;
+    }
+
+    @SuppressWarnings("removal")
+    public LegacyAdvancementRecorder parent(Identifier parent) {
+        steps.add((builder, registries) -> builder.parent(parent));
+        return this;
+    }
+
+    /** 1.21.1 DisplayInfo held the icon stack and serialized it when saved; the template is taken at the same point. */
+    public LegacyAdvancementRecorder display(ItemStack icon, Component title, Component description, Identifier background,
+                                             AdvancementType frame, boolean showToast, boolean announceChat, boolean hidden) {
+        steps.add((builder, registries) -> builder.display(ItemStackTemplate.fromNonEmptyStack(icon), title, description, background,
+            frame, showToast, announceChat, hidden));
+        return this;
+    }
+
+    /**
+     * An icon the port built as a template from the source (Neo2612AdvancementIcons). Its patch holds the component edits in
+     * source order; replay drops each one equal to the item's default, as 1.21.1 ItemStack#set/remove did on the stack.
+     */
+    public LegacyAdvancementRecorder display(ItemStackTemplate icon, Component title, Component description, Identifier background,
+                                             AdvancementType frame, boolean showToast, boolean announceChat, boolean hidden) {
+        steps.add((builder, registries) -> builder.display(normalize(icon, registries), title, description, background,
+            frame, showToast, announceChat, hidden));
+        return this;
+    }
+
+    public LegacyAdvancementRecorder display(ItemLike icon, Component title, Component description, Identifier background,
+                                             AdvancementType frame, boolean showToast, boolean announceChat, boolean hidden) {
+        steps.add((builder, registries) -> builder.display(icon, title, description, background, frame, showToast, announceChat, hidden));
+        return this;
+    }
+
+    public LegacyAdvancementRecorder display(DisplayInfo display) {
+        steps.add((builder, registries) -> builder.display(display));
+        return this;
+    }
+
+    /** 1.21.1 built the rewards when this was called. */
+    public LegacyAdvancementRecorder rewards(AdvancementRewards.Builder rewards) {
+        AdvancementRewards built = rewards.build();
+        steps.add((builder, registries) -> builder.rewards(built));
+        return this;
+    }
+
+    public LegacyAdvancementRecorder rewards(AdvancementRewards rewards) {
+        steps.add((builder, registries) -> builder.rewards(rewards));
+        return this;
+    }
+
+    public LegacyAdvancementRecorder addCriterion(String name, Criterion<?> criterion) {
+        steps.add((builder, registries) -> builder.addCriterion(name, criterion));
+        return this;
+    }
+
+    public LegacyAdvancementRecorder addCriterion(String name, Deferred criterion) {
+        steps.add((builder, registries) -> builder.addCriterion(name, criterion.create(registries.lookupOrThrow(Registries.ITEM))));
+        return this;
+    }
+
+    public LegacyAdvancementRecorder requirements(AdvancementRequirements.Strategy strategy) {
+        steps.add((builder, registries) -> builder.requirements(strategy));
+        return this;
+    }
+
+    public LegacyAdvancementRecorder requirements(AdvancementRequirements requirements) {
+        steps.add((builder, registries) -> builder.requirements(requirements));
+        return this;
+    }
+
+    public LegacyAdvancementRecorder sendsTelemetryEvent() {
+        steps.add((builder, registries) -> builder.sendsTelemetryEvent());
+        return this;
+    }
+
+    private Advancement.Builder replay(HolderLookup.Provider registries) {
+        Advancement.Builder builder = Advancement.Builder.advancement();
+        for (BiConsumer<Advancement.Builder, HolderLookup.Provider> step : steps) {
+            step.accept(builder, registries);
+        }
+        return builder;
+    }
+
+    /** Source form: {@code builder.save(output, name)}, with the data run's registries. */
+    public AdvancementHolder save(HolderLookup.Provider registries, Consumer<AdvancementHolder> output, String name) {
+        return replay(registries).save(output, name);
+    }
+
+    /** Source form: {@code builder.save(output, id)}, with the data run's registries. */
+    public AdvancementHolder save(HolderLookup.Provider registries, Consumer<AdvancementHolder> output, Identifier id) {
+        return replay(registries).save(output, id);
+    }
+
+    /**
+     * The template 1.21.1 ItemStack#set/remove would have left: PatchedDataComponentMap keeps a set value only when it differs
+     * from the item's default and a removal only when the item has a default. The defaults are the components 26.1.2 binds
+     * for the item (BuiltInRegistries.DATA_COMPONENT_INITIALIZERS, which NeoForge's default component modifiers extend).
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static ItemStackTemplate normalize(ItemStackTemplate icon, HolderLookup.Provider registries) {
+        if (icon.components().isEmpty()) return icon;
+        DataComponentMap defaults = LegacyDatagenDefaults.components(registries, icon.item().value());
+        DataComponentPatch.Builder patch = DataComponentPatch.builder();
+        for (Map.Entry<DataComponentType<?>, Optional<?>> entry : icon.components().entrySet()) {
+            DataComponentType type = entry.getKey();
+            Object prototype = defaults.get(type);
+            if (entry.getValue().isPresent()) {
+                Object value = entry.getValue().get();
+                if (!Objects.equals(value, prototype)) patch.set(type, value);
+            } else if (prototype != null) {
+                patch.remove(type);
+            }
+        }
+        return new ItemStackTemplate(icon.item(), icon.count(), patch.build());
+    }
+
+}

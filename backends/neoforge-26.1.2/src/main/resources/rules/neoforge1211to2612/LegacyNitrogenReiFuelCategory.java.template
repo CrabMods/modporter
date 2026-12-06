@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.integration.rei.categories.fuel.AbstractFuelCategory (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import java.util.List;
+import me.shedaniel.math.Point;
+import me.shedaniel.math.Rectangle;
+import me.shedaniel.rei.api.client.gui.widgets.Widget;
+import me.shedaniel.rei.api.client.gui.widgets.Widgets;
+import me.shedaniel.rei.api.common.category.CategoryIdentifier;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import org.apache.commons.lang3.mutable.MutableDouble;
+
+public abstract class @CLASS@ extends @RECIPE_CATEGORY@<@FUEL_DISPLAY@> {
+    private final Identifier texture;
+    private final Identifier backgroundTexture;
+
+    public @CLASS@(CategoryIdentifier<@FUEL_DISPLAY@> uid, Identifier texture, Identifier backgroundTexture) {
+        super(
+                "",
+                uid,
+                140,
+                37,
+                (graphics, bounds, mouseX, mouseY, delta) -> graphics.blitSprite(
+                        RenderPipelines.GUI_TEXTURED,
+                        texture,
+                        bounds.x + 1,
+                        bounds.y,
+                        14,
+                        14
+                )
+        );
+        this.texture = texture;
+        this.backgroundTexture = backgroundTexture;
+    }
+
+    public Identifier getTexture() {
+        return this.texture;
+    }
+
+    public Identifier getBackgroundTexture() {
+        return this.backgroundTexture;
+    }
+
+    @Override
+    public List<Widget> setupDisplay(@FUEL_DISPLAY@ display, Rectangle bounds) {
+        List<Widget> widgets = super.setupDisplay(display, bounds);
+        widgets.add(Widgets.createLabel(
+                new Point(bounds.x + 26, bounds.getMaxY() - 15),
+                createBurnTimeText(display.getBurnTime(), display.getUsage().getName())
+        ).color(0xFF404040, 0xFFBBBBBB).noShadow().leftAligned());
+
+        int burnTime = display.getBurnTime();
+        MutableDouble lastTick = new MutableDouble(0.0);
+        Point startPoint = this.startingOffset(bounds);
+        widgets.add(Widgets.wrapRenderer(new Rectangle(startPoint.x + 2, startPoint.y + 4, 14, 14), (graphics, rect, mouseX, mouseY, delta) -> {
+            lastTick.getAndAdd(delta);
+            if (lastTick.getValue() > (double) burnTime) {
+                lastTick.setValue(0.0);
+            }
+            int scissorOffset = (int) Math.round(11.0 * (lastTick.getValue() / (double) burnTime));
+            graphics.blitSprite(RenderPipelines.GUI_TEXTURED, this.getBackgroundTexture(), rect.x - 1, rect.y - 3, 14, 14);
+            int top = rect.y + scissorOffset;
+            graphics.enableScissor(rect.x, top - 3, rect.x + 14, top + 11);
+            graphics.blitSprite(RenderPipelines.GUI_TEXTURED, this.getTexture(), rect.x, rect.y - 3, 14, 14);
+            graphics.disableScissor();
+        }));
+        widgets.add(Widgets.createSlot(new Point(bounds.x + 6, startPoint.y + 18))
+                .entries(display.getInputEntries().get(0))
+                .markInput());
+        return widgets;
+    }
+
+    private static Component createBurnTimeText(int burnTime, Component usage) {
+        return Component.translatable("category.rei.campfire.time", burnTime / 20)
+                .append(" (")
+                .append(usage)
+                .append(")");
+    }
+}

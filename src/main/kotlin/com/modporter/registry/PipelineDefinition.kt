@@ -2,6 +2,7 @@ package com.modporter.registry
 
 import com.modporter.core.pipeline.Pass
 import com.modporter.mapping.MappingDatabase
+import com.modporter.dependencies.PortCandidateCatalog
 import java.nio.file.Path
 
 /**
@@ -12,7 +13,8 @@ data class PipelineOptions(
     val resolveDeps: Boolean = true,
     val addToolCredit: Boolean = false,
     val toolCreditName: String = "ModPorter",
-    val toolCreditUrl: String = "https://github.com/CrabMods/modporter"
+    val toolCreditUrl: String = "https://github.com/CrabMods/modporter",
+    val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY
 )
 
 /**

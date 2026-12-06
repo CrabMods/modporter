@@ -1,0 +1,250 @@
+package com.modporter.routes
+
+import com.github.ajalt.clikt.core.UsageError
+import com.modporter.cli.*
+import com.modporter.core.pipeline.*
+import com.modporter.platforms.*
+import com.modporter.registry.PipelineOptions
+import com.modporter.registry.PipelineRegistry
+import com.modporter.rules.RulePacks
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.*
+import kotlin.test.*
+
+class VersionedMigrationTest {
+    @TempDir lateinit var temp: Path
+    private val forge = PlatformCoordinate.parse("forge@1.20.1")
+    private val neo = PlatformCoordinate.parse("neoforge@1.21.1")
+    private val next = PlatformCoordinate.parse("neoforge@26.1.2")
+
+    private fun mod(name: String, loader: String = "forge"): Path {
+        val root = temp.resolve(name)
+        val source = root.resolve("src/main/java/example/Example.java")
+        source.parent.createDirectories()
+        val namespace = if (loader == "forge") "net.minecraftforge.common.MinecraftForge" else "net.neoforged.neoforge.common.NeoForge"
+        val bus = if (loader == "forge") "MinecraftForge" else "NeoForge"
+        source.writeText("package example; import $namespace; public class Example { void init() { $bus.EVENT_BUS.register(this); } }")
+        return root
+    }
+
+    private fun snapshot(root: Path): Map<String, String> = Files.walk(root).use { files ->
+        files.filter { it.isRegularFile() }.toList().associate { root.relativize(it).toString() to it.readText() }
+    }
+
+    @Test fun `calendar versions are exact IDs and aliases retain the old endpoints`() {
+        assertNotEquals(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "1.21.11"))
+        assertEquals("neoforge@26.1.2", next.toString())
+        assertFailsWith<IllegalArgumentException> { PlatformCoordinate.parse("26.1.2") }
+        assertFailsWith<IllegalArgumentException> { PlatformCoordinate.parse("forge@1.20.1@other") }
+        val route = assertNotNull(MigrationRoutes.get("forge2neo"))
+        assertEquals(forge, route.source)
+        assertEquals(neo, route.target)
+        assertEquals(route.id, PipelineRegistry.get("forge2neo")?.id)
+    }
+
+    @Test fun `planned and missing routes never become executable by graph search`() {
+        val direct = MigrationRoutes.planner.plan(neo, next)
+        assertEquals(RouteStatus.EXPERIMENTAL, direct.steps.single().status)
+        assertFailsWith<IllegalArgumentException> { MigrationEngine.context(direct) }
+        val chain = MigrationRoutes.planner.plan(forge, next)
+        assertEquals(2, chain.steps.size)
+        assertFailsWith<IllegalArgumentException> { chain.requireExecutable() }
+        assertFailsWith<IllegalArgumentException> { MigrationRoutes.planner.plan(next, forge) }
+        assertFailsWith<IllegalArgumentException> { MigrationRoutes.planner.plan(neo, neo) }
+    }
+
+    @Test fun `planner prefers available paths and handles cycles without implying composition support`() {
+        val base = assertNotNull(MigrationRoutes.get("forge2neo"))
+        val second = base.copy(id = "second", from = neo.toString(), to = next.toString(), aliases = emptyList())
+        val directPlanned = base.copy(id = "planned", to = next.toString(), status = RouteStatus.PLANNED, aliases = emptyList())
+        val back = base.copy(id = "back", from = neo.toString(), to = forge.toString(), aliases = emptyList())
+        val plan = RoutePlanner(listOf(directPlanned, base, back, second)).plan(forge, next)
+        assertEquals(listOf(base.id, "second"), plan.steps.map { it.id })
+        assertFailsWith<IllegalArgumentException> { MigrationEngine.context(plan) }
+    }
+
+    @Test fun `inspection requires exact version evidence and rejects explicit conflicts`() {
+        val source = mod("inspect")
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(source).resolve() }
+        source.resolve("gradle.properties").writeText("minecraft_version=1.20.1\n")
+        assertEquals(forge, ProjectInspector.inspect(source).resolve())
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(source).resolve(neo) }
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(source).resolve(PlatformCoordinate("forge", "1.20.4")) }
+    }
+
+    @Test fun `the 1_20_1 NeoGradle forge coordinate uses the Forge migration route`() {
+        val source = mod("legacy-neo-gradle")
+        source.resolve("gradle.properties").writeText("mc_version=1.20.1\nneoforge_version=47.1.106\n")
+        val build = source.resolve("build.gradle")
+        build.writeText("""
+            import net.minecraftforge.gradle.userdev.tasks.JarJar
+            plugins { id 'net.neoforged.gradle' version '[6.0.13, 6.2)' }
+            dependencies {
+                minecraft "net.neoforged:forge:${'$'}{project.mc_version}-${'$'}{project.neoforge_version}"
+            }
+        """.trimIndent())
+        val request = resolveMigrationRequest(source, forge.toString(), neo.toString(), null)
+        assertEquals(forge, request.context.source.coordinate)
+        assertEquals(neo, request.context.target.coordinate)
+
+        build.writeText(build.readText().replace("net.neoforged:forge:", "net.neoforged:neoforge:"))
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(source).resolve(forge) }
+    }
+
+    @Test fun `comments and documentation cannot invent a source platform`() {
+        val source = temp.resolve("comments").createDirectories()
+        source.resolve("build.gradle").writeText("""
+            // plugins { id 'net.neoforged.moddev' }
+            /* minecraft_version = "26.1.2" */
+            repositories { maven { url = 'https://example.org/repo' } }
+        """.trimIndent())
+        val java = source.resolve("src/main/java/Docs.java")
+        java.parent.createDirectories()
+        java.writeText("""
+            class Docs {
+                // import net.minecraftforge.common.MinecraftForge;
+                String doc = "import net.neoforged.neoforge.common.NeoForge;";
+            }
+        """.trimIndent())
+        val result = ProjectInspector.inspect(source)
+        assertTrue(result.modules.single().loaders.isEmpty())
+        assertTrue(result.modules.single().minecraftVersions.isEmpty())
+    }
+
+    @Test fun `author and generated neoforge inputs use build facts without requiring a tool marker`() {
+        for (generated in listOf(false, true)) {
+            val source = mod("neo-$generated", "neoforge")
+            source.resolve("build.gradle").writeText("plugins { id 'net.neoforged.moddev' version '2.0.140' }")
+            source.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+            if (generated) source.resolve("src/main/java/example/Compat.java")
+                .writeText("import net.minecraftforge.legacy.Shim; class Compat {}")
+            assertEquals(neo, ProjectInspector.inspect(source).resolve())
+        }
+    }
+
+    @Test fun `multiple loader modules must be selected explicitly by source directory`() {
+        val root = temp.resolve("multi").createDirectories()
+        val first = mod("multi/forge")
+        val second = mod("multi/neoforge", "neoforge")
+        first.resolve("gradle.properties").writeText("minecraft_version=1.20.1")
+        second.resolve("gradle.properties").writeText("minecraft_version=1.21.1")
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(root).resolve(forge) }
+        assertEquals(forge, ProjectInspector.inspect(first).resolve())
+        assertEquals(neo, ProjectInspector.inspect(second).resolve())
+    }
+
+    @Test fun `neoforge optional fabric API dependency does not invent a second loader`() {
+        val source = mod("neo-with-fabric-api", "neoforge")
+        source.resolve("build.gradle").writeText("""
+            plugins { id 'net.neoforged.moddev' version '2.0.140' }
+            dependencies { compileOnly "net.fabricmc:fabric-loader:0.16.14" }
+        """.trimIndent())
+        source.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+        assertEquals(neo, ProjectInspector.inspect(source).resolve())
+        assertEquals(neo, ProjectInspector.inspect(source).resolve(neo))
+        assertFailsWith<IllegalArgumentException> {
+            ProjectInspector.inspect(source).resolve(PlatformCoordinate("fabric", "1.21.1"))
+        }
+    }
+
+    @Test fun `applied fabric build still conflicts and standalone fabric dependency is detected`() {
+        val mixed = mod("mixed-build", "neoforge")
+        mixed.resolve("build.gradle").writeText("""
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.140'
+                id 'fabric-loom' version '1.10'
+            }
+        """.trimIndent())
+        mixed.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(mixed).resolve(neo) }
+        val fabric = temp.resolve("fabric-api-only").createDirectories()
+        fabric.resolve("build.gradle.kts").writeText("dependencies { implementation(\"net.fabricmc:fabric-loader:0.16.14\") }")
+        fabric.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+        assertEquals(PlatformCoordinate("fabric", "1.21.1"), ProjectInspector.inspect(fabric).resolve())
+    }
+
+    @Test fun `versioned port matches legacy output and reports its exact route`() {
+        val source = mod("source")
+        val before = snapshot(source)
+        val legacy = temp.resolve("legacy")
+        val versioned = temp.resolve("versioned")
+        PortCommand().parse(listOf("--src", "$source", "--out", "$legacy", "--pipeline", "forge2neo", "--offline"))
+        val report = temp.resolve("report.md")
+        PortCommand().parse(listOf("--src", "$source", "--out", "$versioned", "--from", "$forge", "--to", "$neo", "--offline", "--report", "$report"))
+        assertEquals(snapshot(legacy), snapshot(versioned))
+        assertEquals(before, snapshot(source))
+        assertTrue(report.readText().contains("forge-1.20.1-to-neoforge-1.21.1"))
+        assertTrue(report.readText().contains("forge1201-neoforge1211"))
+    }
+
+    @Test fun `planned route and conflicting source fail before creating outputs`() {
+        val source = mod("future", "neoforge")
+        source.resolve("gradle.properties").writeText("minecraft_version=1.21.1")
+        val before = snapshot(source)
+        val output = temp.resolve("must-not-exist")
+        assertFailsWith<UsageError> {
+            PortCommand().parse(listOf("--src", "$source", "--out", "$output", "--from", "$neo", "--to", "$next"))
+        }
+        assertFailsWith<UsageError> {
+            PortCommand().parse(listOf("--src", "$source", "--out", "$output", "--from", "$forge", "--to", "$neo"))
+        }
+        PlanCommand().parse(listOf("--src", "$source", "--to", "$next"))
+        assertFalse(output.exists())
+        assertEquals(before, snapshot(source))
+    }
+
+    @Test fun `endpoint selection requires a target and cannot be mixed with aliases`() {
+        val source = mod("options")
+        assertFailsWith<UsageError> { PortCommand().parse(listOf("--src", "$source", "--from", "$forge")) }
+        assertFailsWith<UsageError> {
+            PortCommand().parse(listOf("--src", "$source", "--from", "$forge", "--to", "$neo", "--pipeline", "forge2neo"))
+        }
+    }
+
+    @Test fun `legacy rules refuse a different source or target profile`() {
+        val route = assertNotNull(MigrationRoutes.get("forge2neo"))
+        val wrong = route.copy(to = next.toString())
+        val context = MigrationContext(wrong, PlatformProfiles.forge1201, PlatformProfiles.get(next))
+        assertFailsWith<IllegalArgumentException> { RulePacks.create(route.rulePacks.single(), context, PipelineOptions()) }
+        assertFailsWith<IllegalArgumentException> { MigrationContext(route, PlatformProfiles.forge1201, PlatformProfiles.get(next)) }
+    }
+
+    @Test fun `pipeline passes receive version context without changing lifecycle contracts`() {
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(forge, neo))
+        var observed: MigrationContext? = null
+        val pass = object : Pass {
+            override val name = "context probe"
+            override val order = 0
+            override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean {
+                observed = context
+                return true
+            }
+            override fun analyze(projectDir: Path) = PassResult(name, emptyList())
+            override fun apply(projectDir: Path) = error("dry run only")
+        }
+        val result = Pipeline(listOf(pass), dryRun = true, migrationContext = context).run(temp)
+        assertSame(context, observed)
+        assertSame(context, result.migrationContext)
+    }
+
+    @Test fun `versioned residual validation selects the applied route on target sources`() {
+        val source = mod("validated", "neoforge")
+        ValidateCommand().parse(listOf("--src", "$source", "--from", "$forge", "--to", "$neo"))
+        assertFailsWith<UsageError> {
+            ValidateCommand().parse(listOf("--src", "$source", "--from", "$neo", "--to", "$next"))
+        }
+    }
+
+    @Test fun `ambiguous aggregate roots cannot send semantic passes to the wrong module`() {
+        val source = mod("aggregate/forge")
+        val root = source.parent
+        root.resolve("build.gradle").writeText("plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' apply false }")
+        source.resolve("build.gradle").writeText("plugins { id 'net.minecraftforge.gradle' }")
+        source.resolve("gradle.properties").writeText("minecraft_version=1.20.1")
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(root).resolve(forge) }
+        assertEquals(forge, ProjectInspector.inspect(source).resolve())
+    }
+}

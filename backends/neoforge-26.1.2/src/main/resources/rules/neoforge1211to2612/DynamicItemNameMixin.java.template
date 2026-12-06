@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @CONTRACT@;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(Item.class)
+abstract class DynamicItemNameMixin {
+    @Inject(method = "getDescriptionId()Ljava/lang/String;", at = @At("HEAD"), cancellable = true)
+    private void modporter$legacyDescriptionId(CallbackInfoReturnable<String> result) {
+        if ((Object) this instanceof LegacyDynamicItemName legacy) result.setReturnValue(legacy.@HOOK@());
+    }
+
+    @Inject(method = "getName(Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/network/chat/Component;",
+        at = @At("HEAD"), cancellable = true)
+    private void modporter$legacyStackName(ItemStack stack, CallbackInfoReturnable<Component> result) {
+        if ((Object) this instanceof LegacyDynamicItemName legacy) {
+            Component suppliedName = stack.getComponentsPatch().get(DataComponentMap.EMPTY, DataComponents.ITEM_NAME);
+            result.setReturnValue(suppliedName != null ? suppliedName : Component.translatable(legacy.@HOOK@()));
+        }
+    }
+}

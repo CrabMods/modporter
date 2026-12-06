@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.neoforged.neoforge.transfer.ResourceHandler;
+import net.neoforged.neoforge.transfer.fluid.FluidResource;
+import net.neoforged.neoforge.transfer.transaction.TransactionContext;
+
+/** The built-in mounted wrappers expose their journaled tank without changing its slot mapping. */
+public interface LegacyMountedFluidHandler extends LegacyFluidHandler {
+    ResourceHandler<FluidResource> mountedNativeStorage();
+
+    @Override
+    default int insert(int slot, FluidResource resource, int amount, TransactionContext transaction) {
+        return mountedNativeStorage().insert(slot, resource, amount, transaction);
+    }
+
+    @Override
+    default int extract(int slot, FluidResource resource, int amount, TransactionContext transaction) {
+        return mountedNativeStorage().extract(slot, resource, amount, transaction);
+    }
+
+    @Override
+    default int insert(FluidResource resource, int amount, TransactionContext transaction) {
+        return mountedNativeStorage().insert(resource, amount, transaction);
+    }
+
+    @Override
+    default int extract(FluidResource resource, int amount, TransactionContext transaction) {
+        return mountedNativeStorage().extract(resource, amount, transaction);
+    }
+}

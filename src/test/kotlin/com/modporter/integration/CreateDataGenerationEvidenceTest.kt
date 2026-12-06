@@ -8,6 +8,7 @@ import com.modporter.core.transforms.build.CopperDataMapMigration
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -23,6 +24,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class CreateDataGenerationEvidenceTest {
+    @TempDir
+    lateinit var tempDir: Path
+
     @Test
     fun `requires generation only for the actual copper data-map rule`() {
         assertFalse(CreateDataGenerationEvidence.required(PipelineResult(emptyList(), dryRun = false)))
@@ -53,6 +57,17 @@ class CreateDataGenerationEvidenceTest {
         assertEquals(CreateDataGenerationEvidence.SCHEMA, receipt["schema"].toString().trim('"'))
         assertEquals("strict-create-test", receipt["runId"].toString().trim('"'))
         assertEquals(2, receipt["files"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun `seals offline datagen and rejects other launcher arguments`() {
+        val offline = fixture()
+        offline.writeRuntimeLease(listOf("--offline"))
+        CreateDataGenerationEvidence.verifyReference(offline.seal(), offline.reportsDir)
+
+        val extra = fixture()
+        extra.writeRuntimeLease(listOf("--offline", "--quiet"))
+        assertFailsWith<IllegalArgumentException> { extra.seal() }
     }
 
     @Test
@@ -110,7 +125,7 @@ class CreateDataGenerationEvidenceTest {
     }
 
     private fun fixture(): Fixture {
-        val root = Files.createTempDirectory("create-data-generation-evidence")
+        val root = Files.createTempDirectory(tempDir, "create-data-generation-evidence")
         val fixture = Fixture(
             modDir = root.resolve("converted"),
             reportsDir = root.resolve("selected-run/reports")
@@ -184,10 +199,10 @@ class CreateDataGenerationEvidenceTest {
             }
         }
 
-        fun writeRuntimeLease() {
+        fun writeRuntimeLease(additionalArguments: List<String> = emptyList()) {
             val projectRoot = modDir.toAbsolutePath().normalize()
             val runtimeDirectory = projectRoot.resolve("run")
-            val source = launcherSource(projectRoot, runtimeDirectory)
+            val source = launcherSource(projectRoot, runtimeDirectory, additionalArguments)
             runDataLauncher = projectRoot.resolve(
                 "build/minecraft-mod-testing/nested-launchers/command-${sha256(source.toByteArray())}.ps1"
             )
@@ -247,14 +262,18 @@ class CreateDataGenerationEvidenceTest {
         private fun jsonString(value: String): String =
             "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
-        private fun launcherSource(projectRoot: Path, runtimeDirectory: Path): String =
-            listOf(
+        private fun launcherSource(
+            projectRoot: Path,
+            runtimeDirectory: Path,
+            additionalArguments: List<String>
+        ): String =
+            (listOf(
                 "runData",
                 "--no-daemon",
                 "--stacktrace",
                 "--console=plain",
                 "-PminecraftModTestingRuntimeDirectory=$runtimeDirectory"
-            ).joinToString(",\n") { "    ${powerShellLiteral(it)}" }.let { arguments ->
+            ) + additionalArguments).joinToString(",\n") { "    ${powerShellLiteral(it)}" }.let { arguments ->
                 """
                     ${'$'}ErrorActionPreference = 'Stop'
                     & 'preflight.ps1' -Guard 'runtime_process_guard.ps1' -ExpectedGuardSha256 'fixture' -Scope ${powerShellLiteral(projectRoot.toString())}

@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.item.equipment.ArmorMaterial;
+import net.minecraft.world.item.equipment.ArmorMaterials;
+import net.minecraft.world.item.equipment.ArmorType;
+import net.minecraft.world.item.equipment.EquipmentAssets;
+
+/**
+ * The 1.21.1 vanilla entries of the removed {@code minecraft:armor_material} registry
+ * ({@code net.minecraft.world.item.ArmorMaterials}) and the registry's name codec over the entries this mod can name.
+ *
+ * <p>Each entry keeps its 1.21.1 registry id and 1.21.1 values. Durability is the multiplier 1.21.1 vanilla gave its
+ * items ({@code ArmorItem.Type#getDurability(m)}); the repair tags hold exactly the 1.21.1 repair ingredient's item.
+ * Seven entries equal the 26.1.2 {@link ArmorMaterials} record they wrap (TURTLE is 26.1.2 TURTLE_SCUTE, ARMADILLO is
+ * ARMADILLO_SCUTE); 26.1.2 NETHERITE raised its BODY defense from 11 to 19 for the new netherite horse armour, so
+ * NETHERITE keeps the 1.21.1 record values with the 26.1.2 asset and repair tag.
+ */
+public final class LegacyArmorMaterials {
+    public static final LegacyArmorMaterial LEATHER = vanilla("leather", () -> ArmorMaterials.LEATHER,
+        List.of(new LegacyArmorMaterial.Layer(Identifier.withDefaultNamespace("leather"), "", true),
+            new LegacyArmorMaterial.Layer(Identifier.withDefaultNamespace("leather"), "_overlay", false)));
+    public static final LegacyArmorMaterial CHAIN = vanilla("chainmail", () -> ArmorMaterials.CHAINMAIL);
+    public static final LegacyArmorMaterial IRON = vanilla("iron", () -> ArmorMaterials.IRON);
+    public static final LegacyArmorMaterial GOLD = vanilla("gold", () -> ArmorMaterials.GOLD);
+    public static final LegacyArmorMaterial DIAMOND = vanilla("diamond", () -> ArmorMaterials.DIAMOND);
+    public static final LegacyArmorMaterial TURTLE = vanilla("turtle", () -> ArmorMaterials.TURTLE_SCUTE);
+    public static final LegacyArmorMaterial NETHERITE = vanilla("netherite", () -> new ArmorMaterial(37, defense(3, 6, 8, 3, 11), 15,
+        SoundEvents.ARMOR_EQUIP_NETHERITE, 3.0F, 0.1F, ItemTags.REPAIRS_NETHERITE_ARMOR, EquipmentAssets.NETHERITE));
+    public static final LegacyArmorMaterial ARMADILLO = vanilla("armadillo", () -> ArmorMaterials.ARMADILLO_SCUTE);
+
+    private static final Map<Identifier, LegacyArmorMaterial> BY_ID = new LinkedHashMap<>();
+
+    static {
+        for (LegacyArmorMaterial material : List.of(LEATHER, CHAIN, IRON, GOLD, DIAMOND, TURTLE, NETHERITE, ARMADILLO)) {
+            BY_ID.put(material.getKey().identifier(), material);
+        }
+@PROJECT_MATERIALS@
+    }
+
+    /**
+     * 1.21.1 {@code BuiltInRegistries.ARMOR_MATERIAL.holderByNameCodec()} over the vanilla entries and this mod's own:
+     * an unknown id fails to decode with the 1.21.1 message.
+     */
+    public static final Codec<LegacyArmorMaterial> CODEC = Identifier.CODEC.comapFlatMap(
+        id -> {
+            LegacyArmorMaterial material = BY_ID.get(id);
+            return material != null ? DataResult.success(material)
+                : DataResult.error(() -> "Unknown registry key in " + LegacyArmorMaterial.REGISTRY + ": " + id);
+        },
+        material -> material.getKey().identifier());
+
+    private LegacyArmorMaterials() {
+    }
+
+    private static LegacyArmorMaterial vanilla(String path, Supplier<ArmorMaterial> value) {
+        return vanilla(path, value, List.of(new LegacyArmorMaterial.Layer(Identifier.withDefaultNamespace(path))));
+    }
+
+    private static LegacyArmorMaterial vanilla(String path, Supplier<ArmorMaterial> value, List<LegacyArmorMaterial.Layer> layers) {
+        return new LegacyArmorMaterial("minecraft", path, value, layers);
+    }
+
+    private static Map<ArmorType, Integer> defense(int helmet, int chestplate, int leggings, int boots, int body) {
+        Map<ArmorType, Integer> defense = new EnumMap<>(ArmorType.class);
+        defense.put(ArmorType.BOOTS, boots);
+        defense.put(ArmorType.LEGGINGS, leggings);
+        defense.put(ArmorType.CHESTPLATE, chestplate);
+        defense.put(ArmorType.HELMET, helmet);
+        defense.put(ArmorType.BODY, body);
+        return defense;
+    }
+}

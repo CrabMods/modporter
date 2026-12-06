@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.component.DataComponentGetter;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.world.item.component.DamageResistant;
+
+/**
+ * 1.21.1 `components.has(DataComponents.FIRE_RESISTANT)`: the Unit marker that Item.Properties#fireResistant set
+ * (Item 1.21.1:419) and ItemStack#canBeHurtBy / ItemEntity#fireImmune read as "immune to #minecraft:is_fire" (ItemStack
+ * 1.21.1:1097, ItemEntity 1.21.1:286). 26.1.2 has no such component: Item.Properties#fireResistant sets
+ * DAMAGE_RESISTANT with the #minecraft:is_fire tag (Item 26.1.2:460-461), which ItemStack#canBeHurtBy reads (1204-1208),
+ * and the 26.1.2 data fixers turn a saved fire_resistant marker into that same component. The marker is present exactly
+ * when the components carry DAMAGE_RESISTANT of the named #minecraft:is_fire tag.
+ */
+public final class LegacyFireResistance {
+    private LegacyFireResistance() {}
+
+    public static boolean has(DataComponentGetter components) {
+        DamageResistant resistant = components.get(DataComponents.DAMAGE_RESISTANT);
+        return resistant != null && resistant.types() instanceof HolderSet.Named<?> named && named.key().equals(DamageTypeTags.IS_FIRE);
+    }
+}

@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Objects;
+import net.minecraft.world.entity.LivingEntity;
+import net.neoforged.neoforge.common.damagesource.DamageContainer;
+
+/** Invocation-scoped state shared by the generated LivingEntity mixin and migrated source entry. */
+public final class LegacyActualHurtFrames {
+    private static final ThreadLocal<Deque<Frame>> FRAMES = new ThreadLocal<>();
+
+    private LegacyActualHurtFrames() {}
+
+    public static final class Frame {
+        private final LivingEntity entity;
+        private DamageContainer container;
+        private float preBlockDamage;
+        private float finalDamage;
+        private boolean preBlockCaptured;
+        private boolean finalDamageCaptured;
+        private boolean active;
+
+        private Frame(LivingEntity entity) {
+            this.entity = entity;
+        }
+    }
+
+    public static Frame open(LivingEntity entity) {
+        Objects.requireNonNull(entity, "entity");
+        Deque<Frame> frames = FRAMES.get();
+        if (frames == null) {
+            frames = new ArrayDeque<>();
+            FRAMES.set(frames);
+        }
+        Frame frame = new Frame(entity);
+        frames.push(frame);
+        return frame;
+    }
+
+    public static void close(Frame frame) {
+        Deque<Frame> frames = FRAMES.get();
+        if (frames == null || frames.peek() != frame) {
+            throw new IllegalStateException("Legacy actuallyHurt frames closed out of order");
+        }
+        frames.pop();
+        if (frames.isEmpty()) {
+            FRAMES.remove();
+        }
+    }
+
+    public static void capturePreBlock(LivingEntity entity, float damage) {
+        Frame frame = requireCurrent(entity);
+        if (frame.preBlockCaptured) {
+            throw new IllegalStateException("Legacy actuallyHurt pre-block damage captured twice");
+        }
+        frame.preBlockDamage = damage;
+        frame.preBlockCaptured = true;
+    }
+
+    public static void activate(LivingEntity entity, DamageContainer container) {
+        Objects.requireNonNull(container, "container");
+        Frame frame = requireCurrent(entity);
+        if (!frame.preBlockCaptured) {
+            throw new IllegalStateException("Legacy actuallyHurt entered before pre-block damage was captured");
+        }
+        if (frame.active && frame.container != container) {
+            throw new IllegalStateException("Legacy actuallyHurt changed the active damage container");
+        }
+        frame.container = container;
+        frame.active = true;
+    }
+
+    public static boolean active(LivingEntity entity, DamageContainer container) {
+        Frame frame = current(entity);
+        return frame != null && frame.active && frame.container == container;
+    }
+
+    public static float finalDamage(LivingEntity entity, DamageContainer container, float nativeDamage) {
+        Frame frame = current(entity);
+        if (frame == null || !frame.active || frame.container != container) {
+            return nativeDamage;
+        }
+        if (frame.finalDamageCaptured) {
+            throw new IllegalStateException("Legacy actuallyHurt final damage captured twice");
+        }
+        frame.finalDamage = container.getNewDamage();
+        frame.finalDamageCaptured = true;
+        return frame.finalDamage;
+    }
+
+    public static float criterionOriginal(LivingEntity entity, DamageContainer container, float nativeDamage) {
+        Frame frame = current(entity);
+        return frame != null && frame.active && frame.container == container ? frame.preBlockDamage : nativeDamage;
+    }
+
+    public static float criterionFinal(LivingEntity entity, DamageContainer container, float nativeDamage) {
+        Frame frame = current(entity);
+        if (frame == null || !frame.active || frame.container != container) {
+            return nativeDamage;
+        }
+        if (!frame.finalDamageCaptured) {
+            throw new IllegalStateException("Legacy actuallyHurt criterion ran before final damage capture");
+        }
+        return frame.finalDamage;
+    }
+
+    static int frameDepth() {
+        Deque<Frame> frames = FRAMES.get();
+        return frames == null ? 0 : frames.size();
+    }
+
+    private static Frame requireCurrent(LivingEntity entity) {
+        Frame frame = current(entity);
+        if (frame == null) {
+            throw new IllegalStateException("Legacy actuallyHurt bridge has no matching hurtServer invocation");
+        }
+        return frame;
+    }
+
+    private static Frame current(LivingEntity entity) {
+        Deque<Frame> frames = FRAMES.get();
+        if (frames == null) {
+            return null;
+        }
+        Frame frame = frames.peek();
+        return frame != null && frame.entity == entity ? frame : null;
+    }
+}

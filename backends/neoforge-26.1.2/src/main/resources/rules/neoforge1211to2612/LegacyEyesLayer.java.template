@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.world.entity.Entity;
+
+/** The 1.21.1 eyes layer: the parent model drawn into the layer's render type at full light without overlay. */
+public abstract class LegacyEyesLayer<T extends Entity, M extends LegacyEntityModel<T>> extends LegacyRenderLayer<T, M> {
+    public LegacyEyesLayer(LegacyRenderLayerParent<T, M> renderer) {
+        super(renderer);
+    }
+
+    @Override
+    public void render(PoseStack poseStack, MultiBufferSource buffers, int packedLight, T entity, float limbSwing, float limbSwingAmount,
+                       float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
+        VertexConsumer buffer = buffers.getBuffer(this.renderType());
+        this.getParentModel().renderToBuffer(poseStack, buffer, 15728640, OverlayTexture.NO_OVERLAY);
+    }
+
+    public abstract RenderType renderType();
+}

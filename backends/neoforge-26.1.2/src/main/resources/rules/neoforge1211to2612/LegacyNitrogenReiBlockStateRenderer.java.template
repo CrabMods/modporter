@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.integration.rei.BlockStateRenderer (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import com.aetherteam.nitrogen.Nitrogen;
+import com.aetherteam.nitrogen.client.renderer.state.BlockStateRenderState;
+import com.aetherteam.nitrogen.recipe.BlockPropertyPair;
+import com.aetherteam.nitrogen.recipe.BlockStateRecipeUtil;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import me.shedaniel.math.Rectangle;
+import me.shedaniel.rei.api.client.entry.renderer.EntryRenderer;
+import me.shedaniel.rei.api.client.gui.compat.GuiGraphics;
+import me.shedaniel.rei.api.client.gui.widgets.Tooltip;
+import me.shedaniel.rei.api.client.gui.widgets.TooltipContext;
+import me.shedaniel.rei.api.common.entry.EntryStack;
+import net.minecraft.ChatFormatting;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+
+public record @CLASS@(BlockPropertyPair... pairs) implements EntryRenderer<ItemStack> {
+    @Override
+    public void render(EntryStack<ItemStack> entry, GuiGraphics graphics, Rectangle bounds, int mouseX, int mouseY, float delta) {
+        BlockPropertyPair pair = this.getMatchingPair(entry.getValue());
+        Minecraft minecraft = Minecraft.getInstance();
+        if (pair.block() != null && minecraft.level != null) {
+            BlockState state = pair.block().defaultBlockState();
+            if (pair.properties().isPresent()) {
+                for (Property.Value<?> propertyValue : pair.properties().get()) {
+                    state = BlockStateRecipeUtil.setHelper(propertyValue, state);
+                }
+            }
+            graphics.submitPictureInPictureRenderState(new BlockStateRenderState(
+                    state,
+                    bounds.x,
+                    bounds.y,
+                    bounds.x + bounds.width,
+                    bounds.y + bounds.height,
+                    graphics.peekScissorStack()
+            ));
+        }
+    }
+
+    @Override
+    public Tooltip getTooltip(EntryStack<ItemStack> entry, TooltipContext context) {
+        Minecraft minecraft = Minecraft.getInstance();
+        Player player = minecraft.player;
+        try {
+            Tooltip tooltip = Tooltip.create();
+            BlockPropertyPair pair = this.getMatchingPair(entry.getValue());
+            Block block = pair.block();
+            Optional<HashSet<Property.Value<?>>> properties = pair.properties();
+            if (block != null) {
+                MutableComponent name = Component.empty()
+                        .append(block.getName())
+                        .withStyle(entry.getValue().getRarity().getStyleModifier());
+                tooltip.add(name);
+                if (context.getFlag().isAdvanced()) {
+                    Identifier key = BuiltInRegistries.BLOCK.getKey(block);
+                    if (block.defaultBlockState().isAir()) {
+                        tooltip.add(Component.literal(key.toString()).withStyle(ChatFormatting.DARK_GRAY));
+                    }
+                }
+                if (player != null && !entry.getValue().getItem().isEnabled(player.level().enabledFeatures())) {
+                    tooltip.add(Component.translatable("item.disabled").withStyle(ChatFormatting.RED));
+                }
+                if (properties.isPresent() && !properties.get().isEmpty()) {
+                    tooltip.add(Component.translatable("gui.@MODID@.jei.properties.tooltip").withStyle(ChatFormatting.GRAY));
+                    for (Property.Value<?> value : properties.get()) {
+                        tooltip.add(Component.literal(value.property().getName() + ": " + value.valueName()).withStyle(ChatFormatting.DARK_GRAY));
+                    }
+                }
+            }
+            return tooltip;
+        } catch (RuntimeException | LinkageError e) {
+            Nitrogen.LOGGER.error("Failed to get tooltip: {}", entry, e);
+            return Tooltip.create(Component.translatable("jei.tooltip.error.crash").withStyle(ChatFormatting.RED));
+        }
+    }
+
+    private BlockPropertyPair getMatchingPair(ItemStack stack) {
+        Map<Block, HashSet<Property.Value<?>>> pairMap = Stream.of(this.pairs)
+                .collect(Collectors.toMap(
+                        BlockPropertyPair::block,
+                        pair -> pair.properties().orElseGet(HashSet::new),
+                        (a, b) -> b
+                ));
+        Block matchingBlock = null;
+        HashSet<Property.Value<?>> matchingProperties = null;
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.level != null) {
+            for (Map.Entry<Block, HashSet<Property.Value<?>>> entry : pairMap.entrySet()) {
+                Block block = entry.getKey();
+                ItemStack candidate = block.getCloneItemStack(minecraft.level, BlockPos.ZERO, block.defaultBlockState(), true, minecraft.player);
+                if (candidate.isEmpty()) {
+                    candidate = new ItemStack(Blocks.STONE);
+                }
+                if (candidate.getItem() == stack.getItem()) {
+                    matchingBlock = block;
+                    matchingProperties = entry.getValue();
+                }
+            }
+        }
+        return BlockPropertyPair.of(matchingBlock, Optional.ofNullable(matchingProperties));
+    }
+}

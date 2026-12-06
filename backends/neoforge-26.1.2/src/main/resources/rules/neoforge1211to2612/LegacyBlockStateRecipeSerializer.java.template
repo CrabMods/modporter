@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.aetherteam.nitrogen.recipe.BlockPropertyPair;
+import com.aetherteam.nitrogen.recipe.BlockStateIngredient;
+import com.aetherteam.nitrogen.recipe.BlockStateRecipeUtil;
+import com.aetherteam.nitrogen.recipe.recipes.AbstractBlockStateRecipe;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.util.Optional;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.resources.Identifier;
+
+/**
+ * Nitrogen 1.21.1-1.1.25's {@code com.aetherteam.nitrogen.recipe.serializer.BlockStateRecipeSerializer}, which
+ * Nitrogen 26.1.2 removed, reproduced member for member from its bytecode. A 26.1.2 RecipeSerializer is a record,
+ * so this class no longer implements it: {@link #modporterNativeSerializer()} registers a record that carries the
+ * codec objects this helper returns, and binds that record to the helper.
+ */
+public class LegacyBlockStateRecipeSerializer<T extends AbstractBlockStateRecipe> {
+    private final AbstractBlockStateRecipe.Factory<T> factory;
+    private final MapCodec<T> mapCodec;
+    private final StreamCodec<RegistryFriendlyByteBuf, T> streamCodec;
+
+    public LegacyBlockStateRecipeSerializer(AbstractBlockStateRecipe.Factory<T> factory) {
+        this.factory = factory;
+        this.mapCodec = RecordCodecBuilder.mapCodec(inst -> inst.group(
+            BlockStateIngredient.CODEC.fieldOf("ingredient").forGetter(AbstractBlockStateRecipe::getIngredient),
+            BlockPropertyPair.CODEC.fieldOf("result").forGetter(AbstractBlockStateRecipe::getResult),
+            Identifier.CODEC.optionalFieldOf("mcfunction").forGetter(AbstractBlockStateRecipe::getFunctionId)
+        ).apply(inst, this.factory::create));
+        this.streamCodec = StreamCodec.of(this::toNetwork, this::fromNetwork);
+    }
+
+    public MapCodec<T> codec() {
+        return this.mapCodec;
+    }
+
+    public StreamCodec<RegistryFriendlyByteBuf, T> streamCodec() {
+        return this.streamCodec;
+    }
+
+    public T fromNetwork(RegistryFriendlyByteBuf buffer) {
+        BlockStateIngredient ingredient = BlockStateIngredient.CONTENTS_STREAM_CODEC.decode(buffer);
+        BlockPropertyPair result = BlockStateRecipeUtil.readPair(buffer);
+        Optional<Identifier> function = buffer.readOptional(FriendlyByteBuf::readIdentifier);
+        return this.factory.create(ingredient, result, function);
+    }
+
+    public void toNetwork(RegistryFriendlyByteBuf buffer, T recipe) {
+        BlockStateIngredient.CONTENTS_STREAM_CODEC.encode(buffer, recipe.getIngredient());
+        BlockStateRecipeUtil.writePair(buffer, recipe.getResult());
+        buffer.writeOptional(recipe.getFunctionId(), FriendlyByteBuf::writeIdentifier);
+    }
+
+    public net.minecraft.world.item.crafting.RecipeSerializer<T> modporterNativeSerializer() {
+        return LegacyRecipeBindings.bind(new net.minecraft.world.item.crafting.RecipeSerializer<>(codec(), streamCodec()), this);
+    }
+}

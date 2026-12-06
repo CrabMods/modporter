@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+
+/**
+ * Saved data persisted with its 1.21.1 compound: NeoForge 1.21.1 SavedData#save(CompoundTag, HolderLookup.Provider)
+ * (SavedData.java:19). Project data extending SavedData extends {@code LegacySavedData}; project data extending a vanilla
+ * saved data class whose 26.1.2 form is a codec (MapItemSavedData) implements this interface with its own 1.21.1 save.
+ */
+public interface LegacyPersistentData {
+    CompoundTag save(CompoundTag tag, HolderLookup.Provider registries);
+}

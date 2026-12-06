@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.screens.recipebook.RecipeUpdateListener;
+import net.minecraft.world.item.crafting.display.RecipeDisplay;
+
+/** 1.21.1 RecipeUpdateListener#getRecipeBookComponent bridge on 26.1.2. */
+public interface LegacyRecipeBookHolder extends RecipeUpdateListener {
+    LegacyRecipeBookComponent getRecipeBookComponent();
+
+    @Override
+    default void fillGhostRecipe(RecipeDisplay display) {
+        LegacyRecipeBookComponent component = this.getRecipeBookComponent();
+        if (component != null) {
+            component.fillGhostRecipe(display);
+        }
+    }
+}

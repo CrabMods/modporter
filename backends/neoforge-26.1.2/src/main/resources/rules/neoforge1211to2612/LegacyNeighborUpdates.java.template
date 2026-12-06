@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+
+public final class LegacyNeighborUpdates {
+    private LegacyNeighborUpdates() {}
+
+    // Keep the 1.21.1 argument evaluation order. The 26.1.2 update has no source position.
+    public static void neighborChanged(Level level, BlockPos position, Block block, BlockPos source) {
+        level.neighborChanged(position, block, null);
+    }
+
+    public static void neighborChanged(Level level, BlockState state, BlockPos position, Block block,
+                                       BlockPos source, boolean moved) {
+        level.neighborChanged(state, position, block, null, moved);
+    }
+}

@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.util.datafix.DataFixTypes;
+import net.minecraft.world.level.saveddata.SavedData;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * NeoForge 1.21.1 SavedData (SavedData.java:15-61): the data writes itself into a compound with
+ * {@link #save(CompoundTag, HolderLookup.Provider)} and its {@link Factory} reads it back. 26.1.2 SavedData
+ * (SavedData.java:3-17) keeps only the dirty flag and is persisted through a SavedDataType codec;
+ * {@code LegacySavedDataStorage} persists this data in its 1.21.1 file with the 1.21.1 compound.
+ */
+public abstract class LegacySavedData extends SavedData implements LegacyPersistentData {
+    /** 1.21.1 SavedData#save(CompoundTag, HolderLookup.Provider) (SavedData.java:19). */
+    @Override
+    public abstract CompoundTag save(CompoundTag tag, HolderLookup.Provider registries);
+
+    /** NeoForge 1.21.1 SavedData.Factory (SavedData.java:54-60); a null type reads the file without data fixing. */
+    public record Factory<T extends SavedData & LegacyPersistentData>(
+        Supplier<T> constructor, BiFunction<CompoundTag, HolderLookup.Provider, T> deserializer, @Nullable DataFixTypes type
+    ) {
+        public Factory(Supplier<T> constructor, BiFunction<CompoundTag, HolderLookup.Provider, T> deserializer) {
+            this(constructor, deserializer, null);
+        }
+    }
+}

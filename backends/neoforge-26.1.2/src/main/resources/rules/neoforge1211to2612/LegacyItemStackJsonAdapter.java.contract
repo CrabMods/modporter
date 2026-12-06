@@ -1,0 +1,42 @@
+// Source reader/writer shapes accepted for carried custom recipe ItemStack fields.
+class LegacyItemStackJsonAdapter {
+    Object serialize(Object stack) {
+        if (stack.isEmpty()) return JsonNull.INSTANCE;
+        return ItemStack.CODEC.encodeStart(JsonOps.INSTANCE, stack).result().orElse(JsonNull.INSTANCE);
+    }
+    Object deserialize(Object json) { return decode(json, "ItemStack"); }
+    Object decode(Object json, String label) {
+        if (json == null || json.isJsonNull()) return ItemStack.EMPTY;
+        JsonElement normalized = normalize(json);
+        var decoded = ItemStack.CODEC.decode(JsonOps.INSTANCE, normalized);
+        return decoded.result()
+            .map(com.mojang.datafixers.util.Pair::getFirst)
+            .orElseThrow(() -> new JsonParseException(
+                "Failed to decode " + label + ": " + decoded.error().map(Object::toString).orElse("unknown codec error")));
+    }
+    Object normalize(Object json) {
+        if (json == null || json.isJsonNull()) return JsonNull.INSTANCE;
+        if (json.isJsonPrimitive() && json.getAsJsonPrimitive().isString()) {
+            JsonObject normalized = new JsonObject();
+            normalized.addProperty("id", json.getAsString());
+            return normalized;
+        }
+        if (!json.isJsonObject()) return json;
+        JsonObject obj = json.getAsJsonObject();
+        if (!obj.has("item") || obj.has("id")) return json;
+        JsonObject normalized = new JsonObject();
+        normalized.add("id", obj.get("item"));
+        copy(obj, normalized, "count");
+        copy(obj, normalized, "components");
+        if (obj.has("nbt")) {
+            JsonObject components = normalized.has("components") && normalized.get("components").isJsonObject()
+                ? normalized.getAsJsonObject("components") : new JsonObject();
+            components.add("minecraft:custom_data", obj.get("nbt"));
+            normalized.add("components", components);
+        }
+        return normalized;
+    }
+    void copy(Object from, Object to, String key) {
+        if (from.has(key)) { to.add(key, from.get(key)); }
+    }
+}

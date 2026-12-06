@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.ArrayDeque;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.world.entity.Entity;
+import org.joml.Quaternionf;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The legacy entity submissions running on the render thread, innermost first. A legacy render body
+ * runs inside the 26.1.2 submit of its renderer; what 1.21.1 read from the dispatcher during the
+ * render (camera orientation) and what 1.21.1 EntityRenderer.render drew (leash, name tag) come from
+ * the active submission.
+ */
+public final class LegacySubmissions {
+    private static final ArrayDeque<Active> ACTIVE = new ArrayDeque<>();
+
+    private LegacySubmissions() {
+    }
+
+    /**
+     * A running legacy render body. The camera is null for a 1.21.1 layer on a 26.1.2 vanilla renderer (LegacyVanillaLayers):
+     * a 26.1.2 layer's submit receives no camera state.
+     */
+    public record Active(EntityRenderState state, Entity entity, SubmitNodeCollector collector, @Nullable CameraRenderState camera,
+                         LegacyEntityBuffers buffers) {
+    }
+
+    /**
+     * The render state of a legacy renderer: its submit runs the 1.21.1 render body with this yaw (the extracted
+     * {@code lerp(partialTick, yRotO, yRot)}, or the yaw a 1.21.1 dispatcher render passed: LegacyEntityDispatcher).
+     */
+    public interface Yawed {
+        void modporterYaw(float yaw);
+    }
+
+    /** Draws the 26.1.2 name display of a state with the given pose; a renderer passes its protected submitNameDisplay. */
+    public interface NameDisplay {
+        void submit(EntityRenderState state, PoseStack poseStack, SubmitNodeCollector collector, CameraRenderState camera);
+    }
+
+    static Active push(EntityRenderState state, Entity entity, SubmitNodeCollector collector, @Nullable CameraRenderState camera, LegacyEntityBuffers buffers) {
+        Active active = new Active(state, entity, collector, camera, buffers);
+        ACTIVE.push(active);
+        return active;
+    }
+
+    static void pop(Active active) {
+        if (ACTIVE.peek() != active) {
+            throw new IllegalStateException("Legacy entity submissions closed out of order");
+        }
+        ACTIVE.pop();
+    }
+
+    public static Active current() {
+        Active active = ACTIVE.peek();
+        if (active == null) {
+            throw new IllegalStateException("No legacy entity render body is running");
+        }
+        return active;
+    }
+
+    public static @Nullable Active currentOrNull() {
+        return ACTIVE.peek();
+    }
+
+    /** The camera of a caller's active entity submission, when the buffers identify that submission. */
+    public static @Nullable CameraRenderState cameraFor(MultiBufferSource buffers) {
+        Active active = ACTIVE.peek();
+        return active != null && active.buffers() == buffers ? submitCamera(active) : null;
+    }
+
+    /** The camera states of the running 26.1.2 LivingEntityRenderer#submit calls, innermost first (LegacyLivingSubmitCamera). */
+    private static final ArrayDeque<CameraRenderState> LIVING_CAMERAS = new ArrayDeque<>();
+    /** Stands for a null camera state handed to a submit (an ArrayDeque holds no null). */
+    private static final CameraRenderState NO_CAMERA = new CameraRenderState();
+
+    public static void enterLivingSubmit(@Nullable CameraRenderState camera) {
+        LIVING_CAMERAS.push(camera == null ? NO_CAMERA : camera);
+    }
+
+    public static void exitLivingSubmit() {
+        LIVING_CAMERAS.pop();
+    }
+
+    /**
+     * The camera state the submit running [active] received: its own (a legacy renderer's submit), else that of the innermost
+     * running 26.1.2 LivingEntityRenderer#submit (a 1.21.1 layer on a vanilla renderer runs inside it); null when unknown.
+     */
+    static @Nullable CameraRenderState submitCamera(Active active) {
+        if (active.camera() != null) {
+            return active.camera();
+        }
+        CameraRenderState camera = LIVING_CAMERAS.peek();
+        return camera == NO_CAMERA ? null : camera;
+    }
+
+    /**
+     * The camera state of the innermost running 26.1.2 LivingEntityRenderer#submit or AvatarRenderer#submit (LegacyLivingSubmitCamera,
+     * LegacyAvatarSubmitCamera): the submit posting a render event; null when none runs or it got none.
+     */
+    static @Nullable CameraRenderState livingCamera() {
+        CameraRenderState camera = LIVING_CAMERAS.peek();
+        return camera == NO_CAMERA ? null : camera;
+    }
+
+    /** The orientation 1.21.1 EntityRenderDispatcher.cameraOrientation() answered during the active render. */
+    public static Quaternionf cameraOrientation() {
+        CameraRenderState camera = current().camera();
+        if (camera == null) {
+            throw new IllegalStateException("A legacy layer on a vanilla renderer has no camera state");
+        }
+        return camera.orientation;
+    }
+
+    /** The submission a legacy render body may draw into: its own entity and buffers. */
+    static Active own(@Nullable Active active, Entity entity, MultiBufferSource buffers) {
+        if (active == null || active.entity() != entity || active.buffers() != buffers) {
+            throw new IllegalStateException("Legacy entity render body ran outside its own submission");
+        }
+        return active;
+    }
+
+    /**
+     * 1.21.1 EntityRenderer.render: the leash, then the name tag with the light passed to the render
+     * body, both as 26.1.2 features at the current pose.
+     */
+    static void leashAndName(Active active, PoseStack poseStack, int packedLight, NameDisplay names) {
+        EntityRenderState state = active.state();
+        if (state.leashStates != null) {
+            for (EntityRenderState.LeashState leash : state.leashStates) {
+                active.collector().submitLeash(poseStack, leash);
+            }
+        }
+        int extractedLight = state.lightCoords;
+        state.lightCoords = packedLight;
+        try {
+            names.submit(state, poseStack, active.collector(), active.camera());
+        } finally {
+            state.lightCoords = extractedLight;
+        }
+    }
+}

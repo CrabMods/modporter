@@ -1,0 +1,30 @@
+private record DrainState(Fluid fluid, @JOURNAL@.SearchQueue.State queue, boolean valid,
+                          Set<BlockPos> validationSet, List<BlockPosEntry> validationFrontier,
+                          Set<BlockPos> validationVisited, Set<BlockPos> newValidationSet) {}
+
+private final @TRANSACTION@.SnapshotJournal<DrainState> drainJournal = new @TRANSACTION@.SnapshotJournal<>() {
+    @Override protected DrainState createSnapshot() {
+        return new DrainState(fluid, queue.snapshot(), isValid, Set.copyOf(validationSet), List.copyOf(validationFrontier),
+            Set.copyOf(validationVisited), Set.copyOf(newValidationSet));
+    }
+
+    @Override protected void revertToSnapshot(DrainState state) {
+        fluid = state.fluid();
+        queue.restore(state.queue());
+        isValid = state.valid();
+        validationSet.clear();
+        validationSet.addAll(state.validationSet());
+        validationFrontier.clear();
+        validationFrontier.addAll(state.validationFrontier());
+        validationVisited.clear();
+        validationVisited.addAll(state.validationVisited());
+        newValidationSet.clear();
+        newValidationSet.addAll(state.newValidationSet());
+    }
+};
+
+@Override protected void modporterSnapshotSearch() {
+    super.modporterSnapshotSearch();
+    var transaction = @TRANSACTION@.Transaction.getCurrentOpenedTransaction();
+    if (transaction != null) drainJournal.updateSnapshots(transaction);
+}

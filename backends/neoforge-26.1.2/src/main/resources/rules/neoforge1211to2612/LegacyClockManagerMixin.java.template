@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Holder;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.clock.ClockTimeMarker;
+import net.minecraft.world.clock.ServerClockManager;
+import net.minecraft.world.clock.WorldClock;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * The project's legacy clocks on the server (round 14 design D): reads return the holder level's 1.21.1 day time (its data class's own,
+ * which reads the overworld clock while the project's sync predicate holds); /time set, add and markers and the sleep adjustment write
+ * it through the data class's 1.21.1 setter without a packet (1.21.1 TimeCommand.java:60-74 and ServerLevel#setDayTime wrote level data
+ * silently; the time reached clients with the 20-tick sync); pause and rate do not apply (1.21.1 had neither for this time). Every
+ * other clock keeps 26.1.2's behaviour (ServerClockManager.java:83-160).
+ */
+@Mixin(ServerClockManager.class)
+public abstract class LegacyClockManagerMixin {
+    @Shadow
+    private MinecraftServer server;
+
+    @Inject(method = "getTotalTicks", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$legacyTicks(Holder<WorldClock> clock, CallbackInfoReturnable<Long> callback) {
+        if (this.server != null && @CLOCKS@.isLegacy(clock)) {
+            @CLOCKS@.totalTicks(this.server, clock).ifPresent(callback::setReturnValue);
+        }
+    }
+
+    @Inject(method = "setTotalTicks", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$legacySet(Holder<WorldClock> clock, long totalTicks, CallbackInfo callback) {
+        if (@CLOCKS@.isLegacy(clock)) {
+            @CLOCKS@.setTotalTicks(this.server, clock, totalTicks);
+            callback.cancel();
+        }
+    }
+
+    /** 1.21.1 TimeCommand#addTime (TimeCommand.java:70-74): {@code setDayTime(getDayTime() + time)}. */
+    @Inject(method = "addTicks", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$legacyAdd(Holder<WorldClock> clock, int ticks, CallbackInfo callback) {
+        if (@CLOCKS@.isLegacy(clock)) {
+            @CLOCKS@.setTotalTicks(this.server, clock, ((ServerClockManager) (Object) this).getTotalTicks(clock) + ticks);
+            callback.cancel();
+        }
+    }
+
+    @Inject(method = "moveToTimeMarker", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$legacyMarker(Holder<WorldClock> clock, ResourceKey<ClockTimeMarker> marker, CallbackInfoReturnable<Boolean> callback) {
+        if (@CLOCKS@.isLegacy(clock)) {
+            callback.setReturnValue(@CLOCKS@.moveToTimeMarker(this.server, clock, marker));
+        }
+    }
+
+    @Inject(method = "setPaused", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$legacyPause(Holder<WorldClock> clock, boolean paused, CallbackInfo callback) {
+        if (@CLOCKS@.isLegacy(clock)) {
+            callback.cancel();
+        }
+    }
+
+    @Inject(method = "setRate", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$legacyRate(Holder<WorldClock> clock, float rate, CallbackInfo callback) {
+        if (@CLOCKS@.isLegacy(clock)) {
+            callback.cancel();
+        }
+    }
+}

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.Identifier;
+
+/** Preserve Catnip's 1.21.1 string encoding and its parsing of missing or invalid values. */
+public final class LegacyCatnipIdentifiers {
+    private LegacyCatnipIdentifiers() {}
+
+    public static Identifier readResourceLocation(CompoundTag tag, String key) {
+        return Identifier.parse(tag.getStringOr(key, ""));
+    }
+
+    public static void writeResourceLocation(CompoundTag tag, String key, Identifier identifier) {
+        tag.putString(key, identifier.toString());
+    }
+}

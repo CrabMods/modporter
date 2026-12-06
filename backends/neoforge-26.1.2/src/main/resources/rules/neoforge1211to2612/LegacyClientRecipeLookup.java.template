@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeMap;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.level.Level;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.RecipesReceivedEvent;
+import net.neoforged.neoforge.client.network.event.RegisterClientPayloadHandlersEvent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The client copy of the server's recipes for one connection, as 1.21.1 ClientPacketListener kept it.
+ * The server's recipe order arrives during OnDatapackSyncEvent, before the NeoForge recipe payload of the same sync.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyClientRecipeLookup {
+    /** [values]: every received recipe in the payload's order, the server's RecipeMap#values (recipe-id) order. */
+    private record Snapshot(ClientPacketListener connection, RecipeMap recipes, Set<RecipeType<?>> types, Collection<RecipeHolder<?>> values) {}
+    private record Pending(@Nullable ClientPacketListener connection, LegacyRecipeLookup.RecipeOrder order) {}
+
+    private static volatile @Nullable Snapshot current;
+    private static volatile @Nullable Pending pending;
+
+    private LegacyClientRecipeLookup() {}
+
+    static LegacyRecipeLookup lookup(Level level) {
+        if (!(level instanceof ClientLevel)) {
+            throw new IllegalStateException("1.21.1 Level#getRecipeManager on client-side " + level.getClass().getName() + " has no 26.1.2 recipe source");
+        }
+        return lookupConnection(Minecraft.getInstance().getConnection());
+    }
+
+    public static LegacyRecipeLookup of(ClientPacketListener connection) {
+        return lookupConnection(Objects.requireNonNull(connection));
+    }
+
+    private static LegacyRecipeLookup lookupConnection(@Nullable ClientPacketListener connection) {
+        Snapshot snapshot = current;
+        if (snapshot == null || snapshot.connection() != connection) {
+            return new LegacyRecipeLookup(RecipeMap.EMPTY, null);
+        }
+        return new LegacyRecipeLookup(snapshot.recipes(), snapshot.types(), snapshot.values());
+    }
+
+    @SubscribeEvent
+    public static void registerHandlers(RegisterClientPayloadHandlersEvent event) {
+        event.register(LegacyRecipeLookup.RecipeOrder.TYPE, (payload, context) -> pending = new Pending(Minecraft.getInstance().getConnection(), payload));
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void received(RecipesReceivedEvent event) {
+        ClientPacketListener connection = Minecraft.getInstance().getConnection();
+        Pending order = pending;
+        pending = null;
+        if (connection == null) {
+            current = null;
+            return;
+        }
+        if (order == null || order.connection() != connection) {
+            if (!event.getRecipeTypes().isEmpty()) {
+                throw new IllegalStateException("Recipes arrived without the server's recipe order");
+            }
+            // A server without NeoForge recipe content: no recipe type is readable on this connection.
+            current = new Snapshot(connection, RecipeMap.EMPTY, Set.of(), RecipeMap.EMPTY.values());
+            return;
+        }
+        current = new Snapshot(connection, ordered(event.getRecipeMap(), event.getRecipeTypes(), order.order()), Set.copyOf(event.getRecipeTypes()),
+            event.getRecipeMap().values());
+    }
+
+    @SubscribeEvent
+    public static void loggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        current = null;
+        pending = null;
+    }
+
+    private static RecipeMap ordered(RecipeMap received, Set<RecipeType<?>> types, LegacyRecipeLookup.RecipeOrder order) {
+        Map<RecipeType<?>, List<RecipeHolder<?>>> byType = new LinkedHashMap<>();
+        for (RecipeHolder<?> holder : received.values()) {
+            byType.computeIfAbsent(holder.value().getType(), ignored -> new ArrayList<>()).add(holder);
+        }
+        for (LegacyRecipeLookup.TypeOrder typeOrder : order.types()) {
+            if (!types.contains(typeOrder.recipeType())) {
+                continue;
+            }
+            List<RecipeHolder<?>> holders = byType.getOrDefault(typeOrder.recipeType(), List.of());
+            Set<ResourceKey<Recipe<?>>> seen = new HashSet<>();
+            List<RecipeHolder<?>> sorted = new ArrayList<>(holders.size());
+            for (ResourceKey<Recipe<?>> id : typeOrder.ids()) {
+                RecipeHolder<?> holder = received.byKey(id);
+                if (holder == null || holder.value().getType() != typeOrder.recipeType() || !seen.add(id)) {
+                    throw new IllegalStateException("Server recipe order does not match the received recipes: " + id.identifier());
+                }
+                sorted.add(holder);
+            }
+            if (sorted.size() != holders.size()) {
+                throw new IllegalStateException("Server recipe order does not match the received recipes of a type");
+            }
+            byType.put(typeOrder.recipeType(), sorted);
+        }
+        List<RecipeHolder<?>> all = new ArrayList<>();
+        byType.values().forEach(all::addAll);
+        return RecipeMap.create(all);
+    }
+}

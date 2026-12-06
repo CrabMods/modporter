@@ -7,9 +7,14 @@ has no private-framework dependency:
   lease, launches one declared process topology, optionally validates an
   explicitly requested harness contract, and seals an immutable outer receipt.
 - `scripts/runtime_process_inventory.ps1` finds Java Minecraft runtimes scoped
-  to a canonical game directory. It also inspects bounded absolute local Java
+  to a canonical game directory. It also inspects bounded local Java
   `@argument` files because ModDevGradle may put the launch target and game
-  directory there instead of on the visible command line.
+  directory there instead of on the visible command line. Relative argument
+  files resolve against a read-only native process-directory observation,
+  with process-command-line and directory stability checks. The Windows
+  reader opens a process for query/read access only; if it cannot verify
+  the process context, the launch is refused. An unrelated server in another
+  directory continues running.
 - `gradle/modporter-testing.gradle` guards direct runtime tasks with the same
   file lease and scoped inventory. Its `modporterTestingEnsure` task runs
   `python scripts/run_gradle.py ensure`, and it exposes the compatibility alias

@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import java.util.Optional;
+import net.minecraft.core.Holder;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.clock.ServerClockManager;
+import net.minecraft.world.clock.WorldClock;
+import net.minecraft.world.level.gamerules.GameRules;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 NeoForge counted TIME_SINCE_REST in a waking tick only when the level's day time had changed since the last count or
+ * doDaylightCycle was off (Player.java:300-304, with NeoForge's default day time fraction 0); 26.1.2 NeoForge counts by the default
+ * clock's rate (ServerPlayer.java:689-710). In a level holding a legacy clock the 1.21.1 rule applies again (round 14 design D, lead
+ * decision 1): the {@code defaultClock.isEmpty()} test of the waking branch (:692) answers true exactly when 1.21.1 counted, so the first
+ * branch counts once, and false otherwise, which reaches the rate branch with ADVANCE_TIME on and a rate of 0. Every other level keeps
+ * 26.1.2's count and only records the day time 1.21.1 would have recorded (the overworld's), as the 1.21.1 field was the player's.
+ */
+@Mixin(ServerPlayer.class)
+public abstract class LegacyClockRestMixin {
+    /** 1.21.1 Player.java:200: {@code lastDayTimeTick = -1L}. */
+    @Unique
+    private long modporter$lastDayTimeTick = -1L;
+
+    @WrapOperation(method = "doTick", at = @At(value = "INVOKE", target = "Ljava/util/Optional;isEmpty()Z"), require = 1)
+    private boolean modporter$restCount(Optional<?> defaultClock, Operation<Boolean> original) {
+        ServerLevel level = ((ServerPlayer) (Object) this).level();
+        if (!@CLOCKS@.legacy(level)) {
+            this.modporter$lastDayTimeTick = level.getOverworldClockTime();
+            return original.call(defaultClock);
+        }
+        long dayTime = level.getDefaultClockTime();
+        boolean count = !level.getGameRules().get(GameRules.ADVANCE_TIME) || dayTime != this.modporter$lastDayTimeTick;
+        if (count) {
+            this.modporter$lastDayTimeTick = dayTime;
+        }
+        return count;
+    }
+
+    @WrapOperation(method = "doTick", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/clock/ServerClockManager;getRate(Lnet/minecraft/core/Holder;)F"), require = 1)
+    private float modporter$restRate(ServerClockManager clocks, Holder<WorldClock> clock, Operation<Float> original) {
+        return @CLOCKS@.isLegacy(clock) ? 0.0F : original.call(clocks, clock);
+    }
+}

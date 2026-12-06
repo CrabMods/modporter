@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import net.minecraft.client.resources.model.cuboid.ItemTransforms;
+import net.minecraft.resources.Identifier;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A 1.21.1 BlockModel that custom geometry built in code only to resolve its parents: the port proves its only use is
+ * resolveParents with the model getter ModelBakery handed the geometry's resolveParents. 1.21.1
+ * BlockModel(parentLocation, elements, textures, ambientOcclusion, guiLight, transforms, overrides) kept the values;
+ * resolveParents (BlockModel :165-207) linked the parent and the parent's own chain, then resolved its override models.
+ */
+public final class LegacyBlockModel implements ModelBaker.UnbakedModel {
+    private final @Nullable Identifier parentLocation;
+
+    public LegacyBlockModel(@Nullable Identifier parentLocation, List<?> elements, Map<String, ?> textures, @Nullable Boolean ambientOcclusion,
+                            @Nullable Object guiLight, @Nullable ItemTransforms transforms, List<?> overrides) {
+        if (!overrides.isEmpty()) {
+            throw new IllegalStateException("1.21.1 BlockModel built in code with item overrides, whose models its resolveParents resolved too, has no transport");
+        }
+        this.parentLocation = parentLocation;
+    }
+
+    /** 1.21.1 BlockModel#resolveParents: the parent and, through it, the parent's chain become 26.1.2 dependencies. */
+    public void resolveParents(Function<Identifier, ModelBaker.UnbakedModel> getter) {
+        if (this.parentLocation != null) LegacyGeometries.resolveParentChain(getter, this.parentLocation);
+    }
+}

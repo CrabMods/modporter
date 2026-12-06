@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import net.minecraft.client.resources.model.UnbakedModel;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.ItemDisplayContext;
+import org.joml.Vector3f;
+
+/** Common source supertype of the generated block and item model builders. */
+public abstract class ModelBuilder<T extends ModelBuilder<T>> extends ModelFile {
+    private final TransformsBuilder transforms = new TransformsBuilder();
+    protected final Map<String, String> textures = new LinkedHashMap<>();
+    protected UnbakedModel.GuiLight guiLight;
+
+    protected ModelBuilder(Identifier location) {
+        super(location);
+    }
+
+    @SuppressWarnings("unchecked")
+    protected final T self() {
+        return (T) this;
+    }
+
+    protected Identifier checkAndResolveTexture(Identifier texture) {
+        return texture;
+    }
+
+    public abstract T parent(ModelFile parent);
+
+    public T texture(String key, String texture) {
+        Objects.requireNonNull(key, "Key must not be null");
+        Objects.requireNonNull(texture, "Texture must not be null");
+        if (!texture.isEmpty() && texture.charAt(0) == '#') {
+            this.textures.put(key, texture);
+            return self();
+        }
+        return texture(key, texture.contains(":") ? Identifier.parse(texture) : Identifier.fromNamespaceAndPath(getLocation().getNamespace(), texture));
+    }
+
+    public T texture(String key, Identifier texture) {
+        Objects.requireNonNull(key, "Key must not be null");
+        Objects.requireNonNull(texture, "Texture must not be null");
+        texture = checkAndResolveTexture(texture);
+        this.textures.put(key, texture.toString());
+        return self();
+    }
+
+    public abstract T ao(boolean ambientOcclusion);
+
+    public abstract ElementBuilder<T> element();
+
+    public T guiLight(UnbakedModel.GuiLight light) {
+        this.guiLight = light;
+        return self();
+    }
+
+    public TransformsBuilder transforms() {
+        return transforms;
+    }
+
+    public JsonObject toJson() {
+        return new JsonObject();
+    }
+
+    protected final String guiLightName() {
+        return guiLight == null ? null : guiLight.getSerializedName();
+    }
+
+    protected final JsonObject displayJson() {
+        return transforms.toJson();
+    }
+
+    public enum FaceRotation {
+        ZERO(0),
+        CLOCKWISE_90(90),
+        UPSIDE_DOWN(180),
+        COUNTERCLOCKWISE_90(270);
+
+        public final int rotation;
+
+        FaceRotation(int rotation) {
+            this.rotation = rotation;
+        }
+    }
+
+    public final class TransformsBuilder {
+        private final Map<ItemDisplayContext, TransformVecBuilder> entries = new LinkedHashMap<>();
+
+        public TransformVecBuilder transform(ItemDisplayContext type) {
+            Objects.requireNonNull(type, "Perspective cannot be null");
+            return entries.computeIfAbsent(type, ignored -> new TransformVecBuilder());
+        }
+
+        public T end() {
+            return self();
+        }
+
+        JsonObject toJson() {
+            JsonObject display = new JsonObject();
+            for (Map.Entry<ItemDisplayContext, TransformVecBuilder> entry : entries.entrySet()) {
+                JsonObject obj = entry.getValue().toJson();
+                if (obj.size() > 0) display.add(entry.getKey().getSerializedName(), obj);
+            }
+            return display;
+        }
+
+        public final class TransformVecBuilder {
+            private final Vector3f rotation = new Vector3f();
+            private final Vector3f translation = new Vector3f();
+            private final Vector3f scale = new Vector3f(1.0F, 1.0F, 1.0F);
+            private final Vector3f rightRotation = new Vector3f();
+
+            private TransformVecBuilder() {}
+
+            public TransformVecBuilder rotation(float x, float y, float z) {
+                this.rotation.set(x, y, z);
+                return this;
+            }
+
+            public TransformVecBuilder leftRotation(float x, float y, float z) {
+                return rotation(x, y, z);
+            }
+
+            public TransformVecBuilder translation(float x, float y, float z) {
+                this.translation.set(x, y, z);
+                return this;
+            }
+
+            public TransformVecBuilder scale(float value) {
+                return scale(value, value, value);
+            }
+
+            public TransformVecBuilder scale(float x, float y, float z) {
+                this.scale.set(x, y, z);
+                return this;
+            }
+
+            public TransformVecBuilder rightRotation(float x, float y, float z) {
+                this.rightRotation.set(x, y, z);
+                return this;
+            }
+
+            public TransformsBuilder end() {
+                return TransformsBuilder.this;
+            }
+
+            private JsonObject toJson() {
+                JsonObject transform = new JsonObject();
+                boolean hasRightRotation = !rightRotation.equals(0.0F, 0.0F, 0.0F);
+                if (!translation.equals(0.0F, 0.0F, 0.0F)) transform.add("translation", vec3(translation));
+                if (!rotation.equals(0.0F, 0.0F, 0.0F)) {
+                    transform.add(hasRightRotation ? "left_rotation" : "rotation", vec3(rotation));
+                }
+                if (!scale.equals(1.0F, 1.0F, 1.0F)) transform.add("scale", vec3(scale));
+                if (hasRightRotation) transform.add("right_rotation", vec3(rightRotation));
+                return transform;
+            }
+
+            private JsonArray vec3(Vector3f vec) {
+                JsonArray array = new JsonArray();
+                array.add(num(vec.x()));
+                array.add(num(vec.y()));
+                array.add(num(vec.z()));
+                return array;
+            }
+
+            private Number num(float f) {
+                return (int) f == f ? (Number) (int) f : (Number) f;
+            }
+        }
+    }
+}

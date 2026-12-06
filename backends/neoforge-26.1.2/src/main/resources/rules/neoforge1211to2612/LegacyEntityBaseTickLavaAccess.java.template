@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+/** Internal mixin access tracking whether 1.21.1 Entity#baseTick lava dispatch already ran for the current tick. */
+public interface LegacyEntityBaseTickLavaAccess {
+    boolean modporter$hasBaseTickLavaDispatched();
+}

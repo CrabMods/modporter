@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+// Ponder requires this exact MIT-licensed Catnip mod. Keep its code and notices byte-for-byte.
+def catnipUpstream = configurations.create('modporterCatnipUpstream') {
+    canBeConsumed = false
+    canBeResolved = true
+    transitive = false
+}
+dependencies.add(catnipUpstream.name, '@CATNIP_COORDINATE@')
+def stagedCatnip = layout.buildDirectory.file('modporter/catnip-sides/catnip-neoforge-@CATNIP_VERSION@.jar')
+def stageCatnip = tasks.register('modporterStageCatnipMixinSides') {
+    inputs.files(catnipUpstream)
+    inputs.property('upstreamSha256', '@CATNIP_SHA256@')
+    outputs.file(stagedCatnip)
+    doLast {
+        def source = catnipUpstream.singleFile
+        def sha256 = HexFormat.of().formatHex(MessageDigest.getInstance('SHA-256').digest(source.bytes))
+        if (sha256 != '@CATNIP_SHA256@') throw new GradleException("Catnip archive changed: ${sha256}")
+
+        def clientMixins = [
+            'catnip-common-client.mixins.json': ['GuiGraphicsExtractorAccessor', 'MinecraftMixin', 'ScreenMixin'],
+            'catnip-neoforge.mixins.json': ['LevelRendererMixin'],
+        ]
+        def changed = [] as Set
+        def stage = temporaryDir.toPath().resolve('catnip.jar')
+        new ZipFile(source).withCloseable { input ->
+            new ZipOutputStream(Files.newOutputStream(stage)).withCloseable { output ->
+                input.entries().each { entry ->
+                    def name = entry.name
+                    def bytes = input.getInputStream(entry).withCloseable { it.readAllBytes() }
+                    if (clientMixins.containsKey(name)) {
+                        def config = new JsonSlurper().parseText(new String(bytes, StandardCharsets.UTF_8))
+                        if (config.mixins != clientMixins[name] || !(config.client instanceof List) ||
+                            !Collections.disjoint(config.mixins, config.client)) {
+                            throw new GradleException("Catnip mixin declaration changed: ${name}")
+                        }
+                        config.client.addAll(config.remove('mixins'))
+                        bytes = (JsonOutput.prettyPrint(JsonOutput.toJson(config)) + '\n').getBytes(StandardCharsets.UTF_8)
+                        changed.add(name)
+                    } else if (name == 'META-INF/MANIFEST.MF') {
+                        def lines = new String(bytes, StandardCharsets.UTF_8).replace('\r', '').trim().split('\n')
+                        if (lines.length != 2 || lines[0] != 'Manifest-Version: 1.0' || !lines[1].startsWith('Git-Hash: ')) {
+                            throw new GradleException('Catnip upstream manifest changed')
+                        }
+                        // ModDev requires an explicit name and version for a local Jar-in-Jar input.
+                        bytes = (lines.join('\r\n') + '\r\nAutomatic-Module-Name: catnip\r\n' +
+                            'Implementation-Version: @CATNIP_VERSION@\r\n\r\n').getBytes(StandardCharsets.UTF_8)
+                        changed.add(name)
+                    }
+                    def copy = new ZipEntry(name)
+                    copy.time = 0L
+                    output.putNextEntry(copy)
+                    output.write(bytes)
+                    output.closeEntry()
+                }
+            }
+        }
+        if (changed != ((clientMixins.keySet() + 'META-INF/MANIFEST.MF') as Set)) {
+            throw new GradleException('Catnip archive is missing the audited mixin configuration or manifest')
+        }
+        def destination = stagedCatnip.get().asFile.toPath()
+        Files.createDirectories(destination.parent)
+        Files.move(stage, destination, StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+ext.modporterCatnip = files(stagedCatnip).builtBy(stageCatnip)

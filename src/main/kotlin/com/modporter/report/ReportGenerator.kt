@@ -20,6 +20,20 @@ class ReportGenerator {
             appendLine("**Total skipped**: ${result.totalSkipped}")
             appendLine("**Total errors**: ${result.totalErrors}")
             appendLine()
+            result.migrationContext?.let { context ->
+                appendLine("## Migration path")
+                appendLine()
+                appendLine("- Route: `${context.route.id}`")
+                appendLine("- Platforms: `${context.source.platform}` → `${context.target.platform}`")
+                appendLine("- Target Java: ${context.target.javaRelease}; mappings: ${context.target.mappingMode}")
+                appendLine("- Target loader: ${context.target.loaderVersion}; Gradle: ${context.target.gradleVersion}")
+                appendLine("- Validation profile: `${context.route.validationProfile}` (separate acceptance gate)")
+                context.route.rulePacks.forEach { id ->
+                    appendLine("- Rule pack: `$id`, revision ${com.modporter.rules.RulePacks.descriptor(id).revision}")
+                }
+                context.sourceEvidence.forEach { appendLine("- Source evidence: $it") }
+                appendLine()
+            }
 
             appendLine("## Summary by Pass")
             appendLine()
@@ -33,6 +47,15 @@ class ReportGenerator {
                 )
             }
             appendLine()
+
+            // Evidence-bound decisions (dependency pins, dropped dependencies, excluded integrations).
+            val notes = result.passResults.flatMap { pass -> pass.notes.map { pass.passName to it } }
+            for (section in notes.map { it.second.section }.distinct()) {
+                appendLine("## $section")
+                appendLine()
+                notes.filter { it.second.section == section }.forEach { (pass, note) -> appendLine("- [$pass] ${note.text}") }
+                appendLine()
+            }
 
             appendLine("## Changes Requiring Automated Validation")
             appendLine()

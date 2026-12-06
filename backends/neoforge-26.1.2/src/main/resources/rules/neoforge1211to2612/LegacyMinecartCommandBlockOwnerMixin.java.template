@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.vehicle.minecart.MinecartCommandBlock;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/** Binds a command block minecart's command block to it: 1.21.1 read the minecart's level and position through the block. */
+@Mixin(MinecartCommandBlock.class)
+public abstract class LegacyMinecartCommandBlockOwnerMixin {
+    @Inject(method = "<init>(Lnet/minecraft/world/entity/EntityType;Lnet/minecraft/world/level/Level;)V", at = @At("RETURN"))
+    private void modporter$bindCommandBlockOwner(CallbackInfo callback) {
+        MinecartCommandBlock minecart = (MinecartCommandBlock) (Object) this;
+        ((@COMMANDS@.LegacyCommandBlockOwner) minecart.getCommandBlock()).modporter$bindOwner(minecart);
+    }
+}

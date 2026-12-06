@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.Container;
+import net.minecraft.world.WorldlyContainer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.vehicle.minecart.MinecartChest;
+import net.minecraft.world.entity.vehicle.minecart.MinecartHopper;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.DoubleBlockCombiner;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.items.IItemHandlerModifiable;
+import net.neoforged.neoforge.items.wrapper.CombinedInvWrapper;
+import net.neoforged.neoforge.items.wrapper.InvWrapper;
+import net.neoforged.neoforge.items.wrapper.PlayerInvWrapper;
+import net.neoforged.neoforge.items.wrapper.SidedInvWrapper;
+import net.neoforged.neoforge.transfer.CombinedResourceHandler;
+import net.neoforged.neoforge.transfer.ResourceHandler;
+import net.neoforged.neoforge.transfer.access.ItemAccess;
+import net.neoforged.neoforge.transfer.item.ItemResource;
+import net.neoforged.neoforge.transfer.item.ItemUtil;
+import net.neoforged.neoforge.transfer.item.PlayerInventoryWrapper;
+import net.neoforged.neoforge.transfer.item.VanillaContainerWrapper;
+import net.neoforged.neoforge.transfer.item.WorldlyContainerWrapper;
+import net.neoforged.neoforge.transfer.transaction.Transaction;
+import net.neoforged.neoforge.transfer.transaction.TransactionContext;
+import net.neoforged.neoforge.transfer.transaction.SnapshotJournal;
+
+/** Legacy operations backed by native resources; provider delegates are statically verified by the rule. */
+@SuppressWarnings("removal")
+public interface LegacyItemHandler extends net.neoforged.neoforge.items.IItemHandler, ResourceHandler<ItemResource> {
+    int getSlots();
+    ItemStack getStackInSlot(int slot);
+    ItemStack insertItem(int slot, ItemStack stack, boolean simulate);
+    ItemStack extractItem(int slot, int amount, boolean simulate);
+    int getSlotLimit(int slot);
+    boolean isItemValid(int slot, ItemStack stack);
+
+    static LegacyItemHandler of(ItemStack stack) {
+        if (stack.isEmpty()) return null;
+        var handler = ItemAccess.forStack(stack).getCapability(Capabilities.Item.ITEM);
+        return wrap(handler);
+    }
+
+    static LegacyItemHandler wrap(ResourceHandler<ItemResource> resources) {
+        return resources == null ? null : resources instanceof LegacyItemHandler legacy ? legacy : new Native(resources);
+    }
+
+    static LegacyItemHandler block(Level level, BlockPos pos, @org.jspecify.annotations.Nullable Direction side) {
+        return adaptBlock(level, pos, null, null, side, level.getCapability(Capabilities.Item.BLOCK, pos, side));
+    }
+
+    static LegacyItemHandler block(Level level, BlockPos pos, @org.jspecify.annotations.Nullable BlockState state,
+            @org.jspecify.annotations.Nullable BlockEntity blockEntity, @org.jspecify.annotations.Nullable Direction side) {
+        return adaptBlock(level, pos, state, blockEntity, side, level.getCapability(Capabilities.Item.BLOCK, pos, state, blockEntity, side));
+    }
+
+    static LegacyItemHandler entity(Entity entity) {
+        return adaptEntity(entity, entity.getCapability(Capabilities.Item.ENTITY));
+    }
+
+    static LegacyItemHandler entity(Entity entity, @org.jspecify.annotations.Nullable Void context) {
+        return adaptEntity(entity, entity.getCapability(Capabilities.Item.ENTITY, context));
+    }
+
+    static LegacyItemHandler entityAutomation(Entity entity, @org.jspecify.annotations.Nullable Direction side) {
+        return adaptEntity(entity, entity.getCapability(Capabilities.Item.ENTITY_AUTOMATION, side));
+    }
+
+    private static LegacyItemHandler adaptBlock(Level level, BlockPos pos, @org.jspecify.annotations.Nullable BlockState state,
+            @org.jspecify.annotations.Nullable BlockEntity blockEntity, @org.jspecify.annotations.Nullable Direction side,
+            @org.jspecify.annotations.Nullable ResourceHandler<ItemResource> resources) {
+        if (resources == null) return null;
+        if (resources instanceof LegacyItemHandler legacy) return legacy;
+        BlockState actualState = state != null ? state : level.getBlockState(pos);
+        BlockEntity actualBe = blockEntity != null ? blockEntity : (actualState.hasBlockEntity() ? level.getBlockEntity(pos) : null);
+        if (resources instanceof WorldlyContainerWrapper && actualBe instanceof WorldlyContainer worldly) {
+            return new ModifiableWorldlyContainer(worldly, side, resources);
+        }
+        if (resources instanceof VanillaContainerWrapper && actualBe instanceof Container container) {
+            return new ModifiableContainer(container, resources);
+        }
+        if (resources instanceof CombinedResourceHandler<?> && actualState.getBlock() instanceof ChestBlock chestBlock) {
+            LegacyItemHandler combined = chestBlock.combine(actualState, level, pos, true)
+                .apply(new DoubleBlockCombiner.Combiner<ChestBlockEntity, LegacyItemHandler>() {
+                    @Override public LegacyItemHandler acceptDouble(ChestBlockEntity first, ChestBlockEntity second) {
+                        return new ModifiableDoubleChest(first, second, resources);
+                    }
+                    @Override public LegacyItemHandler acceptSingle(ChestBlockEntity single) {
+                        return new ModifiableContainer(single, resources);
+                    }
+                    @Override public LegacyItemHandler acceptNone() {
+                        return new Native(resources);
+                    }
+                });
+            if (combined != null) return combined;
+        }
+        return new Native(resources);
+    }
+
+    private static LegacyItemHandler adaptEntity(Entity entity, @org.jspecify.annotations.Nullable ResourceHandler<ItemResource> resources) {
+        if (resources == null) return null;
+        if (resources instanceof LegacyItemHandler legacy) return legacy;
+        if (resources instanceof PlayerInventoryWrapper && entity instanceof Player player) {
+            return new ModifiablePlayerInventory(player.getInventory(), resources);
+        }
+        if (resources instanceof VanillaContainerWrapper && entity instanceof Container container) {
+            return new ModifiableContainer(container, resources);
+        }
+        return new Native(resources);
+    }
+
+    static IItemHandlerModifiable wrapCartInventory(Container container) {
+        // Vanilla's wrapper can journal these slot-owning carts. A modded container still has its original legacy view.
+        if (container.getClass() == MinecartChest.class || container.getClass() == MinecartHopper.class) {
+            return new CartInventory(container);
+        }
+        return new InvWrapper(container);
+    }
+
+    /** Keep source callbacks synchronous for direct calls and keep canceled transfers silent. */
+    static void afterCommit(Runnable observer) {
+        TransactionContext transaction = currentTransaction();
+        if (transaction == null) {
+            observer.run();
+            return;
+        }
+        new SnapshotJournal<Boolean>() {
+            @Override protected Boolean createSnapshot() { return Boolean.TRUE; }
+            @Override protected void revertToSnapshot(Boolean unused) {}
+            @Override protected void onRootCommit(Boolean unused) { observer.run(); }
+        }.updateSnapshots(transaction);
+    }
+
+    @SuppressWarnings("unchecked")
+    static ResourceHandler<ItemResource> nativeOf(net.neoforged.neoforge.items.IItemHandler handler) {
+        if (handler == null) return null;
+        if (handler instanceof ResourceHandler<?> nativeHandler) {
+            for (int index = 0; index < nativeHandler.size(); index++) {
+                if (!(nativeHandler.getResource(index) instanceof ItemResource)) {
+                    throw new IllegalArgumentException("Legacy item provider exposes another native resource kind");
+                }
+            }
+            return (ResourceHandler<ItemResource>) nativeHandler;
+        }
+        throw new IllegalArgumentException("Legacy item provider has no verified native transaction journal");
+    }
+
+    @Override default int size() { return getSlots(); }
+    @Override default ItemResource getResource(int index) { return ItemResource.of(getStackInSlot(index)); }
+    @Override default long getAmountAsLong(int index) { return getStackInSlot(index).getCount(); }
+    @Override default long getCapacityAsLong(int index, ItemResource resource) {
+        return resource.isEmpty() ? getSlotLimit(index) : isValid(index, resource) ? Math.min(getSlotLimit(index), resource.getMaxStackSize()) : 0;
+    }
+    @Override default boolean isValid(int index, ItemResource resource) { return isItemValid(index, resource.toStack()); }
+
+    @Override default int insert(int index, ItemResource resource, int amount, TransactionContext transaction) {
+        if (amount < 0) throw new IllegalArgumentException("Negative insert amount");
+        if (amount == 0 || resource.isEmpty()) return 0;
+        try (Transaction nested = openNested(transaction)) {
+            ItemStack remaining = insertItem(index, resource.toStack(amount), false);
+            int count = amount - remaining.getCount();
+            if (count < 0 || count > amount || (!remaining.isEmpty() && !ItemResource.of(remaining).equals(resource))) {
+                throw new IllegalStateException("Legacy insertion returned an invalid remainder");
+            }
+            nested.commit();
+            return count;
+        }
+    }
+
+    @Override default int extract(int index, ItemResource resource, int amount, TransactionContext transaction) {
+        if (amount < 0) throw new IllegalArgumentException("Negative extract amount");
+        if (amount == 0 || resource.isEmpty() || !getResource(index).equals(resource)) return 0;
+        try (Transaction nested = openNested(transaction)) {
+            ItemStack extracted = extractItem(index, amount, false);
+            int count = extracted.getCount();
+            if (count < 0 || count > amount || (!extracted.isEmpty() && !ItemResource.of(extracted).equals(resource))) {
+                throw new IllegalStateException("Legacy extraction returned a different resource or excess amount");
+            }
+            nested.commit();
+            return count;
+        }
+    }
+
+    // The legacy signature has no context parameter. At this compatibility
+    // boundary only, join the SDK's current transaction instead of opening an
+    // unrelated root; a caller's abort must also revert committed nested work.
+    @SuppressWarnings("deprecation")
+    private static TransactionContext currentTransaction() { return Transaction.getCurrentOpenedTransaction(); }
+
+    private static Transaction openNested(TransactionContext parent) {
+        java.util.Objects.requireNonNull(parent);
+        if (currentTransaction() != parent) throw new IllegalStateException("Transfer parent is closed or not current");
+        return Transaction.open(parent);
+    }
+
+    final class Native implements LegacyItemHandler {
+        private final ResourceHandler<ItemResource> resources;
+        private Native(ResourceHandler<ItemResource> resources) { this.resources = resources; }
+        @Override public int getSlots() { return resources.size(); }
+        @Override public ItemStack getStackInSlot(int slot) { return ItemUtil.getStack(resources, slot); }
+        @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            return ItemUtil.insertItemReturnRemaining(resources, slot, stack, simulate, currentTransaction());
+        }
+        @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            if (amount <= 0) return ItemStack.EMPTY;
+            ItemResource resource = resources.getResource(slot);
+            if (resource.isEmpty()) return ItemStack.EMPTY;
+            try (Transaction transaction = Transaction.open(currentTransaction())) {
+                int count = resources.extract(slot, resource, Math.min(amount, resource.getMaxStackSize()), transaction);
+                ItemStack result = resource.toStack(count);
+                if (!simulate) transaction.commit();
+                return result;
+            }
+        }
+        @Override public int getSlotLimit(int slot) { return resources.getCapacityAsInt(slot, ItemResource.EMPTY); }
+        @Override public boolean isItemValid(int slot, ItemStack stack) { return resources.isValid(slot, ItemResource.of(stack)); }
+        @Override public int insert(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.insert(index, resource, amount, transaction);
+        }
+        @Override public int extract(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.extract(index, resource, amount, transaction);
+        }
+    }
+
+    private static void setStackTransactionally(ResourceHandler<ItemResource> resources, int slot, ItemStack stack, TransactionContext parent) {
+        try (Transaction nested = openNested(parent)) {
+            ItemResource existing = resources.getResource(slot);
+            long amount = resources.getAmountAsLong(slot);
+            if (!existing.isEmpty() && amount > 0) {
+                long remaining = amount;
+                while (remaining > 0) {
+                    int step = (int) Math.min(Integer.MAX_VALUE, remaining);
+                    int extracted = resources.extract(slot, existing, step, nested);
+                    if (extracted <= 0) {
+                        throw new IllegalStateException("Cannot replace non-extractable slot " + slot + " inside an active transfer transaction");
+                    }
+                    remaining -= extracted;
+                }
+            }
+            if (!stack.isEmpty()) {
+                int inserted = resources.insert(slot, ItemResource.of(stack), stack.getCount(), nested);
+                if (inserted != stack.getCount()) {
+                    throw new IllegalStateException("Cannot set stack in slot " + slot + " inside an active transfer transaction: inserted " + inserted + " of " + stack.getCount());
+                }
+            }
+            nested.commit();
+        }
+    }
+
+    private static ItemStack extractFromResources(ResourceHandler<ItemResource> resources, int slot, int amount, boolean simulate, TransactionContext parent) {
+        if (amount <= 0) return ItemStack.EMPTY;
+        ItemResource resource = resources.getResource(slot);
+        if (resource.isEmpty()) return ItemStack.EMPTY;
+        try (Transaction transaction = Transaction.open(parent)) {
+            int count = resources.extract(slot, resource, Math.min(amount, resource.getMaxStackSize()), transaction);
+            ItemStack result = resource.toStack(count);
+            if (!simulate) transaction.commit();
+            return result;
+        }
+    }
+
+    final class CartInventory extends InvWrapper implements LegacyItemHandler {
+        private final ResourceHandler<ItemResource> resources;
+
+        private CartInventory(Container container) {
+            super(container);
+            resources = VanillaContainerWrapper.of(container);
+        }
+
+        @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            TransactionContext transaction = currentTransaction();
+            return transaction == null ? super.insertItem(slot, stack, simulate)
+                : ItemUtil.insertItemReturnRemaining(resources, slot, stack, simulate, transaction);
+        }
+
+        @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            TransactionContext transaction = currentTransaction();
+            if (transaction == null || simulate) return super.extractItem(slot, amount, simulate);
+            if (amount <= 0) return ItemStack.EMPTY;
+            ItemResource resource = resources.getResource(slot);
+            if (resource.isEmpty()) return ItemStack.EMPTY;
+            return resource.toStack(resources.extract(slot, resource, amount, transaction));
+        }
+    }
+
+    final class ModifiableContainer extends InvWrapper implements LegacyItemHandler {
+        private final ResourceHandler<ItemResource> resources;
+
+        private ModifiableContainer(Container container, ResourceHandler<ItemResource> resources) {
+            super(container);
+            this.resources = resources;
+        }
+
+        @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            TransactionContext transaction = currentTransaction();
+            return transaction == null ? super.insertItem(slot, stack, simulate)
+                : ItemUtil.insertItemReturnRemaining(resources, slot, stack, simulate, transaction);
+        }
+
+        @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            TransactionContext transaction = currentTransaction();
+            return transaction == null ? super.extractItem(slot, amount, simulate)
+                : extractFromResources(resources, slot, amount, simulate, transaction);
+        }
+
+        @Override public void setStackInSlot(int slot, ItemStack stack) {
+            TransactionContext transaction = currentTransaction();
+            if (transaction == null) super.setStackInSlot(slot, stack);
+            else setStackTransactionally(resources, slot, stack, transaction);
+        }
+
+        @Override public int insert(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.insert(index, resource, amount, transaction);
+        }
+
+        @Override public int extract(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.extract(index, resource, amount, transaction);
+        }
+    }
+
+    final class ModifiableWorldlyContainer extends SidedInvWrapper implements LegacyItemHandler {
+        private final ResourceHandler<ItemResource> resources;
+
+        private ModifiableWorldlyContainer(WorldlyContainer container, @org.jspecify.annotations.Nullable Direction side, ResourceHandler<ItemResource> resources) {
+            super(container, side);
+            this.resources = resources;
+        }
+
+        @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            TransactionContext transaction = currentTransaction();
+            return transaction == null ? super.insertItem(slot, stack, simulate)
+                : ItemUtil.insertItemReturnRemaining(resources, slot, stack, simulate, transaction);
+        }
+
+        @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            TransactionContext transaction = currentTransaction();
+            return transaction == null ? super.extractItem(slot, amount, simulate)
+                : extractFromResources(resources, slot, amount, simulate, transaction);
+        }
+
+        @Override public void setStackInSlot(int slot, ItemStack stack) {
+            TransactionContext transaction = currentTransaction();
+            if (transaction == null) super.setStackInSlot(slot, stack);
+            else setStackTransactionally(resources, slot, stack, transaction);
+        }
+
+        @Override public int insert(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.insert(index, resource, amount, transaction);
+        }
+
+        @Override public int extract(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.extract(index, resource, amount, transaction);
+        }
+    }
+
+    final class ModifiableDoubleChest extends CombinedInvWrapper implements LegacyItemHandler {
+        private final ResourceHandler<ItemResource> resources;
+
+        private ModifiableDoubleChest(ChestBlockEntity first, ChestBlockEntity second, ResourceHandler<ItemResource> resources) {
+            super(new ModifiableContainer(first, VanillaContainerWrapper.of(first)),
+                  new ModifiableContainer(second, VanillaContainerWrapper.of(second)));
+            this.resources = resources;
+        }
+
+        @Override public void setStackInSlot(int slot, ItemStack stack) {
+            TransactionContext transaction = currentTransaction();
+            if (transaction == null) super.setStackInSlot(slot, stack);
+            else setStackTransactionally(resources, slot, stack, transaction);
+        }
+
+        @Override public int insert(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.insert(index, resource, amount, transaction);
+        }
+
+        @Override public int extract(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.extract(index, resource, amount, transaction);
+        }
+    }
+
+    final class ModifiablePlayerInventory extends PlayerInvWrapper implements LegacyItemHandler {
+        private final ResourceHandler<ItemResource> resources;
+
+        private ModifiablePlayerInventory(Inventory inventory, ResourceHandler<ItemResource> resources) {
+            super(inventory);
+            this.resources = resources;
+        }
+
+        @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            TransactionContext transaction = currentTransaction();
+            return transaction == null ? super.insertItem(slot, stack, simulate)
+                : ItemUtil.insertItemReturnRemaining(resources, slot, stack, simulate, transaction);
+        }
+
+        @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            TransactionContext transaction = currentTransaction();
+            return transaction == null ? super.extractItem(slot, amount, simulate)
+                : extractFromResources(resources, slot, amount, simulate, transaction);
+        }
+
+        @Override public void setStackInSlot(int slot, ItemStack stack) {
+            TransactionContext transaction = currentTransaction();
+            if (transaction == null) super.setStackInSlot(slot, stack);
+            else setStackTransactionally(resources, slot, stack, transaction);
+        }
+
+        @Override public int insert(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.insert(index, resource, amount, transaction);
+        }
+
+        @Override public int extract(int index, ItemResource resource, int amount, TransactionContext transaction) {
+            return resources.extract(index, resource, amount, transaction);
+        }
+    }
+}

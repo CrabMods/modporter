@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemUtils;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.Consumables;
+import net.minecraft.world.item.consume_effects.ClearAllStatusEffectsConsumeEffect;
+import net.minecraft.world.level.Level;
+
+/** 1.21.1 {@code MilkBucketItem} base class on 26.1.2 (which uses {@link Consumables#MILK_BUCKET}). */
+public class LegacyMilkBucketItem extends Item {
+    public LegacyMilkBucketItem(Item.Properties properties) {
+        super(properties.component(DataComponents.CONSUMABLE, Consumables.MILK_BUCKET));
+    }
+
+    @Override
+    public ItemStack finishUsingItem(ItemStack stack, Level level, LivingEntity entity) {
+        if (!level.isClientSide()) {
+            ClearAllStatusEffectsConsumeEffect.INSTANCE.apply(level, stack, entity);
+        }
+        if (entity instanceof Player player) {
+            stack.consume(1, player);
+        }
+        return stack.isEmpty() ? new ItemStack(Items.BUCKET) : stack;
+    }
+
+    @Override
+    public InteractionResult use(Level level, Player player, InteractionHand hand) {
+        return ItemUtils.startUsingInstantly(level, player, hand);
+    }
+}

@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.createmod.catnip.api.placement.IPlacementHelper;
+
+/** Carries the original index contract over Catnip's append-only placement registry. */
+public final class PlacementHelpers {
+    private PlacementHelpers() {}
+
+    public static int register(IPlacementHelper helper) {
+        net.createmod.catnip.api.placement.PlacementHelpers.register(helper);
+        return getHelpersView().size() - 1;
+    }
+
+    public static IPlacementHelper get(int index) {
+        List<IPlacementHelper> helpers = getHelpersView();
+        if (index < 0 || index >= helpers.size()) {
+            throw new ArrayIndexOutOfBoundsException("id " + index + " for placement helper not known");
+        }
+        return helpers.get(index);
+    }
+
+    public static List<IPlacementHelper> getHelpersView() {
+        return net.createmod.catnip.api.placement.PlacementHelpers.get();
+    }
+}

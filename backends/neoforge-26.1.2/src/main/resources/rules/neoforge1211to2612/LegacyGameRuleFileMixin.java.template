@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.nio.file.Path;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.util.datafix.DataFixTypes;
+import net.minecraft.world.level.storage.SavedDataStorage;
+import org.jspecify.annotations.Nullable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * The world's 1.21.1 values of this mod's game rules. 26.1.2 SavedDataStorage#readSavedData (SavedDataStorage.java:95-111)
+ * reads {@code data/minecraft/game_rules.dat} through readTagFromDisk (:118-145, data fixed with SAVED_DATA_GAME_RULES) and
+ * parses its {@code data} compound with GameRuleMap.CODEC (GameRuleMap.java:19-23), which drops a 1.21.1 rule name. After the
+ * vanilla fix, the 1.21.1 values move to the registered ids ({@code @HELPER@#migrate}).
+ */
+@Mixin(SavedDataStorage.class)
+public abstract class LegacyGameRuleFileMixin {
+    @Inject(method = "readTagFromDisk", at = @At("RETURN"))
+    private void modporter$legacyGameRules(Path dataFile, @Nullable DataFixTypes type, int newVersion, CallbackInfoReturnable<CompoundTag> result) {
+        if (type == DataFixTypes.SAVED_DATA_GAME_RULES && result.getReturnValue() != null && result.getReturnValue().get("data") instanceof CompoundTag rules) {
+            @HELPER@.migrate(rules);
+        }
+    }
+}

@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.data.PackOutput;
+import net.minecraft.data.tags.IntrinsicHolderTagsProvider;
+import net.minecraft.data.tags.TagsProvider;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.level.block.Block;
+
+/** Keep raw tag-entry copies, including NeoForge removal entries, across the provider API boundary. */
+public abstract class LegacyItemTagsProvider extends IntrinsicHolderTagsProvider<Item> {
+    private final CompletableFuture<TagsProvider.TagLookup<Block>> blockTags;
+    private final Map<TagKey<Block>, TagKey<Item>> copies = new HashMap<>();
+
+    public LegacyItemTagsProvider(PackOutput output, CompletableFuture<HolderLookup.Provider> lookup,
+            CompletableFuture<TagsProvider.TagLookup<Block>> blocks) {
+        this(output, lookup, blocks, "vanilla", null);
+    }
+    public LegacyItemTagsProvider(PackOutput output, CompletableFuture<HolderLookup.Provider> lookup,
+            CompletableFuture<TagsProvider.TagLookup<Block>> blocks, String modId, ResourceManager ignored) {
+        super(output, Registries.ITEM, lookup, item -> BuiltInRegistries.ITEM.getResourceKey(item).orElseThrow(), modId);
+        this.blockTags = blocks;
+    }
+    public LegacyItemTagsProvider(PackOutput output, CompletableFuture<HolderLookup.Provider> lookup,
+            CompletableFuture<TagsProvider.TagLookup<Item>> parent,
+            CompletableFuture<TagsProvider.TagLookup<Block>> blocks, String modId, ResourceManager ignored) {
+        super(output, Registries.ITEM, lookup, parent, item -> BuiltInRegistries.ITEM.getResourceKey(item).orElseThrow(), modId);
+        this.blockTags = blocks;
+    }
+    protected void copy(TagKey<Block> source, TagKey<Item> destination) { copies.put(source, destination); }
+
+    @Override
+    protected CompletableFuture<HolderLookup.Provider> createContentsProvider() {
+        return super.createContentsProvider().thenCombine(blockTags, (lookup, blocks) -> {
+            copies.forEach((source, destination) -> {
+                var from = blocks.apply(source).orElseThrow(() -> new IllegalStateException("Missing source block tag " + source));
+                var to = getOrCreateRawBuilder(destination);
+                from.build().forEach(to::add);
+                from.getRemoveEntries().forEach(to::remove);
+            });
+            return lookup;
+        });
+    }
+}

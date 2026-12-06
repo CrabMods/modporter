@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
+
+/**
+ * The NeoForge 21.1 {@code neoforge:composite} loader builder (CompositeModelBuilder and CustomLoaderBuilder). It writes
+ * the JSON 1.21.1 wrote (the loader, the visibility entries, every child as its full 1.21.1 BlockModel JSON in insertion
+ * order, and the item render order), which the port's resource rewrite then consumes as it consumes a shipped 1.21.1
+ * composite: a composite with a child reaching a 1.21.1 geometry loader of this mod ({@link #LEGACY_LOADERS}, through the
+ * child's own loader or its parent chain) takes the legacy composite loader {@code @MODID@:modporter_legacy_composite},
+ * every other key kept; any other composite keeps {@code neoforge:composite}. A child chain this builder cannot read, or
+ * one reaching a NeoForge parent loader, is rejected when the model is written.
+ */
+public final class CompositeModelBuilder<T extends ModelBuilder<T>> {
+    /** This mod's 1.21.1 geometry loader ids (ModelEvent.RegisterGeometryLoaders). */
+    static final Set<String> LEGACY_LOADERS = Set.of(@LEGACY_LOADERS@);
+    private static final String LEGACY_COMPOSITE = "@MODID@:modporter_legacy_composite";
+    private static final Set<String> PARENT_LOADERS = Set.of("neoforge:composite", "neoforge:separate_transforms");
+
+    private final T parent;
+    private final ResourceManager resources;
+    private final Map<String, Boolean> visibility = new LinkedHashMap<>();
+    private final Map<String, T> childModels = new LinkedHashMap<>();
+    private final List<String> itemRenderOrder = new ArrayList<>();
+
+    private CompositeModelBuilder(T parent, ResourceManager resources) {
+        this.parent = parent;
+        this.resources = Objects.requireNonNull(resources, "Composite models need the datagen resource manager");
+    }
+
+    public static <T extends ModelBuilder<T>> CompositeModelBuilder<T> begin(T parent, ResourceManager existingFileHelper) {
+        return new CompositeModelBuilder<>(parent, existingFileHelper);
+    }
+
+    public CompositeModelBuilder<T> child(String name, T modelBuilder) {
+        Objects.requireNonNull(name, "name must not be null");
+        Objects.requireNonNull(modelBuilder, "modelBuilder must not be null");
+        childModels.put(name, modelBuilder);
+        itemRenderOrder.add(name);
+        return this;
+    }
+
+    public CompositeModelBuilder<T> itemRenderOrder(String... names) {
+        Objects.requireNonNull(names, "names must not be null");
+        if (names.length == 0) throw new IllegalArgumentException("names must contain at least one element");
+        for (String name : names) {
+            if (!childModels.containsKey(name)) throw new IllegalArgumentException("names contains \"" + name + "\", which is not a child of this model");
+        }
+        itemRenderOrder.clear();
+        itemRenderOrder.addAll(Arrays.asList(names));
+        return this;
+    }
+
+    public CompositeModelBuilder<T> visibility(String partName, boolean show) {
+        Objects.requireNonNull(partName, "partName must not be null");
+        visibility.put(partName, show);
+        return this;
+    }
+
+    /** CustomLoaderBuilder#optional: only loaders with inline elements could be optional, which a composite is not. */
+    public CompositeModelBuilder<T> optional() {
+        throw new IllegalStateException("Only loaders with support for inline elements can be marked as optional");
+    }
+
+    public T end() {
+        return parent;
+    }
+
+    /** 1.21.1 CompositeModelBuilder#toJson onto the composite's own 1.21.1 JSON, with the loader the resource rewrite gives it. */
+    JsonObject toJson(JsonObject json, java.util.function.Function<T, JsonObject> legacyJson, java.util.function.Function<Identifier, JsonObject> generated) {
+        JsonObject children = new JsonObject();
+        boolean legacy = false;
+        String ownRenderType = renderTypeHint(json, generated);
+        List<String> childNames = new ArrayList<>();
+        for (Map.Entry<String, T> entry : childModels.entrySet()) {
+            JsonObject child = legacyJson.apply(entry.getValue());
+            legacy |= reachesLegacyGeometry(child, entry.getKey(), generated);
+            if (!Objects.equals(renderTypeHint(child, generated), ownRenderType)) {
+                legacy = true;
+            }
+            children.add(entry.getKey(), child);
+            childNames.add(entry.getKey());
+        }
+        if (!itemRenderOrder.equals(childNames)) {
+            legacy = true;
+        }
+        json.addProperty("loader", legacy ? LEGACY_COMPOSITE : "neoforge:composite");
+        if (!visibility.isEmpty()) {
+            JsonObject visibilityObj = new JsonObject();
+            visibility.forEach(visibilityObj::addProperty);
+            json.add("visibility", visibilityObj);
+        }
+        json.add("children", children);
+        JsonArray order = new JsonArray();
+        itemRenderOrder.forEach(order::add);
+        json.add("item_render_order", order);
+        return json;
+    }
+
+    /** Whether a child's nearest loader (its own, else its parent chain's: 1.21.1 getCustomGeometry) is a 1.21.1 geometry loader of this mod. */
+    private boolean reachesLegacyGeometry(JsonObject child, String name, java.util.function.Function<Identifier, JsonObject> generated) {
+        Set<Identifier> seen = new HashSet<>();
+        JsonObject current = child;
+        String model = "child \"" + name + "\" of " + parent.getUncheckedLocation();
+        while (current != null) {
+            if (current.has("loader")) {
+                JsonElement value = current.get("loader");
+                if (!value.isJsonPrimitive()) throw new IllegalStateException("Composite " + model + " names its loader as " + value + "; only a loader id is readable");
+                String loader = id(value.getAsString());
+                if (PARENT_LOADERS.contains(loader)) {
+                    throw new IllegalStateException("Composite " + model + " reaches the NeoForge parent loader " + loader + ", whose children the port reads only at the top level");
+                }
+                return LEGACY_LOADERS.contains(loader);
+            }
+            if (!current.has("parent")) return false;
+            String parentId = current.get("parent").getAsString();
+            if (parentId.startsWith("builtin/")) return false;
+            Identifier next = Identifier.parse(parentId);
+            if (!seen.add(next)) return false;
+            JsonObject written = generated.apply(next);
+            current = written != null ? written : staticModel(next, model);
+            model = next.toString();
+        }
+        return false;
+    }
+
+    private String renderTypeHint(JsonObject root, java.util.function.Function<Identifier, JsonObject> generated) {
+        Set<Identifier> seen = new HashSet<>();
+        JsonObject current = root;
+        while (current != null) {
+            if (current.has("render_type")) {
+                JsonElement value = current.get("render_type");
+                if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
+                    return id(value.getAsString());
+                }
+            }
+            if (!current.has("parent")) return null;
+            String parentId = current.get("parent").getAsString();
+            if (parentId.startsWith("builtin/")) return null;
+            Identifier next = Identifier.parse(parentId);
+            if (!seen.add(next)) return null;
+            JsonObject written = generated.apply(next);
+            if (written != null) {
+                current = written;
+            } else {
+                Optional<Resource> resource = resources.getResource(next.withPrefix("models/").withSuffix(".json"));
+                if (resource.isEmpty()) return null;
+                try (Reader reader = new InputStreamReader(resource.get().open(), StandardCharsets.UTF_8)) {
+                    current = JsonParser.parseReader(reader).getAsJsonObject();
+                } catch (IOException failure) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String id(String raw) {
+        return raw.contains(":") ? raw : "minecraft:" + raw;
+    }
+
+    private JsonObject staticModel(Identifier id, String child) {
+        Optional<Resource> resource = resources.getResource(id.withPrefix("models/").withSuffix(".json"));
+        if (resource.isEmpty()) throw new IllegalStateException("Composite " + child + " names parent " + id + ", which is in no known resource pack");
+        try (Reader reader = new InputStreamReader(resource.get().open(), StandardCharsets.UTF_8)) {
+            return JsonParser.parseReader(reader).getAsJsonObject();
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot read parent model " + id, failure);
+        }
+    }
+}

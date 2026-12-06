@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/**
+ * 1.21.1 LevelChunk#setBlockState called `oldState.onRemove(level, pos, newState, movedByPiston)` on the server after the
+ * section write, heightmaps and light update and before any block entity handling. In 26.1.2 that point is just before the
+ * first BlockState#is call (`blockChanged = !oldState.is(newBlock)`, bytecode offset 333). For a project block the 26.1.2
+ * block entity branch (preRemoveSideEffects and the chunk removal) is masked on the server: its 1.21.1 onRemove owns that.
+ */
+@Mixin(LevelChunk.class)
+public abstract class LegacyBlockRemovalMixin {
+    @Shadow
+    @Final
+    private Level level;
+
+    @Inject(method = "setBlockState", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/block/state/BlockState;is(Ljava/lang/Object;)Z", ordinal = 0))
+    private void modporter$onRemove(BlockPos pos, BlockState state, int flags, CallbackInfoReturnable<BlockState> callback, @Local(ordinal = 1) BlockState oldState) {
+        if (!this.level.isClientSide() && oldState.getBlock() instanceof @REMOVAL@ removal) {
+            removal.modporterOnRemove(oldState, this.level, pos, state, (flags & 64) != 0);
+        }
+    }
+
+    @WrapOperation(method = "setBlockState", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/block/state/BlockState;hasBlockEntity()Z", ordinal = 0))
+    private boolean modporter$legacyRemovalOwnsBlockEntity(BlockState oldState, Operation<Boolean> original) {
+        return original.call(oldState) && (this.level.isClientSide() || !(oldState.getBlock() instanceof @REMOVAL@));
+    }
+}

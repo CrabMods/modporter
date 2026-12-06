@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+
+/** Source ItemStack#inventoryTick: pickup animation first, then the source item's callback, on either logical side. */
+public final class LegacyInventoryTicks {
+    private LegacyInventoryTicks() {}
+    public static boolean owns(ItemStack stack) { return stack.getItem() instanceof LegacyInventoryTick; }
+    public static void tick(ItemStack stack, Level level, Entity owner, int slot, boolean selected) {
+        if (stack.getPopTime() > 0) stack.setPopTime(stack.getPopTime() - 1);
+        ((LegacyInventoryTick) stack.getItem()).modporterInventoryTick(stack, level, owner, slot, selected);
+    }
+    /** The source Item method did nothing; invoking this retains argument evaluation and super-call ordering. */
+    public static void emptySuper(ItemStack stack, Level level, Entity owner, int slot, boolean selected) {}
+}

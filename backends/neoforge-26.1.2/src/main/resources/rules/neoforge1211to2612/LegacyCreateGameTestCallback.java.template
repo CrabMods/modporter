@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.modporter.generated.gametest;
+
+import @PACKAGE@.LegacyCreateGameTests;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Consumer;
+import net.minecraft.gametest.framework.GameTestBatch;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestInfo;
+
+public final class LegacyGameTestCallback implements Consumer<GameTestHelper> {
+    private final Consumer<GameTestHelper> delegate;
+
+    public LegacyGameTestCallback(Consumer<GameTestHelper> delegate) {
+        this.delegate = Objects.requireNonNull(delegate);
+    }
+
+    @Override public void accept(GameTestHelper helper) {
+        this.delegate.accept(helper);
+    }
+
+    public static int initialPlacementDelay(GameTestInfo info, int delay) {
+        return delay == 0 && LegacyCreateGameTests.isLegacy(info) ? 1 : delay;
+    }
+
+    public static boolean usesLegacyOrigin(List<GameTestBatch> batches) {
+        boolean found = false;
+        for (GameTestBatch batch : batches) {
+            for (GameTestInfo info : batch.gameTestInfos()) {
+                if (!LegacyCreateGameTests.isLegacy(info)) return false;
+                found = true;
+            }
+        }
+        return found;
+    }
+}

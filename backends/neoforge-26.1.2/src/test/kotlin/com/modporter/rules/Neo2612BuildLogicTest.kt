@@ -1,0 +1,335 @@
+package com.modporter.rules
+
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.routes.MigrationEngine
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.neoforge1211to2612.Neo2612BuildLogic
+import com.modporter.rules.neoforge1211to2612.Neo2612BuildPass
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.io.path.*
+import kotlin.test.*
+
+/** Gradle 9 build logic of a multi-project build with buildSrc (the shape of WorldEdit's 1.21.1 build). */
+class Neo2612BuildLogicTest {
+    @TempDir lateinit var temp: Path
+    private fun context() = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+    private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent() + "\n") }
+
+    @Test fun `Xaero compiler support coexists with the generated archive contract on repeated migration`() {
+        for (name in listOf("build.gradle", "build.gradle.kts")) {
+            val root = temp.resolve(name).createDirectories()
+            val script = put(root, name, """
+                plugins { id("java") }
+                dependencies {
+                    compileOnly("curse.maven:xaeros-world-map-317780:6212636")
+                }
+            """)
+            val pass = Neo2612BuildPass(context(), sourceLoaderVersion = { "21.1.230" })
+            val first = pass.apply(root)
+            assertEquals(emptyList(), first.errors)
+            val migrated = script.readText()
+            val xaero = migrated.indexOf("gradle/modporter-xaero-compile.gradle")
+            assertTrue(xaero >= 0 && xaero < migrated.indexOf("// modporter-neo2612-packaging-v1"), migrated)
+            val second = pass.apply(root)
+            assertEquals(emptyList(), second.errors)
+            assertEquals(0, second.changeCount)
+            assertEquals(migrated, script.readText())
+        }
+    }
+
+    @Test fun `build plugins move to Gradle 9 successors and platform literals and release parameters follow the target`() {
+        val root = temp.resolve("build").createDirectories()
+        put(root, "settings.gradle.kts", """rootProject.name = "example"""")
+        put(root, "build.gradle.kts", """println("root")""")
+        val buildSrc = put(root, "buildSrc/build.gradle.kts", """
+            dependencies {
+                implementation("gradle.plugin.org.cadixdev.gradle:licenser:0.6.1")
+                implementation("com.github.johnrengelman:shadow:8.1.1")
+                implementation("org.jfrog.buildinfo:build-info-extractor-gradle:4.32.0")
+                implementation("net.neoforged:moddev-gradle:2.0.140")
+            }
+        """)
+        val config = put(root, "buildSrc/src/main/kotlin/Config.kt", """
+            import org.cadixdev.gradle.licenser.LicenseExtension
+            import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
+
+            fun Project.applyCommonJavaConfiguration(sourcesJar: Boolean, javaRelease: Int = 8) {
+                apply(plugin = "org.cadixdev.licenser")
+                tasks.withType<JavaCompile>().configureEach {
+                    options.release.set(javaRelease)
+                }
+            }
+
+            fun Project.applyPlatformConfiguration(javaRelease: Int = 8) {
+                applyCommonJavaConfiguration(sourcesJar = true, javaRelease = javaRelease)
+                apply(plugin = "com.github.johnrengelman.shadow")
+                tasks.register<ShadowJar>("jar") {
+                    configurations = listOf(project.configurations["shade"])
+                }
+            }
+
+            fun Project.unrelated(count: Int) {
+                println(count)
+            }
+        """)
+        val module = put(root, "example-neoforge/build.gradle.kts", """
+            plugins {
+                id("net.neoforged.moddev")
+            }
+            applyPlatformConfiguration(javaRelease = 21)
+            unrelated(count = 21)
+            val minecraftVersion = "1.21.1"
+            val forgeVersion = "21.1.230"
+            neoForge {
+                version = "21.1.230"
+            }
+        """)
+        val tool = put(root, "example-core/doctools/build.gradle.kts", """
+            plugins {
+                kotlin("jvm") version "1.8.20"
+            }
+            tasks.withType<KotlinCompile> {
+                kotlinOptions.jvmTarget = "17"
+            }
+        """)
+
+        val result = Neo2612BuildPass(context(), sourceLoaderVersion = { "21.1.230" }).apply(root)
+
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val buildLogic = buildSrc.readText()
+        assertTrue(buildLogic.contains("net.minecraftforge:licenser:1.2.0"), buildLogic)
+        assertTrue(buildLogic.contains("com.gradleup.shadow:shadow-gradle-plugin:9.2.2"), buildLogic)
+        assertTrue(buildLogic.contains("org.jfrog.buildinfo:build-info-extractor-gradle:6.0.5"), buildLogic)
+        assertTrue(buildLogic.contains("net.neoforged:moddev-gradle:2.0.148"), buildLogic)
+        val code = config.readText()
+        assertTrue(code.contains("import net.minecraftforge.licenser.LicenseExtension"), code)
+        assertTrue(code.contains("""apply(plugin = "net.minecraftforge.licenser")"""), code)
+        assertTrue(code.contains("""apply(plugin = "com.gradleup.shadow")"""), code)
+        assertTrue(code.contains("""configurations.set(listOf(project.configurations["shade"]))"""), code)
+        val script = module.readText()
+        assertTrue(script.contains("applyPlatformConfiguration(javaRelease = 25)"), script)
+        assertTrue(script.contains("unrelated(count = 21)"), script)
+        assertTrue(script.contains("""val minecraftVersion = "26.1.2""""), script)
+        assertTrue(script.contains("""val forgeVersion = "26.1.2.126""""), script)
+        assertTrue(script.contains("""version = "26.1.2.126""""), script)
+        val doctools = tool.readText()
+        assertTrue(doctools.contains("""kotlin("jvm") version "2.2.20""""), doctools)
+        assertTrue(doctools.contains("compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)"), doctools)
+    }
+
+    private val logic = Neo2612BuildLogic("net.neoforged.moddev", "2.0.148")
+    private val shadowExclusion = "task.includedDependencies.convention(task.dependencyFilter.zip(task.configurations) { filter, shaded -> filter.resolve(shaded).minus(platform) })"
+
+    @Test fun `WorldEdit's packaging leaves out the game ModDevGradle declares and its JUnit tests get the Gradle 9 launcher`() {
+        val root = temp.resolve("worldedit").createDirectories()
+        put(root, "settings.gradle.kts", """rootProject.name = "worldedit"""")
+        put(root, "build.gradle.kts", """println("root")""")
+        put(root, "buildSrc/build.gradle.kts", """
+            plugins {
+                `kotlin-dsl`
+            }
+            dependencies {
+                implementation("com.github.johnrengelman:shadow:8.1.1")
+                implementation("net.neoforged:moddev-gradle:2.0.140")
+            }
+        """)
+        put(root, "buildSrc/src/main/kotlin/Versions.kt", """
+            object Versions {
+                const val JUNIT = "5.8.1"
+            }
+        """)
+        val common = put(root, "buildSrc/src/main/kotlin/CommonJavaConfig.kt", """
+            fun Project.applyCommonJavaConfiguration() {
+                tasks.withType<Test>().configureEach {
+                    useJUnitPlatform()
+                }
+                dependencies {
+                    "compileOnly"("com.google.code.findbugs:jsr305:3.0.2")
+                    "testImplementation"("org.junit.jupiter:junit-jupiter-api:${'$'}{Versions.JUNIT}")
+                    "testImplementation"("org.junit.jupiter:junit-jupiter-params:${'$'}{Versions.JUNIT}")
+                    "testRuntimeOnly"("org.junit.jupiter:junit-jupiter-engine:${'$'}{Versions.JUNIT}")
+                }
+            }
+        """)
+        val platform = put(root, "buildSrc/src/main/kotlin/PlatformConfig.kt", """
+            import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
+
+            fun Project.applyShadowConfiguration() {
+                apply(plugin = "com.github.johnrengelman.shadow")
+                tasks.named<ShadowJar>("shadowJar") {
+                    archiveClassifier.set("dist")
+                    dependencies {
+                        include(project(":worldedit-core"))
+                    }
+                    minimize()
+                }
+            }
+        """)
+        put(root, "worldedit-neoforge/build.gradle.kts", """
+            plugins {
+                id("net.neoforged.moddev")
+            }
+            applyCommonJavaConfiguration()
+            applyShadowConfiguration()
+            neoForge {
+                version = "21.1.230"
+            }
+        """)
+
+        val result = Neo2612BuildPass(context(), sourceLoaderVersion = { "21.1.230" }).apply(root)
+
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val shadow = platform.readText()
+        val applied = """    apply(plugin = "com.gradleup.shadow")""" + "\n"
+        assertTrue(shadow.contains(applied + "    // ModPorter: ModDevGradle declares the game as file dependencies"), shadow)
+        assertTrue(shadow.contains("    tasks.withType(com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar::class.java).configureEach("), shadow)
+        assertTrue(shadow.contains("""listOf("modDevRuntimeDependencies", "modDevCompileDependencies")"""), shadow)
+        assertTrue(shadow.contains(shadowExclusion), shadow)
+        assertTrue(shadow.contains("""include(project(":worldedit-core"))"""), shadow) // the module filter stays as written
+        val tests = common.readText()
+        assertTrue(tests.contains("""
+            |        "testRuntimeOnly"("org.junit.jupiter:junit-jupiter-engine:${'$'}{Versions.JUNIT}")
+            |        "testRuntimeOnly"(platform("org.junit:junit-bom:${'$'}{Versions.JUNIT}"))
+            |        "testRuntimeOnly"("org.junit.platform:junit-platform-launcher")
+            |    }
+        """.trimMargin()), tests)
+        assertEquals(1, Regex("junit-platform-launcher").findAll(tests).count(), tests)
+        val rules = result.changes.map { it.ruleId }
+        assertTrue(Neo2612BuildLogic.SHADOW_PLATFORM_RULE in rules && Neo2612BuildLogic.JUNIT_LAUNCHER_RULE in rules, rules.toString())
+        val notes = result.notes.filter { it.section == "Gradle 9 build logic" }.map { it.text }
+        assertTrue(notes.any { it.startsWith("buildSrc/src/main/kotlin/PlatformConfig.kt: ShadowJar tasks leave out") }, notes.toString())
+        assertTrue(notes.any { it.startsWith("buildSrc/src/main/kotlin/CommonJavaConfig.kt: testRuntimeOnly declares org.junit.platform:junit-platform-launcher, " +
+            "aligned by platform org.junit:junit-bom:${'$'}{Versions.JUNIT} (= 5.8.1)") && "test_framework_implementation_dependencies" in it }, notes.toString())
+    }
+
+    @Test fun `Shadow applied by a Groovy plugins block or apply statement leaves out the game, once`() {
+        val root = temp.resolve("groovy").createDirectories()
+        val rootScript = root.resolve("build.gradle")
+        val mod = root.resolve("mod/build.gradle")
+        val texts = mapOf(
+            rootScript to "plugins {\n    id 'com.gradleup.shadow' version '9.2.2' apply false\n}\n",
+            mod to "plugins {\n    id 'net.neoforged.moddev'\n    id 'com.gradleup.shadow' version '9.2.2'\n}\n\nshadowJar {\n    archiveClassifier = ''\n}\n",
+            root.resolve("other/build.gradle") to "subprojects {\n    apply plugin: 'com.gradleup.shadow'\n}",
+        )
+
+        val first = logic.shadowPlatformFiles(root, texts)
+
+        assertFalse(rootScript in first.texts) // `apply false` declares the plugin without applying it
+        val script = first.texts.getValue(mod)
+        assertTrue(script.startsWith("plugins {\n    id 'net.neoforged.moddev'\n    id 'com.gradleup.shadow' version '9.2.2'\n}\n// ModPorter: ModDevGradle declares"), script)
+        assertTrue(script.contains("tasks.withType(com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar).configureEach { task ->"), script)
+        assertTrue(script.contains("['modDevRuntimeDependencies', 'modDevCompileDependencies']"), script)
+        assertTrue(script.contains(shadowExclusion), script)
+        assertTrue(script.endsWith("shadowJar {\n    archiveClassifier = ''\n}\n"), script)
+        val nested = first.texts.getValue(root.resolve("other/build.gradle"))
+        assertTrue(nested.startsWith("subprojects {\n    apply plugin: 'com.gradleup.shadow'\n    // ModPorter: ModDevGradle declares"), nested)
+        assertTrue(nested.trimEnd().endsWith("    }\n}"), nested)
+        assertEquals(emptyMap(), logic.shadowPlatformFiles(root, texts + first.texts).texts) // already migrated
+        assertEquals(emptyMap(), Neo2612BuildLogic("net.neoforged.gradle.userdev", "7.1.25").shadowPlatformFiles(root, texts).texts)
+    }
+
+    @Test fun `Shadow configured where its application cannot be located fails closed`() {
+        val root = temp.resolve("unlocated").createDirectories()
+        val error = assertFailsWith<IllegalArgumentException> {
+            logic.shadowPlatformFiles(root, mapOf(root.resolve("build.gradle.kts") to "plugins {\n    alias(libs.plugins.shadow)\n}\ntasks.shadowJar {\n    minimize()\n}\n"))
+        }
+        assertTrue(error.message!!.contains("where it applies the Shadow plugin could not be located"), error.message)
+    }
+
+    @Test fun `the JUnit Platform launcher follows each declaration style and its version source`() {
+        val root = temp.resolve("junit").createDirectories()
+        put(root, "gradle.properties", "junit_version=5.9.3")
+        val groovy = root.resolve("a/build.gradle")
+        val property = root.resolve("b/build.gradle")
+        val bom = root.resolve("c/build.gradle.kts")
+        val texts = mapOf(
+            groovy to "test {\n    useJUnitPlatform()\n}\ndependencies {\n    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'\n}\n",
+            property to "dependencies {\n  testImplementation \"org.junit.jupiter:junit-jupiter-api:${'$'}{junit_version}\"\n  testRuntimeOnly(\"org.junit.jupiter:junit-jupiter-engine:${'$'}junit_version\")\n}",
+            bom to "dependencies {\n    testImplementation(platform(\"org.junit:junit-bom:5.11.4\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n}\n",
+        )
+
+        val rewrite = logic.junitPlatformLauncher(root, texts)
+
+        assertEquals("test {\n    useJUnitPlatform()\n}\ndependencies {\n    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'\n" +
+            "    testRuntimeOnly platform('org.junit:junit-bom:5.10.2')\n    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'\n}\n", rewrite.texts[groovy])
+        assertEquals("dependencies {\n  testImplementation \"org.junit.jupiter:junit-jupiter-api:${'$'}{junit_version}\"\n" +
+            "  testRuntimeOnly(\"org.junit.jupiter:junit-jupiter-engine:${'$'}junit_version\")\n" +
+            "  testRuntimeOnly(platform(\"org.junit:junit-bom:${'$'}junit_version\"))\n  testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n}",
+            rewrite.texts[property])
+        assertEquals("dependencies {\n    testImplementation(platform(\"org.junit:junit-bom:5.11.4\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n" +
+            "    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n}\n", rewrite.texts[bom])
+        assertTrue(rewrite.notes.any { it.startsWith("b/build.gradle: testRuntimeOnly declares") && "(= 5.9.3)" in it }, rewrite.notes.toString())
+        assertEquals(emptyMap(), logic.junitPlatformLauncher(root, texts + rewrite.texts).texts) // the launcher is declared now
+    }
+
+    @Test fun `the JUnit Platform launcher is left alone without the JUnit Platform or with its own declaration`() {
+        val root = temp.resolve("junit-none").createDirectories()
+        val script = root.resolve("build.gradle")
+        val declared = "test { useJUnitPlatform() }\ndependencies {\n    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'\n    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'\n}\n"
+        assertEquals(emptyMap(), logic.junitPlatformLauncher(root, mapOf(script to declared)).texts)
+        assertEquals(emptyMap(), logic.junitPlatformLauncher(root, mapOf(script to "dependencies {\n    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'\n}\n")).texts)
+        // A JUnit Platform convention without JUnit declarations or test sources runs no test.
+        assertEquals(emptyMap(), logic.junitPlatformLauncher(root, mapOf(script to "test { useJUnitPlatform() }\n")).texts)
+    }
+
+    @Test fun `a JUnit version the launcher cannot be aligned with fails closed`() {
+        val root = temp.resolve("junit-closed").createDirectories()
+        val script = root.resolve("build.gradle")
+        fun error(text: String) = assertFailsWith<IllegalArgumentException> { logic.junitPlatformLauncher(root, mapOf(script to text)) }.message!!
+        assertTrue(error("test { useJUnitPlatform() }\ndependencies { testImplementation 'org.junit.jupiter:junit-jupiter-engine:5.1.0' }\n")
+            .contains("JUnit 5.1.0 has no junit-bom"))
+        assertTrue(error("test { useJUnitPlatform() }\ndependencies { testImplementation \"org.junit.jupiter:junit-jupiter-engine:${'$'}{junitVersion}\" }\n")
+            .contains("does not resolve to a single value"))
+        assertTrue(error("test { useJUnitPlatform() }\ndependencies { testImplementation 'org.junit.jupiter:junit-jupiter-engine' }\n")
+            .contains("without a version and no junit-bom platform"))
+        put(root, "src/test/java/ExampleTest.java", "class ExampleTest {}")
+        assertTrue(error("test { useJUnitPlatform() }\n").contains("declares no JUnit Jupiter or Vintage dependency"))
+    }
+
+    @Test fun `ModDevGradle modules with test sources extend main compile and runtime classpaths idempotently`() {
+        val root = temp.resolve("moddev-test-cp").createDirectories()
+        val groovyModule = root.resolve("groovy-mod").createDirectories()
+        val groovyBuild = put(groovyModule, "build.gradle", "plugins { id 'net.neoforged.moddev' version '2.0.140' }\nneoForge {}\n")
+        put(groovyModule, "src/test/java/example/SampleTest.java", "class SampleTest {}")
+
+        val ktsModule = root.resolve("kts-mod").createDirectories()
+        val ktsBuild = put(ktsModule, "build.gradle.kts", "plugins { id(\"net.neoforged.moddev\") version \"2.0.140\" }\nneoForge {}\n")
+        put(ktsModule, "src/test/java/example/SampleTest.java", "class SampleTest {}")
+
+        val libModule = root.resolve("lib-mod").createDirectories()
+        val libBuild = put(libModule, "build.gradle", "plugins { id 'net.neoforged.moddev' version '2.0.140' }\nneoForge {}\n")
+        put(libModule, "src/test/java/example/LibTestMod.java", "class LibTestMod {}")
+        put(libModule, "src/test/resources/META-INF/neoforge.mods.toml", "modLoader=\"javafml\"\n")
+
+        val texts = mapOf(
+            groovyBuild to groovyBuild.readText(),
+            ktsBuild to ktsBuild.readText(),
+            libBuild to libBuild.readText(),
+        )
+        val first = logic.modDevTestClasspath(root, texts)
+        assertTrue("sourceSets.named('test')" in first.texts.getValue(groovyBuild))
+        assertTrue("compileClasspath += sourceSets.main.compileClasspath" in first.texts.getValue(groovyBuild))
+        assertTrue("SourceSetContainer>().named(\"test\")" in first.texts.getValue(ktsBuild))
+        assertFalse(libBuild in first.texts)
+
+        val second = logic.modDevTestClasspath(root, texts + first.texts)
+        assertEquals(emptyMap(), second.texts)
+    }
+
+    @Test fun `migrated build scripts drop -Werror while preserving Xlint flags`() {
+        val pass = Neo2612BuildPass(context(), sourceLoaderVersion = { "21.1.230" })
+        val chainedGroovy = """compileJava.options.compilerArgs << "-Xlint:all,-classfile,-processing,-deprecation" << "-Werror""""
+        assertEquals(
+            """compileJava.options.compilerArgs << "-Xlint:all,-classfile,-processing,-deprecation"""",
+            pass.relaxMigratedCompilerWarnings(chainedGroovy)
+        )
+        val listed = """options.compilerArgs.addAll(listOf("-Xlint:all", "-Werror"))"""
+        assertEquals("""options.compilerArgs.addAll(listOf("-Xlint:all"))""", pass.relaxMigratedCompilerWarnings(listed))
+        val standaloneAdd = "options.compilerArgs.add(\"-Xlint:all\")\noptions.compilerArgs.add(\"-Werror\")\n"
+        assertEquals("options.compilerArgs.add(\"-Xlint:all\")\n", pass.relaxMigratedCompilerWarnings(standaloneAdd))
+        val standaloneAppend = "compileJava.options.compilerArgs << '-Werror'\ncompileJava.options.encoding = 'UTF-8'\n"
+        assertEquals("compileJava.options.encoding = 'UTF-8'\n", pass.relaxMigratedCompilerWarnings(standaloneAppend))
+    }
+}

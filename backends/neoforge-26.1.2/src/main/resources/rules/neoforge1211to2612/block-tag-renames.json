@@ -1,0 +1,73 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "tags": [
+    {
+      "owner": "net.minecraft.tags.BlockTags",
+      "sourceField": "BAMBOO_PLANTABLE_ON",
+      "targetField": "SUPPORTS_BAMBOO",
+      "sourceId": "minecraft:bamboo_plantable_on",
+      "targetId": "minecraft:supports_bamboo",
+      "sourceTagSha256": "6e2e5dbc753a6cc3baac55f7306456d8386c09855f0da2ac11821577249aeae7",
+      "targetTagSha256": "3d11eaccececc7c180f07c29103f4e0c0de0eae88cef00cb6c830df27fe6bbb1",
+      "targetOwnerSource": "net/minecraft/tags/BlockTags.java",
+      "targetOwnerSha256": "ed8fbbdb80cd9a69a3fb53765f5844d620eb3c080a164075cdd3b83942133568",
+      "sourceMembers": [
+        "minecraft:bamboo", "minecraft:bamboo_sapling", "minecraft:coarse_dirt", "minecraft:dirt",
+        "minecraft:grass_block", "minecraft:gravel", "minecraft:moss_block", "minecraft:mud",
+        "minecraft:muddy_mangrove_roots", "minecraft:mycelium", "minecraft:podzol", "minecraft:red_sand",
+        "minecraft:rooted_dirt", "minecraft:sand", "minecraft:suspicious_gravel", "minecraft:suspicious_sand"
+      ],
+      "targetOnlyMembers": ["minecraft:pale_moss_block"],
+      "evidence": "The pinned vanilla tag closures agree on all blocks present in 1.21.1. 26.1.2 adds pale_moss_block through substrate_overworld. Rename the field, typed block-tag identifiers, definitions and references together. Preserve replace/required flags and mod-provided values."
+    },
+    {
+      "owner": "net.minecraft.tags.BlockTags",
+      "sourceField": "SMALL_DRIPLEAF_PLACEABLE",
+      "targetField": "SUPPORTS_SMALL_DRIPLEAF",
+      "sourceId": "minecraft:small_dripleaf_placeable",
+      "targetId": "minecraft:supports_small_dripleaf",
+      "sourceTagSha256": "a99bba4f6b9d38de565a516dc3225a44bf1bfb0abcb5a41b741b4391ad82185d",
+      "targetTagSha256": "a99bba4f6b9d38de565a516dc3225a44bf1bfb0abcb5a41b741b4391ad82185d",
+      "targetOwnerSource": "net/minecraft/tags/BlockTags.java",
+      "targetOwnerSha256": "ed8fbbdb80cd9a69a3fb53765f5844d620eb3c080a164075cdd3b83942133568",
+      "sourceMembers": ["minecraft:clay", "minecraft:moss_block"],
+      "targetOnlyMembers": [],
+      "evidence": "Pinned 1.21.1 small_dripleaf_placeable and 26.1.2 supports_small_dripleaf JSON tag definitions are byte-identical."
+    },
+    {
+      "owner": "net.minecraft.tags.BlockTags",
+      "sourceField": "BIG_DRIPLEAF_PLACEABLE",
+      "targetField": "SUPPORTS_BIG_DRIPLEAF",
+      "sourceId": "minecraft:big_dripleaf_placeable",
+      "targetId": "minecraft:supports_big_dripleaf",
+      "sourceTagSha256": "bb820bfb8cde795ef85783dd701e0c614ea7ecd4d97d9803687a01472caf3765",
+      "targetTagSha256": "29b86e096da2a2a4c1efdd676b64ad7d7c8db65b537412d374781f068e6c14c7",
+      "targetOwnerSource": "net/minecraft/tags/BlockTags.java",
+      "targetOwnerSha256": "ed8fbbdb80cd9a69a3fb53765f5844d620eb3c080a164075cdd3b83942133568",
+      "sourceMembers": [
+        "minecraft:clay", "minecraft:coarse_dirt", "minecraft:dirt", "minecraft:farmland",
+        "minecraft:grass_block", "minecraft:moss_block", "minecraft:mud",
+        "minecraft:muddy_mangrove_roots", "minecraft:mycelium", "minecraft:podzol", "minecraft:rooted_dirt"
+      ],
+      "targetOnlyMembers": [],
+      "evidence": "Pinned 1.21.1 big_dripleaf_placeable (small_dripleaf_placeable + #dirt + farmland) expands to the exact same 11 vanilla blocks as 26.1.2 supports_big_dripleaf."
+    },
+    {
+      "owner": "net.minecraft.tags.BlockTags",
+      "sourceField": "MUSHROOM_GROW_BLOCK",
+      "targetField": "OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT",
+      "sourceId": "minecraft:mushroom_grow_block",
+      "targetId": "minecraft:overrides_mushroom_light_requirement",
+      "sourceTagSha256": "efdca24061ea4c72dfd92d7fc85ba4febacbe7b2438430ad22fc50a5c31c4a9e",
+      "targetTagSha256": "efdca24061ea4c72dfd92d7fc85ba4febacbe7b2438430ad22fc50a5c31c4a9e",
+      "targetOwnerSource": "net/minecraft/tags/BlockTags.java",
+      "targetOwnerSha256": "ed8fbbdb80cd9a69a3fb53765f5844d620eb3c080a164075cdd3b83942133568",
+      "sourceMembers": [
+        "minecraft:crimson_nylium", "minecraft:mycelium", "minecraft:podzol", "minecraft:warped_nylium"
+      ],
+      "targetOnlyMembers": [],
+      "evidence": "Pinned 1.21.1 mushroom_grow_block and 26.1.2 overrides_mushroom_light_requirement JSON tag definitions are byte-identical."
+    }
+  ]
+}

@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.ProjectionType;
+import com.mojang.blaze3d.pipeline.BlendFunction;
+import com.mojang.blaze3d.pipeline.ColorTargetState;
+import com.mojang.blaze3d.pipeline.DepthStencilState;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.platform.CompareOp;
+import com.mojang.blaze3d.platform.DestFactor;
+import com.mojang.blaze3d.platform.SourceFactor;
+import com.mojang.blaze3d.platform.Window;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.Projection;
+import net.minecraft.client.renderer.ProjectionMatrixBuffer;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.rendertype.OutputTarget;
+import net.minecraft.client.renderer.rendertype.RenderSetup;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.resources.Identifier;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The source AFTER_PARTICLES immediate POSITION_COLOR pipeline on 26.1.2.
+ *
+ * The old defaultBlendFunc was RGB SRC_ALPHA/ONE_MINUS_SRC_ALPHA and alpha ONE/ZERO; BlendFunction.TRANSLUCENT has a
+ * different destination-alpha factor and is deliberately not used. Depth is tested LEQUAL without writes, culling is
+ * disabled, and RenderPipelines.MATRICES_PROJECTION_SNIPPET binds the current model-view and projection. In Fabulous,
+ * 1.21.1 drew this stage to the particles target; OutputTarget provides the exact main-target fallback when absent.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyWorldGeometry {
+    private static final BlendFunction SOURCE_ALPHA = new BlendFunction(
+        SourceFactor.SRC_ALPHA, DestFactor.ONE_MINUS_SRC_ALPHA, SourceFactor.ONE, DestFactor.ZERO);
+    private static final ColorTargetState COLOR = new ColorTargetState(SOURCE_ALPHA);
+    private static final DepthStencilState DEPTH = new DepthStencilState(CompareOp.LESS_THAN_OR_EQUAL, false);
+    private static final OutputTarget PARTICLES = new OutputTarget(
+        "modporter_legacy_after_particles", () -> Minecraft.getInstance().levelRenderer.getParticlesTarget());
+
+    public static final RenderPipeline QUADS_PIPELINE = pipeline("legacy_after_particles_quads", VertexFormat.Mode.QUADS);
+    public static final RenderPipeline TRIANGLE_STRIP_PIPELINE = pipeline(
+        "legacy_after_particles_triangle_strip", VertexFormat.Mode.TRIANGLE_STRIP);
+    private static final RenderType QUADS = renderType("modporter_legacy_after_particles_quads", QUADS_PIPELINE);
+    private static final RenderType TRIANGLE_STRIP = renderType(
+        "modporter_legacy_after_particles_triangle_strip", TRIANGLE_STRIP_PIPELINE);
+
+    private LegacyWorldGeometry() {}
+
+    private static RenderPipeline pipeline(String path, VertexFormat.Mode mode) {
+        return RenderPipeline.builder(RenderPipelines.MATRICES_PROJECTION_SNIPPET)
+            .withLocation(Identifier.fromNamespaceAndPath("@MODID@", path))
+            .withVertexShader("core/position_color")
+            .withFragmentShader("core/position_color")
+            .withColorTargetState(COLOR)
+            .withDepthStencilState(DEPTH)
+            .withCull(false)
+            .withVertexFormat(DefaultVertexFormat.POSITION_COLOR, mode)
+            .build();
+    }
+
+    private static RenderType renderType(String name, RenderPipeline pipeline) {
+        return RenderType.create(name, RenderSetup.builder(pipeline).setOutputTarget(PARTICLES).createRenderSetup());
+    }
+
+    @SubscribeEvent
+    public static void register(RegisterRenderPipelinesEvent event) {
+        event.registerPipeline(QUADS_PIPELINE);
+        event.registerPipeline(TRIANGLE_STRIP_PIPELINE);
+    }
+
+    /** RenderType#draw consumes and closes the mesh; callers must not close it again. */
+    public static void drawQuads(MeshData mesh) {
+        QUADS.draw(mesh);
+    }
+
+    /** Kept for source helpers that compile but are not called by the current source. */
+    public static void drawTriangleStrip(MeshData mesh) {
+        TRIANGLE_STRIP.draw(mesh);
+    }
+
+    private static float legacyShaderR = 1.0F;
+    private static float legacyShaderG = 1.0F;
+    private static float legacyShaderB = 1.0F;
+    private static float legacyShaderA = 1.0F;
+
+    public static void setShaderColor(float r, float g, float b, float a) {
+        legacyShaderR = r;
+        legacyShaderG = g;
+        legacyShaderB = b;
+        legacyShaderA = a;
+    }
+
+    public static void drawPositionColorQuads(MeshData mesh) {
+        try {
+            QUADS.draw(mesh);
+        } finally {
+            setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+        }
+    }
+
+    private static final Projection LEGACY_PROJECTION = new Projection();
+    private static @Nullable ProjectionMatrixBuffer legacyProjectionBuffer;
+    private static final Map<String, RenderType> WEATHER_RENDER_TYPES = new ConcurrentHashMap<>();
+
+    public static void resetProjectionMatrix(float fov) {
+        Window window = Minecraft.getInstance().getWindow();
+        if (legacyProjectionBuffer == null) {
+            legacyProjectionBuffer = new ProjectionMatrixBuffer("modporter_legacy");
+        }
+        float farPlane = Math.max(Minecraft.getInstance().options.getEffectiveRenderDistance() * 64.0F, 100.0F);
+        LEGACY_PROJECTION.setupPerspective(0.05F, farPlane, fov, window.getWidth(), window.getHeight());
+        RenderSystem.setProjectionMatrix(legacyProjectionBuffer.getBuffer(LEGACY_PROJECTION), ProjectionType.PERSPECTIVE);
+    }
+
+    public static void resetProjectionMatrix(double fov) {
+        resetProjectionMatrix((float) fov);
+    }
+
+    public static void clearDepth() {
+        GpuTexture depth = Minecraft.getInstance().getMainRenderTarget().getDepthTexture();
+        if (depth != null) {
+            RenderSystem.getDevice().createCommandEncoder().clearDepthTexture(depth, 1.0);
+        }
+    }
+
+    public static void drawWeatherQuads(MeshData mesh, Identifier texture, boolean depthWrite) {
+        if (texture == null) {
+            mesh.close();
+            return;
+        }
+        String key = (depthWrite ? "dw:" : "nw:") + texture;
+        RenderType rt = WEATHER_RENDER_TYPES.computeIfAbsent(key, k -> RenderType.create(
+            "modporter_weather_" + Math.abs(k.hashCode()),
+            RenderSetup.builder(depthWrite ? RenderPipelines.WEATHER_DEPTH_WRITE : RenderPipelines.WEATHER_NO_DEPTH_WRITE)
+                .withTexture("Sampler0", texture)
+                .useLightmap()
+                .setOutputTarget(OutputTarget.WEATHER_TARGET)
+                .createRenderSetup()
+        ));
+        rt.draw(mesh);
+    }
+
+    public static void renderLineBox(PoseStack poseStack, VertexConsumer consumer, net.minecraft.world.phys.AABB box,
+                                     float r, float g, float b, float a) {
+        renderLineBox(poseStack, consumer, box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ, r, g, b, a);
+    }
+
+    public static void renderLineBox(PoseStack poseStack, VertexConsumer consumer, double minX, double minY, double minZ,
+                                     double maxX, double maxY, double maxZ, float r, float g, float b, float a) {
+        renderLineBox(poseStack, consumer, minX, minY, minZ, maxX, maxY, maxZ, r, g, b, a, r, g, b);
+    }
+
+    public static void renderLineBox(PoseStack poseStack, VertexConsumer consumer, double minX, double minY, double minZ,
+                                     double maxX, double maxY, double maxZ,
+                                     float r, float g, float b, float a, float r2, float g2, float b2) {
+        PoseStack.Pose pose = poseStack.last();
+        float x0 = (float) minX;
+        float y0 = (float) minY;
+        float z0 = (float) minZ;
+        float x1 = (float) maxX;
+        float y1 = (float) maxY;
+        float z1 = (float) maxZ;
+        consumer.addVertex(pose, x0, y0, z0).setColor(r, g2, b2, a).setNormal(pose, 1.0F, 0.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y0, z0).setColor(r, g2, b2, a).setNormal(pose, 1.0F, 0.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y0, z0).setColor(r2, g, b2, a).setNormal(pose, 0.0F, 1.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y1, z0).setColor(r2, g, b2, a).setNormal(pose, 0.0F, 1.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y0, z0).setColor(r2, g2, b, a).setNormal(pose, 0.0F, 0.0F, 1.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y0, z1).setColor(r2, g2, b, a).setNormal(pose, 0.0F, 0.0F, 1.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y0, z0).setColor(r, g, b, a).setNormal(pose, 0.0F, 1.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y1, z0).setColor(r, g, b, a).setNormal(pose, 0.0F, 1.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y1, z0).setColor(r, g, b, a).setNormal(pose, -1.0F, 0.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y1, z0).setColor(r, g, b, a).setNormal(pose, -1.0F, 0.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y1, z0).setColor(r, g, b, a).setNormal(pose, 0.0F, 0.0F, 1.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y1, z1).setColor(r, g, b, a).setNormal(pose, 0.0F, 0.0F, 1.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y1, z1).setColor(r, g, b, a).setNormal(pose, 0.0F, -1.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y0, z1).setColor(r, g, b, a).setNormal(pose, 0.0F, -1.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y0, z1).setColor(r, g, b, a).setNormal(pose, 1.0F, 0.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y0, z1).setColor(r, g, b, a).setNormal(pose, 1.0F, 0.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y0, z1).setColor(r, g, b, a).setNormal(pose, 0.0F, 0.0F, -1.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y0, z0).setColor(r, g, b, a).setNormal(pose, 0.0F, 0.0F, -1.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x0, y1, z1).setColor(r, g, b, a).setNormal(pose, 1.0F, 0.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y1, z1).setColor(r, g, b, a).setNormal(pose, 1.0F, 0.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y0, z1).setColor(r, g, b, a).setNormal(pose, 0.0F, 1.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y1, z1).setColor(r, g, b, a).setNormal(pose, 0.0F, 1.0F, 0.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y1, z0).setColor(r, g, b, a).setNormal(pose, 0.0F, 0.0F, 1.0F).setLineWidth(1.0F);
+        consumer.addVertex(pose, x1, y1, z1).setColor(r, g, b, a).setNormal(pose, 0.0F, 0.0F, 1.0F).setLineWidth(1.0F);
+    }
+}

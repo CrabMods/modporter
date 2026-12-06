@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Optional;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.level.storage.loot.LootTable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(Mob.class)
+public abstract class LegacyEntityLootMobMixin implements @SUPPORT@.LegacyEntityLootMobAccess {
+    @Override @Accessor("lootTable") public abstract Optional<ResourceKey<LootTable>> @PREFIX@override();
+}

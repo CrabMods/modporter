@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.pipeline.ColorTargetState;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
+
+/** The legacy equal-color slot gradient uses the GUI blend function and writes RGB only. */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyGuiSlotHighlight {
+    private static final RenderPipeline SLOT_TINT = RenderPipelines.GUI.toBuilder()
+        .withLocation(Identifier.fromNamespaceAndPath("@MODID@", "pipeline/modporter_slot_highlight"))
+        .withColorTargetState(new ColorTargetState(RenderPipelines.GUI.getColorTargetState().blendFunction(), ColorTargetState.WRITE_COLOR))
+        .build();
+
+    private LegacyGuiSlotHighlight() {}
+
+    @SubscribeEvent
+    public static void register(RegisterRenderPipelinesEvent event) {
+        event.registerPipeline(SLOT_TINT);
+    }
+
+    public static void fill(GuiGraphicsExtractor graphics, int x0, int y0, int x1, int y1, int color) {
+        graphics.fill(SLOT_TINT, x0, y0, x1, y1, color);
+    }
+}

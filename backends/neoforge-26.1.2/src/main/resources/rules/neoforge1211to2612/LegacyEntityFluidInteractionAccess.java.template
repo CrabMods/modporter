@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.neoforged.neoforge.fluids.FluidType;
+
+public interface LegacyEntityFluidInteractionAccess {
+    void modporter$setFluidTypeHeight(FluidType type, double height);
+    FluidType modporter$setEyeFluidType(FluidType type);
+}

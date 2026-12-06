@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.Model;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.equipment.EquipmentAsset;
+
+/**
+ * 1.21.1 armour on young humanoids. 1.21.1 HumanoidArmorLayer drew a young wearer's armour with the adult armour model
+ * of its renderer, the HUMANOID (or leggings) layer textures and the young transform of the 1.21.1 HumanoidModel
+ * (AgeableListModel: head parts scaled by 1.5 / 2 after a 16-pixel lift, body parts scaled by 1 / 2 after a 24-pixel
+ * lift). 26.1.2 draws young humanoids with separate baby armour meshes and the HUMANOID_BABY layer, which this mod's
+ * equipment assets (made from 1.21.1 layer textures) do not have. For these assets the generated HumanoidArmorLayer
+ * mixin draws the adult model through {@link #young}, which folds the 1.21.1 young transform into the posed parts.
+ */
+public final class LegacyBabyArmor {
+    /** This mod's equipment assets: 1.21.1 materials without a humanoid_baby layer. */
+    public static final Set<ResourceKey<EquipmentAsset>> ASSETS = Set.of(
+@ASSETS@
+    );
+    private static final Map<Model<?>, Young> YOUNG = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    private LegacyBabyArmor() {
+    }
+
+    /** The adult armour model drawn with the 1.21.1 young transform. */
+    public static Model<?> young(HumanoidModel<?> adult) {
+        return YOUNG.computeIfAbsent(adult, model -> new Young((HumanoidModel<?>) model));
+    }
+
+    /**
+     * The adult armour model with the 1.21.1 young transform; {@link #adult} is the model it poses. 26.1.2
+     * EquipmentLayerRenderer hands this wrapper to IClientItemExtensions#getGenericArmorModel/getHumanoidArmorModel as the
+     * original model (it is no HumanoidModel, so NeoForge copies no properties); a hooked legacy armour model
+     * (LegacyArmorModelAdapter) poses itself from {@code adult().setupAnim(state)}, the unfolded adult pose, and applies the
+     * 1.21.1 young transform once itself, so the fold of {@link #setupAnim} never reaches it.
+     */
+    public static final class Young extends Model<HumanoidRenderState> {
+        private final HumanoidModel<?> adult;
+
+        Young(HumanoidModel<?> adult) {
+            super(adult.root(), adult.renderType());
+            this.adult = adult;
+        }
+
+        public HumanoidModel<?> adult() {
+            return this.adult;
+        }
+
+        @Override
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public void setupAnim(HumanoidRenderState state) {
+            ((HumanoidModel) this.adult).setupAnim(state);
+            // The 26.1.2 hat is a child of the head, so it follows the head as the 1.21.1 hat (a head part) did.
+            fold(List.of(this.adult.head), 1.5F / 2.0F, 16.0F, 0.0F);
+            fold(List.of(this.adult.body, this.adult.rightArm, this.adult.leftArm, this.adult.rightLeg, this.adult.leftLeg), 1.0F / 2.0F, 24.0F, 0.0F);
+        }
+
+        /** poseStack.scale(f); poseStack.translate(0, dy / 16, dz / 16) around root-level parts, as part poses. */
+        private static void fold(List<ModelPart> parts, float scale, float dy, float dz) {
+            for (ModelPart part : parts) {
+                part.x = scale * part.x;
+                part.y = scale * (part.y + dy);
+                part.z = scale * (part.z + dz);
+                part.xScale *= scale;
+                part.yScale *= scale;
+                part.zScale *= scale;
+            }
+        }
+    }
+}

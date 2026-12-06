@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.io.Reader;
+import java.util.Map;
+import java.util.TreeMap;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
+
+/** JSON requests for the consumer's versioned atlas source; original PNGs remain untouched. */
+final class LegacyCutoutMaterials {
+    private final ResourceManager resources;
+    private final String consumer;
+    private final Map<String, JsonObject> requests = new TreeMap<>();
+    private boolean verified;
+
+    LegacyCutoutMaterials(ResourceManager resources, String consumer) {
+        this.resources = resources;
+        this.consumer = consumer;
+    }
+
+    Identifier request(Identifier source, int cutoff) {
+        if (cutoff != 26 && cutoff != 128) throw new IllegalArgumentException("Unknown source alpha cutoff " + cutoff);
+        verifyRuntime();
+        Identifier sprite = Identifier.fromNamespaceAndPath(consumer, "modporter_cutout_materials/" + cutoff + "/" + source.getNamespace() + "/" + source.getPath());
+        JsonObject request = new JsonObject();
+        request.addProperty("sprite", sprite.toString());
+        request.addProperty("source", source.toString());
+        request.addProperty("cutoff", cutoff);
+        requests.put(sprite.toString(), request);
+        return sprite;
+    }
+
+    private void verifyRuntime() {
+        if (verified) return;
+        Identifier marker = Identifier.fromNamespaceAndPath(consumer, "modporter/cutout-contract.json");
+        var resource = resources.getResource(marker).orElseThrow(() -> new IllegalStateException("Missing cutout material runtime contract " + marker));
+        try (Reader reader = resource.openAsReader()) {
+            JsonObject json = JsonParser.parseReader(reader).getAsJsonObject();
+            String expected = "com.modporter.generated." + consumer + ".v2612.client.model.LegacyCutoutSprites";
+            if (json.get("version").getAsInt() != 1 || !json.get("runtime").getAsString().equals(expected)
+                    || !json.get("source").getAsString().equals(consumer + ":modporter_cutout_copies")) {
+                throw new IllegalStateException("Unknown cutout material runtime contract " + marker);
+            }
+            Class<?> runtime = Class.forName(expected, false, getClass().getClassLoader());
+            if (runtime.getField("MATERIAL_CONTRACT_VERSION").getInt(null) != 1) {
+                throw new IllegalStateException("Incompatible cutout material runtime " + expected);
+            }
+            Identifier atlas = Identifier.withDefaultNamespace("atlases/blocks.json");
+            boolean installed = false;
+            for (var entry : resources.getResourceStack(atlas)) {
+                try (Reader atlasReader = entry.openAsReader()) {
+                    var document = JsonParser.parseReader(atlasReader).getAsJsonObject();
+                    for (var item : document.getAsJsonArray("sources")) {
+                        var value = item.getAsJsonObject();
+                        if (value.has("type") && value.get("type").getAsString().equals(consumer + ":modporter_cutout_copies")) installed = true;
+                    }
+                }
+            }
+            if (!installed) throw new IllegalStateException("Cutout material runtime has no blocks atlas source for " + consumer);
+            verified = true;
+        } catch (IOException | ReflectiveOperationException failure) {
+            throw new IllegalStateException("Cannot verify cutout material runtime " + marker, failure);
+        }
+    }
+
+    boolean isEmpty() { return requests.isEmpty(); }
+
+    JsonObject toJson() {
+        JsonObject json = new JsonObject();
+        json.addProperty("version", 1);
+        JsonArray sprites = new JsonArray();
+        requests.values().forEach(sprites::add);
+        json.add("sprites", sprites);
+        return json;
+    }
+}

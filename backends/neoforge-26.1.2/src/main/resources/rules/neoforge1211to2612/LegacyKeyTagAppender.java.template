@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.data.tags.TagAppender;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.tags.TagBuilder;
+import net.minecraft.tags.TagEntry;
+import net.minecraft.tags.TagKey;
+
+public class LegacyKeyTagAppender<T> implements TagAppender<ResourceKey<T>, T> {
+    private final TagBuilder builder;
+    private final String modId;
+    private final TagAppender<ResourceKey<T>, T> delegate;
+
+    public LegacyKeyTagAppender(TagBuilder builder, String modId) {
+        this.builder = builder;
+        this.modId = modId;
+        this.delegate = TagAppender.forBuilder(builder);
+    }
+
+    public TagBuilder getInternalBuilder() { return builder; }
+    public String getModID() { return modId; }
+    public LegacyKeyTagAppender<T> addOptional(Identifier id) { return add(TagEntry.optionalElement(id)); }
+    public LegacyKeyTagAppender<T> addOptionalTag(Identifier id) { return add(TagEntry.optionalTag(id)); }
+
+    @Override public LegacyKeyTagAppender<T> add(ResourceKey<T> element) { delegate.add(element); return this; }
+    @Override public LegacyKeyTagAppender<T> addOptional(ResourceKey<T> element) { delegate.addOptional(element); return this; }
+    @Override public LegacyKeyTagAppender<T> addTag(TagKey<T> tag) { delegate.addTag(tag); return this; }
+    @Override public LegacyKeyTagAppender<T> addOptionalTag(TagKey<T> tag) { delegate.addOptionalTag(tag); return this; }
+    @Override public LegacyKeyTagAppender<T> add(TagEntry entry) { delegate.add(entry); return this; }
+    @Override public LegacyKeyTagAppender<T> replace(boolean replace) { delegate.replace(replace); return this; }
+    @Override public LegacyKeyTagAppender<T> remove(ResourceKey<T> element) { delegate.remove(element); return this; }
+    @Override public LegacyKeyTagAppender<T> remove(TagKey<T> tag) { delegate.remove(tag); return this; }
+}

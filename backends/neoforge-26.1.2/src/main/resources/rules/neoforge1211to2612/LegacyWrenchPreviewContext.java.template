@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @HELPER@;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.state.gui.GuiRenderState;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+
+@Mixin(GuiGraphicsExtractor.class)
+abstract class LegacyWrenchPreviewContext implements LegacyWrenchMenu.PreviewContext {
+    @Shadow @Final private Minecraft minecraft;
+    @Shadow @Final private GuiRenderState guiRenderState;
+
+    @Override public GuiGraphicsExtractor modporter$wrenchPreview() {
+        var source = (GuiGraphicsExtractor) (Object) this;
+        var preview = new GuiGraphicsExtractor(minecraft, guiRenderState, 0, 0);
+        var scissor = source.peekScissorStack();
+        if (scissor != null) preview.enableScissor(scissor.left(), scissor.top(), scissor.right(), scissor.bottom());
+        preview.pose().set(source.pose());
+        return preview;
+    }
+}

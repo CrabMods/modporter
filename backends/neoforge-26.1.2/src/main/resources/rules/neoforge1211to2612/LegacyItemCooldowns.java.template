@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemCooldowns;
+import @ACCESSORS@.LegacyCooldownStateAccessor;
+import @ACCESSORS@.LegacyCooldownEntryAccessor;
+
+/** Source by-Item cooldown semantics over the native map and tick counter. Native writes retain start/end hooks. */
+public final class LegacyItemCooldowns {
+    private LegacyItemCooldowns() {}
+    private static Identifier key(Item item) {
+        if(item==null)return null;
+        Identifier id=BuiltInRegistries.ITEM.getKey(item);
+        if(id==null||BuiltInRegistries.ITEM.getValue(id)!=item)throw new IllegalArgumentException("Unregistered item has no unique cooldown id: "+item);
+        return id;
+    }
+    public static boolean isOnCooldown(ItemCooldowns cooldowns,Item item) {
+        return getCooldownPercent(cooldowns,item,0.0F)>0.0F;
+    }
+    public static float getCooldownPercent(ItemCooldowns cooldowns,Item item,float partialTicks) {
+        Objects.requireNonNull(cooldowns);
+        LegacyCooldownStateAccessor state=(LegacyCooldownStateAccessor)(Object)cooldowns;
+        Object value=state.modporter$cooldowns().get(key(item));
+        if(value==null)return 0.0F;
+        LegacyCooldownEntryAccessor entry=(LegacyCooldownEntryAccessor)value;
+        float duration=(float)(entry.modporter$endTime()-entry.modporter$startTime());
+        float remaining=(float)entry.modporter$endTime()-((float)state.modporter$tickCount()+partialTicks);
+        return Mth.clamp(remaining/duration,0.0F,1.0F);
+    }
+    public static void addCooldown(ItemCooldowns cooldowns,Item item,int ticks) {
+        Objects.requireNonNull(cooldowns).addCooldown(key(item),ticks);
+    }
+    public static void removeCooldown(ItemCooldowns cooldowns,Item item) {
+        Objects.requireNonNull(cooldowns).removeCooldown(key(item));
+    }
+}

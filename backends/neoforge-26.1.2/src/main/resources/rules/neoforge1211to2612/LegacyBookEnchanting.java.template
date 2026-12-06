@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+
+/** Source IItemExtension default and IItemStackExtension forwarding, independent of supportsEnchantment. */
+public final class LegacyBookEnchanting {
+    private LegacyBookEnchanting() {}
+
+    public static boolean defaultBookEnchantable(ItemStack stack, ItemStack book) {
+        return true;
+    }
+
+    public static boolean isBookEnchantable(Item item, ItemStack stack, ItemStack book) {
+        java.util.Objects.requireNonNull(item);
+        return !(item instanceof LegacyBookEnchantable legacy) || legacy.isBookEnchantable(stack, book);
+    }
+
+    public static boolean isBookEnchantable(ItemStack stack, ItemStack book) {
+        return isBookEnchantable(stack.getItem(), stack, book);
+    }
+
+    /** The result is still the copied/repaired/renamed stack; its enchantments have not been replaced yet. */
+    public static ItemStack beforeFinalization(ItemStack result, ItemStack addition, boolean usingBook) {
+        if (usingBook && result.getItem() instanceof LegacyBookEnchantable legacy && !legacy.isBookEnchantable(result, addition)) {
+            return ItemStack.EMPTY;
+        }
+        return result;
+    }
+}

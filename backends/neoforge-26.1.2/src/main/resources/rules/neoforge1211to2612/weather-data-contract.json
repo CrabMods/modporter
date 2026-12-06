@@ -1,0 +1,95 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "legacy": {
+    "levelData": {
+      "source": "net/minecraft/world/level/storage/LevelData.java",
+      "sourceSha256": "ef746c8845bfb20a123e4d148d71662f34879f181cdf16ede6011f08ae333704",
+      "members": [
+        "boolean isRaining()",
+        "boolean isThundering()",
+        "void setRaining(boolean)"
+      ]
+    },
+    "primaryLevelData": {
+      "source": "net/minecraft/world/level/storage/PrimaryLevelData.java",
+      "sourceSha256": "69ed79eb94c5f4466040d65dec44cfab8106fa977ee9a98db991ad5560a01ee6",
+      "semantics": "boolean raining and thundering fields are read directly; setRaining assigns raining"
+    },
+    "derivedLevelData": {
+      "source": "net/minecraft/world/level/storage/DerivedLevelData.java",
+      "sourceSha256": "8cf8f7f3cb92c5bc26956e0ed83c1d5589f5a4ca8caa66f88af1096a1ab52af7",
+      "semantics": "boolean reads delegate to wrapped ServerLevelData; setRaining is empty"
+    },
+    "clientLevel": {
+      "source": "net/minecraft/client/multiplayer/ClientLevel.java",
+      "sourceSha256": "6f974836cdd88ca2459ef278492e16abf5d84f0218455f73415272e4d48699f0",
+      "semantics": "ClientLevelData has a separate initially-false raining field; isThundering always false; setRaining assigns only raining"
+    },
+    "clientPacketListener": {
+      "source": "net/minecraft/client/multiplayer/ClientPacketListener.java",
+      "sourceSha256": "cdaa9df41f91164a9a150533a3cd8583859def2603036731d03ae0b0490c149d",
+      "semantics": "after thread check START sets LevelData raining true then rainLevel 0; STOP sets raining false then rainLevel 1"
+    },
+    "gameEventPacket": {
+      "source": "net/minecraft/network/protocol/game/ClientboundGameEventPacket.java",
+      "sourceSha256": "e0bc1cf2007c739b4f879a40ffe671c174233b8afc97364079d6beba0c84a972",
+      "startRainingType": 1,
+      "stopRainingType": 2
+    }
+  },
+  "target": {
+    "levelData": {
+      "source": "net/minecraft/world/level/storage/LevelData.java",
+      "sourceSha256": "29710c9237ac4ace1ef92bdfa31fe67ae3108bc0c7548aa9f0b345dd5b9bf4dc",
+      "semantics": "the three legacy members are absent"
+    },
+    "primaryLevelData": {
+      "source": "net/minecraft/world/level/storage/PrimaryLevelData.java",
+      "sourceSha256": "13674968835500905ba2a8afa416ddc6d02e502c31f3c103935f36e73d29559d"
+    },
+    "derivedLevelData": {
+      "source": "net/minecraft/world/level/storage/DerivedLevelData.java",
+      "sourceSha256": "245acb3cdd7fc682770408ef60ffa663fff9865981dc0027023e488ef912cdc8",
+      "wrappedField": "private final ServerLevelData wrapped"
+    },
+    "weatherData": {
+      "source": "net/minecraft/world/level/saveddata/WeatherData.java",
+      "sourceSha256": "435aad32b1f45bff78785e9dbd9db60881e97b886981cdb295b6637e6027fa2d",
+      "semantics": "server-global boolean raining and thundering; setRaining marks dirty"
+    },
+    "level": {
+      "source": "net/minecraft/world/level/Level.java",
+      "sourceSha256": "24898ea2e42578785d981239525ac7bc0a6f765c075eae2a1350e32ae58b0cfe",
+      "rainThreshold": 0.2,
+      "thunderThreshold": 0.9,
+      "semantics": "interpolated rain/thunder levels are not legacy boolean substitutes"
+    },
+    "clientLevel": {
+      "source": "net/minecraft/client/multiplayer/ClientLevel.java",
+      "sourceSha256": "be5442cc5cd9f12a34ee4a82ac5d4521b6db9660827ddabbadde154f7cd35912",
+      "semantics": "ClientLevelData has no boolean weather state"
+    },
+    "clientPacketListener": {
+      "source": "net/minecraft/client/multiplayer/ClientPacketListener.java",
+      "sourceSha256": "eeb6e949ed4a7e39c116d779469d2414b0877d49140cc048d5f62c9dbd802008",
+      "handleGameEventRainLevelOrdinals": {
+        "START_RAINING": 0,
+        "STOP_RAINING": 1,
+        "RAIN_LEVEL_CHANGE": 2
+      }
+    },
+    "gameEventPacket": {
+      "source": "net/minecraft/network/protocol/game/ClientboundGameEventPacket.java",
+      "sourceSha256": "007665e3cab14b544eb232e03dab66f4fe16fe654e99175a167c0684c4683b19",
+      "startRainingType": 1,
+      "stopRainingType": 2
+    },
+    "minecraftServer": {
+      "source": "net/minecraft/server/MinecraftServer.java",
+      "sourceSha256": "6965ad31e746e1cadcf3c99d3d73e60a1fd360a3a43b7547993b5e0efee1dd5e",
+      "weatherAccessor": "getWeatherData()"
+    }
+  },
+  "legacySourceArtifact": "neoforge-21.1.230-sources.jar"
+}

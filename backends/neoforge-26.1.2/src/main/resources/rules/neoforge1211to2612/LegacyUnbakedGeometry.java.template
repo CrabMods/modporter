@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Set;
+import java.util.function.Function;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.resources.Identifier;
+
+/**
+ * The NeoForge 21.1 IUnbakedGeometry (IUnbakedGeometry :28-45). 1.21.1 BlockModel.bake handed it the baking context
+ * of the model being baked, the model baker, the sprite getter, the variant's model state and the model's item
+ * overrides; LegacyGeometries does the same from the 26.1.2 resolved model.
+ */
+public interface LegacyUnbakedGeometry<T extends LegacyUnbakedGeometry<T>> {
+    LegacyBakedModel bake(LegacyGeometryBakingContext context, ModelBaker baker, Function<@RENDER_PACKAGE@.LegacyMaterials.Material, TextureAtlasSprite> spriteGetter,
+                          ModelBaker.ModelState modelState, LegacyItemOverrides overrides);
+
+    default void resolveParents(Function<Identifier, ModelBaker.UnbakedModel> modelGetter, LegacyGeometryBakingContext context) {
+    }
+
+    default Set<String> getConfigurableComponentNames() {
+        return Set.of();
+    }
+}

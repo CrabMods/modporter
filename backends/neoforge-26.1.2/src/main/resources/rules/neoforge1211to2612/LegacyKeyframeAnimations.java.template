@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import net.minecraft.client.animation.AnimationChannel;
+import net.minecraft.client.animation.AnimationDefinition;
+import net.minecraft.client.animation.Keyframe;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.util.Mth;
+import org.joml.Vector3f;
+
+/**
+ * 1.21.1 KeyframeAnimations.animate: every bone channel is applied to the part found by the 1.21.1
+ * descendant lookup, a bone the model lacks is skipped, and the time is the accumulated time in
+ * milliseconds, wrapped for looping definitions. The channel interpolations and targets are the
+ * definition's own.
+ */
+public final class LegacyKeyframeAnimations {
+    private LegacyKeyframeAnimations() {
+    }
+
+    public static void animate(LegacyHierarchicalModel<?> model, AnimationDefinition definition, long accumulatedTime, float scale, Vector3f cache) {
+        float seconds = elapsedSeconds(definition, accumulatedTime);
+        for (Map.Entry<String, List<AnimationChannel>> entry : definition.boneAnimations().entrySet()) {
+            Optional<ModelPart> part = model.getAnyDescendantWithName(entry.getKey());
+            List<AnimationChannel> channels = entry.getValue();
+            part.ifPresent(bone -> channels.forEach(channel -> {
+                Keyframe[] keyframes = channel.keyframes();
+                int previous = Math.max(0, Mth.binarySearch(0, keyframes.length, index -> seconds <= keyframes[index].timestamp()) - 1);
+                int next = Math.min(keyframes.length - 1, previous + 1);
+                Keyframe from = keyframes[previous];
+                Keyframe to = keyframes[next];
+                float sinceFrom = seconds - from.timestamp();
+                float alpha;
+                if (next != previous) {
+                    alpha = Mth.clamp(sinceFrom / (to.timestamp() - from.timestamp()), 0.0F, 1.0F);
+                } else {
+                    alpha = 0.0F;
+                }
+                to.interpolation().apply(cache, alpha, keyframes, previous, next, scale);
+                channel.target().apply(bone, cache);
+            }));
+        }
+    }
+
+    private static float elapsedSeconds(AnimationDefinition definition, long accumulatedTime) {
+        float seconds = (float) accumulatedTime / 1000.0F;
+        return definition.looping() ? seconds % definition.lengthInSeconds() : seconds;
+    }
+}

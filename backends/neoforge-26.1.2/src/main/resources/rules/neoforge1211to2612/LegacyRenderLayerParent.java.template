@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+
+/**
+ * The 1.21.1 layer parent: the renderer's model and its entity texture. The model accessor is
+ * {@code legacyModel()}: a legacy living renderer is a 26.1.2 renderer whose {@code getModel()}
+ * answers the 26.1.2 model slot.
+ */
+public interface LegacyRenderLayerParent<T extends Entity, M extends LegacyEntityModel<T>> {
+    M legacyModel();
+
+    Identifier getTextureLocation(T entity);
+
+    /**
+     * A layer parent that takes layers, as a 1.21.1 LivingEntityRenderer did (addLayer): a legacy living renderer, or the
+     * legacy parent of a 26.1.2 vanilla living renderer.
+     */
+    interface Target<T extends Entity, M extends LegacyEntityModel<T>> extends LegacyRenderLayerParent<T, M> {
+        boolean addLayer(LegacyRenderLayer<T, M> layer);
+    }
+}

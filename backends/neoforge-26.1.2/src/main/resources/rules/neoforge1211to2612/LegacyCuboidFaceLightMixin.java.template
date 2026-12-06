@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.client.resources.model.cuboid.CuboidFace;
+import net.minecraft.util.GsonHelper;
+import net.neoforged.neoforge.client.model.ExtraFaceData;
+import org.jspecify.annotations.Nullable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * Restores 1.21.1 per-component block/sky light emission on cuboid model faces deserialized in 26.1.2.
+ * Non-exact face lights (partial equal block/sky light 1..14 or unequal block/sky light 0..15) are encoded
+ * in JSON as {@code modporter_block_light} / {@code modporter_sky_light} and packed into {@code lightEmission}
+ * as {@code 0x100 | (sky << 4) | block} for {@link LegacyQuadLightMixin}.
+ */
+@Mixin(CuboidFace.Deserializer.class)
+public abstract class LegacyCuboidFaceLightMixin {
+    @WrapOperation(
+        method = "deserialize(Lcom/google/gson/JsonElement;Ljava/lang/reflect/Type;Lcom/google/gson/JsonDeserializationContext;)Lnet/minecraft/client/resources/model/cuboid/CuboidFace;",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/neoforged/neoforge/client/model/ExtraFaceData;read(Lcom/google/gson/JsonElement;Lnet/neoforged/neoforge/client/model/ExtraFaceData;)Lnet/neoforged/neoforge/client/model/ExtraFaceData;"
+        )
+    )
+    private static @Nullable ExtraFaceData modporter$readLegacyFaceLight(@Nullable JsonElement json, @Nullable ExtraFaceData fallback,
+                                                                       Operation<@Nullable ExtraFaceData> original) {
+        ExtraFaceData parsed = original.call(json, fallback);
+        if (parsed == null || !(json instanceof JsonObject data)) return parsed;
+        if (!data.has("modporter_block_light") && !data.has("modporter_sky_light")) return parsed;
+        int block = GsonHelper.getAsInt(data, "modporter_block_light", 0);
+        int sky = GsonHelper.getAsInt(data, "modporter_sky_light", 0);
+        if (block < 0 || block > 15 || sky < 0 || sky > 15) {
+            throw new JsonParseException("modporter_block_light (" + block + ") and modporter_sky_light (" + sky + ") must be within 0..15");
+        }
+        if (block == 0 && sky == 0) return parsed;
+        return new ExtraFaceData(parsed.color(), 0x100 | (sky << 4) | block, parsed.ambientOcclusion());
+    }
+}

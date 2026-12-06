@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.gamerules.GameRules;
+
+/**
+ * 1.21.1 Level#getGameRules (Level.java:982, {@code levelData.getGameRules()}) on 26.1.2.
+ * <p>
+ * A 1.21.1 server level read the world's rules (PrimaryLevelData.java:427; DerivedLevelData.java:134 delegates to the
+ * world data), which 26.1.2 keeps on the server (ServerLevel.java:1857 {@code server.getGameRules()}).
+ * <p>
+ * A 1.21.1 client level read its own ClientLevelData rules, created with every rule at its default value
+ * (ClientLevel.java:986) and written by the client only for doDaylightCycle (ClientLevel.java:261-263, which the
+ * migration never reads through this view). 26.1.2 client levels have no game rules: each client level keeps its own
+ * rule set at the default values here, for as long as the level exists.
+ */
+public final class LegacyGameRules {
+    private static final Map<Level, GameRules> CLIENT = Collections.synchronizedMap(new WeakHashMap<>());
+
+    private LegacyGameRules() {}
+
+    public static GameRules of(Level level) {
+        if (level instanceof ServerLevel server) {
+            return server.getGameRules();
+        }
+        if (!level.isClientSide()) {
+            throw new IllegalStateException("1.21.1 game rules of a server-side level that is not a ServerLevel have no 26.1.2 source: " + level);
+        }
+        return CLIENT.computeIfAbsent(level, key -> new GameRules(key.enabledFeatures()));
+    }
+}

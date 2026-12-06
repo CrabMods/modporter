@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.geom.EntityModelSet;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.world.entity.LivingEntity;
+
+/**
+ * The 1.21.1 slime outer layer: the 1.21.1 outer slime model (its 1.21.1 vanilla definition) drawn translucent with the
+ * parent's texture, or as the outline of an invisible glowing slime.
+ */
+public class LegacySlimeOuterLayer<T extends LivingEntity> extends LegacyRenderLayer<T, LegacySlimeModel<T>> {
+    private final LegacyEntityModel<T> model;
+
+    public LegacySlimeOuterLayer(LegacyRenderLayerParent<T, LegacySlimeModel<T>> renderer, EntityModelSet models) {
+        super(renderer);
+        this.model = new LegacySlimeModel<>(LegacySlimeModel.createOuterBodyLayer().bakeRoot());
+    }
+
+    @Override
+    public void render(PoseStack poseStack, MultiBufferSource buffers, int packedLight, T entity, float limbSwing, float limbSwingAmount,
+                       float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
+        boolean outline = Minecraft.getInstance().shouldEntityAppearGlowing(entity) && entity.isInvisible();
+        if (entity.isInvisible() && !outline) {
+            return;
+        }
+        VertexConsumer buffer = outline
+            ? buffers.getBuffer(RenderTypes.outline(this.getTextureLocation(entity)))
+            : buffers.getBuffer(RenderTypes.entityTranslucent(this.getTextureLocation(entity)));
+        this.getParentModel().copyPropertiesTo(this.model);
+        this.model.prepareMobModel(entity, limbSwing, limbSwingAmount, partialTick);
+        this.model.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+        this.model.renderToBuffer(poseStack, buffer, packedLight, LegacyLivingEntityRenderer.getOverlayCoords(entity, 0.0F));
+    }
+}

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.modporter.generated.@MODID@.v2612.items.LegacyElytraFlight;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/** Replays NeoForge 21.1 LivingEntity#updateFallFlying for source LegacyElytraItem callbacks. */
+@Mixin(value = LivingEntity.class, priority = 900)
+public abstract class LegacyElytraFlightMixin extends Entity {
+    protected LegacyElytraFlightMixin(EntityType<?> type, Level level) {
+        super(type, level);
+    }
+
+    @Shadow protected int fallFlyTicks;
+
+    @Inject(method = "updateFallFlying", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$legacyElytraFlight(CallbackInfo callback) {
+        if (callback.isCancelled()) return;
+        LivingEntity entity = (LivingEntity)(Object)this;
+        ItemStack chest = entity.getItemBySlot(EquipmentSlot.CHEST);
+        if (!LegacyElytraFlight.isLegacy(chest)) return;
+
+        boolean flying = this.getSharedFlag(7);
+        if (flying && !entity.onGround() && !entity.isPassenger() && !entity.hasEffect(MobEffects.LEVITATION)
+            && LegacyElytraFlight.canElytraFly(chest, entity)) {
+            flying = LegacyElytraFlight.elytraFlightTick(chest, entity, this.fallFlyTicks);
+        } else {
+            flying = false;
+        }
+        if (!entity.level().isClientSide()) this.setSharedFlag(7, flying);
+        callback.cancel();
+    }
+}

@@ -1,0 +1,571 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.SheetedDecalTextureGenerator;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.vertex.VertexMultiConsumer;
+import com.mojang.math.MatrixUtil;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.color.block.BlockTintSource;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.ModelBlockRenderer;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.util.TriState;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.HalfTransparentBlock;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.StainedGlassPaneBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.model.data.ModelData;
+import org.joml.Matrix3f;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 consumers of baked models that draw into buffers the caller passes, on 26.1.2:
+ * BlockRenderDispatcher#renderSingleBlock (:129-164), ModelBlockRenderer#renderModel (:383-448),
+ * ModelBlockRenderer#tesselateBlock (:43-93) and ItemRenderer#render / renderModelLists / renderQuadList, reading the legacy model the
+ * way 1.21.1 did (render types, seeds, faces, model data) and writing the vertices 1.21.1
+ * VertexConsumer#putBulkData wrote (positions, colours, UVs, overlay, light with the quad's baked light,
+ * normals with the quad's baked normals). A buffer is named with the render type it was taken for
+ * ({@link #target}), so quads drawn into the legacy cutout chunk type read the alpha-binarized copies of their
+ * sprites (LegacyCutoutSprites), which the 26.1.2 cutout pipeline discards exactly as 1.21.1 did at mip 0.
+ * tesselateBlock lights the quads with the 26.1.2 block lighter (ModelBlockRenderer and its ambient occlusion),
+ * which lights every 26.1.2 block, from the same level, position, state, faces and ambient occlusion choice.
+ */
+public final class LegacyBlockRenderer {
+    /** 1.21.1 ModelBlockRenderer.DIRECTIONS. */
+    private static final Direction[] DIRECTIONS = Direction.values();
+    private static final float[] UNIFORM = {1.0F, 1.0F, 1.0F, 1.0F};
+    /** 1.21.1 vanilla blocks whose render shape was not MODEL (vanilla-block-render-shapes.json). */
+    private static final Map<String, String> VANILLA_SHAPES = Map.ofEntries(
+        @VANILLA_SHAPES@
+    );
+    /** 1.21.1 vanilla block classes declaring getRenderShape, with the constant each returned. */
+    private static final Map<String, String> VANILLA_CLASSES = Map.ofEntries(
+        @VANILLA_SHAPE_CLASSES@
+    );
+
+    private LegacyBlockRenderer() {}
+
+    /**
+     * `buffers.getBuffer(type)` of a 1.21.1 consumer call: the buffer is taken when the call draws its first quad (or
+     * when it ends without one), with nothing drawn into the buffer source in between, so the batches it ends and
+     * starts are the ones 1.21.1 ended and started. 1.21.1 stitched every model sprite into the blocks atlas; quads
+     * whose sprite 26.1.2 stitched into the items atlas take the type's items-atlas counterpart
+     * (LegacyRenderTypes.forAtlas), and one call drawing sprites of both atlases fails.
+     */
+    public static final class Target {
+        private final java.util.function.Function<RenderType, VertexConsumer> acquire;
+        private final RenderType type;
+        private final boolean shared;
+        private @Nullable VertexConsumer consumer;
+        private @Nullable Identifier atlas;
+
+        private Target(java.util.function.Function<RenderType, VertexConsumer> acquire, RenderType type, boolean shared) {
+            this.acquire = acquire;
+            this.type = type;
+            this.shared = shared;
+        }
+
+        public RenderType type() {
+            return this.type;
+        }
+
+        VertexConsumer consumer(Identifier atlas) {
+            if (this.consumer == null) {
+                this.consumer = this.acquire.apply(LegacyRenderTypes.forAtlas(this.type, atlas));
+                this.atlas = atlas;
+            } else if (!atlas.equals(this.atlas)) {
+                throw new IllegalStateException("1.21.1 drew these quads into one " + this.type + " buffer of the blocks atlas; 26.1.2 stitches their sprites into "
+                    + this.atlas + " and " + atlas);
+            }
+            return this.consumer;
+        }
+
+        /** Takes the buffer 1.21.1 took even when the call drew no quad. */
+        public void finish() {
+            if (this.consumer == null) consumer(TextureAtlas.LOCATION_BLOCKS);
+        }
+    }
+
+    /** `buffers.getBuffer(type)` of a 1.21.1 consumer call ({@link Target}). */
+    public static Target target(MultiBufferSource buffers, RenderType type) {
+        return new Target(mapped -> buffers.getBuffer(mapped), type, false);
+    }
+
+    /** One foil buffer for all ordinary and unculled faces of a partial item, resolved on its first non-empty face. */
+    public static Target foiledTarget(MultiBufferSource buffers, RenderType type, boolean foil) {
+        // The 1.21.1 direct item foil always requested the ordinary glint before its base sheet.
+        return new Target(mapped -> foil
+            ? VertexMultiConsumer.create(buffers.getBuffer(RenderTypes.glint()), buffers.getBuffer(mapped))
+            : buffers.getBuffer(mapped), type, true);
+    }
+
+    /** The atlas of the quads' sprites: the blocks atlas for none, else their one atlas. */
+    private static Identifier atlas(RenderType type, List<List<LegacyBakedQuad>> lists) {
+        Identifier atlas = null;
+        for (List<LegacyBakedQuad> quads : lists) {
+            for (LegacyBakedQuad quad : quads) {
+                Identifier own = quad.getSprite().atlasLocation();
+                if (atlas == null) atlas = own;
+                else if (!atlas.equals(own)) {
+                    throw new IllegalStateException("1.21.1 drew these quads into one " + type + " buffer of the blocks atlas; 26.1.2 stitches their sprites into "
+                        + atlas + " and " + own);
+                }
+            }
+        }
+        return atlas == null ? TextureAtlas.LOCATION_BLOCKS : atlas;
+    }
+
+    /**
+     * The 1.21.1 render shape of a state. A vanilla block reads the 1.21.1 table by id. Another block reads the first
+     * class of its hierarchy declaring getRenderShape: a vanilla class its 1.21.1 constant, a ported class its 26.1.2
+     * shape (INVISIBLE or MODEL, which this port kept) unless its 1.21.1 source returned ENTITYBLOCK_ANIMATED for the
+     * state (a constant, or the state's 1.21.1 twin).
+     */
+    static String shape(BlockState state) {
+        Block block = state.getBlock();
+        String invisible = state.getRenderShape() == RenderShape.INVISIBLE ? "INVISIBLE" : "MODEL";
+        Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+        if ("minecraft".equals(id.getNamespace())) return VANILLA_SHAPES.getOrDefault(id.toString(), invisible);
+        if (invisible.equals("INVISIBLE")) return invisible;
+        for (Class<?> type = block.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+            String vanilla = VANILLA_CLASSES.get(type.getName());
+            if (vanilla != null) return vanilla;
+            if (type.getName().startsWith("net.minecraft.")) continue;
+            for (Method method : type.getDeclaredMethods()) {
+                if (method.getName().equals("getRenderShape") && method.getParameterCount() == 1 && method.getParameterTypes()[0] == BlockState.class) {
+                    return @RENDER_PACKAGE@.LegacyBlockLayers.entityBlockAnimated(state) ? "ENTITYBLOCK_ANIMATED" : "MODEL";
+                }
+            }
+        }
+        return "MODEL";
+    }
+
+    /** 1.21.1 BlockRenderDispatcher#renderSingleBlock(state, pose, buffers, light, overlay). */
+    public static void renderSingleBlock(BlockState state, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay) {
+        renderSingleBlock(state, poseStack, buffers, light, overlay, ModelData.EMPTY, null);
+    }
+
+    /** 1.21.1 BlockRenderDispatcher#renderSingleBlock (:133-164). */
+    public static void renderSingleBlock(BlockState state, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay, ModelData data,
+                                         @Nullable RenderType renderType) {
+        String shape = shape(state);
+        if (shape.equals("INVISIBLE")) return;
+        if (shape.equals("ENTITYBLOCK_ANIMATED")) {
+            @ENTITY_BLOCK_ANIMATED_DRAW@
+            throw new IllegalStateException("1.21.1 BlockRenderDispatcher#renderSingleBlock drew the ENTITYBLOCK_ANIMATED state " + state
+                + " with its item's custom renderer; this port has no transport for that renderer in a block draw");
+        }
+        LegacyBakedModel model = LegacyBakedModels.block(state);
+        int color = tint(state);
+        float red = (float) (color >> 16 & 0xFF) / 255.0F;
+        float green = (float) (color >> 8 & 0xFF) / 255.0F;
+        float blue = (float) (color & 0xFF) / 255.0F;
+        for (RenderType type : model.getRenderTypes(state, RandomSource.create(42), data)) {
+            RenderType bufferType = renderType != null ? renderType : LegacyRenderTypes.entity(type, false);
+            renderModel(poseStack.last(), target(buffers, bufferType), state, model, red, green, blue, light, overlay, data, type);
+        }
+    }
+
+    /** 1.21.1 BlockColors.getColor(state, null, null, 0): the colour of tint index 0 without a level, or -1. */
+    private static int tint(BlockState state) {
+        BlockTintSource source = Minecraft.getInstance().getBlockColors().getTintSource(state, 0);
+        return source == null ? -1 : source.color(state);
+    }
+
+    /** 1.21.1 ModelBlockRenderer#renderModel(pose, buffer, state, model, r, g, b, light, overlay). */
+    public static void renderModel(PoseStack.Pose pose, Target target, @Nullable BlockState state, LegacyBakedModel model, float red, float green, float blue,
+                                   int light, int overlay) {
+        renderModel(pose, target, state, model, red, green, blue, light, overlay, ModelData.EMPTY, null);
+    }
+
+    /** 1.21.1 ModelBlockRenderer#renderModel (:397-448): every face with the random re-seeded to 42, tinted quads in the given colour. */
+    public static void renderModel(PoseStack.Pose pose, Target target, @Nullable BlockState state, LegacyBakedModel model, float red, float green, float blue,
+                                   int light, int overlay, ModelData data, @Nullable RenderType renderType) {
+        RandomSource random = RandomSource.create();
+        int[] lights = {light, light, light, light};
+        for (Direction direction : DIRECTIONS) {
+            random.setSeed(42L);
+            quads(pose, target, red, green, blue, model.getQuads(state, direction, random, data, renderType), lights, overlay);
+        }
+        random.setSeed(42L);
+        quads(pose, target, red, green, blue, model.getQuads(state, null, random, data, renderType), lights, overlay);
+        target.finish();
+    }
+
+    private static void quads(PoseStack.Pose pose, Target target, float red, float green, float blue, List<LegacyBakedQuad> quads, int[] lights, int overlay) {
+        for (LegacyBakedQuad quad : quads) {
+            float r = 1.0F, g = 1.0F, b = 1.0F;
+            if (quad.isTinted()) {
+                r = Mth.clamp(red, 0.0F, 1.0F);
+                g = Mth.clamp(green, 0.0F, 1.0F);
+                b = Mth.clamp(blue, 0.0F, 1.0F);
+            }
+            putBulkData(target.consumer(quad.getSprite().atlasLocation()), target.type(), pose, quad, UNIFORM, r, g, b, 1.0F, lights, overlay, false);
+        }
+    }
+
+    /** 1.21.1 ItemRenderer#renderQuadList (:197-212) into the caller's buffer. */
+    public static void renderQuadList(PoseStack poseStack, Target target, List<LegacyBakedQuad> quads, ItemStack stack, int light, int overlay) {
+        if (target.shared && quads.isEmpty()) return;
+        VertexConsumer consumer = target.consumer(atlas(target.type(), List.of(quads)));
+        quadList(poseStack, consumer, target.type(), quads, stack, light, overlay);
+    }
+
+    /** 1.21.1 ItemRenderer#renderQuadList: tinted quads of a non-empty stack in its item colour, the quads' own colours kept. */
+    private static void quadList(PoseStack poseStack, VertexConsumer consumer, RenderType type, List<LegacyBakedQuad> quads, ItemStack stack, int light, int overlay) {
+        boolean colored = !stack.isEmpty();
+        PoseStack.Pose pose = poseStack.last();
+        int[] lights = {light, light, light, light};
+        for (LegacyBakedQuad quad : quads) {
+            int color = -1;
+            if (colored && quad.isTinted()) color = itemColor(stack, quad.getTintIndex());
+            float alpha = (float) (color >>> 24) / 255.0F;
+            float red = (float) (color >> 16 & 0xFF) / 255.0F;
+            float green = (float) (color >> 8 & 0xFF) / 255.0F;
+            float blue = (float) (color & 0xFF) / 255.0F;
+            putBulkData(consumer, type, pose, quad, UNIFORM, red, green, blue, alpha, lights, overlay, true);
+        }
+    }
+
+    /** The quads 1.21.1 ItemRenderer#renderModelLists read (:89-100): every face, then the unculled ones, each with the random seeded 42. */
+    private static List<List<LegacyBakedQuad>> modelLists(LegacyBakedModel model) {
+        RandomSource random = RandomSource.create();
+        List<List<LegacyBakedQuad>> lists = new ArrayList<>(DIRECTIONS.length + 1);
+        for (Direction direction : DIRECTIONS) {
+            random.setSeed(42L);
+            lists.add(model.getQuads(null, direction, random));
+        }
+        random.setSeed(42L);
+        lists.add(model.getQuads(null, null, random));
+        return lists;
+    }
+
+    /** 1.21.1 ItemRenderer#renderModelLists(model, stack, light, overlay, pose, buffer) (:89-100) into the caller's buffer. */
+    public static void renderModelLists(LegacyBakedModel model, ItemStack stack, int light, int overlay, PoseStack poseStack, Target target) {
+        List<List<LegacyBakedQuad>> lists = modelLists(model);
+        VertexConsumer consumer = target.consumer(atlas(target.type(), lists));
+        for (List<LegacyBakedQuad> quads : lists) quadList(poseStack, consumer, target.type(), quads, stack, light, overlay);
+    }
+
+    /**
+     * 1.21.1 ItemRenderer#render(stack, context, leftHand, pose, buffers, light, overlay, model) (:102-163): the vanilla
+     * trident and spyglass models in flat contexts, the model's display transform (ClientHooks.handleCameraTransforms
+     * :478-481) and translate(-0.5), then for every render pass and every render type of the pass the pass's quads of
+     * every face (renderModelLists) into the render type's buffer with the stack's foil (getCompassFoilBuffer,
+     * getFoilBufferDirect, getFoilBuffer :170-195), or the item's custom renderer.
+     */
+    public static void render(ItemStack stack, ItemDisplayContext context, boolean leftHand, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay,
+                              LegacyBakedModel model) {
+        if (stack.isEmpty()) return;
+        if (model instanceof LegacyBakedModels.NativeItemModel nativeModel) {
+            // An item this project does not own: its owner's 26.1.2 item rendering with the same arguments.
+            @NATIVE_ITEM_DRAW@
+        }
+        poseStack.pushPose();
+        boolean flat =context == ItemDisplayContext.GUI || context == ItemDisplayContext.GROUND || context == ItemDisplayContext.FIXED;
+        if (flat) {
+            if (stack.is(Items.TRIDENT)) {
+                model = LegacyBakedModels.model(LegacyModelResourceLocation.inventory(Identifier.withDefaultNamespace("trident")));
+            } else if (stack.is(Items.SPYGLASS)) {
+                model = LegacyBakedModels.model(LegacyModelResourceLocation.inventory(Identifier.withDefaultNamespace("spyglass")));
+            }
+        }
+        model = model.applyTransform(context, poseStack, leftHand);
+        poseStack.translate(-0.5F, -0.5F, -0.5F);
+        if (!model.isCustomRenderer() && (!stack.is(Items.TRIDENT) || flat)) {
+            boolean fabulous;
+            if (context != ItemDisplayContext.GUI && !context.firstPerson() && stack.getItem() instanceof BlockItem blockItem) {
+                Block block = blockItem.getBlock();
+                fabulous = !(block instanceof HalfTransparentBlock) && !(block instanceof StainedGlassPaneBlock);
+            } else {
+                fabulous = true;
+            }
+            for (LegacyBakedModel pass : model.getRenderPasses(stack, fabulous)) {
+                for (RenderType type : pass.getRenderTypes(stack, fabulous)) {
+                    List<List<LegacyBakedQuad>> lists = modelLists(pass);
+                    RenderType buffer = LegacyRenderTypes.forAtlas(type, atlas(type, lists));
+                    VertexConsumer consumer;
+                    if ((stack.is(ItemTags.COMPASSES) || stack.is(Items.CLOCK)) && stack.hasFoil()) {
+                        PoseStack.Pose decal = poseStack.last().copy();
+                        if (context == ItemDisplayContext.GUI) {
+                            MatrixUtil.mulComponentWise(decal.pose(), 0.5F);
+                        } else if (context.firstPerson()) {
+                            MatrixUtil.mulComponentWise(decal.pose(), 0.75F);
+                        }
+                        consumer = VertexMultiConsumer.create(new SheetedDecalTextureGenerator(buffers.getBuffer(RenderTypes.glint()), decal, 0.0078125F),
+                            buffers.getBuffer(buffer));
+                    } else if (!stack.hasFoil()) {
+                        consumer = buffers.getBuffer(buffer);
+                    } else if (!fabulous && Minecraft.useShaderTransparency() && type == LegacyRenderTypes.translucentItemSheet()) {
+                        consumer = VertexMultiConsumer.create(buffers.getBuffer(RenderTypes.glintTranslucent()), buffers.getBuffer(buffer));
+                    } else {
+                        consumer = VertexMultiConsumer.create(buffers.getBuffer(RenderTypes.glint()), buffers.getBuffer(buffer));
+                    }
+                    for (List<LegacyBakedQuad> quads : lists) quadList(poseStack, consumer, type, quads, stack, light, overlay);
+                }
+            }
+        } else {
+            customRenderer(stack, context, poseStack, buffers, light, overlay);
+        }
+        poseStack.popPose();
+    }
+
+    /**
+     * 1.21.1 IClientItemExtensions.of(stack).getCustomRenderer().renderByItem(...) (ItemRenderer :154): this port
+     * transports the custom renderers of this mod's items (LegacyClientItemExtensions); the vanilla renderer
+     * (BlockEntityWithoutLevelRenderer) of other items has no transport here.
+     */
+    public static void customRenderer(ItemStack stack, ItemDisplayContext context, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay) {
+        @CUSTOM_ITEM_RENDERER@
+    }
+
+    /** 1.21.1 ItemColors.getColor(stack, tintIndex) of this mod's items; other items' 1.21.1 colours have no transport here. */
+    private static int itemColor(ItemStack item, int tint) {
+        if (!"@MODID@".equals(BuiltInRegistries.ITEM.getKey(item.getItem()).getNamespace())) {
+            throw new IllegalStateException("1.21.1 ItemRenderer#renderQuadList tinted a quad with the item colour of " + item
+                + ", an item of another mod or vanilla, whose 1.21.1 ItemColors entry has no transport in this port");
+        }
+        return @ITEM_COLOR@;
+    }
+
+    /**
+     * 1.21.1 ModelBlockRenderer#tesselateBlock(level, model, state, pos, pose, buffer, checkSides, random, seed, overlay).
+     */
+    public static void tesselateBlock(BlockGetter level, LegacyBakedModel model, BlockState state, BlockPos pos, PoseStack poseStack, Target target,
+                                      boolean checkSides, RandomSource random, long seed, int overlay) {
+        tesselateBlock(level, model, state, pos, poseStack, target, checkSides, random, seed, overlay, ModelData.EMPTY, null);
+    }
+
+    /**
+     * 1.21.1 ModelBlockRenderer#tesselateBlock (:58-93): the caller's pose is translated by the state's offset and left
+     * so (:77-78); the faces are read with the caller's random re-seeded before each face (:130-143, :184-196); ambient
+     * occlusion follows the options and the model's TriState for the render type (:72-76); faces are culled against
+     * the level only when checkSides is set. The quads are lit by the 26.1.2 block lighter.
+     */
+    public static void tesselateBlock(BlockGetter level, LegacyBakedModel model, BlockState state, BlockPos pos, PoseStack poseStack, Target target,
+                                      boolean checkSides, RandomSource random, long seed, int overlay, ModelData data, @Nullable RenderType renderType) {
+        tesselate(level, model, state, pos, poseStack, target::consumer, target.type() == LegacyRenderTypes.CUTOUT, checkSides, random, seed, overlay, data,
+            renderType);
+        target.finish();
+    }
+
+    /**
+     * 1.21.1 ModelBlockRenderer#tesselateBlock (:58-93) into a VertexConsumer the caller holds (not a buffer taken from a
+     * buffer source at the call), as 1.21.1 wrote it: every quad goes to the consumer's VertexConsumer#putBakedQuad, the
+     * 26.1.2 counterpart of the putBulkData(pose, quad, brightness, colour, alpha 1, light, overlay) that 1.21.1
+     * ModelBlockRenderer#putQuadData called (:238-281), with the pose, per-vertex colour and light and the overlay. The
+     * caller's render type names the 1.21.1 layer the quads were read for: quads of the cutout chunk layer read the
+     * alpha-binarized copies of their sprites, which the 26.1.2 cutout pipeline the caller draws that layer with discards
+     * exactly as 1.21.1 cutout did at mip 0. 1.21.1 drew every model sprite from the blocks atlas, which the caller's draw
+     * binds: a quad whose sprite 26.1.2 stitched into another atlas, or a call without a render type, fails.
+     */
+    public static void tesselateBlock(BlockGetter level, LegacyBakedModel model, BlockState state, BlockPos pos, PoseStack poseStack, VertexConsumer consumer,
+                                      boolean checkSides, RandomSource random, long seed, int overlay, ModelData data, @Nullable RenderType renderType) {
+        if (renderType == null) {
+            throw new IllegalStateException("1.21.1 ModelBlockRenderer#tesselateBlock wrote every layer of " + state + " into a held VertexConsumer; "
+                + "without the caller's render type the layer its draw discards like 1.21.1 cutout is unknown");
+        }
+        tesselate(level, model, state, pos, poseStack, atlas -> {
+            if (!atlas.equals(TextureAtlas.LOCATION_BLOCKS)) {
+                throw new IllegalStateException("1.21.1 drew every model sprite of " + state + " from the blocks atlas into a held VertexConsumer; 26.1.2 "
+                    + "stitches this sprite into " + atlas);
+            }
+            return consumer;
+        }, renderType == LegacyRenderTypes.CUTOUT, checkSides, random, seed, overlay, data, renderType);
+    }
+
+    /** The VertexConsumer a quad of a sprite of the given atlas is written to. */
+    private interface QuadConsumers {
+        VertexConsumer consumer(Identifier atlas);
+    }
+
+    private static void tesselate(BlockGetter level, LegacyBakedModel model, BlockState state, BlockPos pos, PoseStack poseStack, QuadConsumers consumers,
+                                  boolean cutout, boolean checkSides, RandomSource random, long seed, int overlay, ModelData data, @Nullable RenderType renderType) {
+        if (!(level instanceof BlockAndTintGetter getter)) {
+            throw new IllegalStateException("1.21.1 ModelBlockRenderer#tesselateBlock lit a block from " + level.getClass().getName()
+                + ", which is not a 26.1.2 client BlockAndTintGetter the block lighter can read");
+        }
+        PoseStack.Pose pose = poseStack.last().copy();
+        Vec3 offset = state.getOffset(pos);
+        poseStack.translate(offset.x, offset.y, offset.z);
+        Pass pass = new Pass(pass(model, state, random, seed, data, renderType));
+        Minecraft minecraft = Minecraft.getInstance();
+        new ModelBlockRenderer(minecraft.options.ambientOcclusion().get(), checkSides, minecraft.getBlockColors()).tesselateBlock((x, y, z, quad, instance) -> {
+            PoseStack.Pose at = pose.copy();
+            at.translate(x, y, z);
+            instance.setOverlayCoords(overlay);
+            consumers.consumer(quad.materialInfo().sprite().atlasLocation()).putBakedQuad(at, cutout ? LegacyCutoutSprites.binarized(quad) : quad, instance);
+        }, 0.0F, 0.0F, 0.0F, getter, pos, state, pass, seed);
+    }
+
+    /** One render type of a legacy model, its faces read as 1.21.1 ModelBlockRenderer did. */
+    private static BlockStateModelPart pass(LegacyBakedModel model, BlockState state, RandomSource random, long seed, ModelData data, @Nullable RenderType type) {
+        Map<Direction, List<BakedQuad>> culled = new EnumMap<>(Direction.class);
+        for (Direction direction : DIRECTIONS) {
+            random.setSeed(seed);
+            culled.put(direction, convert(model.getQuads(state, direction, random, data, type)));
+        }
+        random.setSeed(seed);
+        List<BakedQuad> unculled = convert(model.getQuads(state, null, random, data, type));
+        TriState occlusion = model.useAmbientOcclusion(state, data, type);
+        Material.Baked particle = new Material.Baked(model.getParticleIcon(data), false);
+        return new BlockStateModelPart() {
+            @Override
+            public List<BakedQuad> getQuads(@Nullable Direction direction) {
+                return direction == null ? unculled : culled.get(direction);
+            }
+
+            @Override
+            @Deprecated
+            public boolean useAmbientOcclusion() {
+                return occlusion != TriState.FALSE;
+            }
+
+            @Override
+            public TriState ambientOcclusion() {
+                return occlusion;
+            }
+
+            @Override
+            public Material.Baked particleMaterial() {
+                return particle;
+            }
+
+            @Override
+            public int materialFlags() {
+                int flags = 0;
+                for (List<BakedQuad> quads : culled.values()) for (BakedQuad quad : quads) flags |= quad.materialInfo().flags();
+                for (BakedQuad quad : unculled) flags |= quad.materialInfo().flags();
+                return flags;
+            }
+        };
+    }
+
+    private static List<BakedQuad> convert(List<LegacyBakedQuad> quads) {
+        if (quads.isEmpty()) return List.of();
+        List<BakedQuad> result = new ArrayList<>(quads.size());
+        for (LegacyBakedQuad quad : quads) result.add(quad.toQuad());
+        return result;
+    }
+
+    /** The one part of a tesselated render type, whatever random the 26.1.2 renderer passes. */
+    private record Pass(BlockStateModelPart part) implements BlockStateModel {
+        @Override
+        @Deprecated
+        public void collectParts(RandomSource random, List<BlockStateModelPart> output) {
+            output.add(this.part);
+        }
+
+        @Override
+        public void collectParts(BlockAndTintGetter level, BlockPos pos, BlockState state, RandomSource random, List<BlockStateModelPart> output) {
+            output.add(this.part);
+        }
+
+        @Override
+        @Deprecated
+        public Material.Baked particleMaterial() {
+            return this.part.particleMaterial();
+        }
+
+        @Override
+        @Deprecated
+        public int materialFlags() {
+            return this.part.materialFlags();
+        }
+    }
+
+    /**
+     * 1.21.1 VertexConsumer#putBulkData(pose, quad, brightness, r, g, b, a, lightmap, overlay, readExistingColor) with the
+     * NeoForge 21.1 baked lighting and normals (IVertexConsumerExtension :38-56), on the quad's 1.21.1 vertex data.
+     */
+    static void putBulkData(VertexConsumer consumer, RenderType type, PoseStack.Pose pose, LegacyBakedQuad quad, float[] brightness, float red, float green,
+                            float blue, float alpha, int[] lightmap, int overlay, boolean readExistingColor) {
+        int[] vertices = quad.getVertices();
+        Direction face = quad.getDirection();
+        Matrix4f matrix = pose.pose();
+        Matrix3f normalMatrix = pose.normal();
+        Vector3f normal = pose.transformNormal((float) face.getStepX(), (float) face.getStepY(), (float) face.getStepZ(), new Vector3f());
+        int count = vertices.length / LegacyBakedQuad.INTS_PER_VERTEX;
+        int constantAlpha = (int) (alpha * 255.0F);
+        TextureAtlasSprite sprite = quad.getSprite();
+        TextureAtlasSprite copy = type == LegacyRenderTypes.CUTOUT ? LegacyCutoutSprites.cutout(sprite) : sprite;
+        for (int vertex = 0; vertex < count; vertex++) {
+            int base = vertex * LegacyBakedQuad.INTS_PER_VERTEX;
+            float x = Float.intBitsToFloat(vertices[base]);
+            float y = Float.intBitsToFloat(vertices[base + 1]);
+            float z = Float.intBitsToFloat(vertices[base + 2]);
+            int existing = vertices[base + 3];
+            float r, g, b;
+            if (readExistingColor) {
+                r = (float) (existing & 0xFF) * brightness[vertex] * red;
+                g = (float) (existing >> 8 & 0xFF) * brightness[vertex] * green;
+                b = (float) (existing >> 16 & 0xFF) * brightness[vertex] * blue;
+            } else {
+                r = brightness[vertex] * red * 255.0F;
+                g = brightness[vertex] * green * 255.0F;
+                b = brightness[vertex] * blue * 255.0F;
+            }
+            int vertexAlpha = readExistingColor ? (int) ((alpha * (float) (existing >>> 24) / 255.0F) * 255) : constantAlpha;
+            int color = vertexAlpha << 24 | (int) r << 16 | (int) g << 8 | (int) b;
+            int light = bakedLight(lightmap[vertex], vertices[base + 6]);
+            float u = Float.intBitsToFloat(vertices[base + 4]);
+            float v = Float.intBitsToFloat(vertices[base + 5]);
+            if (copy != sprite) {
+                u = copy.getU((u - sprite.getU0()) / (sprite.getU1() - sprite.getU0()));
+                v = copy.getV((v - sprite.getV0()) / (sprite.getV1() - sprite.getV0()));
+            }
+            Vector3f position = matrix.transformPosition(x, y, z, new Vector3f());
+            bakedNormal(normal, vertices[base + 7], normalMatrix);
+            consumer.addVertex(position.x(), position.y(), position.z(), color, u, v, overlay, light, normal.x(), normal.y(), normal.z());
+        }
+    }
+
+    /** NeoForge 21.1 IVertexConsumerExtension#applyBakedLighting: the larger of the given and the vertex's baked light, per component. */
+    private static int bakedLight(int packed, int baked) {
+        int block = Math.max(packed & 0xFFFF, baked & 0xFFFF);
+        int sky = Math.max((packed >> 16) & 0xFFFF, baked >>> 16);
+        return block | sky << 16;
+    }
+
+    /** NeoForge 21.1 IVertexConsumerExtension#applyBakedNormals: a vertex's non-zero baked normal replaces the running normal. */
+    private static void bakedNormal(Vector3f generated, int packed, Matrix3f normalTransform) {
+        byte x = (byte) packed;
+        byte y = (byte) (packed >> 8);
+        byte z = (byte) (packed >> 16);
+        if (x != 0 || y != 0 || z != 0) {
+            generated.set(x / 127f, y / 127f, z / 127f);
+            generated.mul(normalTransform);
+        }
+    }
+}

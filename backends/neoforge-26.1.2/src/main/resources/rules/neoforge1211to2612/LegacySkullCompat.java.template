@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.ImmutableMap;
+import net.minecraft.client.model.geom.EntityModelSet;
+import net.minecraft.client.model.object.skull.SkullModelBase;
+import net.minecraft.client.renderer.blockentity.SkullBlockRenderer;
+import net.minecraft.world.level.block.SkullBlock;
+
+/** 1.21.1 SkullBlockRenderer.createSkullRenderers(EntityModelSet) using 26.1.2 createModel(modelSet, type). */
+public final class LegacySkullCompat {
+    private LegacySkullCompat() {
+    }
+
+    public static ImmutableMap<SkullBlock.Type, SkullModelBase> createSkullRenderers(EntityModelSet modelSet) {
+        ImmutableMap.Builder<SkullBlock.Type, SkullModelBase> builder = ImmutableMap.builder();
+        for (SkullBlock.Type type : SkullBlock.Type.TYPES.values()) {
+            SkullModelBase model = SkullBlockRenderer.createModel(modelSet, type);
+            if (model != null) {
+                builder.put(type, model);
+            }
+        }
+        return builder.build();
+    }
+}

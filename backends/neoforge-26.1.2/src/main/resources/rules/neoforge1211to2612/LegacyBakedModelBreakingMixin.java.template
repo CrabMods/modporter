@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import com.mojang.blaze3d.vertex.PoseStack;
+import @MODEL_PACKAGE@.LegacyBlockModelBridge;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.state.level.BlockBreakingRenderState;
+import org.jspecify.annotations.Nullable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 BlockRenderDispatcher.renderBreakingTexture (:52-59) drew the breaking overlay over the block's model
+ * with its real state, level, position and model data. 26.1.2 LevelRenderer.submitBlockDestroyAnimation
+ * (:1013-1028) submits the state's model, which BlockFeatureRenderer (:144-158) collects with an empty level and
+ * an air state. For a legacy baked model this hands the submission the model at the overlay's level position.
+ */
+@Mixin(LevelRenderer.class)
+public abstract class LegacyBakedModelBreakingMixin {
+    @Shadow
+    private @Nullable ClientLevel level;
+
+    @WrapOperation(method = "submitBlockDestroyAnimation", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/SubmitNodeCollector;submitBreakingBlockModel(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/block/dispatch/BlockStateModel;JI)V"))
+    private void modporter$legacyBreaking(SubmitNodeCollector collector, PoseStack poseStack, BlockStateModel model, long seed, int progress,
+                                          Operation<Void> original, @Local BlockBreakingRenderState state) {
+        ClientLevel level = this.level;
+        BlockStateModel submitted = model instanceof LegacyBlockModelBridge bridge && level != null
+            ? bridge.breaking(level, state.blockPos(), state.blockState()) : model;
+        original.call(collector, poseStack, submitted, seed, progress);
+    }
+}

@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.function.Supplier;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.chunk.SectionCompiler;
+import net.minecraft.client.renderer.chunk.SectionMesh;
+import net.minecraft.world.level.block.entity.BlockEntity;
+
+/** Move legacy per-entity global entries with the section mesh that classified them. */
+public final class LegacyOffscreenBlocks {
+    private static final Map<SectionCompiler.Results, List<BlockEntity>> pending = new WeakHashMap<>();
+    private static final Map<SectionMesh, List<WeakReference<BlockEntity>>> compiled = new WeakHashMap<>();
+    private static final Map<SectionMesh, List<WeakReference<BlockEntity>>> installed = new WeakHashMap<>();
+
+    private LegacyOffscreenBlocks() {}
+
+    @SuppressWarnings("unchecked")
+    public static boolean collect(SectionCompiler.Results result, LegacyOffscreenBlockEntityRenderer<?> renderer, BlockEntity entity) {
+        var typed = (LegacyOffscreenBlockEntityRenderer<BlockEntity>) renderer;
+        if (!typed.shouldRenderOffScreen(entity)) return false;
+        synchronized (LegacyOffscreenBlocks.class) {
+            pending.computeIfAbsent(result, ignored -> new ArrayList<>()).add(entity);
+        }
+        return true;
+    }
+
+    public static synchronized void compiled(SectionMesh mesh, SectionCompiler.Results result) {
+        List<BlockEntity> entries = pending.remove(result);
+        if (entries != null) compiled.put(mesh, entries.stream().map(WeakReference<BlockEntity>::new).toList());
+    }
+
+    /** The normal list and the additional global entries move together on install or reset. */
+    public static synchronized SectionMesh swap(SectionMesh next, Supplier<SectionMesh> setMesh) {
+        SectionMesh previous = setMesh.get();
+        if (previous != next) {
+            installed.remove(previous);
+            var entries = compiled.get(next);
+            if (entries != null) installed.put(next, entries);
+        }
+        return previous;
+    }
+
+    public static synchronized List<BlockEntity> snapshot(ClientLevel level) {
+        if (level == null) return List.of();
+        var entries = new ArrayList<BlockEntity>();
+        var seen = Collections.newSetFromMap(new IdentityHashMap<BlockEntity, Boolean>());
+        for (var section : installed.values()) {
+            for (var reference : section) {
+                BlockEntity entity = reference.get();
+                if (entity != null && entity.getLevel() == level && !entity.isRemoved() && seen.add(entity)) entries.add(entity);
+            }
+        }
+        return entries;
+    }
+}

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.server.level.ServerLevel;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 local difficulty read the level's own day time (ServerLevel#getCurrentDifficultyAt: {@code this.getDayTime()}); 26.1.2 reads
+ * the overworld clock (ServerLevel.java:702). A level holding a legacy clock reads its clock, the 1.21.1 day time (round 14 design D,
+ * lead decision 1).
+ */
+@Mixin(ServerLevel.class)
+public abstract class LegacyClockLevelMixin {
+    @WrapOperation(method = "getCurrentDifficultyAt", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerLevel;getOverworldClockTime()J"), require = 1)
+    private long modporter$levelDayTime(ServerLevel level, Operation<Long> original) {
+        return @CLOCKS@.legacy(level) ? level.getDefaultClockTime() : original.call(level);
+    }
+}

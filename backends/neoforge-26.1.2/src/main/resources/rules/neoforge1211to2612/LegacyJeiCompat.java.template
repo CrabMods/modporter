@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import mezz.jei.api.gui.builder.IRecipeSlotBuilder;
+import mezz.jei.api.ingredients.IIngredientRenderer;
+import mezz.jei.api.ingredients.IIngredientType;
+
+/** JEI wildcard-capture bridge for 1.21.1 fluid ingredient renderer registration on 26.1.2. */
+public final class LegacyJeiCompat {
+    private LegacyJeiCompat() {
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static IRecipeSlotBuilder setCustomRendererUnsafe(
+        IRecipeSlotBuilder builder,
+        IIngredientType<?> type,
+        IIngredientRenderer<?> renderer
+    ) {
+        return builder.setCustomRenderer((IIngredientType) type, (IIngredientRenderer) renderer);
+    }
+}

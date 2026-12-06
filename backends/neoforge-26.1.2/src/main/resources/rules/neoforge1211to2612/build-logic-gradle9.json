@@ -1,0 +1,45 @@
+{
+  "target": "neoforge@26.1.2",
+  "gradle": "9.2.1",
+  "embeddedKotlin": "2.2.20",
+  "embeddedKotlinEvidence": "gradle-9.2.1-bin.zip lib/kotlin-stdlib-2.2.20.jar (Gradle's embedded Kotlin, which its Kotlin DSL and kotlin-dsl plugin use)",
+  "plugins": [
+    {
+      "fromModule": "com.github.johnrengelman:shadow",
+      "toModule": "com.gradleup.shadow:shadow-gradle-plugin",
+      "version": "9.2.2",
+      "fromIds": ["com.github.johnrengelman.shadow"],
+      "toId": "com.gradleup.shadow",
+      "packageRenames": {},
+      "evidence": [
+        "https://repo.maven.apache.org/maven2/com/gradleup/shadow/shadow-gradle-plugin/9.2.2/ (META-INF/gradle-plugins: com.gradleup.shadow -> ShadowPlugin; com.github.johnrengelman.shadow -> LegacyShadowPlugin, a marker that registers no tasks; package com.github.jengelman.gradle.plugins.shadow kept)",
+        "8.3.9 still loads org.gradle.api.artifacts.SelfResolvingDependency, which Gradle 9 removed (ModPorter probe on WorldEdit buildSrc, Gradle 9.2.1)",
+        "https://github.com/EngineHub/WorldEdit/blob/master/gradle/libs.versions.toml (upstream WorldEdit builds with com.gradleup.shadow 9.x on Gradle 9)"
+      ]
+    },
+    {
+      "fromModule": "gradle.plugin.org.cadixdev.gradle:licenser",
+      "toModule": "net.minecraftforge:licenser",
+      "version": "1.2.0",
+      "fromIds": ["org.cadixdev.licenser"],
+      "toId": "net.minecraftforge.licenser",
+      "packageRenames": { "org.cadixdev.gradle.licenser": "net.minecraftforge.licenser" },
+      "evidence": [
+        "https://plugins.gradle.org/plugin/net.minecraftforge.licenser (MinecraftForge's maintained continuation of CadixDev Licenser; LicenseExtension keeps header/include)",
+        "org.cadixdev.licenser 0.6.1 fails to create LicenseExtension on Gradle 9.2.1 (StackOverflowError; ModPorter probe on WorldEdit buildSrc)"
+      ]
+    },
+    {
+      "fromModule": "org.jfrog.buildinfo:build-info-extractor-gradle",
+      "toModule": "org.jfrog.buildinfo:build-info-extractor-gradle",
+      "version": "6.0.5",
+      "fromIds": ["com.jfrog.artifactory"],
+      "toId": "com.jfrog.artifactory",
+      "packageRenames": {},
+      "evidence": [
+        "https://repo.maven.apache.org/maven2/org/jfrog/buildinfo/build-info-extractor-gradle/6.0.5/ (ArtifactoryPluginConvention#setContextUrl/getClientConfig and ArtifactoryTask#setSkip/publications kept)",
+        "4.32.0 reads Project#convention, which Gradle 9 removed (ModPorter probe on WorldEdit buildSrc)"
+      ]
+    }
+  ]
+}

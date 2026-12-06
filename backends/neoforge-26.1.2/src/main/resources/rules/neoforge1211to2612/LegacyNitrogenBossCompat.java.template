@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.aetherteam.nitrogen.entity.BossMob;
+import com.aetherteam.nitrogen.entity.BossRoomTracker;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Function;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.TagValueOutput;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+public final class LegacyNitrogenBossCompat {
+    private LegacyNitrogenBossCompat() {
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static BossRoomTracker createTracker(Object ignoredBoss, Vec3 origin, AABB bounds, List<UUID> players) {
+        return new BossRoomTracker(
+                origin,
+                new Vec3(bounds.minX, bounds.minY, bounds.minZ),
+                new Vec3(bounds.maxX, bounds.maxY, bounds.maxZ),
+                players
+        );
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static Tag saveTracker(BossRoomTracker tracker) {
+        return BossRoomTracker.CODEC.encodeStart(NbtOps.INSTANCE, tracker).getOrThrow();
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static BossRoomTracker loadTracker(Tag tag, Object ignoredBoss) {
+        return tag == null ? null : BossRoomTracker.CODEC.parse(NbtOps.INSTANCE, tag).result().orElse(null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T extends Mob & BossMob<T>> boolean isBossWithinRoom(BossRoomTracker tracker, Object boss) {
+        return tracker.isBossWithinRoom((T) boss);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T extends Mob & BossMob<T>> boolean isPlayerWithinRoom(BossRoomTracker tracker, Object boss, Entity entity) {
+        return tracker.isPlayerWithinRoom((T) boss, entity);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T extends Mob & BossMob<T>> boolean isPlayerWithinRoomInterior(BossRoomTracker tracker, Object boss, Entity entity) {
+        return tracker.isPlayerWithinRoomInterior((T) boss, entity);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T extends Mob & BossMob<T>> boolean isPlayerTracked(BossRoomTracker tracker, Object boss, Player player) {
+        return tracker.isPlayerTracked((T) boss, player);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T extends Mob & BossMob<T>> void trackPlayers(BossRoomTracker tracker, Object boss) {
+        tracker.trackPlayers((T) boss);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T extends Mob & BossMob<T>> void grantAdvancements(BossRoomTracker tracker, Object boss, DamageSource source) {
+        tracker.grantAdvancements((T) boss, source);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T extends Mob & BossMob<T>> void modifyRoom(BossRoomTracker tracker, Object boss, Function<BlockState, BlockState> fn) {
+        tracker.modifyRoom((T) boss, (level, pos, state) -> fn.apply(state));
+    }
+
+    public static void displayTooFarMessage(BossMob<?> boss, Player player) {
+        if (player instanceof ServerPlayer serverPlayer) {
+            boss.displayTooFarMessage(serverPlayer);
+        }
+    }
+
+    public static void addBossSaveData(BossMob<?> boss, CompoundTag tag, HolderLookup.Provider registries) {
+        TagValueOutput out = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, registries);
+        boss.addBossSaveData(out);
+        CompoundTag built = out.buildResult();
+        for (String key : built.keySet()) {
+            Tag value = built.get(key);
+            if (value != null) {
+                tag.put(key, value);
+            }
+        }
+    }
+
+    public static void readBossSaveData(BossMob<?> boss, CompoundTag tag, HolderLookup.Provider registries) {
+        if (tag != null) {
+            boss.readBossSaveData(TagValueInput.create(ProblemReporter.DISCARDING, registries, tag));
+        }
+    }
+}

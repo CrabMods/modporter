@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.PartPose;
+import net.minecraft.client.model.geom.builders.CubeDeformation;
+import net.minecraft.client.model.geom.builders.CubeListBuilder;
+import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.model.geom.builders.MeshDefinition;
+import net.minecraft.client.model.geom.builders.PartDefinition;
+import net.minecraft.world.entity.Entity;
+
+/** The 1.21.1 pig model: a quadruped with 6-high legs and a snout, its 1.21.1 baby proportions and its 64x32 mesh. */
+public class LegacyPigModel<T extends Entity> extends LegacyQuadrupedModel<T> {
+    public LegacyPigModel(ModelPart root) {
+        super(root, false, 4.0F, 4.0F, 2.0F, 2.0F, 24);
+    }
+
+    public static LayerDefinition createBodyLayer(CubeDeformation deformation) {
+        return createBodyLayer(deformation, 32);
+    }
+
+    /**
+     * The 1.21.1 pig mesh for a texture of the given height (a port contract, no 1.21.1 member). Every UV of this mesh lies
+     * in rows 0-32 (head 0-16, snout 16-20, body 8-32, legs 16-26), so a 64x64 texture whose top 64x32 equals a 64x32 one
+     * samples the same pixels: the 1.21.1 {@code textures/entity/pig/pig_saddle.png} is the top of the 26.1.2
+     * {@code textures/entity/equipment/pig_saddle/saddle.png}.
+     */
+    public static LayerDefinition createBodyLayer(CubeDeformation deformation, int textureHeight) {
+        MeshDefinition mesh = LegacyQuadrupedModel.createBodyMesh(6, deformation);
+        PartDefinition root = mesh.getRoot();
+        root.addOrReplaceChild("head", CubeListBuilder.create()
+                .texOffs(0, 0).addBox(-4.0F, -4.0F, -8.0F, 8.0F, 8.0F, 8.0F, deformation)
+                .texOffs(16, 16).addBox(-2.0F, 0.0F, -9.0F, 4.0F, 3.0F, 1.0F, deformation),
+            PartPose.offset(0.0F, 12.0F, -6.0F));
+        return LayerDefinition.create(mesh, 64, textureHeight);
+    }
+}

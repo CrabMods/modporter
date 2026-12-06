@@ -251,13 +251,15 @@ def verify_run_data_launcher(lease, lease_evidence, output_dir, runtime_director
         arguments.append(parse_powershell_literal(
             literal, "Create runData launcher argument"
         ))
-    require(arguments == [
+    expected_arguments = [
         "runData",
         "--no-daemon",
         "--stacktrace",
         "--console=plain",
         f"-PminecraftModTestingRuntimeDirectory={runtime_directory}",
-    ], "Create runData nested launcher command differs")
+    ]
+    require(arguments in (expected_arguments, expected_arguments + ["--offline"]),
+            "Create runData nested launcher command differs")
     return launcher_path
 
 

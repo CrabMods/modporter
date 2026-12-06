@@ -1,0 +1,17 @@
+@Override public net.neoforged.neoforge.transfer.fluid.FluidResource getResource(int index) {
+    return net.neoforged.neoforge.transfer.fluid.FluidResource.of(modporterObserveTank(index));
+}
+
+@Override public long getAmountAsLong(int index) {
+    return modporterObserveTank(index).getAmount();
+}
+
+private FluidStack modporterObserveTank(int index) {
+    java.util.Objects.checkIndex(index, getTanks());
+    var observation = @TRANSACTION@.Transaction.open(@TRANSACTION@.Transaction.getCurrentOpenedTransaction());
+    try {
+        return getFluidInTank(index).copy();
+    } finally {
+        observation.close();
+    }
+}

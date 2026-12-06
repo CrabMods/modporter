@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.recipes.RecipeCategory;
+import net.minecraft.data.recipes.SimpleCookingRecipeBuilder;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.crafting.AbstractCookingRecipe;
+import net.minecraft.world.item.crafting.BlastingRecipe;
+import net.minecraft.world.item.crafting.CampfireCookingRecipe;
+import net.minecraft.world.item.crafting.CookingBookCategory;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.RecipeSerializer;
+import net.minecraft.world.item.crafting.SmeltingRecipe;
+import net.minecraft.world.item.crafting.SmokingRecipe;
+import net.minecraft.world.level.ItemLike;
+
+/**
+ * Keep the cooking book category that the source factories derived from their result.
+ * The 26.1.2 smelting and blasting factories take that category as an explicit argument.
+ */
+public final class LegacyCookingRecipes {
+    private LegacyCookingRecipes() {}
+    public static SimpleCookingRecipeBuilder smelting(HolderLookup.Provider registries, Ingredient ingredient, RecipeCategory category, ItemLike result,
+            float experience, int cookingTime) {
+        return SimpleCookingRecipeBuilder.smelting(ingredient, category, smeltingCategory(registries, result), result, experience, cookingTime);
+    }
+
+    public static SimpleCookingRecipeBuilder blasting(Ingredient ingredient, RecipeCategory category, ItemLike result,
+            float experience, int cookingTime) {
+        return SimpleCookingRecipeBuilder.blasting(ingredient, category, blastingCategory(result), result, experience, cookingTime);
+    }
+
+    /**
+     * 1.21.1 {@code generic(Ingredient, RecipeCategory, ItemLike, float, int, RecipeSerializer, Factory)} with its book category
+     * from {@code determineRecipeCategory}. 1.21.1 RecipeSerializer.SMELTING_RECIPE, BLASTING_RECIPE, SMOKING_RECIPE and
+     * CAMPFIRE_COOKING_RECIPE are the registry entries "smelting", "blasting", "smoking" and "campfire_cooking", which 26.1.2
+     * RecipeSerializers registers as SmeltingRecipe.SERIALIZER, BlastingRecipe.SERIALIZER, SmokingRecipe.SERIALIZER and
+     * CampfireCookingRecipe.SERIALIZER.
+     */
+    public static <T extends AbstractCookingRecipe> SimpleCookingRecipeBuilder generic(HolderLookup.Provider registries, Ingredient ingredient, RecipeCategory category, ItemLike result,
+            float experience, int cookingTime, RecipeSerializer<T> serializer, AbstractCookingRecipe.Factory<T> factory) {
+        return SimpleCookingRecipeBuilder.generic(ingredient, category, recipeCategory(registries, serializer, result), result, experience, cookingTime, factory);
+    }
+
+    private static CookingBookCategory recipeCategory(HolderLookup.Provider registries, RecipeSerializer<? extends AbstractCookingRecipe> serializer, ItemLike result) {
+        if (serializer == SmeltingRecipe.SERIALIZER) {
+            return smeltingCategory(registries, result);
+        } else if (serializer == BlastingRecipe.SERIALIZER) {
+            return blastingCategory(result);
+        } else if (serializer != SmokingRecipe.SERIALIZER && serializer != CampfireCookingRecipe.SERIALIZER) {
+            throw new IllegalStateException("Unknown cooking recipe type");
+        } else {
+            return CookingBookCategory.FOOD;
+        }
+    }
+
+    private static CookingBookCategory smeltingCategory(HolderLookup.Provider registries, ItemLike result) {
+        Item item = result.asItem();
+        var key = BuiltInRegistries.ITEM.getResourceKey(item).orElseThrow();
+        registries.lookupOrThrow(Registries.ITEM).getOrThrow(key);
+        if (LegacyDatagenDefaults.components(registries, item).has(DataComponents.FOOD)) {
+            return CookingBookCategory.FOOD;
+        }
+        return result.asItem() instanceof BlockItem ? CookingBookCategory.BLOCKS : CookingBookCategory.MISC;
+    }
+
+    private static CookingBookCategory blastingCategory(ItemLike result) {
+        Item item = result.asItem();
+        return item instanceof BlockItem ? CookingBookCategory.BLOCKS : CookingBookCategory.MISC;
+    }
+}

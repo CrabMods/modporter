@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Collection;
+import net.createmod.catnip.api.client.animation.AnimationTickHolder;
+import net.createmod.catnip.api.client.gui.ScreenOpener;
+import net.createmod.catnip.api.client.gui.TickableGuiEventListener;
+import net.createmod.catnip.api.client.gui.widget.AbstractSimiWidget;
+import net.createmod.catnip.api.theme.Color;
+import net.createmod.catnip.impl.client.mixin.TimerAccessor;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.Renderable;
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.narration.NarratableEntry;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.network.chat.Component;
+import org.jspecify.annotations.Nullable;
+
+/** The window lifecycle of Catnip's 1.21.1 AbstractSimiScreen, on the target extraction API. */
+public abstract class AbstractSimiScreen extends net.createmod.catnip.api.client.gui.AbstractSimiScreen {
+    protected static final Color BACKGROUND_COLOR = new Color(1343229968, true);
+    protected int windowWidth, windowHeight, windowXOffset, windowYOffset, guiLeft, guiTop;
+
+    protected AbstractSimiScreen(Component title) { super(title); }
+    protected AbstractSimiScreen() { this(CommonComponents.EMPTY); }
+
+    protected void setWindowSize(int width, int height) {
+        windowWidth = width;
+        windowHeight = height;
+    }
+
+    protected void setWindowOffset(int x, int y) {
+        windowXOffset = x;
+        windowYOffset = y;
+    }
+
+    @Override protected void init() {
+        guiLeft = (width - windowWidth) / 2 + windowXOffset;
+        guiTop = (height - windowHeight) / 2 + windowYOffset;
+    }
+
+    @Override public void tick() {
+        for (var listener : children()) if (listener instanceof TickableGuiEventListener tickable) tickable.tick();
+    }
+
+    @SafeVarargs
+    protected final <W extends GuiEventListener & Renderable & NarratableEntry> void addRenderableWidgets(W... widgets) {
+        for (W widget : widgets) addRenderableWidget(widget);
+    }
+
+    protected <W extends GuiEventListener & Renderable & NarratableEntry> void addRenderableWidgets(Collection<W> widgets) {
+        for (W widget : widgets) addRenderableWidget(widget);
+    }
+
+    protected void removeWidgets(GuiEventListener... widgets) {
+        for (var widget : widgets) removeWidget(widget);
+    }
+
+    protected void removeWidgets(Collection<? extends GuiEventListener> widgets) {
+        for (var widget : widgets) removeWidget(widget);
+    }
+
+    @Override public final void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        // In the source the window owns background drawing, after prepareFrame.
+    }
+
+    @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        var timer = minecraft.getDeltaTracker();
+        float frame = minecraft.screen != this && ScreenOpener.getPreviouslyRenderedScreen() == this ? 0
+            : timer instanceof TimerAccessor source ? source.catnip$getDeltaTickResidual() : AnimationTickHolder.getPartialTicks();
+        graphics.pose().pushMatrix();
+        try {
+            prepareFrame();
+            extractMenuBackground(graphics);
+            renderWindowBackground(graphics, mouseX, mouseY, frame);
+            renderWindow(graphics, mouseX, mouseY, frame);
+            for (var widget : getRenderables()) widget.extractRenderState(graphics, mouseX, mouseY, frame);
+            renderWindowForeground(graphics, mouseX, mouseY, frame);
+            endFrame();
+        } finally {
+            graphics.pose().popMatrix();
+        }
+    }
+
+    @Override public boolean shouldCloseOnE() { return false; }
+
+    @Override public boolean keyPressed(KeyEvent event) {
+        boolean handled = super.keyPressed(event);
+        if (handled || getFocused() != null) return handled;
+        if (minecraft.options.keyInventory.matches(event)) {
+            onClose();
+            return true;
+        }
+        for (var child : children()) if (child instanceof AbstractSimiWidget widget && widget.keyPressed(event)) handled = true;
+        return handled;
+    }
+
+    @Override public @Nullable GuiEventListener getFocused() {
+        var focused = super.getFocused();
+        if (focused instanceof AbstractWidget && !focused.isFocused()) focused = null;
+        setFocused(focused);
+        return focused;
+    }
+
+    protected void prepareFrame() {}
+    protected void renderWindowBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float frame) {
+        legacyWindowBackground(graphics, mouseX, mouseY, frame);
+    }
+    protected void legacyWindowBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float frame) {
+        super.extractBackground(graphics, mouseX, mouseY, frame);
+    }
+    protected abstract void renderWindow(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float frame);
+    protected void renderWindowForeground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float frame) {}
+    protected void endFrame() {}
+    protected void debugWindowArea(GuiGraphicsExtractor graphics) {
+        graphics.fill(guiLeft + windowWidth, guiTop + windowHeight, guiLeft, guiTop, -741092397);
+    }
+}

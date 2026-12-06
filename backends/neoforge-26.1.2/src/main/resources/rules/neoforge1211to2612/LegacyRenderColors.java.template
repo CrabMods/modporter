@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.util.Mth;
+import org.joml.Vector3f;
+
+/** Evaluation-preserving colour adapters for removed 1.21.1 constructors and helpers. */
+public final class LegacyRenderColors {
+    private LegacyRenderColors() {}
+
+    public static DustParticleOptions dust(Vector3f color, float scale) {
+        int rgb = (Mth.floor(color.x() * 255.0F) & 255) << 16
+            | (Mth.floor(color.y() * 255.0F) & 255) << 8
+            | Mth.floor(color.z() * 255.0F) & 255;
+        return new DustParticleOptions(rgb, scale);
+    }
+
+    /** 1.21.1 Mth.color: alpha is zero and channel shifts retain the old unmasked integer arithmetic. */
+    public static int mthColor(float red, float green, float blue) {
+        return Mth.floor(red * 255.0F) << 16 | Mth.floor(green * 255.0F) << 8 | Mth.floor(blue * 255.0F);
+    }
+}

@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.EquipmentSlotGroup;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ToolMaterial;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
+
+/**
+ * 1.21.1 DiggerItem#createAttributes (DiggerItem 18-31) and SwordItem#createAttributes (SwordItem 35-57): the attack
+ * damage (baseline plus the tier's attack damage bonus) and attack speed modifiers in the main hand, in that order.
+ * 26.1.2 ToolMaterial builds the same entries for Item.Properties#tool, #pickaxe and #sword (createToolAttributes 58-71,
+ * createSwordAttributes 93-106) but keeps them private; source code that extends the tool modifiers reads this copy.
+ */
+public final class LegacyToolAttributes {
+    private LegacyToolAttributes() {}
+
+    public static ItemAttributeModifiers createAttributes(ToolMaterial material, float attackDamage, float attackSpeed) {
+        return ItemAttributeModifiers.builder()
+            .add(
+                Attributes.ATTACK_DAMAGE,
+                new AttributeModifier(Item.BASE_ATTACK_DAMAGE_ID, attackDamage + material.attackDamageBonus(), AttributeModifier.Operation.ADD_VALUE),
+                EquipmentSlotGroup.MAINHAND
+            )
+            .add(
+                Attributes.ATTACK_SPEED,
+                new AttributeModifier(Item.BASE_ATTACK_SPEED_ID, attackSpeed, AttributeModifier.Operation.ADD_VALUE),
+                EquipmentSlotGroup.MAINHAND
+            )
+            .build();
+    }
+
+    /**
+     * Sets the item's 1.21.1 attribute modifiers after its own 26.1.2 component initializer, which a 26.1.2 axe, shovel or
+     * hoe constructor ends with its tool attributes: DataComponentInitializers#add appends (19-21) and runInitializers runs
+     * the entries in order on one builder per item key (23-31), so this initializer, added once the constructor
+     * returned, runs after the item's own; NeoForge's ModifyDefaultComponentsEvent changes apply after every initializer
+     * (DataComponentInitializers 72-75), as they applied after the components of the 1.21.1 constructor.
+     */
+    public static void append(ResourceKey<Item> item, ItemAttributeModifiers attributes) {
+        BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.add(item, (components, context, key) -> components.set(DataComponents.ATTRIBUTE_MODIFIERS, attributes));
+    }
+
+    /** [append] for an item created in an expression; returns the created item. */
+    public static <T extends Item> T append(T created, ResourceKey<Item> item, ItemAttributeModifiers attributes) {
+        append(item, attributes);
+        return created;
+    }
+}

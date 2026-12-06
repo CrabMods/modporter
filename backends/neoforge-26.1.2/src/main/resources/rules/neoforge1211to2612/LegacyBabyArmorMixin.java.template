@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.Model;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.ArmorModelSet;
+import net.minecraft.client.renderer.entity.layers.EquipmentLayerRenderer;
+import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
+import net.minecraft.client.resources.model.EquipmentClientInfo;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.equipment.EquipmentAsset;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+
+/**
+ * 1.21.1 young wearers of this mod's armour: HumanoidArmorLayer chooses the HUMANOID_BABY layer type and the baby armour
+ * model for a baby that is not an armour stand; this mod's equipment assets have no such layer, so 1.21.1's drawing is
+ * restored for them only: the adult armour model of the renderer with the 1.21.1 young transform
+ * ({@code @HELPER@.LegacyBabyArmor}) and the HUMANOID (LEGS: HUMANOID_LEGGINGS) layers. Every other asset is untouched.
+ */
+@Mixin(HumanoidArmorLayer.class)
+public abstract class @CLASS@ {
+    @Shadow
+    @Final
+    private ArmorModelSet<?> modelSet;
+
+    @WrapOperation(method = "renderArmorPiece", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/entity/layers/EquipmentLayerRenderer;renderLayers(Lnet/minecraft/client/resources/model/EquipmentClientInfo$LayerType;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/client/model/Model;Ljava/lang/Object;Lnet/minecraft/world/item/ItemStack;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;II)V"))
+    private void modporter$legacyYoungArmor(EquipmentLayerRenderer renderer, EquipmentClientInfo.LayerType layerType, ResourceKey<EquipmentAsset> asset,
+                                            Model<?> model, Object state, ItemStack stack, PoseStack poseStack, SubmitNodeCollector collector,
+                                            int lightCoords, int outlineColor, Operation<Void> original, @Local(argsOnly = true) EquipmentSlot slot) {
+        if (layerType == EquipmentClientInfo.LayerType.HUMANOID_BABY && @HELPER@.LegacyBabyArmor.ASSETS.contains(asset)) {
+            EquipmentClientInfo.LayerType adultLayer = slot == EquipmentSlot.LEGS
+                ? EquipmentClientInfo.LayerType.HUMANOID_LEGGINGS : EquipmentClientInfo.LayerType.HUMANOID;
+            Model<?> young = @HELPER@.LegacyBabyArmor.young((HumanoidModel<?>) this.modelSet.get(slot));
+            original.call(renderer, adultLayer, asset, young, state, stack, poseStack, collector, lightCoords, outlineColor);
+            return;
+        }
+        original.call(renderer, layerType, asset, model, state, stack, poseStack, collector, lightCoords, outlineColor);
+    }
+}

@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.world.entity.monster.zombie.Zombie;
+
+/** The 1.21.1 zombie model: the abstract zombie model, aggressive while the zombie is. */
+public class LegacyZombieModel<T extends Zombie> extends LegacyAbstractZombieModel<T> {
+    public LegacyZombieModel(ModelPart root) {
+        super(root);
+    }
+
+    @Override
+    public boolean isAggressive(T entity) {
+        return entity.isAggressive();
+    }
+}

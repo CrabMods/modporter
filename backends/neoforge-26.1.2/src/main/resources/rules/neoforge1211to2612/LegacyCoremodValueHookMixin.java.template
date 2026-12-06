@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+
+/**
+ * The 1.21.1 JavaScript coremod `@COREMOD@`: run through the 1.21.1 coremod engine on the 1.21.1 class bytes, its
+ * transform inserts `@HOOK@` directly after load @ORDINAL@ of argument slot @INDEX@ and changes nothing else. The same
+ * load now reads the hook's result; the method reads that slot nowhere else afterwards (no later load, no loop back,
+ * no exception handler), so every value the method computes is the one the transformed 1.21.1 method computed.
+ */
+@Mixin(targets = "@TARGET_CLASS@")
+public abstract class @NAME@ {
+    @ModifyVariable(method = "@METHOD@", at = @At(value = "LOAD", ordinal = @ORDINAL@), index = @INDEX@, argsOnly = true)
+    private @STATIC@@VALUE_TYPE@ modporter$coremod(@VALUE_TYPE@ value) {
+        return @HOOK@(value);
+    }
+}

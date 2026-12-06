@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+import top.theillusivec4.curios.api.SlotContext;
+
+/**
+ * The Curios 9.2.3 (1.21.1) ICurioRenderer: a curio renderer drawing with the 1.21.1 layer inputs (the layer parent, the
+ * buffers of the running draw, the packed light and the six animation inputs), and the Curios 9.2.3 static helpers.
+ *
+ * Curios 9.2.3 ran registered renderers from its CuriosLayer on the player renderers only; Curios 15.0.0 (26.1.2) adds its
+ * layer to every living renderer. LegacyCuriosRendererRegistry registers each 1.21.1 renderer behind a Curios 15.0.0
+ * renderer that draws it where Curios 9.2.3 did. The helpers read the 1.21.1 model of the renderer that draws the entity
+ * (LegacyVanillaLayers#dispatcherModel), as Curios 9.2.3 read EntityRenderDispatcher#getRenderer(entity).getModel().
+ */
+public interface LegacyCurioRenderer {
+    <T extends LivingEntity, M extends LegacyEntityModel<T>> void render(ItemStack stack, SlotContext slotContext, PoseStack poseStack,
+        LegacyRenderLayerParent<T, M> renderLayerParent, MultiBufferSource renderTypeBuffer, int light, float limbSwing, float limbSwingAmount,
+        float partialTicks, float ageInTicks, float netHeadYaw, float headPitch);
+
+    /** Curios 9.2.3 ICurioRenderer.translateIfSneaking. */
+    static void translateIfSneaking(PoseStack poseStack, LivingEntity livingEntity) {
+        if (livingEntity.isCrouching()) {
+            poseStack.translate(0.0F, 0.1875F, 0.0F);
+        }
+    }
+
+    /** Curios 9.2.3 ICurioRenderer.rotateIfSneaking: the body pitch of the entity's humanoid model. */
+    static void rotateIfSneaking(PoseStack poseStack, LivingEntity livingEntity) {
+        if (livingEntity.isCrouching() && LegacyVanillaLayers.dispatcherModel(livingEntity) instanceof LegacyHumanoidModel<?> model) {
+            poseStack.mulPose(Axis.XP.rotation(model.body.xRot));
+        }
+    }
+
+    /** Curios 9.2.3 ICurioRenderer.followHeadRotations: each part copies the head of the entity's humanoid model (ModelPart#copyFrom). */
+    static void followHeadRotations(LivingEntity livingEntity, ModelPart... renderers) {
+        if (LegacyVanillaLayers.dispatcherModel(livingEntity) instanceof LegacyHumanoidModel<?> model) {
+            for (ModelPart renderer : renderers) {
+                LegacyModelParts.copyFrom(renderer, model.head);
+            }
+        }
+    }
+
+    /** Curios 9.2.3 ICurioRenderer.followBodyRotations: the entity's humanoid model copies its properties to each model. */
+    @SafeVarargs
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static void followBodyRotations(LivingEntity livingEntity, LegacyHumanoidModel<LivingEntity>... models) {
+        if (LegacyVanillaLayers.dispatcherModel(livingEntity) instanceof LegacyHumanoidModel model) {
+            for (LegacyHumanoidModel<LivingEntity> target : models) {
+                model.copyPropertiesTo(target);
+            }
+        }
+    }
+}

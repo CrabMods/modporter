@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.sugar.Local;
+import java.util.function.BooleanSupplier;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * 1.21.1 synchronised every level's day time to the players in its dimension every 20 ticks, just before that level's tick event
+ * (MinecraftServer.java:1024-1031, :1074-1084); 26.1.2 sends only the game time then (:1134-1137). A level holding a legacy clock sends
+ * its clock again at that point in the 1.21.1 encoding (round 14 design D, user decision 5b). After the levels are created, a legacy
+ * clock held by two levels fails, naming both (lead decision N-d).
+ */
+@Mixin(MinecraftServer.class)
+public abstract class LegacyClockServerMixin {
+    @Shadow
+    private int tickCount;
+
+    @Inject(method = "tickChildren", at = @At(value = "INVOKE",
+        target = "Lnet/neoforged/neoforge/event/EventHooks;fireLevelTickPre(Lnet/minecraft/world/level/Level;Ljava/util/function/BooleanSupplier;)V"), require = 1)
+    private void modporter$synchronizeTime(BooleanSupplier haveTime, CallbackInfo callback, @Local ServerLevel level) {
+        if (this.tickCount % 20 == 0) {
+            @CLOCKS@.synchronize((MinecraftServer) (Object) this, level);
+        }
+    }
+
+    @Inject(method = "createLevels", at = @At("TAIL"), require = 1)
+    private void modporter$oneHolder(CallbackInfo callback) {
+        @CLOCKS@.checkHolders((MinecraftServer) (Object) this);
+    }
+}

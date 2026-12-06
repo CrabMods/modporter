@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.cuboid.ItemTransforms;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.state.BlockState;
+import org.jspecify.annotations.Nullable;
+
+/** The eight-argument 1.21.1 SimpleBakedModel, using the default render type group. */
+public final class LegacySimpleBakedModel implements LegacyBakedModel {
+    private final List<LegacyBakedQuad> unculled;
+    private final Map<Direction, List<LegacyBakedQuad>> culled;
+    private final boolean ambientOcclusion;
+    private final boolean blockLight;
+    private final boolean gui3d;
+    private final TextureAtlasSprite particle;
+    private final ItemTransforms transforms;
+    private final LegacyItemOverrides overrides;
+
+    public LegacySimpleBakedModel(List<LegacyBakedQuad> unculled, Map<Direction, List<LegacyBakedQuad>> culled,
+                                 boolean ambientOcclusion, boolean blockLight, boolean gui3d, TextureAtlasSprite particle,
+                                 ItemTransforms transforms, LegacyItemOverrides overrides) {
+        this.unculled = unculled;
+        this.culled = culled;
+        this.ambientOcclusion = ambientOcclusion;
+        this.blockLight = blockLight;
+        this.gui3d = gui3d;
+        this.particle = particle;
+        this.transforms = transforms;
+        this.overrides = overrides;
+    }
+
+    @Override public List<LegacyBakedQuad> getQuads(@Nullable BlockState state, @Nullable Direction side, RandomSource random) {
+        return side == null ? this.unculled : this.culled.get(side);
+    }
+
+    @Override public boolean useAmbientOcclusion() { return this.ambientOcclusion; }
+    @Override public boolean usesBlockLight() { return this.blockLight; }
+    @Override public boolean isGui3d() { return this.gui3d; }
+    @Override public boolean isCustomRenderer() { return false; }
+    @Override public TextureAtlasSprite getParticleIcon() { return this.particle; }
+    @Override public ItemTransforms getTransforms() { return this.transforms; }
+    @Override public LegacyItemOverrides getOverrides() { return this.overrides; }
+}

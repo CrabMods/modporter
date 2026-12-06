@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Holder;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundEvent;
+
+/**
+ * 1.21.1 SoundEvents fields moved into 26.1.2 animal sound variants. Initialization accepts only the adult CLASSIC
+ * holder and SoundEvent that are currently canonical for the exact legacy registry id, then caches that object once.
+ * Missing, wrong-id, non-canonical, or registry-disagreed inputs fail closed. After successful initialization the final
+ * fields remain stable even if another mod changes a variant map later.
+ */
+public final class LegacySoundEvents {
+    private LegacySoundEvents() {}
+
+    private static void requireRegistryIdentity(String legacyField) {
+        Registry<?> rootSoundRegistry = BuiltInRegistries.REGISTRY.getValue(Identifier.withDefaultNamespace("sound_event"));
+        if (rootSoundRegistry != BuiltInRegistries.SOUND_EVENT) {
+            throw new IllegalStateException(
+                "LegacySoundEvents." + legacyField + " rejected the 26.1.2 runtime contract: BuiltInRegistries.SOUND_EVENT is not the root registry's current canonical sound-event registry object"
+            );
+        }
+    }
+
+    private static <T> T requireClassicEntry(String legacyField, T entry) {
+        if (entry == null) {
+            throw new IllegalStateException(
+                "LegacySoundEvents." + legacyField + " rejected the 26.1.2 runtime contract: the CLASSIC map entry is missing"
+            );
+        }
+        return entry;
+    }
+
+    private static SoundEvent requireBoundValue(String legacyField, String legacyId, String role, Holder<SoundEvent> holder) {
+        try {
+            SoundEvent value = holder.value();
+            if (value == null) {
+                throw new IllegalStateException("holder returned null");
+            }
+            return value;
+        } catch (RuntimeException failure) {
+            throw new IllegalStateException(
+                "LegacySoundEvents." + legacyField + " rejected the 26.1.2 runtime contract for " + legacyId + ": the " + role + " holder is unbound",
+                failure
+            );
+        }
+    }
+
+    private static SoundEvent requireCanonical(String legacyField, String legacyId, Holder<SoundEvent> candidateHolder) {
+        requireRegistryIdentity(legacyField);
+        if (candidateHolder == null) {
+            throw new IllegalStateException(
+                "LegacySoundEvents." + legacyField + " rejected the 26.1.2 runtime contract for " + legacyId + ": the adult sound holder is missing"
+            );
+        }
+
+        Identifier expectedKey = Identifier.parse(legacyId);
+        Holder.Reference<SoundEvent> canonicalHolder = BuiltInRegistries.SOUND_EVENT.get(expectedKey).orElseThrow(
+            () -> new IllegalStateException(
+                "LegacySoundEvents." + legacyField + " rejected the 26.1.2 runtime contract: the exact legacy registry id " + legacyId + " is missing"
+            )
+        );
+        SoundEvent canonical = BuiltInRegistries.SOUND_EVENT.getValue(expectedKey);
+        SoundEvent canonicalHolderValue = requireBoundValue(legacyField, legacyId, "canonical registry", canonicalHolder);
+        if (canonical == null || canonicalHolderValue != canonical) {
+            throw new IllegalStateException(
+                "LegacySoundEvents." + legacyField + " rejected the 26.1.2 runtime contract: registry holder/value identity disagrees at " + legacyId
+            );
+        }
+
+        SoundEvent candidate = requireBoundValue(legacyField, legacyId, "adult CLASSIC", candidateHolder);
+        Identifier candidateKey = BuiltInRegistries.SOUND_EVENT.getKey(candidate);
+        if (!expectedKey.equals(candidateKey)) {
+            throw new IllegalStateException(
+                "LegacySoundEvents." + legacyField + " rejected the 26.1.2 runtime contract: the adult CLASSIC object is registered as "
+                    + candidateKey + " instead of the exact legacy registry id " + legacyId
+            );
+        }
+        if (candidateHolder != canonicalHolder || candidate != canonical) {
+            throw new IllegalStateException(
+                "LegacySoundEvents." + legacyField + " rejected the 26.1.2 runtime contract: the adult CLASSIC holder/object is not the current canonical registry identity at "
+                    + legacyId
+            );
+        }
+        return candidate;
+    }
+
+@FIELDS@
+}

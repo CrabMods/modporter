@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.Minecraft;
+
+/** 1.21.1 screen construction decisions that 26.1.2 screens take as constructor arguments. */
+public final class LegacyGuiScreens {
+    private LegacyGuiScreens() {
+    }
+
+    /**
+     * 26.1.2 OptionsScreen takes whether a world is open as its inWorld argument (OptionsScreen.java:49-53, :62-65):
+     * vanilla passes true from the pause screen, which exists only in a world (PauseScreen.java:99), and false from the
+     * title screen (TitleScreen.java:130). The 1.21.1 constructor had no such argument; a world is open exactly when
+     * {@code minecraft.level != null}, which init then requires for the in-world header (OptionsScreen.java:63).
+     */
+    public static boolean optionsInWorld() {
+        return Minecraft.getInstance().level != null;
+    }
+}

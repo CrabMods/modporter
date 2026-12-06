@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8.7",
+  "package": "com.modporter.compat.plant.v1.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "com.modporter.compat.plant.v1.LegacyPlantMixinPlugin",
+  "mixins": [
+    "LegacyPlantPluginSentinel"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

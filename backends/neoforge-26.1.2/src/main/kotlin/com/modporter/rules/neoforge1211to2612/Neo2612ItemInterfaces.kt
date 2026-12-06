@@ -1,0 +1,557 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.ConstructorDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.modporter.core.pipeline.ReportNote
+import java.nio.file.Path
+import java.util.IdentityHashMap
+
+/**
+ * Source item interfaces removed or changed between NeoForge 21.1 and 26.1.2.
+ *
+ * This family binds every migration to the resolved 1.21.1 declaration before another rule changes the
+ * class hierarchy. It transports only source shapes whose 26.1.2 behaviour is complete:
+ *  - a direct Equipable implementation with one constant slot becomes the existing one-argument
+ *    IItemExtension callback and an EQUIPPABLE component whose dispenser, right-click swap and armour-hit
+ *    damage flags are disabled, as they were for an arbitrary 1.21.1 Equipable item;
+ *  - IItemExtension#canPerformAction keeps its source body with ItemInstance and the exact 1.21.1 tool
+ *    action sets, including the five removed *_dig abilities;
+ *  - source elytra callbacks with the exact static chest-item predicate remain virtual callbacks on a
+ *    marker interface. Generated Player/LivingEntity mixins reproduce the 1.21.1 start and tick paths,
+ *    so 26.1.2's GLIDER durability gate and random twenty-tick damage do not change source behaviour.
+ *
+ * Project flight mixins run at the normal (or a proven higher) priority. The generated priority-900
+ * mixins observe cancellation first, preserving a source Curios/alternate-slot path and ensuring exactly
+ * one callback when both that path and a legacy chest item are present.
+ */
+internal class Neo2612ItemInterfaces(
+    private val project: Path,
+    private val units: List<CompilationUnit>,
+    private val mixins: Neo2612GeneratedMixins = Neo2612GeneratedMixins()
+) {
+    companion object {
+        const val EQUIPABLE = "net.minecraft.world.item.Equipable"
+        const val ITEM = "net.minecraft.world.item.Item"
+        const val ARMOR_ITEM = "net.minecraft.world.item.ArmorItem"
+        const val ITEM_PROPERTIES = "net.minecraft.world.item.Item.Properties"
+        const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
+        const val ITEM_INSTANCE = "net.minecraft.world.item.ItemInstance"
+        const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
+        const val PLAYER = "net.minecraft.world.entity.player.Player"
+        const val LOCAL_PLAYER = "net.minecraft.client.player.LocalPlayer"
+        const val EQUIPMENT_SLOT = "net.minecraft.world.entity.EquipmentSlot"
+        const val ITEM_ABILITY = "net.neoforged.neoforge.common.ItemAbility"
+        const val ITEM_ABILITIES = "net.neoforged.neoforge.common.ItemAbilities"
+        const val ITEM_STACK_EXTENSION = "net.neoforged.neoforge.common.extensions.IItemStackExtension"
+        const val LIVING_SOURCE = "net/minecraft/world/entity/LivingEntity.java"
+        const val LIVING_SHA256 = "5d7c1918f6471c88535d518b1406330f3f11be6a75678b83052ff5cd5c714357"
+        const val PLAYER_SOURCE = "net/minecraft/world/entity/player/Player.java"
+        const val PLAYER_SHA256 = "b8a46f24e18ecd1e83ec553881732ed8a44f5768f38d749e46733676b3d128ef"
+        const val OLD_LOCAL_FLIGHT_TARGET =
+            "Lnet/minecraft/world/item/ItemStack;canElytraFly(Lnet/minecraft/world/entity/LivingEntity;)Z"
+        const val NEW_LOCAL_FLIGHT_TARGET =
+            "Lnet/minecraft/client/player/LocalPlayer;tryToStartFallFlying()Z"
+        private const val GENERATED_PRIORITY = 900
+        private val LEGACY_ACTION_SETS = setOf(
+            "DEFAULT_AXE_ACTIONS", "DEFAULT_HOE_ACTIONS", "DEFAULT_SHOVEL_ACTIONS",
+            "DEFAULT_PICKAXE_ACTIONS", "DEFAULT_SWORD_ACTIONS", "DEFAULT_SHIELD_ACTIONS"
+        )
+        private val LEGACY_ABILITIES = setOf(
+            "SHIELD_BLOCK", "HOE_DIG", "SHOVEL_DIG", "PICKAXE_DIG", "SWORD_DIG"
+        )
+    }
+
+    private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
+    private val late = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
+    private val helpers = sortedSetOf<String>()
+    private val helperPackage by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.items" }
+    private var equipableUsed = false
+    private var slotLookups = 0
+    private var abilityUsed = false
+    private var flight = false
+
+    init {
+        equipables()
+        abilities()
+        elytraItems()
+        if (flight) flightCallSites()
+        validateGeneratedTypeCollisions()
+        if (flight) registerFlightMixins()
+    }
+
+    fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()
+    fun lateActions(unit: CompilationUnit): List<() -> Unit> = late[unit].orEmpty()
+
+    /** Generated item helpers. Generated mixin sources are registered in [Neo2612GeneratedMixins]. */
+    fun generated(): Map<Path, String> = helpers.associate { name ->
+        val text = template(name).replace("@PACKAGE@", helperPackage)
+        project.resolve("src/main/java/${helperPackage.replace('.', '/')}/$name.java") to text
+    }
+
+    fun notes(): List<ReportNote> = buildList {
+        if (equipableUsed) add(ReportNote(
+            "Legacy Equipable items",
+            "Direct source Equipable items receive an EQUIPPABLE component with dispenser use, right-click swapping and armour-hit damage disabled. " +
+                "Their constant source getEquipmentSlot body remains and is adapted to the 26.1.2 ItemStack callback."
+        ))
+        if (slotLookups > 0) add(ReportNote("Legacy equipment slot lookup",
+            "$slotLookups source Equipable lookups read the target EQUIPPABLE slot with the original nullable fallback. " +
+                "An explicit NeoForge stack slot supplied before that fallback retains priority."))
+        if (abilityUsed) add(ReportNote(
+            "Legacy item abilities",
+            "Source canPerformAction bodies remain, with their stack parameter transported from ItemStack to ItemInstance. The 1.21.1 identity-backed " +
+                "axe, hoe, shovel, pickaxe and sword sets remain, including AXE_DIG, HOE_DIG, SHOVEL_DIG, PICKAXE_DIG and SWORD_DIG; shears keep the native target set."
+        ))
+        if (flight) add(ReportNote(
+            "Legacy chest-slot flight",
+            "The exact chest-item canElytraFly and elytraFlightTick source callbacks remain virtual callbacks. Generated priority-900 start/tick fallbacks check " +
+                "cancellation first, so higher-priority source or Curios alternate-slot injectors take precedence without dispatching the chest callback twice; target random glider damage is not imported."
+        ))
+    }
+
+    private fun template(name: String): String = requireNotNull(
+        javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template")
+    ) { "Missing $name.java.template" }.bufferedReader().use { it.readText() }
+
+    private fun add(unit: CompilationUnit, action: () -> Unit) {
+        actions.getOrPut(unit) { mutableListOf() } += action
+    }
+
+    private fun addLate(unit: CompilationUnit, action: () -> Unit) {
+        late.getOrPut(unit) { mutableListOf() } += action
+    }
+
+    private fun qualified(type: ClassOrInterfaceType): String? = runCatching {
+        val resolved = type.resolve()
+        if (resolved.isReferenceType) resolved.asReferenceType().qualifiedName else null
+    }.getOrNull()
+
+    private fun methodSignature(method: MethodDeclaration): Pair<String, List<String>>? = runCatching {
+        val resolved = method.resolve()
+        resolved.returnType.describe() to (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() }
+    }.getOrNull()
+
+    private fun ancestry(type: ClassOrInterfaceDeclaration): Set<String> = runCatching {
+        type.resolve().allAncestors.map { it.qualifiedName }.toSet()
+    }.getOrElse { throw IllegalArgumentException("Cannot resolve item source class ${type.fullyQualifiedName.orElse(type.nameAsString)}", it) }
+
+    private fun unit(node: Node): CompilationUnit = node.findCompilationUnit().orElseThrow()
+
+    /** Direct, arbitrary 1.21.1 Equipable implementations did not opt into swap, dispenser or armour-hit damage hooks. */
+    private fun equipables() {
+        val handled: MutableSet<ClassOrInterfaceType> = java.util.Collections.newSetFromMap(IdentityHashMap())
+        val callbackOwners: MutableSet<ClassOrInterfaceDeclaration> = java.util.Collections.newSetFromMap(IdentityHashMap())
+        val callbackSignatures = linkedSetOf<String>()
+        for (declaration in units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }) {
+            val contracts = declaration.implementedTypes.filter { qualified(it) == EQUIPABLE }
+            if (contracts.isEmpty()) continue
+            require(!declaration.isInterface && contracts.size == 1) {
+                "Equipable source type needs one direct class contract: ${declaration.fullyQualifiedName.orElse(declaration.nameAsString)}"
+            }
+            require(ITEM in ancestry(declaration)) { "Equipable source type is not an Item: ${declaration.nameAsString}" }
+            val callbacks = declaration.methods.filter { it.nameAsString == "getEquipmentSlot" &&
+                methodSignature(it) == ("net.minecraft.world.entity.EquipmentSlot" to emptyList<String>()) }
+            require(callbacks.size == 1) { "Equipable source type needs one constant getEquipmentSlot callback: ${declaration.nameAsString}" }
+            require(declaration.methods.none { it.nameAsString in setOf("getEquipSound", "swapWithEquipmentSlot") }) {
+                "Equipable source type has custom sound/swap behaviour that needs an explicit component transport: ${declaration.nameAsString}"
+            }
+            val callback = callbacks.single()
+            callbackSignatures += runCatching { callback.resolve().qualifiedSignature }.getOrElse {
+                throw IllegalArgumentException("Cannot bind Equipable#getEquipmentSlot source callback: $callback", it)
+            }
+            val slot = constantSlot(callback)
+            require(declaration.methods.none { method ->
+                method !== callback && method.nameAsString == "getEquipmentSlot" && method.parameters.size == 1 &&
+                    runCatching { method.getParameter(0).type.resolve().describe() == ITEM_STACK }.getOrDefault(false)
+            }) { "Equipable source type already declares the 26.1.2 getEquipmentSlot callback: ${declaration.nameAsString}" }
+            val properties = declaration.constructors.map { constructorPropertyUse(it) }
+            require(properties.isNotEmpty()) { "Equipable source type has no source constructor to carry its component: ${declaration.nameAsString}" }
+            val callbackName = free(callback, "modporterStack")
+            val sourceUnit = unit(declaration)
+            helpers += "LegacyItemInterfaces"
+            handled += contracts.single()
+            callbackOwners += declaration
+            add(sourceUnit) {
+                contracts.single().remove()
+                callback.parameters.add(Parameter(StaticJavaParser.parseType(ITEM_STACK), callbackName))
+                for (reference in properties) reference.replace(StaticJavaParser.parseExpression<Expression>(
+                    "$helperPackage.LegacyItemInterfaces.equipable(${reference}, $EQUIPMENT_SLOT.$slot)"
+                ))
+            }
+        }
+        for (sourceUnit in units) for (local in sourceUnit.findAll(VariableDeclarator::class.java)) {
+            val type = local.type as? ClassOrInterfaceType ?: continue
+            if (type.nameAsString == "Equipable" && qualified(type) == EQUIPABLE && bindSlotLookup(sourceUnit, local)) handled += type
+        }
+        val residual = units.flatMap { it.findAll(ClassOrInterfaceType::class.java) }
+            .filter { type ->
+                type !in handled && (qualified(type) == EQUIPABLE || type.nameAsString == "Equipable" &&
+                    unit(type).imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == EQUIPABLE })
+            }
+        require(residual.isEmpty()) { "Equipable reference has no bounded item-interface transport: ${residual.first()}" }
+        for (call in units.flatMap { it.findAll(MethodCallExpr::class.java) }
+            .filter { it.nameAsString == "getEquipmentSlot" && it.arguments.isEmpty() }) {
+            val signature = runCatching { call.resolve().qualifiedSignature }.getOrNull()
+            val lexicalOwner = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+            val directLocal = lexicalOwner in callbackOwners && (call.scope.isEmpty || call.scope.get() is ThisExpr)
+            require(signature !in callbackSignatures && !directLocal) {
+                "A direct call to the removed Equipable#getEquipmentSlot callback needs an ItemStack transport: $call"
+            }
+        }
+        for (reference in units.flatMap { it.findAll(MethodReferenceExpr::class.java) }
+            .filter { it.identifier == "getEquipmentSlot" }) {
+            val signature = runCatching { reference.resolve().qualifiedSignature }.getOrNull()
+            val lexicalOwner = reference.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+            val directLocal = lexicalOwner in callbackOwners && reference.scope is ThisExpr
+            require(signature !in callbackSignatures && !directLocal) {
+                "A reference to the removed Equipable#getEquipmentSlot callback needs an ItemStack transport: $reference"
+            }
+        }
+        if (callbackOwners.isNotEmpty()) equipableUsed = true
+        for (sourceUnit in units) {
+            val imports = sourceUnit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == EQUIPABLE }.toList()
+            require(imports.size <= 1) { "Equipable import is ambiguous: $imports" }
+            imports.forEach { imported -> add(sourceUnit) { imported.remove() } }
+        }
+    }
+
+    private fun bindSlotLookup(unit: CompilationUnit, local: VariableDeclarator): Boolean {
+        val lookup = local.initializer.orElse(null) as? MethodCallExpr ?: return false
+        if (lookup.nameAsString != "get" || lookup.arguments.size != 1 || lookup.scope.isEmpty) return false
+        val source = runCatching { lookup.resolve() }.getOrNull() ?: return false
+        if (!source.isStatic || source.declaringType().qualifiedName != EQUIPABLE || source.getParam(0).type.describe() != ITEM_STACK) return false
+        val declaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+        if (declaration.variables.size != 1) return false
+        val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return false
+        val position = block.statements.indexOfFirst { it === statement }
+        val returned = block.statements.getOrNull(position + 1) as? ReturnStmt ?: return false
+        val result = returned.expression.orElse(null) as? ConditionalExpr ?: return false
+        val condition = result.condition as? BinaryExpr ?: return false
+        val tester = condition.left as? NameExpr ?: return false
+        val slot = result.thenExpr as? MethodCallExpr ?: return false
+        val receiver = slot.scope.orElse(null) as? NameExpr ?: return false
+        if (condition.operator != BinaryExpr.Operator.NOT_EQUALS || !condition.right.isNullLiteralExpr ||
+            tester.nameAsString != local.nameAsString || receiver.nameAsString != local.nameAsString ||
+            slot.nameAsString != "getEquipmentSlot" || slot.arguments.isNotEmpty() ||
+            runCatching { slot.resolve().declaringType().qualifiedName }.getOrNull() != EQUIPABLE) return false
+        val method = local.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        val reads = method.findAll(NameExpr::class.java).filter { it.nameAsString == local.nameAsString }
+        if (reads.size != 2 || reads.any { it !== receiver && it !== tester }) return false
+        slotLookups++
+        add(unit) {
+            val stack = lookup.getArgument(0)
+            lookup.setArgument(0, StaticJavaParser.parseExpression("net.minecraft.core.component.DataComponents.EQUIPPABLE"))
+            lookup.setScope(stack)
+            local.setType("net.minecraft.world.item.equipment.Equippable")
+            slot.setName("slot")
+        }
+        return true
+    }
+
+    private fun constantSlot(method: MethodDeclaration): String {
+        val statement = method.body.orElseThrow { IllegalArgumentException("Equipment slot callback has no source body: $method") }
+            .statements.singleOrNull() as? ReturnStmt
+            ?: throw IllegalArgumentException("Equipment slot callback needs one constant return: $method")
+        val expression = statement.expression.orElse(null)
+            ?: throw IllegalArgumentException("Equipment slot callback has no return value: $method")
+        val name = when (expression) {
+            is FieldAccessExpr -> expression.nameAsString
+            is NameExpr -> expression.nameAsString
+            else -> null
+        }
+        val resolved = runCatching {
+            when (expression) {
+                is FieldAccessExpr -> expression.resolve()
+                is NameExpr -> expression.resolve()
+                else -> null
+            }
+        }.getOrNull()
+        require(name != null && resolved != null && resolved.isEnumConstant &&
+            resolved.asEnumConstant().type.describe() == EQUIPMENT_SLOT && resolved.name == name) {
+            "Equipment slot callback needs one native EquipmentSlot enum constant: $method"
+        }
+        return name
+    }
+
+    /** The one source Properties value consumed by a superclass constructor, retained as one evaluation. */
+    private fun constructorPropertyUse(constructor: ConstructorDeclaration): NameExpr {
+        val properties = constructor.parameters.filter {
+            runCatching { it.type.resolve().describe() == ITEM_PROPERTIES }.getOrDefault(false)
+        }
+        require(properties.size == 1) { "Item constructor needs one resolved Item.Properties parameter: $constructor" }
+        val invocation = constructor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt
+            ?: throw IllegalArgumentException("Item constructor needs an explicit super call for component transport: $constructor")
+        require(!invocation.isThis) { "Delegating item constructor needs its terminal super constructor transported: $constructor" }
+        val parameter = properties.single()
+        val uses = invocation.findAll(NameExpr::class.java).filter { reference ->
+            reference.nameAsString == parameter.nameAsString &&
+                runCatching { reference.resolve().toAst().orElse(null) === parameter }.getOrDefault(false)
+        }
+        require(uses.size == 1) { "Item constructor Properties must reach super exactly once: $constructor" }
+        return uses.single()
+    }
+
+    /** 1.21.1 ItemAbility callbacks keep their bodies and exact identity-backed action sets. */
+    private fun abilities() {
+        for (method in units.flatMap { it.findAll(MethodDeclaration::class.java) }.filter { it.nameAsString == "canPerformAction" && it.parameters.size == 2 }) {
+            val signature = methodSignature(method)
+            val looksLegacy = method.getParameter(0).type.asString().substringAfterLast('.') == "ItemStack" &&
+                method.getParameter(1).type.asString().substringAfterLast('.') == "ItemAbility"
+            if (signature == null) {
+                require(!looksLegacy) { "Cannot bind canPerformAction to the 1.21.1 item interface: $method" }
+                continue
+            }
+            if (signature.second != listOf(ITEM_STACK, ITEM_ABILITY) || signature.first != "boolean") continue
+            val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
+            require(ITEM in ancestry(owner)) { "canPerformAction source callback is not owned by an Item: $method" }
+            val replacements = abilitySets(method) + abilityConstants(method)
+            val sourceUnit = unit(method)
+            helpers += "LegacyItemAbilities"
+            abilityUsed = true
+            add(sourceUnit) {
+                method.getParameter(0).setType(StaticJavaParser.parseType(ITEM_INSTANCE))
+                for ((reference, field) in replacements) reference.replace(
+                    StaticJavaParser.parseExpression<Expression>("$helperPackage.LegacyItemAbilities.$field")
+                )
+            }
+        }
+        // Standalone non-callback references to removed ItemAbilities.DEFAULT_SHIELD_ACTIONS / SHIELD_BLOCK / *_DIG (except AXE_DIG handled by Neo2612ItemRecipeContracts)
+        for (sourceUnit in units) {
+            val standalones = abilityConstants(sourceUnit) + abilitySets(sourceUnit)
+            for ((reference, field) in standalones) {
+                val enclosingCanPerform = reference.findAncestor(MethodDeclaration::class.java).orElse(null)?.let {
+                    it.nameAsString == "canPerformAction" && it.parameters.size == 2
+                } ?: false
+                if (enclosingCanPerform) continue
+                helpers += "LegacyItemAbilities"
+                abilityUsed = true
+                add(sourceUnit) {
+                    reference.replace(StaticJavaParser.parseExpression<Expression>("$helperPackage.LegacyItemAbilities.$field"))
+                }
+            }
+        }
+    }
+
+    private fun abilitySets(scope: com.github.javaparser.ast.Node): List<Pair<Expression, String>> {
+        val found = mutableListOf<Pair<Expression, String>>()
+        for (field in scope.findAll(FieldAccessExpr::class.java).filter { it.nameAsString in LEGACY_ACTION_SETS }) {
+            val owner = runCatching { field.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName }.getOrNull() ?: continue
+            if (owner == ITEM_ABILITIES) found += field to field.nameAsString
+        }
+        for (name in scope.findAll(NameExpr::class.java).filter { it.nameAsString in LEGACY_ACTION_SETS }) {
+            val owner = runCatching { name.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName }.getOrNull()
+            if (owner == ITEM_ABILITIES) found += name to name.nameAsString
+        }
+        return found
+    }
+
+    private fun abilityConstants(scope: com.github.javaparser.ast.Node): List<Pair<Expression, String>> {
+        val found = mutableListOf<Pair<Expression, String>>()
+        for (field in scope.findAll(FieldAccessExpr::class.java).filter { it.nameAsString in LEGACY_ABILITIES }) {
+            val owner = runCatching { field.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName }.getOrNull() ?: continue
+            if (owner == ITEM_ABILITIES) found += field to field.nameAsString
+        }
+        for (name in scope.findAll(NameExpr::class.java).filter { it.nameAsString in LEGACY_ABILITIES }) {
+            val owner = runCatching { name.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName }.getOrNull()
+            if (owner == ITEM_ABILITIES) found += name to name.nameAsString
+        }
+        return found
+    }
+
+    /** Source-owned static chest elytra callbacks, retained without 26.1.2's durability changes. */
+    private fun elytraItems() {
+        data class Pairing(val owner: ClassOrInterfaceDeclaration, val canFly: MethodDeclaration, val tick: MethodDeclaration)
+        val byOwner = linkedMapOf<ClassOrInterfaceDeclaration, MutableMap<String, MethodDeclaration>>()
+        for (method in units.flatMap { it.findAll(MethodDeclaration::class.java) }
+            .filter { it.nameAsString in setOf("canElytraFly", "elytraFlightTick") }) {
+            val signature = methodSignature(method) ?: continue
+            val expected = when (method.nameAsString) {
+                "canElytraFly" -> "boolean" to listOf(ITEM_STACK, LIVING_ENTITY)
+                else -> "boolean" to listOf(ITEM_STACK, LIVING_ENTITY, "int")
+            }
+            if (signature != expected) continue
+            val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
+            require(byOwner.getOrPut(owner) { linkedMapOf() }.put(method.nameAsString, method) == null) {
+                "Duplicate source elytra callback in ${owner.nameAsString}: ${method.nameAsString}"
+            }
+        }
+        val pairs = byOwner.map { (owner, methods) ->
+            require(methods.keys == setOf("canElytraFly", "elytraFlightTick")) {
+                "Source elytra item needs both 1.21.1 callbacks: ${owner.fullyQualifiedName.orElse(owner.nameAsString)}"
+            }
+            Pairing(owner, methods.getValue("canElytraFly"), methods.getValue("elytraFlightTick"))
+        }
+        if (pairs.isEmpty()) return
+        for ((owner, canFly, _) in pairs) {
+            require(ARMOR_ITEM in ancestry(owner)) {
+                "Source elytra callback needs an ArmorItem chest component or an explicit start transport: ${owner.nameAsString}"
+            }
+            proveStaticChest(canFly)
+            val properties = owner.constructors.map { constructorPropertyUse(it) }
+            require(properties.isNotEmpty()) { "Source elytra item has no constructor to carry GLIDER: ${owner.nameAsString}" }
+            val sourceUnit = unit(owner)
+            helpers += setOf("LegacyItemInterfaces", "LegacyElytraItem", "LegacyElytraFlight")
+            add(sourceUnit) {
+                for (reference in properties) reference.replace(StaticJavaParser.parseExpression<Expression>(
+                    "$helperPackage.LegacyItemInterfaces.glider(${reference})"
+                ))
+            }
+            addLate(sourceUnit) {
+                val marker = "$helperPackage.LegacyElytraItem"
+                if (owner.implementedTypes.none { it.toString() == marker }) owner.addImplementedType(marker)
+            }
+        }
+        flight = true
+    }
+
+    private fun proveStaticChest(method: MethodDeclaration) {
+        val statement = method.body.orElseThrow { IllegalArgumentException("canElytraFly has no source body: $method") }
+            .statements.singleOrNull() as? ReturnStmt
+            ?: throw IllegalArgumentException("canElytraFly needs one source chest-identity return: $method")
+        val outer = statement.expression.orElse(null) as? MethodCallExpr
+        val inner = outer?.scope?.orElse(null) as? MethodCallExpr
+        val entity = method.getParameter(1).nameAsString
+        val slot = inner?.arguments?.singleOrNull()
+        val slotName = when (slot) {
+            is FieldAccessExpr -> slot.nameAsString
+            is NameExpr -> slot.nameAsString
+            else -> null
+        }
+        val slotDeclaration = runCatching {
+            when (slot) {
+                is FieldAccessExpr -> slot.resolve()
+                is NameExpr -> slot.resolve()
+                else -> null
+            }
+        }.getOrNull()
+        val outerMethod = runCatching { outer?.resolve() }.getOrNull()
+        val innerMethod = runCatching { inner?.resolve() }.getOrNull()
+        require(outer != null && outer.nameAsString == "is" && outer.arguments.singleOrNull() is ThisExpr &&
+            outerMethod != null && outerMethod.declaringType().qualifiedName == ITEM_STACK && outerMethod.numberOfParams == 1 &&
+            inner != null && inner.nameAsString == "getItemBySlot" && inner.scope.orElse(null)?.toString() == entity &&
+            innerMethod != null && innerMethod.declaringType().qualifiedName == LIVING_ENTITY && innerMethod.numberOfParams == 1 &&
+            slotName == "CHEST" && slotDeclaration != null && slotDeclaration.isEnumConstant &&
+            slotDeclaration.asEnumConstant().type.describe() == EQUIPMENT_SLOT) {
+            "canElytraFly needs the exact native static chest identity predicate: $method"
+        }
+    }
+
+    private fun registerFlightMixins() {
+        mixins.register(project, Neo2612GeneratedMixins.Mixin(
+            "LegacyElytraFlightMixin", template("LegacyElytraFlightMixin").replace("@MODID@", Neo2612Datagen().modId(project)), LIVING_ENTITY,
+            LIVING_SOURCE, LIVING_SHA256, family = "1.21.1 source elytra tick callbacks"
+        ))
+        mixins.register(project, Neo2612GeneratedMixins.Mixin(
+            "LegacyElytraStartMixin", template("LegacyElytraStartMixin").replace("@MODID@", Neo2612Datagen().modId(project)), PLAYER,
+            PLAYER_SOURCE, PLAYER_SHA256, family = "1.21.1 source elytra start callbacks"
+        ))
+    }
+
+    /** Existing source flight mixins: bind their removed call/descriptor and prove ordering with generated fallbacks. */
+    private fun flightCallSites() {
+        val oldTargets = units.flatMap { it.findAll(StringLiteralExpr::class.java) }.filter { it.value == OLD_LOCAL_FLIGHT_TARGET }
+        for (literal in oldTargets) {
+            val method = literal.findAncestor(MethodDeclaration::class.java).orElseThrow()
+            val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
+            require(mixinTarget(owner) == LOCAL_PLAYER && method.annotations.any { annotation ->
+                annotation.nameAsString == "ModifyExpressionValue" &&
+                    annotation.findAll(StringLiteralExpr::class.java).any { it.value == "aiStep" } &&
+                    annotation.findAll(StringLiteralExpr::class.java).any { it.value == "INVOKE" }
+            }) { "Local flight descriptor is not the 1.21.1 LocalPlayer#aiStep invocation expression: $literal" }
+            add(unit(literal)) { literal.setValue(NEW_LOCAL_FLIGHT_TARGET) }
+        }
+
+        val legacyCalls = units.flatMap { it.findAll(MethodCallExpr::class.java) }.filter { call ->
+            if (call.nameAsString != "elytraFlightTick" || call.arguments.size != 2 || call.scope.isEmpty) false
+            else {
+                val declared = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+                declared == ITEM_STACK_EXTENSION || runCatching { call.scope.get().calculateResolvedType().describe() == ITEM_STACK }.getOrDefault(false)
+            }
+        }
+        for (call in legacyCalls) {
+            val method = call.findAncestor(MethodDeclaration::class.java).orElseThrow()
+            requireHeadInjector(method, "updateFallFlying", LIVING_ENTITY)
+            val scope = call.scope.get()
+            val replacement = MethodCallExpr(
+                StaticJavaParser.parseExpression<Expression>("$helperPackage.LegacyElytraFlight"),
+                "elytraFlightTick",
+                NodeList(scope.clone(), call.getArgument(0).clone(), call.getArgument(1).clone())
+            )
+            add(unit(call)) { call.replace(replacement) }
+        }
+
+        // Every project injection into the generated target methods must run before priority 900 and use a cancellable HEAD.
+        for (method in units.flatMap { it.findAll(MethodDeclaration::class.java) }) {
+            val targets = method.annotations.flatMap { it.findAll(StringLiteralExpr::class.java) }.map { it.value }.toSet()
+            when {
+                "updateFallFlying" in targets -> requireHeadInjector(method, "updateFallFlying", LIVING_ENTITY)
+                "tryToStartFallFlying" in targets -> requireHeadInjector(method, "tryToStartFallFlying", PLAYER)
+            }
+        }
+    }
+
+    private fun validateGeneratedTypeCollisions() {
+        val generatedTypes = helpers.mapTo(linkedSetOf()) { "$helperPackage.$it" }
+        if (flight) {
+            val mixinPackage = mixins.packageName(project)
+            generatedTypes += "$mixinPackage.LegacyElytraFlightMixin"
+            generatedTypes += "$mixinPackage.LegacyElytraStartMixin"
+        }
+        val collision = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.firstOrNull { declaration ->
+            declaration.fullyQualifiedName.orElse(null) in generatedTypes
+        }
+        require(collision == null) {
+            "Generated item-interface type collides with source type ${collision!!.fullyQualifiedName.orElse(collision.nameAsString)}"
+        }
+    }
+
+    private fun requireHeadInjector(method: MethodDeclaration, target: String, mixedType: String) {
+        val injection = method.annotations.singleOrNull { annotation ->
+            annotation.nameAsString == "Inject" && annotation.findAll(StringLiteralExpr::class.java).any { it.value == target }
+        } ?: throw IllegalArgumentException("Flight target $target needs one @Inject source callback: $method")
+        val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
+        require(mixinTarget(owner) == mixedType && injection.findAll(StringLiteralExpr::class.java).any { it.value == "HEAD" } &&
+            (injection as? NormalAnnotationExpr)?.pairs?.any { it.nameAsString == "cancellable" && it.value.isBooleanLiteralExpr && it.value.asBooleanLiteralExpr().value } == true) {
+            "Flight target $target needs a cancellable HEAD injector on $mixedType: $method"
+        }
+        require(mixinPriority(owner) > GENERATED_PRIORITY) {
+            "Flight target $target mixin must run before generated priority $GENERATED_PRIORITY: ${owner.nameAsString}"
+        }
+    }
+
+    private fun mixinTarget(owner: ClassOrInterfaceDeclaration): String? {
+        val mixin = owner.getAnnotationByName("Mixin").orElse(null) ?: return null
+        return mixin.findAll(ClassExpr::class.java).singleOrNull()?.let { expression ->
+            runCatching { expression.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+        } ?: mixin.findAll(StringLiteralExpr::class.java).singleOrNull()?.value
+    }
+
+    private fun mixinPriority(owner: ClassOrInterfaceDeclaration): Int {
+        val mixin = owner.getAnnotationByName("Mixin").orElse(null) as? NormalAnnotationExpr ?: return 1000
+        val value = mixin.pairs.singleOrNull { it.nameAsString == "priority" }?.value ?: return 1000
+        return (value as? IntegerLiteralExpr)?.asInt()
+            ?: throw IllegalArgumentException("Mixin priority is not an integer literal: $mixin")
+    }
+
+    private fun free(method: MethodDeclaration, base: String): String {
+        val names = method.findAll(SimpleName::class.java).map { it.identifier }.toSet()
+        var name = base
+        var suffix = 0
+        while (name in names) name = base + ++suffix
+        return name
+    }
+}

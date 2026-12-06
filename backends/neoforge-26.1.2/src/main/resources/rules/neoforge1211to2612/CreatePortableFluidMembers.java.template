@@ -1,0 +1,48 @@
+@Override
+public boolean isValid(int slot, net.neoforged.neoforge.transfer.fluid.FluidResource resource) {
+    java.util.Objects.checkIndex(slot, getTanks());
+    net.neoforged.neoforge.transfer.TransferPreconditions.checkNonEmpty(resource);
+    return isConnected() && @BRIDGE@.nativeOf(wrapped).isValid(slot, resource);
+}
+
+@Override
+public int insert(int slot, net.neoforged.neoforge.transfer.fluid.FluidResource resource, int amount,
+                  net.neoforged.neoforge.transfer.transaction.TransactionContext transaction) {
+    java.util.Objects.checkIndex(slot, getTanks());
+    return transferFluid(slot, resource, amount, transaction, true);
+}
+
+@Override
+public int extract(int slot, net.neoforged.neoforge.transfer.fluid.FluidResource resource, int amount,
+                   net.neoforged.neoforge.transfer.transaction.TransactionContext transaction) {
+    java.util.Objects.checkIndex(slot, getTanks());
+    return transferFluid(slot, resource, amount, transaction, false);
+}
+
+@Override
+public int insert(net.neoforged.neoforge.transfer.fluid.FluidResource resource, int amount,
+                  net.neoforged.neoforge.transfer.transaction.TransactionContext transaction) {
+    return transferFluid(-1, resource, amount, transaction, true);
+}
+
+@Override
+public int extract(net.neoforged.neoforge.transfer.fluid.FluidResource resource, int amount,
+                   net.neoforged.neoforge.transfer.transaction.TransactionContext transaction) {
+    return transferFluid(-1, resource, amount, transaction, false);
+}
+
+private int transferFluid(int slot, net.neoforged.neoforge.transfer.fluid.FluidResource resource, int amount,
+                          net.neoforged.neoforge.transfer.transaction.TransactionContext transaction, boolean insert) {
+    net.neoforged.neoforge.transfer.TransferPreconditions.checkNonEmptyNonNegative(resource, amount);
+    if (amount == 0 || !(insert ? isConnected() : canTransfer())) return 0;
+    java.util.Objects.requireNonNull(transaction);
+    if (net.neoforged.neoforge.transfer.transaction.Transaction.getCurrentOpenedTransaction() != transaction) {
+        throw new IllegalStateException("Portable fluid transfer requires the current transaction");
+    }
+    var handler = @BRIDGE@.nativeOf(wrapped);
+    int moved;
+    if (insert) moved = slot < 0 ? handler.insert(resource, amount, transaction) : handler.insert(slot, resource, amount, transaction);
+    else moved = slot < 0 ? handler.extract(resource, amount, transaction) : handler.extract(slot, resource, amount, transaction);
+    if (moved > 0) keepAlive();
+    return moved;
+}

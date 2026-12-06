@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.properties.Property;
+
+/**
+ * Multipart block state builder. It writes {@code multipart} selectors whose {@code when} conditions use the
+ * key/value and {@code OR}/{@code AND} forms that the target condition codec reads; that codec rejects empty
+ * condition objects, so an empty group is refused here.
+ */
+public final class MultiPartBlockStateBuilder implements LegacyBlockStateProvider.GeneratedBlockState {
+    private final List<PartBuilder> parts = new ArrayList<>();
+    private final Block owner;
+
+    public MultiPartBlockStateBuilder(Block owner) {
+        this.owner = owner;
+    }
+
+    public ConfiguredModel.Builder<PartBuilder> part() {
+        return ConfiguredModel.builder(this);
+    }
+
+    PartBuilder addPart(ConfiguredModel[] models) {
+        PartBuilder part = new PartBuilder(Arrays.asList(models));
+        parts.add(part);
+        return part;
+    }
+
+    @Override
+    public JsonObject toJson() {
+        JsonArray variants = new JsonArray();
+        for (PartBuilder part : parts) variants.add(part.toJson());
+        JsonObject main = new JsonObject();
+        main.add("multipart", variants);
+        return main;
+    }
+
+    private static void checkCondition(Block owner, Property<?> property, Object[] values, Map<Property<?>, List<Comparable<?>>> conditions, boolean nested) {
+        Objects.requireNonNull(property, "Property must not be null");
+        Objects.requireNonNull(values, "Value list must not be null");
+        if (values.length == 0) throw new IllegalArgumentException("Value list must not be empty");
+        if (conditions.containsKey(property)) throw new IllegalArgumentException("Cannot set condition for property \"" + property.getName() + "\" more than once");
+        if (!owner.getStateDefinition().getProperties().containsAll(conditions.keySet())) {
+            throw new IllegalArgumentException("IProperty " + property + " is not valid for the block " + owner);
+        }
+        if (nested) throw new IllegalStateException("Can't have normal conditions if there are already nested condition groups");
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static JsonObject conditions(Map<Property<?>, List<Comparable<?>>> conditions, boolean useOr) {
+        JsonObject group = new JsonObject();
+        for (Map.Entry<Property<?>, List<Comparable<?>>> entry : conditions.entrySet()) {
+            StringBuilder value = new StringBuilder();
+            for (Comparable<?> each : entry.getValue()) {
+                if (!value.isEmpty()) value.append('|');
+                value.append(((Property) entry.getKey()).getName(each));
+            }
+            group.addProperty(entry.getKey().getName(), value.toString());
+        }
+        if (useOr) {
+            JsonArray terms = new JsonArray();
+            group.entrySet().forEach(entry -> {
+                JsonObject term = new JsonObject();
+                term.add(entry.getKey(), entry.getValue());
+                terms.add(term);
+            });
+            group = new JsonObject();
+            group.add("OR", terms);
+        }
+        return group;
+    }
+
+    private static JsonObject groups(List<PartBuilder.ConditionGroup> groups, boolean useOr) {
+        JsonArray terms = new JsonArray();
+        for (PartBuilder.ConditionGroup group : groups) terms.add(group.toJson());
+        JsonObject json = new JsonObject();
+        json.add(useOr ? "OR" : "AND", terms);
+        return json;
+    }
+
+    public class PartBuilder {
+        public final List<ConfiguredModel> models;
+        public boolean useOr;
+        public final Map<Property<?>, List<Comparable<?>>> conditions = new LinkedHashMap<>();
+        public final List<ConditionGroup> nestedConditionGroups = new ArrayList<>();
+
+        PartBuilder(List<ConfiguredModel> models) {
+            if (models.isEmpty()) throw new IllegalArgumentException("A multipart entry needs at least one model");
+            this.models = models;
+        }
+
+        public PartBuilder useOr() {
+            this.useOr = true;
+            return this;
+        }
+
+        @SafeVarargs
+        public final <T extends Comparable<T>> PartBuilder condition(Property<T> property, T... values) {
+            checkCondition(owner, property, values, conditions, !nestedConditionGroups.isEmpty());
+            conditions.put(property, new ArrayList<>(Arrays.asList(values)));
+            return this;
+        }
+
+        public final ConditionGroup nestedGroup() {
+            if (!conditions.isEmpty()) throw new IllegalStateException("Can't have nested condition groups if there are already normal conditions");
+            ConditionGroup group = new ConditionGroup(null);
+            nestedConditionGroups.add(group);
+            return group;
+        }
+
+        public MultiPartBlockStateBuilder end() {
+            return MultiPartBlockStateBuilder.this;
+        }
+
+        JsonObject toJson() {
+            JsonObject out = new JsonObject();
+            if (!conditions.isEmpty()) out.add("when", conditions(conditions, useOr));
+            else if (!nestedConditionGroups.isEmpty()) out.add("when", groups(nestedConditionGroups, useOr));
+            out.add("apply", VariantBlockStateBuilder.json(models));
+            return out;
+        }
+
+        public boolean canApplyTo(Block block) {
+            return block.getStateDefinition().getProperties().containsAll(conditions.keySet());
+        }
+
+        public class ConditionGroup {
+            public final Map<Property<?>, List<Comparable<?>>> conditions = new LinkedHashMap<>();
+            public final List<ConditionGroup> nestedConditionGroups = new ArrayList<>();
+            private final ConditionGroup parent;
+            public boolean useOr;
+
+            ConditionGroup(ConditionGroup parent) {
+                this.parent = parent;
+            }
+
+            @SafeVarargs
+            public final <T extends Comparable<T>> ConditionGroup condition(Property<T> property, T... values) {
+                checkCondition(owner, property, values, conditions, !nestedConditionGroups.isEmpty());
+                conditions.put(property, new ArrayList<>(Arrays.asList(values)));
+                return this;
+            }
+
+            public ConditionGroup nestedGroup() {
+                if (!conditions.isEmpty()) throw new IllegalStateException("Can't have nested condition groups if there are already normal conditions");
+                ConditionGroup group = new ConditionGroup(this);
+                nestedConditionGroups.add(group);
+                return group;
+            }
+
+            public ConditionGroup endNestedGroup() {
+                if (parent == null) throw new IllegalStateException("This condition group is not nested, use end() instead");
+                return parent;
+            }
+
+            public PartBuilder end() {
+                if (parent != null) throw new IllegalStateException("This is a nested condition group, use endNestedGroup() instead");
+                return PartBuilder.this;
+            }
+
+            public ConditionGroup useOr() {
+                this.useOr = true;
+                return this;
+            }
+
+            JsonObject toJson() {
+                if (!conditions.isEmpty()) return conditions(conditions, useOr);
+                if (!nestedConditionGroups.isEmpty()) return groups(nestedConditionGroups, useOr);
+                throw new IllegalStateException("An empty multipart condition group has no target condition form for block " + owner);
+            }
+        }
+    }
+}

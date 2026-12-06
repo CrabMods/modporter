@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.data.tags.TagsProvider;
+import net.minecraft.tags.TagBuilder;
+import net.minecraft.tags.TagKey;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Invoker;
+
+@Mixin(TagsProvider.class)
+public interface LegacyTagBuilderAccess {
+    @Invoker("getOrCreateRawBuilder")
+    TagBuilder modporter$rawBuilder(TagKey<?> tag);
+}

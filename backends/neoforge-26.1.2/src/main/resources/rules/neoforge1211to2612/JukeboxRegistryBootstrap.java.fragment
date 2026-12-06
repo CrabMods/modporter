@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+    private static void bootstrapJukeboxSongs(
+            net.minecraft.data.worldgen.BootstrapContext<net.minecraft.world.item.JukeboxSong> context) {
+@SONGS@
+    }
+
+    private static void registerJukeboxSong(
+            net.minecraft.data.worldgen.BootstrapContext<net.minecraft.world.item.JukeboxSong> context,
+            String songId,
+            String soundId,
+            String description,
+            float lengthInSeconds,
+            int comparatorOutput) {
+        net.minecraft.core.HolderGetter<net.minecraft.sounds.SoundEvent> sounds =
+                context.lookup(net.minecraft.core.registries.Registries.SOUND_EVENT);
+        net.minecraft.resources.ResourceKey<net.minecraft.world.item.JukeboxSong> song =
+                net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.JUKEBOX_SONG,
+                        net.minecraft.resources.Identifier.parse(songId));
+        net.minecraft.resources.ResourceKey<net.minecraft.sounds.SoundEvent> sound =
+                net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.SOUND_EVENT,
+                        net.minecraft.resources.Identifier.parse(soundId));
+        context.register(song, new net.minecraft.world.item.JukeboxSong(sounds.getOrThrow(sound),
+                net.minecraft.network.chat.Component.translatable(description), lengthInSeconds, comparatorOutput));
+    }

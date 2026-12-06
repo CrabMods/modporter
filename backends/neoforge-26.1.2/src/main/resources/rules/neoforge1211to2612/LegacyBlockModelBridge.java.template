@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @RENDER_PACKAGE@.LegacyBlockLayers;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.MovingBlockRenderState;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.TriState;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.model.data.ModelData;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A 1.21.1 baked model installed for one block state, rendered as 1.21.1 did.
+ * <p>
+ * In the level (1.21.1 SectionCompiler :77-90, ModelBlockRenderer :58-80, :130-143): the model data is the
+ * section snapshot's data at the position passed through the model's getModelData, the seed is the state's
+ * position seed, and for each render type of getRenderTypes the model's quads of every face are read with the
+ * random re-seeded before each face. Each render type becomes one 26.1.2 part, so 26.1.2 per-part ambient
+ * occlusion applies the model's TriState for that render type; its quads are re-stated into the 26.1.2 chunk
+ * layer with the same pipeline state (LegacyBlockLayers), a cutout quad drawing the alpha-binarized copy of its
+ * sprite (LegacyCutoutSprites) where its texels need one.
+ * <p>
+ * Outside the level (1.21.1 BlockRenderDispatcher.renderSingleBlock :133-150; 26.1.2 BlockStateModelWrapper and
+ * BlockModelResolver, seed 42): the model data is empty and getModelData is not called. Moving blocks (1.21.1
+ * ClientHooks.renderPistonMovedBlocks) used empty model data with the position seed. The breaking overlay
+ * (1.21.1 BlockRenderDispatcher.renderBreakingTexture :52-59) reads every quad with a null render type; the
+ * generated breaking mixin hands this bridge the real level, position and state.
+ */
+public final class LegacyBlockModelBridge implements BlockStateModel, LegacyBlockLayers.Prelayered {
+    private static final Direction[] FACES = Direction.values();
+    private final LegacyBakedModel legacy;
+    private final BlockState state;
+
+    public LegacyBlockModelBridge(LegacyBakedModel legacy, BlockState state) {
+        this.legacy = legacy;
+        this.state = state;
+    }
+
+    public LegacyBakedModel legacy() {
+        return this.legacy;
+    }
+
+    /** The 26.1.2 model under client render-layer wrappers. */
+    static BlockStateModel unwrap(BlockStateModel model) {
+        return LegacyBlockLayers.unwrap(model);
+    }
+
+    @Override
+    @Deprecated
+    public void collectParts(RandomSource random, List<BlockStateModelPart> output) {
+        emit(this.state, ModelData.EMPTY, 42L, false, output);
+    }
+
+    @Override
+    public void collectParts(BlockAndTintGetter level, BlockPos pos, BlockState state, RandomSource random, List<BlockStateModelPart> output) {
+        if (level == BlockAndTintGetter.EMPTY) {
+            emit(state.isAir() ? this.state : state, ModelData.EMPTY, 42L, state.isAir(), output);
+        } else if (level instanceof MovingBlockRenderState) {
+            emit(state, ModelData.EMPTY, state.getSeed(pos), false, output);
+        } else {
+            emit(state, this.legacy.getModelData(level, pos, state, level.getModelData(pos)), state.getSeed(pos), false, output);
+        }
+    }
+
+    /** The breaking overlay of this model at a position of the level (the generated breaking mixin). */
+    public BlockStateModel breaking(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+        LegacyBlockModelBridge bridge = this;
+        ModelData data = this.legacy.getModelData(level, pos, state, level.getModelData(pos));
+        long seed = state.getSeed(pos);
+        return new BlockStateModel() {
+            @Override
+            @Deprecated
+            public void collectParts(RandomSource random, List<BlockStateModelPart> output) {
+                bridge.emit(state, data, seed, true, output);
+            }
+
+            @Override
+            public void collectParts(BlockAndTintGetter ignored, BlockPos at, BlockState as, RandomSource random, List<BlockStateModelPart> output) {
+                bridge.emit(state, data, seed, true, output);
+            }
+
+            @Override
+            @Deprecated
+            public Material.Baked particleMaterial() {
+                return bridge.particleMaterial();
+            }
+
+            @Override
+            @Deprecated
+            public int materialFlags() {
+                return bridge.materialFlags();
+            }
+        };
+    }
+
+    private void emit(BlockState state, ModelData data, long seed, boolean breaking, List<BlockStateModelPart> output) {
+        RandomSource random = RandomSource.create(seed);
+        if (breaking) {
+            output.add(part(state, data, seed, null, random));
+            return;
+        }
+        for (RenderType type : this.legacy.getRenderTypes(state, random, data)) {
+            random.setSeed(seed);
+            output.add(part(state, data, seed, type, random));
+        }
+    }
+
+    private Part part(BlockState state, ModelData data, long seed, @Nullable RenderType type, RandomSource random) {
+        LegacyBlockLayers.Layer layer = type == null ? null : layer(type);
+        Map<Direction, List<BakedQuad>> culled = new EnumMap<>(Direction.class);
+        for (Direction face : FACES) {
+            random.setSeed(seed);
+            culled.put(face, convert(this.legacy.getQuads(state, face, random, data, type), layer, type));
+        }
+        random.setSeed(seed);
+        List<BakedQuad> unculled = convert(this.legacy.getQuads(state, null, random, data, type), layer, type);
+        TriState occlusion = type == null ? TriState.DEFAULT : this.legacy.useAmbientOcclusion(state, data, type);
+        return new Part(culled, unculled, occlusion, new Material.Baked(this.legacy.getParticleIcon(data), false));
+    }
+
+    private static LegacyBlockLayers.Layer layer(RenderType type) {
+        if (type == LegacyRenderTypes.SOLID) return LegacyBlockLayers.Layer.SOLID;
+        if (type == LegacyRenderTypes.CUTOUT_MIPPED) return LegacyBlockLayers.Layer.CUTOUT_MIPPED;
+        if (type == LegacyRenderTypes.CUTOUT) return LegacyBlockLayers.Layer.CUTOUT;
+        if (type == LegacyRenderTypes.TRANSLUCENT) return LegacyBlockLayers.Layer.TRANSLUCENT;
+        throw new IllegalStateException("1.21.1 chunk render type " + type + " has no 26.1.2 chunk layer with its pipeline state");
+    }
+
+    private static List<BakedQuad> convert(List<LegacyBakedQuad> quads, LegacyBlockLayers.@Nullable Layer layer, @Nullable RenderType type) {
+        if (quads.isEmpty()) return List.of();
+        List<BakedQuad> result = new ArrayList<>(quads.size());
+        for (LegacyBakedQuad legacy : quads) {
+            BakedQuad quad = legacy.toQuad();
+            if (layer == null) {
+                result.add(quad);
+                continue;
+            }
+            if (type == LegacyRenderTypes.CUTOUT) quad = LegacyCutoutSprites.binarized(quad);
+            BakedQuad.MaterialInfo info = LegacyBlockLayers.restate(quad.materialInfo(), layer);
+            result.add(info == quad.materialInfo() ? quad : new BakedQuad(quad.position0(), quad.position1(), quad.position2(), quad.position3(),
+                quad.packedUV0(), quad.packedUV1(), quad.packedUV2(), quad.packedUV3(), quad.direction(), info, quad.bakedNormals(), quad.bakedColors()));
+        }
+        return List.copyOf(result);
+    }
+
+    @Override
+    @Deprecated
+    public Material.Baked particleMaterial() {
+        return new Material.Baked(this.legacy.getParticleIcon(ModelData.EMPTY), false);
+    }
+
+    /** 1.21.1 BlockModelShaper.getTexture(state, level, pos) (:30-33). */
+    @Override
+    public Material.Baked particleMaterial(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+        return new Material.Baked(this.legacy.getParticleIcon(this.legacy.getModelData(level, pos, state, level.getModelData(pos))), false);
+    }
+
+    @Override
+    @Deprecated
+    public int materialFlags() {
+        return flags(BlockAndTintGetter.EMPTY, BlockPos.ZERO, this.state);
+    }
+
+    @Override
+    public int materialFlags(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+        return flags(level, pos, state);
+    }
+
+    private int flags(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+        List<BlockStateModelPart> parts = new ArrayList<>();
+        collectParts(level, pos, state, RandomSource.create(42), parts);
+        int flags = 0;
+        for (BlockStateModelPart part : parts) flags |= part.materialFlags();
+        return flags;
+    }
+
+    private record Part(Map<Direction, List<BakedQuad>> culled, List<BakedQuad> unculled, TriState occlusion, Material.Baked particle) implements BlockStateModelPart {
+        @Override
+        public List<BakedQuad> getQuads(@Nullable Direction direction) {
+            return direction == null ? this.unculled : this.culled.get(direction);
+        }
+
+        @Override
+        @Deprecated
+        public boolean useAmbientOcclusion() {
+            return this.occlusion != TriState.FALSE;
+        }
+
+        @Override
+        public TriState ambientOcclusion() {
+            return this.occlusion;
+        }
+
+        @Override
+        public Material.Baked particleMaterial() {
+            return this.particle;
+        }
+
+        @Override
+        public int materialFlags() {
+            int flags = 0;
+            for (List<BakedQuad> quads : this.culled.values()) for (BakedQuad quad : quads) flags |= quad.materialInfo().flags();
+            for (BakedQuad quad : this.unculled) flags |= quad.materialInfo().flags();
+            return flags;
+        }
+    }
+}

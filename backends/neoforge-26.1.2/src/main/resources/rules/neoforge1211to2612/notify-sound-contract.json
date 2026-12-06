@@ -1,0 +1,64 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "dispatchClasses": {
+    "player": "net.minecraft.world.entity.player.Player",
+    "serverPlayer": "net.minecraft.server.level.ServerPlayer",
+    "localPlayer": "net.minecraft.client.player.LocalPlayer",
+    "fakePlayer": "net.neoforged.neoforge.common.util.FakePlayer"
+  },
+  "legacySignature": {
+    "name": "playNotifySound",
+    "parameters": [
+      "net.minecraft.sounds.SoundEvent",
+      "net.minecraft.sounds.SoundSource",
+      "float",
+      "float"
+    ],
+    "result": "void"
+  },
+  "sourceDispatch": {
+    "Player": "empty body",
+    "ServerPlayer": "connection.send(ClientboundSoundPacket(holder(sound), source, x, y, z, volume, pitch, random.nextLong()))",
+    "LocalPlayer": "level.playLocalSound(x, y, z, sound, source, volume, pitch, false)",
+    "FakePlayer": "inherits ServerPlayer without an override"
+  },
+  "migrationBoundary": {
+    "client": "The common helper has no symbolic LocalPlayer reference; the audited old LocalPlayer binary name selects a lazy string-loaded client bridge.",
+    "sourceSubclasses": "Exact source-resolved Player subclasses without a declaration of the legacy signature are emitted as a canonical-name inheritance allowlist.",
+    "linkedUnknownSubclass": "A statically known non-source Player subtype without an audited vanilla identity is rejected before edits.",
+    "runtimeUnknownSubclass": "A runtime subtype outside the vanilla/source allowlist invokes a retained exact public instance override or fails closed.",
+    "implicitReceiver": "An unqualified call is lowered only when the current this is itself a resolved Player-family source type."
+  },
+  "targetFacts": {
+    "Player": "playNotifySound removed",
+    "ServerPlayer": "playNotifySound removed; connection remains public",
+    "LocalPlayer": "playNotifySound removed",
+    "Entity": "getRandom remains public",
+    "Level": "the double-coordinate playLocalSound virtual entry remains common and client-symbol-free",
+    "ClientLevel": "overrides the double-coordinate playLocalSound entry",
+    "ClientboundSoundPacket": "retains the holder/source/coordinates/volume/pitch/seed constructor",
+    "FakePlayer": "still extends ServerPlayer without an override",
+    "randomAccessBoundary": "Generated support must use getRandom and reject overrides because source read the Entity.random field"
+  },
+  "sourceSourcesSha256": {
+    "net/minecraft/world/entity/player/Player.java": "6cc29c40ef70b4cb7878456117548a156cbbbc4a51d30aaa351983f4ffc1dc5c",
+    "net/minecraft/client/player/LocalPlayer.java": "30e64fbde59739bfe639725a6af6830595359456a342a0929c7402a9562d6764",
+    "net/minecraft/server/level/ServerPlayer.java": "0b3d42bf1368bd1025afa810e9d8ff76939f96be90f926bcd6912690ee95258a",
+    "net/minecraft/network/protocol/game/ClientboundSoundPacket.java": "d7036bfc0bbc165903bc9aa88bb0ae189e5d323fab930244131d404a884a0974",
+    "net/minecraft/world/level/Level.java": "abacd9f2518b737d645df42a484361585ddaa859b7c8a5a080616e0b3b0b2dd0",
+    "net/minecraft/client/multiplayer/ClientLevel.java": "6f974836cdd88ca2459ef278492e16abf5d84f0218455f73415272e4d48699f0",
+    "net/minecraft/world/entity/Entity.java": "8e4d7b36eeea5de997d064ae7f9863d22b702eb650fd7eb22982ebdf76907839",
+    "net/neoforged/neoforge/common/util/FakePlayer.java": "cc68ff589a32a16abae89a09a7e3e0db5e9a86a1fb14426b25a2e0905e62a471"
+  },
+  "targetSourcesSha256": {
+    "net/minecraft/world/entity/player/Player.java": "b8a46f24e18ecd1e83ec553881732ed8a44f5768f38d749e46733676b3d128ef",
+    "net/minecraft/client/player/LocalPlayer.java": "06ce3a7672a447a0c4c1b2087cc83021a6615a51a5a37cde0bc8a6df17d38c31",
+    "net/minecraft/server/level/ServerPlayer.java": "844e9db374d792e6a832204419f25c92040a32ad62aa0b979b6c5568ea605955",
+    "net/minecraft/network/protocol/game/ClientboundSoundPacket.java": "165a02e7c0d6fc90d0b5118fadbeacc95b37073ae9fa33163a68c4c2e0cebb50",
+    "net/minecraft/world/entity/Entity.java": "f03d8ba41fc253b97855aea7f39e058e003c76eabd22df41229d95f0c3b7e1cd",
+    "net/minecraft/world/level/Level.java": "24898ea2e42578785d981239525ac7bc0a6f765c075eae2a1350e32ae58b0cfe",
+    "net/minecraft/client/multiplayer/ClientLevel.java": "be5442cc5cd9f12a34ee4a82ac5d4521b6db9660827ddabbadde154f7cd35912",
+    "net/neoforged/neoforge/common/util/FakePlayer.java": "5740bd8bf0b749a93f252d225837efcf07d791d2e6bca90996510b42f8a644f0"
+  }
+}

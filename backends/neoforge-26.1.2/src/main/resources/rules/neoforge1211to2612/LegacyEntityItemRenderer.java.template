@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 ItemRenderer.renderStatic call a legacy entity render body makes: the stack is resolved
+ * for its display context without a holding entity, right-handed, and submitted with the caller's
+ * light and overlay into the entity's submission. A glowing entity drew its items through the
+ * outline buffer source as well, so the item keeps the entity's outline color.
+ */
+public final class LegacyEntityItemRenderer {
+    private static final LegacyEntityItemRenderer INSTANCE = new LegacyEntityItemRenderer();
+
+    private LegacyEntityItemRenderer() {
+    }
+
+    public static LegacyEntityItemRenderer instance() {
+        return INSTANCE;
+    }
+
+    /**
+     * 1.21.1 ItemRenderer.getArmorFoilBuffer (ItemRenderer.java:167): with foil, the armor entity glint buffer and the given
+     * render type's buffer together, else the given render type's buffer (26.1.2 RenderTypes.armorEntityGlint is the 1.21.1
+     * RenderType.armorEntityGlint).
+     */
+    public static com.mojang.blaze3d.vertex.VertexConsumer getArmorFoilBuffer(MultiBufferSource buffers,
+                                                                             net.minecraft.client.renderer.rendertype.RenderType renderType, boolean foil) {
+        return foil
+            ? com.mojang.blaze3d.vertex.VertexMultiConsumer.create(buffers.getBuffer(net.minecraft.client.renderer.rendertype.RenderTypes.armorEntityGlint()),
+                buffers.getBuffer(renderType))
+            : buffers.getBuffer(renderType);
+    }
+
+    /** 1.21.1 renderStatic(stack, context, light, overlay, pose, buffers, level, seed). */
+    public void renderStatic(ItemStack stack, ItemDisplayContext context, int light, int overlay, PoseStack poseStack,
+                             MultiBufferSource buffers, @Nullable Level level, int seed) {
+        if (!(buffers instanceof LegacyEntityBuffers submission)) {
+            throw new IllegalStateException("Legacy item rendering needs the buffers of a legacy entity submission");
+        }
+        ItemStackRenderState state = new ItemStackRenderState();
+        Minecraft.getInstance().getItemModelResolver().updateForTopItem(state, stack, context, level, null, seed);
+        state.submit(poseStack, submission.collector(), light, overlay, submission.outlineColor());
+    }
+
+    /**
+     * 1.21.1 renderStatic(holder, stack, context, leftHand, pose, buffers, level, light, overlay, seed): the stack
+     * as the holder carries it, resolved by the 26.1.2 living item resolver, whose hand follows the display context.
+     */
+    public void renderStatic(@Nullable LivingEntity holder, ItemStack stack, ItemDisplayContext context, boolean leftHand, PoseStack poseStack,
+                             MultiBufferSource buffers, @Nullable Level level, int light, int overlay, int seed) {
+        if (holder == null) {
+            this.renderStatic(stack, context, light, overlay, poseStack, buffers, level, seed);
+            return;
+        }
+        if (!(buffers instanceof LegacyEntityBuffers submission)) {
+            throw new IllegalStateException("Legacy item rendering needs the buffers of a legacy entity submission");
+        }
+        ItemStackRenderState state = new ItemStackRenderState();
+        Minecraft.getInstance().getItemModelResolver().updateForLiving(state, stack, context, holder);
+        state.submit(poseStack, submission.collector(), light, overlay, submission.outlineColor());
+    }
+
+    /**
+     * A 1.21.1 ItemInHandRenderer a legacy render body makes to call renderItem: 1.21.1 ItemInHandRenderer.renderItem
+     * (ItemInHandRenderer.java:125) drew a non-empty stack with its item renderer's renderStatic(holder, stack, context, leftHand,
+     * pose, buffers, holder.level(), light, NO_OVERLAY, holder.getId() + context.ordinal()); its Minecraft and dispatcher are unused there.
+     */
+    public static final class InHand {
+        private final LegacyEntityItemRenderer itemRenderer;
+
+        public InHand(Minecraft minecraft, net.minecraft.client.renderer.entity.EntityRenderDispatcher dispatcher, LegacyEntityItemRenderer itemRenderer) {
+            this.itemRenderer = itemRenderer;
+        }
+
+        /**
+         * 1.21.1 EntityRendererProvider.Context#getItemInHandRenderer (EntityRendererProvider.java:60): the dispatcher's
+         * ItemInHandRenderer, made with Minecraft's item renderer (EntityRenderDispatcher.java:94/:476, Minecraft.java:551).
+         */
+        public static InHand of(net.minecraft.client.renderer.entity.EntityRendererProvider.Context context) {
+            java.util.Objects.requireNonNull(context);
+            return new InHand(Minecraft.getInstance(), context.getEntityRenderDispatcher(), LegacyEntityItemRenderer.instance());
+        }
+
+        public void renderItem(LivingEntity holder, ItemStack stack, ItemDisplayContext context, boolean leftHand, PoseStack poseStack,
+                               MultiBufferSource buffers, int light) {
+            if (!stack.isEmpty()) {
+                this.itemRenderer.renderStatic(holder, stack, context, leftHand, poseStack, buffers, holder.level(), light,
+                    net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, holder.getId() + context.ordinal());
+            }
+        }
+    }
+}

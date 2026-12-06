@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+
+/**
+ * The 1.21.1 render layer: it draws into the buffers of the legacy renderer it belongs to, with
+ * the animation inputs that renderer computed. The colored cutout helpers use the 1.21.1 no-cull
+ * cutout entity type, which 26.1.2 names {@code entityCutout}.
+ */
+public abstract class LegacyRenderLayer<T extends Entity, M extends LegacyEntityModel<T>> {
+    private final LegacyRenderLayerParent<T, M> renderer;
+
+    public LegacyRenderLayer(LegacyRenderLayerParent<T, M> renderer) {
+        this.renderer = renderer;
+    }
+
+    protected static <T extends LivingEntity> void coloredCutoutModelCopyLayerRender(
+        LegacyEntityModel<T> parentModel, LegacyEntityModel<T> model, Identifier texture, PoseStack poseStack, MultiBufferSource buffers,
+        int packedLight, T entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch, float partialTick,
+        int color
+    ) {
+        if (!entity.isInvisible()) {
+            parentModel.copyPropertiesTo(model);
+            model.prepareMobModel(entity, limbSwing, limbSwingAmount, partialTick);
+            model.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+            renderColoredCutoutModel(model, texture, poseStack, buffers, packedLight, entity, color);
+        }
+    }
+
+    protected static <T extends LivingEntity> void renderColoredCutoutModel(
+        LegacyEntityModel<T> model, Identifier texture, PoseStack poseStack, MultiBufferSource buffers, int packedLight, T entity, int color
+    ) {
+        VertexConsumer buffer = buffers.getBuffer(RenderTypes.entityCutout(texture));
+        model.renderToBuffer(poseStack, buffer, packedLight, LegacyLivingEntityRenderer.getOverlayCoords(entity, 0.0F), color);
+    }
+
+    public M getParentModel() {
+        return this.renderer.legacyModel();
+    }
+
+    /** The parent this layer was made with. */
+    final LegacyRenderLayerParent<T, M> parent() {
+        return this.renderer;
+    }
+
+    protected Identifier getTextureLocation(T entity) {
+        return this.renderer.getTextureLocation(entity);
+    }
+
+    public abstract void render(PoseStack poseStack, MultiBufferSource buffers, int packedLight, T entity, float limbSwing, float limbSwingAmount,
+                                float partialTick, float ageInTicks, float netHeadYaw, float headPitch);
+}

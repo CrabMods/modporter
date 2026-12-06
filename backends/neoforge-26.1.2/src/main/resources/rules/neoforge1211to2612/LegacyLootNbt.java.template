@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonPrimitive;
+import com.mojang.serialization.JsonOps;
+import net.minecraft.world.level.storage.loot.providers.nbt.ContextNbtProvider;
+
+/** The 1.21.1 block-entity loot source still reads the full block-entity metadata in 26.1.2. */
+public final class LegacyLootNbt {
+    public static final ContextNbtProvider BLOCK_ENTITY = ContextNbtProvider.INLINE_CODEC
+        .parse(JsonOps.INSTANCE, new JsonPrimitive("block_entity")).getOrThrow();
+
+    private LegacyLootNbt() {}
+}

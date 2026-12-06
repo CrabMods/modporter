@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.JsonOps;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.resources.RegistryOps;
+
+/** Preserve a codec operation's registry and condition context across a source Gson adapter. */
+public final class LegacyRecipeOps {
+    private LegacyRecipeOps() {}
+    private static final ThreadLocal<RegistryOps<?>> CURRENT = new ThreadLocal<>();
+
+    public static Scope push(DynamicOps<?> ops) {
+        RegistryOps<?> previous = CURRENT.get();
+        if (ops instanceof RegistryOps<?> registry) CURRENT.set(registry);
+        return new Scope(previous);
+    }
+
+    public static Scope push(RegistryFriendlyByteBuf buffer) {
+        return push(buffer.registryAccess().createSerializationContext(JsonOps.INSTANCE));
+    }
+
+    public static <T> DynamicOps<T> context(DynamicOps<T> ops) {
+        RegistryOps<?> current = CURRENT.get();
+        return current == null || ops instanceof RegistryOps<?> ? ops : current.withParent(ops);
+    }
+
+    public static final class Scope implements AutoCloseable {
+        private final RegistryOps<?> previous;
+        private boolean closed;
+        private Scope(RegistryOps<?> previous) { this.previous = previous; }
+        @Override public void close() {
+            if (closed) throw new IllegalStateException("Recipe codec context scope closed twice");
+            closed = true;
+            if (previous == null) CURRENT.remove(); else CURRENT.set(previous);
+        }
+    }
+}

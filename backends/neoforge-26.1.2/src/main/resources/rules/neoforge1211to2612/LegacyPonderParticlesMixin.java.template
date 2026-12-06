@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.Map;
+import @PARTICLE_PACKAGE@.LegacyParticleGroups;
+import net.minecraft.client.Camera;
+import net.minecraft.client.particle.ParticleGroup;
+import net.minecraft.client.particle.ParticleRenderType;
+import net.minecraft.client.renderer.SubmitNodeStorage;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.ParticlesRenderState;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Pseudo;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * @SOURCE_LIBRARY@ PonderWorldParticles#renderParticles drew the particles of every render type of a scene (its identity map
+ * of types, without frustum culling, NO_RENDER skipped), so the particles of this mod's own render types drew in Ponder
+ * scenes as in the level. @TARGET_LIBRARY@ PonderWorldParticles#renderParticles extracts only the vanilla particle groups
+ * (ParticleEngine RENDER_ORDER), though its tick files every particle into the group the particle engine creates for it,
+ * including this mod's generated groups (LegacyParticleGroups). Before the scene's groups are submitted, this adds this
+ * mod's groups in the order the level renders them (after the vanilla groups, in registration order), extracted without
+ * culling as 1.21.1 Ponder drew them. Without Ponder the mixin is skipped (@Pseudo).
+ */
+@Pseudo
+@Mixin(targets = "@TARGET_CLASS@")
+public abstract class LegacyPonderParticlesMixin {
+    @Shadow
+    @Final
+    private ParticlesRenderState particleState;
+
+    @Shadow
+    @Final
+    private Map<ParticleRenderType, ParticleGroup<?>> particles;
+
+    @Inject(method = "renderParticles", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/state/level/ParticlesRenderState;submit(Lnet/minecraft/client/renderer/SubmitNodeStorage;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V"))
+    private void modporter$legacyGroups(PoseStack poseStack, SubmitNodeStorage storage, Camera camera, CameraRenderState cameraState, float partialTicks,
+                                        CallbackInfo info) {
+        for (ParticleRenderType type : LegacyParticleGroups.TYPES) {
+            ParticleGroup<?> group = this.particles.get(type);
+            if (group != null && !group.isEmpty()) {
+                this.particleState.add(group.extractRenderState(LegacyParticleGroups.UNCULLED, camera, partialTicks));
+            }
+        }
+    }
+}

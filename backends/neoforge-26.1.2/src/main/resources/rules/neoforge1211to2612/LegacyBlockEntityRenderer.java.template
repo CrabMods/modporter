@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.SheetedDecalTextureGenerator;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
+import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.resources.model.ModelBakery;
+import net.minecraft.util.ARGB;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionf;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A 1.21.1 immediate block entity renderer on the 26.1.2 extract/submit renderer.
+ * Extraction keeps the live block entity and partial tick, as the 1.21.1 dispatcher read them
+ * in the same frame. Submission runs the source render body with the dispatcher's light and
+ * no overlay, records its vertices per render type in emission order and submits them as
+ * custom geometry, with the crumbling decal the 1.21.1 dispatcher layered on crumbling types.
+ */
+public interface LegacyBlockEntityRenderer<T extends BlockEntity> extends BlockEntityRenderer<T, LegacyBlockEntityRenderer.State<T>> {
+    void render(T blockEntity, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay);
+
+    @Override
+    default State<T> createRenderState() {
+        return new State<>();
+    }
+
+    @Override
+    default void extractRenderState(T blockEntity, State<T> state, float partialTicks, Vec3 cameraPosition, ModelFeatureRenderer.@Nullable CrumblingOverlay breakProgress) {
+        BlockEntityRenderer.super.extractRenderState(blockEntity, state, partialTicks, cameraPosition, breakProgress);
+        state.blockEntity = blockEntity;
+        state.partialTick = partialTicks;
+    }
+
+    @Override
+    default void submit(State<T> state, PoseStack poseStack, SubmitNodeCollector collector, CameraRenderState camera) {
+        T blockEntity = state.blockEntity;
+        if (blockEntity == null) {
+            return;
+        }
+        Buffers buffers = new Buffers(collector, state.breakProgress, 0, camera);
+        this.render(blockEntity, state.partialTick, poseStack, buffers, state.lightCoords, OverlayTexture.NO_OVERLAY);
+        buffers.submit();
+    }
+
+    /** The orientation of the same camera that submits the block entity and its text. */
+    static Quaternionf cameraOrientation(MultiBufferSource buffers) {
+        return submissionCamera(buffers).orientation;
+    }
+
+    /** The position of the camera captured for this block entity submission. */
+    static Vec3 cameraPosition(MultiBufferSource buffers) {
+        return submissionCamera(buffers).pos;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static void render(BlockEntityRenderer renderer, @Nullable BlockEntity blockEntity, float partialTick,
+                       PoseStack poseStack, MultiBufferSource buffers, int light, int overlay) {
+        if (renderer instanceof LegacyBlockEntityRenderer legacy) {
+            legacy.render(blockEntity, partialTick, poseStack, buffers, light, overlay);
+            return;
+        }
+        java.util.Objects.requireNonNull(blockEntity, "26.1.2 BlockEntityRenderer requires a non-null BlockEntity");
+        try (LegacyVirtualBlockEntities virtual = LegacyVirtualBlockEntities.open(buffers)) {
+            virtual.render(renderer, blockEntity, partialTick, poseStack, light);
+        }
+    }
+
+    private static CameraRenderState submissionCamera(MultiBufferSource buffers) {
+        if (!(buffers instanceof Buffers submission) || submission.camera == null) {
+            throw new IllegalStateException("Block entity draw needs its submission camera");
+        }
+        return submission.camera;
+    }
+
+    final class State<T extends BlockEntity> extends BlockEntityRenderState {
+        @Nullable T blockEntity;
+        float partialTick;
+    }
+
+    /** Legacy buffers backed by one submission; legacy item rendering submits through its collector. */
+    final class Buffers implements MultiBufferSource {
+        private final SubmitNodeCollector collector;
+        private final ModelFeatureRenderer.@Nullable CrumblingOverlay crumbling;
+        private final Map<RenderType, Recorder> recorders = new LinkedHashMap<>();
+
+        /** The entity outline colour of the submission (0: none). */
+        private final int outlineColor;
+        private final @Nullable CameraRenderState camera;
+
+        Buffers(SubmitNodeCollector collector, ModelFeatureRenderer.@Nullable CrumblingOverlay crumbling) {
+            this(collector, crumbling, 0);
+        }
+
+        /**
+         * Buffers of a submission drawn with an entity outline colour: 1.21.1 handed such renderers the outline buffer
+         * source, which drew every vertex of an outline-capable render type into the entity outline as well. Each recorded
+         * type is replayed into the 26.1.2 OutlineBufferSource feature rendering uses (RenderBuffers#outlineBufferSource,
+         * GameRenderer :153-162), with the colour set, as ItemFeatureRenderer does for item submits (:67-82).
+         */
+        Buffers(SubmitNodeCollector collector, ModelFeatureRenderer.@Nullable CrumblingOverlay crumbling, int outlineColor) {
+            this(collector, crumbling, outlineColor, null);
+        }
+
+        private Buffers(SubmitNodeCollector collector, ModelFeatureRenderer.@Nullable CrumblingOverlay crumbling, int outlineColor,
+                @Nullable CameraRenderState camera) {
+            this.collector = collector;
+            this.crumbling = crumbling;
+            this.outlineColor = outlineColor;
+            this.camera = camera;
+        }
+
+        public SubmitNodeCollector collector() {
+            return this.collector;
+        }
+
+        /** The entity outline colour of the submission (0: none), for submits made through it. */
+        public int outlineColor() {
+            return this.outlineColor;
+        }
+
+        @Override
+        public VertexConsumer getBuffer(RenderType renderType) {
+            return this.recorders.computeIfAbsent(renderType, ignored -> new Recorder());
+        }
+
+        void submit() {
+            // Recorded positions and normals already carry the source pose.
+            PoseStack identity = new PoseStack();
+            for (Map.Entry<RenderType, Recorder> entry : this.recorders.entrySet()) {
+                Recorder recorder = entry.getValue();
+                if (recorder.vertices.isEmpty()) {
+                    continue;
+                }
+                RenderType type = entry.getKey();
+                int outline = this.outlineColor;
+                boolean outlined = outline != 0 && (type.isOutline() || type.outline().isPresent());
+                this.collector.submitCustomGeometry(identity, type, (pose, buffer) -> {
+                    recorder.replay(buffer);
+                    if (outlined) {
+                        net.minecraft.client.renderer.OutlineBufferSource outlines = net.minecraft.client.Minecraft.getInstance().renderBuffers().outlineBufferSource();
+                        outlines.setColor(outline);
+                        recorder.replay(outlines.getBuffer(type));
+                    }
+                });
+                ModelFeatureRenderer.CrumblingOverlay overlay = this.crumbling;
+                if (overlay != null && entry.getKey().affectsCrumbling()) {
+                    this.collector.submitCustomGeometry(identity, ModelBakery.DESTROY_TYPES.get(overlay.progress()),
+                        (pose, buffer) -> recorder.replay(new SheetedDecalTextureGenerator(buffer, overlay.cameraPose(), 1.0F)));
+                }
+            }
+        }
+    }
+
+    final class Recorder implements VertexConsumer {
+        private final List<Vertex> vertices = new ArrayList<>();
+        private @Nullable Vertex current;
+
+        private Vertex current() {
+            if (this.current == null) {
+                throw new IllegalStateException("Vertex element written before addVertex");
+            }
+            return this.current;
+        }
+
+        @Override
+        public VertexConsumer addVertex(float x, float y, float z) {
+            this.current = new Vertex(x, y, z);
+            this.vertices.add(this.current);
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setColor(int r, int g, int b, int a) {
+            return this.setColor(ARGB.color(a, r, g, b));
+        }
+
+        @Override
+        public VertexConsumer setColor(int color) {
+            Vertex vertex = this.current();
+            vertex.color = color;
+            vertex.elements |= Vertex.COLOR;
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv(float u, float v) {
+            Vertex vertex = this.current();
+            vertex.u = u;
+            vertex.v = v;
+            vertex.elements |= Vertex.UV0;
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv1(int u, int v) {
+            Vertex vertex = this.current();
+            vertex.u1 = u;
+            vertex.v1 = v;
+            vertex.elements |= Vertex.UV1;
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv2(int u, int v) {
+            Vertex vertex = this.current();
+            vertex.u2 = u;
+            vertex.v2 = v;
+            vertex.elements |= Vertex.UV2;
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setNormal(float x, float y, float z) {
+            Vertex vertex = this.current();
+            vertex.nx = x;
+            vertex.ny = y;
+            vertex.nz = z;
+            vertex.elements |= Vertex.NORMAL;
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setLineWidth(float width) {
+            Vertex vertex = this.current();
+            vertex.lineWidth = width;
+            vertex.elements |= Vertex.LINE_WIDTH;
+            return this;
+        }
+
+        void replay(VertexConsumer buffer) {
+            for (Vertex vertex : this.vertices) {
+                buffer.addVertex(vertex.x, vertex.y, vertex.z);
+                if ((vertex.elements & Vertex.COLOR) != 0) buffer.setColor(vertex.color);
+                if ((vertex.elements & Vertex.UV0) != 0) buffer.setUv(vertex.u, vertex.v);
+                if ((vertex.elements & Vertex.UV1) != 0) buffer.setUv1(vertex.u1, vertex.v1);
+                if ((vertex.elements & Vertex.UV2) != 0) buffer.setUv2(vertex.u2, vertex.v2);
+                if ((vertex.elements & Vertex.NORMAL) != 0) buffer.setNormal(vertex.nx, vertex.ny, vertex.nz);
+                if ((vertex.elements & Vertex.LINE_WIDTH) != 0) buffer.setLineWidth(vertex.lineWidth);
+            }
+        }
+    }
+
+    final class Vertex {
+        static final int COLOR = 1, UV0 = 2, UV1 = 4, UV2 = 8, NORMAL = 16, LINE_WIDTH = 32;
+        final float x, y, z;
+        int elements, color, u1, v1, u2, v2;
+        float u, v, nx, ny, nz, lineWidth;
+
+        Vertex(float x, float y, float z) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+    }
+}

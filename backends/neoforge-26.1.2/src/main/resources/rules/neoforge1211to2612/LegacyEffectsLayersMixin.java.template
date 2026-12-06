@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @EFFECTS_CLASS@;
+import net.minecraft.world.attribute.EnvironmentAttributeSystem;
+import net.minecraft.world.level.Level;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * 1.21.1 {@code ClientLevel#effects()} decided a level's fog, sky and clouds on every read; a project override could name another
+ * dimension type's effects. 26.1.2 builds a level's attribute layers once (EnvironmentAttributeSystem.java:62-72: dimension, biome,
+ * timeline and weather layers). This adds, right after the dimension layer, a per-tick layer that takes the named type's dimension
+ * value while the override names one, and marks the level whose timeline layers are being built for the track mask.
+ */
+@Mixin(EnvironmentAttributeSystem.class)
+public abstract class LegacyEffectsLayersMixin {
+    @Inject(method = "addDefaultLayers(Lnet/minecraft/world/attribute/EnvironmentAttributeSystem$Builder;Lnet/minecraft/world/level/Level;)V",
+        at = @At("HEAD"))
+    private static void modporter$building(EnvironmentAttributeSystem.Builder builder, Level level, CallbackInfo ci) {
+        LegacyDimensionSpecialEffects.building(level);
+    }
+
+    @Inject(method = "addDefaultLayers(Lnet/minecraft/world/attribute/EnvironmentAttributeSystem$Builder;Lnet/minecraft/world/level/Level;)V",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/attribute/EnvironmentAttributeSystem;addDimensionLayer(Lnet/minecraft/world/attribute/EnvironmentAttributeSystem$Builder;Lnet/minecraft/world/level/dimension/DimensionType;)V",
+            shift = At.Shift.AFTER))
+    private static void modporter$sourceLayers(EnvironmentAttributeSystem.Builder builder, Level level, CallbackInfo ci) {
+        LegacyDimensionSpecialEffects.addSourceLayers(builder, level);
+    }
+
+    @Inject(method = "addDefaultLayers(Lnet/minecraft/world/attribute/EnvironmentAttributeSystem$Builder;Lnet/minecraft/world/level/Level;)V",
+        at = @At("RETURN"))
+    private static void modporter$built(EnvironmentAttributeSystem.Builder builder, Level level, CallbackInfo ci) {
+        LegacyDimensionSpecialEffects.built();
+    }
+}

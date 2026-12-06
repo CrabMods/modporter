@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.geom.ModelPart;
+
+/** The 1.21.1 WaterPatchModel: a boat model's water patch, drawn with the water mask while the boat is above water. */
+public interface LegacyWaterPatchModel {
+    ModelPart waterPatch();
+}

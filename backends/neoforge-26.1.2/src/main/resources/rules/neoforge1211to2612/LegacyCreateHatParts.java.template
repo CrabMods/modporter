@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.world.entity.EntityType;
+
+/** Follow the target model's transforms while retaining the old model's starting part and hat-data paths. */
+public final class LegacyCreateHatParts {
+    private static final Set<EntityType<?>> SOURCE_MODELS_WITHOUT_HAT = Set.of(
+        EntityType.LLAMA, EntityType.TRADER_LLAMA, EntityType.RABBIT, EntityType.SHULKER);
+    private static final Set<EntityType<?>> HEAD_LIST = Set.of(
+        EntityType.CAT, EntityType.CHICKEN, EntityType.COW, EntityType.FOX, EntityType.GOAT, EntityType.HOGLIN,
+        EntityType.MOOSHROOM, EntityType.OCELOT, EntityType.PANDA, EntityType.PIG, EntityType.POLAR_BEAR,
+        EntityType.SHEEP, EntityType.TURTLE, EntityType.WOLF, EntityType.ZOGLIN);
+    private static final Set<EntityType<?>> HORSE_HEAD_LIST = Set.of(
+        EntityType.HORSE, EntityType.DONKEY, EntityType.MULE, EntityType.SKELETON_HORSE, EntityType.ZOMBIE_HORSE);
+
+    private LegacyCreateHatParts() {}
+
+    public static boolean eligible(EntityType<?> entity) {
+        return !SOURCE_MODELS_WITHOUT_HAT.contains(entity);
+    }
+
+    public static List<ModelPart> resolve(EntityType<?> entity, ModelPart root, String requestedPart) {
+        List<ModelPart> path = new ArrayList<>();
+        path.add(root);
+        String first = sourceListAnchor(entity);
+        boolean fromList = first != null;
+        if (fromList && !first.isEmpty()) follow(path, first);
+        // The native chick merges head and torso into its first body cube.
+        if (entity == EntityType.CHICKEN && path.size() == 1) follow(path, "body");
+        String defaultPart = fromList ? "" : "head";
+        String requested = requestedPart.isEmpty() || requestedPart.equals(defaultPart) ? defaultPart : requestedPart;
+        if (!requested.isEmpty()) {
+            for (String name : requested.split("/")) follow(path, name);
+        }
+        // The native baby donkey and mule move the legacy cubes into rotated children of the same head groups.
+        if (entity == EntityType.DONKEY || entity == EntityType.MULE) {
+            var selected = path.getLast();
+            if (selected.isEmpty()) {
+                if (selected.hasChild("neck_r1")) path.add(selected.getChild("neck_r1"));
+                else if (selected.hasChild("head_r1")) path.add(selected.getChild("head_r1"));
+            }
+        }
+        return path;
+    }
+
+    private static String sourceListAnchor(EntityType<?> entity) {
+        if (HEAD_LIST.contains(entity)) return "head";
+        if (HORSE_HEAD_LIST.contains(entity)) return "head_parts";
+        if (entity == EntityType.BEE) return "bone";
+        if (entity == EntityType.AXOLOTL) return "body";
+        if (entity == EntityType.TADPOLE) return "";
+        return null;
+    }
+
+    private static void follow(List<ModelPart> path, String name) {
+        ModelPart parent = path.getLast();
+        if (parent.hasChild(name)) {
+            path.add(parent.getChild(name));
+            return;
+        }
+        // An intervening group introduced in the target still contributes to the head's pose.
+        List<List<ModelPart>> matches = new ArrayList<>();
+        findNamedPath(parent, name, new ArrayList<>(), matches);
+        if (matches.size() == 1) path.addAll(matches.getFirst());
+    }
+
+    private static void findNamedPath(ModelPart part, String name, List<ModelPart> trail, List<List<ModelPart>> matches) {
+        for (var child : part.children.entrySet()) {
+            trail.add(child.getValue());
+            if (child.getKey().equals(name)) matches.add(List.copyOf(trail));
+            if (matches.size() < 2) findNamedPath(child.getValue(), name, trail, matches);
+            trail.removeLast();
+            if (matches.size() >= 2) return;
+        }
+    }
+}

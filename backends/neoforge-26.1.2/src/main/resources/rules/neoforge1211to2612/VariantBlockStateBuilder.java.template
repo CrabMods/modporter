@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.SortedMap;
+import java.util.SortedSet;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+
+/** Variant block state builder; it writes the {@code variants} form read by the target block state dispatcher. */
+public class VariantBlockStateBuilder implements LegacyBlockStateProvider.GeneratedBlockState {
+    private final Block owner;
+    private final Map<PartialBlockstate, LegacyBlockStateProvider.ConfiguredModelList> models = new LinkedHashMap<>();
+    private final Set<BlockState> coveredStates = new HashSet<>();
+
+    VariantBlockStateBuilder(Block owner) {
+        this.owner = owner;
+    }
+
+    /** 1.21.1 VariantBlockStateBuilder#getModels (VariantBlockStateBuilder.java:61-63): the live map of each partial state's model list. */
+    public Map<PartialBlockstate, LegacyBlockStateProvider.ConfiguredModelList> getModels() {
+        return models;
+    }
+
+    public Block getOwner() {
+        return owner;
+    }
+
+    @Override
+    public JsonObject toJson() {
+        List<BlockState> missing = new ArrayList<>(owner.getStateDefinition().getPossibleStates());
+        missing.removeAll(coveredStates);
+        if (!missing.isEmpty()) throw new IllegalStateException("Blockstate for block " + owner + " does not cover all states. Missing: " + missing);
+        JsonObject variants = new JsonObject();
+        models.entrySet().stream().sorted(Map.Entry.comparingByKey(PartialBlockstate.comparingByProperties()))
+                .forEach(entry -> variants.add(entry.getKey().toString(), entry.getValue().toJSON()));
+        JsonObject main = new JsonObject();
+        main.add("variants", variants);
+        return main;
+    }
+
+    static JsonElement json(List<ConfiguredModel> models) {
+        if (models.isEmpty()) throw new IllegalArgumentException("A block state entry needs at least one model");
+        if (models.size() == 1) return models.getFirst().toJson(false);
+        JsonArray array = new JsonArray();
+        models.forEach(model -> array.add(model.toJson(true)));
+        return array;
+    }
+
+    public VariantBlockStateBuilder addModels(PartialBlockstate state, ConfiguredModel... models) {
+        Objects.requireNonNull(state, "state must not be null");
+        if (models.length == 0) throw new IllegalArgumentException("Cannot set models to empty array");
+        if (state.getOwner() != owner) throw new IllegalArgumentException("Cannot set models for a different block. Found: " + state.getOwner() + ", Current: " + owner);
+        if (!this.models.containsKey(state)) {
+            if (coveredStates.stream().anyMatch(state)) {
+                throw new IllegalArgumentException("Cannot set models for a state for which a partial match has already been configured");
+            }
+            this.models.put(state, new LegacyBlockStateProvider.ConfiguredModelList(models));
+            for (BlockState fullState : owner.getStateDefinition().getPossibleStates()) {
+                if (state.test(fullState)) coveredStates.add(fullState);
+            }
+        } else {
+            this.models.compute(state, ($, list) -> list.append(models));
+        }
+        return this;
+    }
+
+    public VariantBlockStateBuilder setModels(PartialBlockstate state, ConfiguredModel... model) {
+        if (models.containsKey(state)) throw new IllegalArgumentException("Cannot set models for a state that has already been configured: " + state);
+        return addModels(state, model);
+    }
+
+    public PartialBlockstate partialState() {
+        return new PartialBlockstate(owner, Map.of(), this);
+    }
+
+    public VariantBlockStateBuilder forAllStates(Function<BlockState, ConfiguredModel[]> mapper) {
+        return forAllStatesExcept(mapper);
+    }
+
+    public VariantBlockStateBuilder forAllStatesExcept(Function<BlockState, ConfiguredModel[]> mapper, Property<?>... ignored) {
+        Set<PartialBlockstate> seen = new HashSet<>();
+        for (BlockState fullState : owner.getStateDefinition().getPossibleStates()) {
+            Map<Property<?>, Comparable<?>> values = new LinkedHashMap<>();
+            fullState.getValues().forEach(value -> values.put(value.property(), value.value()));
+            for (Property<?> property : ignored) values.remove(property);
+            PartialBlockstate partial = new PartialBlockstate(owner, values, this);
+            if (seen.add(partial)) setModels(partial, mapper.apply(fullState));
+        }
+        return this;
+    }
+
+    public static class PartialBlockstate implements Predicate<BlockState> {
+        private final Block owner;
+        private final SortedMap<Property<?>, Comparable<?>> setStates = new TreeMap<>(Comparator.comparing(Property::getName));
+        private final VariantBlockStateBuilder outerBuilder;
+
+        PartialBlockstate(Block owner, Map<Property<?>, Comparable<?>> setStates, VariantBlockStateBuilder outerBuilder) {
+            this.owner = owner;
+            this.outerBuilder = outerBuilder;
+            for (Map.Entry<Property<?>, Comparable<?>> entry : setStates.entrySet()) {
+                if (!owner.getStateDefinition().getProperties().contains(entry.getKey())) {
+                    throw new IllegalArgumentException("Property " + entry + " not found on block " + owner);
+                }
+                if (!entry.getKey().getPossibleValues().contains(entry.getValue())) {
+                    throw new IllegalArgumentException(entry.getValue() + " is not a valid value for " + entry.getKey());
+                }
+            }
+            this.setStates.putAll(setStates);
+        }
+
+        public <T extends Comparable<T>> PartialBlockstate with(Property<T> property, T value) {
+            if (setStates.containsKey(property)) throw new IllegalArgumentException("Property " + property + " has already been set");
+            Map<Property<?>, Comparable<?>> next = new HashMap<>(setStates);
+            next.put(property, value);
+            return new PartialBlockstate(owner, next, outerBuilder);
+        }
+
+        private VariantBlockStateBuilder outer() {
+            return Objects.requireNonNull(outerBuilder, "Partial blockstate must have a valid owner to perform this action");
+        }
+
+        public ConfiguredModel.Builder<VariantBlockStateBuilder> modelForState() {
+            return ConfiguredModel.builder(outer(), this);
+        }
+
+        public PartialBlockstate addModels(ConfiguredModel... models) {
+            outer().addModels(this, models);
+            return this;
+        }
+
+        public VariantBlockStateBuilder setModels(ConfiguredModel... models) {
+            return outer().setModels(this, models);
+        }
+
+        public PartialBlockstate partialState() {
+            return outer().partialState();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return this == other || other instanceof PartialBlockstate that && owner.equals(that.owner) && setStates.equals(that.setStates);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(owner, setStates);
+        }
+
+        public Block getOwner() {
+            return owner;
+        }
+
+        public SortedMap<Property<?>, Comparable<?>> getSetStates() {
+            return setStates;
+        }
+
+        @Override
+        public boolean test(BlockState state) {
+            if (state.getBlock() != owner) return false;
+            for (Map.Entry<Property<?>, Comparable<?>> entry : setStates.entrySet()) {
+                if (state.getValue(entry.getKey()) != entry.getValue()) return false;
+            }
+            return true;
+        }
+
+        @Override
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public String toString() {
+            StringBuilder value = new StringBuilder();
+            for (Map.Entry<Property<?>, Comparable<?>> entry : setStates.entrySet()) {
+                if (!value.isEmpty()) value.append(',');
+                value.append(entry.getKey().getName()).append('=').append(((Property) entry.getKey()).getName(entry.getValue()));
+            }
+            return value.toString();
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public static Comparator<PartialBlockstate> comparingByProperties() {
+            return (left, right) -> {
+                SortedSet<Property<?>> universe = new TreeSet<>(left.getSetStates().comparator().reversed());
+                universe.addAll(left.getSetStates().keySet());
+                universe.addAll(right.getSetStates().keySet());
+                for (Property<?> property : universe) {
+                    Comparable a = left.getSetStates().get(property);
+                    Comparable b = right.getSetStates().get(property);
+                    if (a == null && b != null) return -1;
+                    if (b == null && a != null) return 1;
+                    if (a != null) {
+                        int compared = a.compareTo(b);
+                        if (compared != 0) return compared;
+                    }
+                }
+                return 0;
+            };
+        }
+    }
+}

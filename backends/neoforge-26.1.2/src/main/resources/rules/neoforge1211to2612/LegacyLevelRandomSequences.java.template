@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.logging.LogUtils;
+import it.unimi.dsi.fastutil.io.FastBufferedInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PushbackInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.Map;
+import java.util.Objects;
+import java.util.WeakHashMap;
+import java.util.function.Supplier;
+import net.minecraft.SharedConstants;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.NbtUtils;
+import net.minecraft.nbt.Tag;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.RandomSequences;
+import net.minecraft.world.level.storage.SavedDataStorage;
+import org.slf4j.Logger;
+
+/**
+ * The 1.21.1 random sequences of levels this mod builds. A 1.21.1 ServerLevel built with `null` sequences owned fresh,
+ * persisted sequences in its own data storage, seeded with the world seed it was built with (ServerLevel.java:275,
+ * :297-299); one built with another level's sequences shared them. 26.1.2 keeps one server-wide RandomSequences
+ * (MinecraftServer.java:342) and reads it in LootContext.Builder#create and RandomCommand only; the generated mixins read
+ * a registered level's sequences there instead, as 1.21.1 read the level's own.
+ */
+public final class LegacyLevelRandomSequences {
+    private record Sequences(RandomSequences sequences, long seed) {}
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final Object OWN_WORLD_SEED = new Object();
+    private static final Object OWN_SEED_OVERRIDE = new Object();
+    private static final Map<ServerLevel, Sequences> LEVELS = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final ThreadLocal<Object> PENDING = new ThreadLocal<>();
+
+    private LegacyLevelRandomSequences() {}
+
+    /** Builds a level whose last constructor argument chose its 1.21.1 sequences; the choice never outlives the construction. */
+    public static <T extends ServerLevel> T construct(Supplier<T> constructor) {
+        try {
+            return constructor.get();
+        } finally {
+            PENDING.remove();
+        }
+    }
+
+    /**
+     * The last constructor argument of a level that owns its sequences (1.21.1 `null`), evaluated last as in 1.21.1;
+     * they are seeded with the world seed, as 1.21.1 seeded them during construction.
+     */
+    public static <T> T own(T lastArgument) {
+        PENDING.set(OWN_WORLD_SEED);
+        return lastArgument;
+    }
+
+    /**
+     * As {@link #own}, for a level built while 1.21.1 swapped the world options to another seed: that seed is now the
+     * level's seed override, which the sequences are seeded with.
+     */
+    public static <T> T ownWithSeedOverride(T lastArgument) {
+        PENDING.set(OWN_SEED_OVERRIDE);
+        return lastArgument;
+    }
+
+    /**
+     * The last constructor argument of a level built with {@code source}'s sequences, evaluated last as in 1.21.1; a null
+     * source throws where 1.21.1 threw calling {@code source.getRandomSequences()}.
+     */
+    public static <T> T share(T lastArgument, ServerLevel source) {
+        PENDING.set(Objects.requireNonNull(source));
+        return lastArgument;
+    }
+
+    /**
+     * Called by the generated ServerLevel mixin where 1.21.1 assigned the level's random sequences (before NeoForge's
+     * level attachments and custom spawner event). An owning level loads or creates its sequences in its own data
+     * storage. A sharing level takes the source's sequences and seed; a source this mod did not build shared the
+     * overworld's 1.21.1 sequences, seeded with the world seed, which 26.1.2 keeps on the server.
+     */
+    public static void constructed(ServerLevel level) {
+        Object pending = PENDING.get();
+        if (pending == null) return;
+        PENDING.remove();
+        long worldSeed = level.getServer().getWorldGenSettings().options().seed();
+        if (pending == OWN_WORLD_SEED || pending == OWN_SEED_OVERRIDE) {
+            long seed = pending == OWN_SEED_OVERRIDE ? level.getSeed() : worldSeed;
+            LEVELS.put(level, new Sequences(ownSequences(level), seed));
+        } else {
+            Sequences shared = LEVELS.get((ServerLevel) pending);
+            LEVELS.put(level, shared != null ? shared : new Sequences(level.getServer().getRandomSequences(), worldSeed));
+        }
+    }
+
+    /**
+     * The owning level's sequences as SavedDataStorage#computeIfAbsent and #get load them (SavedDataStorage.java:74-93), except
+     * that a level without its 26.1.2 file {@code data/minecraft/random_sequences.dat} but with its 1.21.1 file
+     * {@code data/random_sequences.dat} reads the 1.21.1 file. 26.1.2 DimensionStorageFileFix (:46-58, the move at :56) moves that file
+     * to the 26.1.2 path only in the world's own {@code data} folder (and skips the move when the target exists,
+     * FileFixUtil.java:17-28); the dimension folders where 1.21.1 kept an owning level's sequences are left alone.
+     * The 1.21.1 file is read as SavedDataStorage#readSavedData reads the moved one, and stays where it is.
+     */
+    private static RandomSequences ownSequences(ServerLevel level) {
+        SavedDataStorage storage = level.getDataStorage();
+        RandomSequences current = storage.get(RandomSequences.TYPE);
+        if (current != null) return current;
+        Path folder = ((@ACCESSOR@) (Object) storage).modporter$dataFolder();
+        Path file = RandomSequences.TYPE.id().withSuffix(".dat").resolveAgainst(folder);
+        Path legacy = folder.resolve("random_sequences.dat");
+        if (!Files.exists(file) && Files.exists(legacy)) {
+            RandomSequences migrated = readLegacy(level, legacy);
+            if (migrated != null) {
+                // Cached as a loaded file is (SavedDataStorage#get): unchanged, so nothing is written until it changes.
+                storage.set(RandomSequences.TYPE, migrated);
+                migrated.setDirty(false);
+                return migrated;
+            }
+        }
+        return storage.computeIfAbsent(RandomSequences.TYPE);
+    }
+
+    /**
+     * SavedDataStorage#readTagFromDisk (:118-148) and #readSavedData (:95-110) on the 1.21.1 file: gzip or plain NBT, its
+     * recorded DataVersion (1343 when absent) fixed through SAVED_DATA_RANDOM_SEQUENCES to the current version, and
+     * {@code data} parsed with the level's registry ops. NeoForge's cleanup of temporary files next to a read file is not
+     * run: nothing next to the 1.21.1 file is deleted.
+     */
+    private static RandomSequences readLegacy(ServerLevel level, Path legacy) {
+        try {
+            CompoundTag tag;
+            try (InputStream in = Files.newInputStream(legacy);
+                 PushbackInputStream input = new PushbackInputStream(new FastBufferedInputStream(in), 2)) {
+                if (isGzip(input)) {
+                    tag = NbtIo.readCompressed(input, NbtAccounter.unlimitedHeap());
+                } else {
+                    try (DataInputStream data = new DataInputStream(input)) {
+                        tag = NbtIo.read(data);
+                    }
+                }
+                int version = NbtUtils.getDataVersion(tag, 1343);
+                tag = RandomSequences.TYPE.dataFixType().update(level.getServer().getFixerUpper(), tag, version,
+                    SharedConstants.getCurrentVersion().dataVersion().version());
+            }
+            RegistryOps<Tag> ops = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+            return RandomSequences.TYPE.codecFactory().create(level)
+                .parse(ops, tag.get("data"))
+                .resultOrPartial(error -> LOGGER.error("Failed to parse saved data for '{}': {}", RandomSequences.TYPE, error))
+                .orElse(null);
+        } catch (Exception exception) {
+            LOGGER.error("Error loading saved data: {}", RandomSequences.TYPE, exception);
+            return null;
+        }
+    }
+
+    /** SavedDataStorage#isGzip (:150-166). */
+    private static boolean isGzip(PushbackInputStream input) throws IOException {
+        byte[] header = new byte[2];
+        boolean gzip = false;
+        int read = input.read(header, 0, 2);
+        if (read == 2) {
+            int fullHeader = (header[1] & 255) << 8 | header[0] & 255;
+            if (fullHeader == 35615) {
+                gzip = true;
+            }
+        }
+        if (read != 0) {
+            input.unread(header, 0, read);
+        }
+        return gzip;
+    }
+
+    /** 1.21.1 ServerLevel#getRandomSequence. */
+    public static RandomSource random(ServerLevel level, Identifier key) {
+        RandomSource owned = ownedRandom(level, key);
+        return owned != null ? owned : level.getServer().getRandomSequence(key);
+    }
+
+    /** 1.21.1 ServerLevel#getRandomSequences. */
+    public static RandomSequences sequences(ServerLevel level) {
+        RandomSequences owned = owned(level);
+        return owned != null ? owned : level.getServer().getRandomSequences();
+    }
+
+    /** The registered sequences of {@code level}, or null when it reads the server's. */
+    public static RandomSequences owned(ServerLevel level) {
+        Sequences sequences = LEVELS.get(level);
+        return sequences == null ? null : sequences.sequences();
+    }
+
+    /** The next value source of a registered level's sequence, or null when it reads the server's. */
+    public static RandomSource ownedRandom(ServerLevel level, Identifier key) {
+        Sequences sequences = LEVELS.get(level);
+        return sequences == null ? null : sequences.sequences().get(key, sequences.seed());
+    }
+
+    /** The world seed a registered level's sequences were created with (1.21.1 RandomSequences#worldSeed). */
+    public static long seed(ServerLevel level, long original) {
+        Sequences sequences = LEVELS.get(level);
+        return sequences == null ? original : sequences.seed();
+    }
+}

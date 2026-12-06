@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room replica of com.aetherteam.nitrogen.integration.jei.categories.fuel.AbstractFuelCategory (Nitrogen LGPL-3.0) written from 1.21.1 bytecode behaviour for NeoForge 26.1.2.
+package @PACKAGE@;
+
+import com.google.common.cache.CacheBuilder;
+import com.google.common.cache.CacheLoader;
+import com.google.common.cache.LoadingCache;
+import java.util.Comparator;
+import java.util.List;
+import mezz.jei.api.gui.builder.IRecipeLayoutBuilder;
+import mezz.jei.api.gui.drawable.IDrawable;
+import mezz.jei.api.gui.drawable.IDrawableAnimated;
+import mezz.jei.api.gui.ingredient.IRecipeSlotsView;
+import mezz.jei.api.gui.widgets.IRecipeExtrasBuilder;
+import mezz.jei.api.helpers.IGuiHelper;
+import mezz.jei.api.recipe.IFocusGroup;
+import mezz.jei.api.recipe.RecipeIngredientRole;
+import mezz.jei.api.recipe.category.IRecipeCategory;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+
+public abstract class @CLASS@ implements IRecipeCategory<@FUEL_RECIPE@> {
+    private final IDrawable background;
+    private final IDrawable icon;
+    private final LoadingCache<Integer, IDrawableAnimated> cachedFuelIndicator;
+
+    public @CLASS@(IGuiHelper helper, List<String> usageNames) {
+        String longest = usageNames.stream().max(Comparator.comparingInt(String::length)).orElse("");
+        Component maxBurnText = createBurnTimeText(10000, Component.literal(longest));
+        int textWidth = Minecraft.getInstance().font.width(maxBurnText.getString());
+        this.background = helper.drawableBuilder(this.getBackgroundTexture(), 55, 36, 18, 34)
+                .addPadding(0, 0, 0, 20 + textWidth)
+                .build();
+        this.icon = helper.drawableBuilder(this.getIconTexture(), 0, 0, 14, 14)
+                .setTextureSize(14, 14)
+                .build();
+        this.cachedFuelIndicator = CacheBuilder.newBuilder()
+                .maximumSize(25L)
+                .build(new CacheLoader<>() {
+                    @Override
+                    public IDrawableAnimated load(Integer burnTime) {
+                        return helper.drawableBuilder(@CLASS@.this.getIconTexture(), 0, 0, 14, 14)
+                                .setTextureSize(14, 14)
+                                .buildAnimated(burnTime, IDrawableAnimated.StartDirection.TOP, true);
+                    }
+                });
+    }
+
+    public IDrawable getBackground() {
+        return this.background;
+    }
+
+    @Override
+    public int getWidth() {
+        return this.background.getWidth();
+    }
+
+    @Override
+    public int getHeight() {
+        return this.background.getHeight();
+    }
+
+    @Override
+    public IDrawable getIcon() {
+        return this.icon;
+    }
+
+    @Override
+    public void createRecipeExtras(IRecipeExtrasBuilder widgets, @FUEL_RECIPE@ recipe, IFocusGroup focuses) {
+        if (this.background != null) {
+            widgets.addDrawable(this.background, 0, 0);
+        }
+    }
+
+    public abstract Identifier getBackgroundTexture();
+
+    public abstract Identifier getIconTexture();
+
+    @Override
+    public void setRecipe(IRecipeLayoutBuilder builder, @FUEL_RECIPE@ recipe, IFocusGroup focuses) {
+        builder.addSlot(RecipeIngredientRole.INPUT, 1, 17).addItemStacks(recipe.getInput());
+    }
+
+    @Override
+    public void draw(@FUEL_RECIPE@ recipe, IRecipeSlotsView recipeSlotsView, GuiGraphicsExtractor guiGraphics, double mouseX, double mouseY) {
+        IDrawableAnimated indicator = this.cachedFuelIndicator.getUnchecked(recipe.getBurnTime());
+        indicator.draw(guiGraphics, 2, -1);
+        Font font = Minecraft.getInstance().font;
+        Component burnTimeText = createBurnTimeText(recipe.getBurnTime(), recipe.getUsage().getName());
+        int textWidth = font.width(burnTimeText);
+        guiGraphics.text(font, burnTimeText, this.background.getWidth() - textWidth, 14, 0xFF808080, false);
+    }
+
+    private static Component createBurnTimeText(int burnTime, Component usage) {
+        return Component.translatable("gui.jei.category.smelting.time.seconds", burnTime / 20)
+                .append(" (")
+                .append(usage)
+                .append(")");
+    }
+}

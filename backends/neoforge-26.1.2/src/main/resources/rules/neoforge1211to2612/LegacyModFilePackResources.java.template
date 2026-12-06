@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.io.InputStream;
+import java.util.HashSet;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.AbstractPackResources;
+import net.minecraft.server.packs.PackLocationInfo;
+import net.minecraft.server.packs.PackResources;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.PackSource;
+import net.minecraft.server.packs.resources.IoSupplier;
+import net.neoforged.fml.jarcontents.JarContents;
+import net.neoforged.fml.jarcontents.JarResource;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A non-owning pack view of a directory inside the complete contents of one mod file.
+ *
+ * <p>This is intentionally implemented against FML's public {@link JarContents} API. A mod file may have filtered or
+ * merged roots, so selecting {@code getPrimaryPath()} or the first {@code getContentRoots()} entry is not equivalent.
+ * The prefix/listing rules below are the 1.21.1 {@code PathPackResources} rules used by the migrated source: a requested
+ * prefix names a path (and therefore may name one exact file), rather than always being changed into a directory by
+ * appending a slash.</p>
+ */
+public class LegacyModFilePackResources extends AbstractPackResources {
+    private static final Pattern STRICT_SEGMENT = Pattern.compile("[-._a-z0-9]+");
+
+    private final boolean hidden;
+    private final JarContents contents;
+    private final String prefix;
+
+    public LegacyModFilePackResources(String id, boolean hidden, JarContents contents, String prefix) {
+        this(new PackLocationInfo(id, Component.literal(id), PackSource.BUILT_IN, Optional.empty()), hidden, contents, prefix);
+    }
+
+    public LegacyModFilePackResources(PackLocationInfo location, boolean hidden, JarContents contents, String prefix) {
+        super(location);
+        this.hidden = hidden;
+        this.contents = java.util.Objects.requireNonNull(contents, "contents");
+        this.prefix = requireRelativePath(java.util.Objects.requireNonNull(prefix, "prefix"), true, "pack prefix");
+    }
+
+    @Override
+    public boolean isHidden() {
+        return this.hidden;
+    }
+
+    @Override
+    public @Nullable IoSupplier<InputStream> getRootResource(String... elements) {
+        if (elements.length == 0) {
+            throw new IllegalArgumentException("Path must have at least one element");
+        }
+        for (String element : elements) {
+            requireSegment(element, "root resource path");
+        }
+        return resource(addPrefix(String.join("/", elements)));
+    }
+
+    @Override
+    public @Nullable IoSupplier<InputStream> getResource(PackType type, Identifier location) {
+        String path = validRelativePath(location.getPath(), false);
+        if (path == null) {
+            return null;
+        }
+        return resource(addPrefix(type.getDirectory() + "/" + location.getNamespace() + "/" + path));
+    }
+
+    @Override
+    public void listResources(PackType type, String namespace, String requestedPrefix, PackResources.ResourceOutput output) {
+        String relative = validRelativePath(requestedPrefix, false);
+        if (relative == null || !Identifier.isValidNamespace(namespace)) {
+            return;
+        }
+        String namespaceRoot = addPrefix(type.getDirectory() + "/" + namespace + "/");
+        String requested = namespaceRoot + relative;
+        JarResource exact = this.contents.get(requested);
+        if (exact != null) {
+            emit(namespace, namespaceRoot, requested, exact, output);
+        }
+        this.contents.visitContent(requested + "/", (path, resource) -> emit(namespace, namespaceRoot, path, resource, output));
+    }
+
+    private static void emit(String namespace, String namespaceRoot, String path, JarResource resource,
+                             PackResources.ResourceOutput output) {
+        if (!path.startsWith(namespaceRoot)) {
+            throw new IllegalStateException("JarContents returned a path outside prefix '" + namespaceRoot + "': " + path);
+        }
+        String resourcePath = path.substring(namespaceRoot.length());
+        Identifier id = Identifier.tryBuild(namespace, resourcePath);
+        if (id != null) {
+            JarResource retained = resource.retain();
+            output.accept(id, retained::open);
+        }
+    }
+
+    @Override
+    public Set<String> getNamespaces(PackType type) {
+        Set<String> namespaces = new HashSet<>();
+        String root = addPrefix(type.getDirectory() + "/");
+        this.contents.visitContent(root, (path, resource) -> {
+            if (!path.startsWith(root)) {
+                throw new IllegalStateException("JarContents returned a path outside prefix '" + root + "': " + path);
+            }
+            String remainder = path.substring(root.length());
+            int slash = remainder.indexOf('/');
+            String namespace = slash < 0 ? remainder : remainder.substring(0, slash);
+            if (!namespace.isEmpty() && Identifier.isValidNamespace(namespace)) {
+                namespaces.add(namespace);
+            }
+        });
+        return namespaces;
+    }
+
+    @Override
+    public void close() {
+        // Pack resources do not own their mod file's JarContents.
+    }
+
+    private @Nullable IoSupplier<InputStream> resource(String path) {
+        JarResource resource = this.contents.get(path);
+        return resource == null ? null : resource::open;
+    }
+
+    private String addPrefix(String path) {
+        return this.prefix.isEmpty() ? path : this.prefix + "/" + path;
+    }
+
+    private static String requireRelativePath(String path, boolean allowEmpty, String description) {
+        String valid = validRelativePath(path, allowEmpty);
+        if (valid == null) {
+            throw new IllegalArgumentException("Invalid " + description + ": " + path);
+        }
+        return valid;
+    }
+
+    private static @Nullable String validRelativePath(String path, boolean allowEmpty) {
+        if (path.isEmpty()) {
+            return allowEmpty ? path : null;
+        }
+        if (path.startsWith("/") || path.endsWith("/")) {
+            return null;
+        }
+        for (String segment : path.split("/", -1)) {
+            if (!validSegment(segment)) {
+                return null;
+            }
+        }
+        return path;
+    }
+
+    private static void requireSegment(String segment, String description) {
+        if (!validSegment(segment)) {
+            throw new IllegalArgumentException("Illegal segment " + segment + " in " + description);
+        }
+    }
+
+    private static boolean validSegment(String segment) {
+        return !segment.equals(".") && !segment.equals("..") && STRICT_SEGMENT.matcher(segment).matches();
+    }
+}

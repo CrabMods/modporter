@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.world.entity.monster.Monster;
+
+/** The 1.21.1 abstract zombie model: the humanoid model with the zombie arms raised toward an aggressive target. */
+public abstract class LegacyAbstractZombieModel<T extends Monster> extends LegacyHumanoidModel<T> {
+    protected LegacyAbstractZombieModel(ModelPart root) {
+        super(root);
+    }
+
+    @Override
+    public void setupAnim(T entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch) {
+        super.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+        LegacyAnimationUtils.animateZombieArms(this.leftArm, this.rightArm, this.isAggressive(entity), this.attackTime, ageInTicks);
+    }
+
+    public abstract boolean isAggressive(T entity);
+}

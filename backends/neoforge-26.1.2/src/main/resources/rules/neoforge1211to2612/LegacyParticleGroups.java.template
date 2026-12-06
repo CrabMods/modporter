@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.systems.RenderPass;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import net.minecraft.CrashReport;
+import net.minecraft.CrashReportCategory;
+import net.minecraft.ReportedException;
+import net.minecraft.client.Camera;
+import net.minecraft.client.particle.ParticleEngine;
+import net.minecraft.client.particle.ParticleGroup;
+import net.minecraft.client.particle.ParticleRenderType;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.client.renderer.feature.ParticleFeatureRenderer;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.ParticleGroupRenderState;
+import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
+import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.renderer.texture.TextureManager;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.phys.AABB;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterParticleGroupsEvent;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.joml.Vector4f;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The 1.21.1 project render types of particles that draw their own geometry, as 26.1.2 particle groups. 1.21.1
+ * ParticleEngine#render (NeoForge 21.1) ran, per render type with live particles: the type's begin (the GL state of the
+ * batch), then for each particle whose getRenderBoundingBox the frustum saw, particle.render(buffer, camera, partialTick)
+ * into a Tesselator buffer of DefaultVertexFormat.PARTICLE quads, then one draw with the particle shader. A group here
+ * records the same render calls into a buffer of that format at extraction (camera and partial tick of the frame) and
+ * draws it once with the pipeline holding the type's begin state ({@link Spec}).
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyParticleGroups {
+    /**
+     * A frustum that sees every particle: the scenes of a library that drew every particle unculled in 1.21.1 extract
+     * these groups with it (1.21.1 Ponder PonderWorldParticles#renderParticles tested no frustum).
+     */
+    public static final Frustum UNCULLED = new Frustum(new Matrix4f(), new Matrix4f()) {
+        @Override
+        public boolean isVisible(AABB box) {
+            return true;
+        }
+
+        @Override
+        public boolean pointInFrustum(double x, double y, double z) {
+            return true;
+        }
+    };
+
+    private LegacyParticleGroups() {}
+@GROUPS@
+    @SubscribeEvent
+    public static void groups(RegisterParticleGroupsEvent event) {
+@REGISTRATIONS@
+    }
+
+    /** The GL state of a 1.21.1 render type's begin: pipeline (shader, blend, depth), particle pass and texture unit 0. */
+    public record Spec(RenderPipeline pipeline, boolean translucent, Function<TextureManager, AbstractTexture> texture) {}
+
+    /** Texture unit 0 bound to a texture of the client texture manager (1.21.1 RenderSystem.setShaderTexture(0, location)). */
+    static Function<TextureManager, AbstractTexture> resource(Identifier location) {
+        return textures -> textures.getTexture(location);
+    }
+
+    /**
+     * Texture unit 0 bound to a texture whose every texel is {@code argb}: sampling it gives that colour for every
+     * coordinate, filter and wrap mode. Created on the render thread at its first draw and kept for the session.
+     */
+    static Function<TextureManager, AbstractTexture> uniform(String label, int width, int height, int argb) {
+        AbstractTexture[] created = new AbstractTexture[1];
+        return textures -> {
+            if (created[0] == null) {
+                DynamicTexture texture = new DynamicTexture(() -> label, width, height, false);
+                texture.getPixels().fillRect(0, 0, width, height, argb);
+                texture.upload();
+                created[0] = texture;
+            }
+            return created[0];
+        };
+    }
+
+    static final class Group extends ParticleGroup<LegacyParticle> {
+        private final ParticleRenderType type;
+        private final State state;
+
+        Group(ParticleEngine engine, ParticleRenderType type, Spec spec) {
+            super(engine);
+            this.type = type;
+            this.state = new State(spec);
+        }
+
+        @Override
+        public ParticleGroupRenderState extractRenderState(Frustum frustum, Camera camera, float partialTickTime) {
+            BufferBuilder buffer = this.state.begin();
+            for (LegacyParticle particle : this.particles) {
+                if (!frustum.isVisible(particle.getRenderBoundingBox(partialTickTime))) continue;
+                try {
+                    particle.render(buffer, camera, partialTickTime);
+                } catch (Throwable throwable) {
+                    CrashReport report = CrashReport.forThrowable(throwable, "Rendering Particle");
+                    CrashReportCategory category = report.addCategory("Particle being rendered");
+                    category.setDetail("Particle", particle::toString);
+                    category.setDetail("Particle Type", this.type::toString);
+                    throw new ReportedException(report);
+                }
+            }
+            return this.state;
+        }
+    }
+
+    /** One frame's vertices of a group, prepared and drawn in the particle pass of its render type. */
+    static final class State implements ParticleGroupRenderState, SubmitNodeCollector.ParticleGroupRenderer {
+        private final Spec spec;
+        private @Nullable ByteBufferBuilder bytes;
+        private @Nullable BufferBuilder pending;
+
+        State(Spec spec) {
+            this.spec = spec;
+        }
+
+        BufferBuilder begin() {
+            this.discard();
+            this.bytes = new ByteBufferBuilder(DefaultVertexFormat.PARTICLE.getVertexSize() * 4 * 256);
+            this.pending = new BufferBuilder(this.bytes, VertexFormat.Mode.QUADS, DefaultVertexFormat.PARTICLE);
+            return this.pending;
+        }
+
+        private void discard() {
+            if (this.pending != null) {
+                MeshData stale = this.pending.build();
+                if (stale != null) stale.close();
+                this.pending = null;
+            }
+            if (this.bytes != null) {
+                this.bytes.close();
+                this.bytes = null;
+            }
+        }
+
+        @Override
+        public void submit(SubmitNodeCollector submitNodeCollector, CameraRenderState camera) {
+            if (this.pending != null) submitNodeCollector.submitParticleGroup(this);
+        }
+
+        @Override
+        public void clear() {
+            this.discard();
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return this.pending == null;
+        }
+
+        @Override
+        public QuadParticleRenderState.@Nullable PreparedBuffers prepare(ParticleFeatureRenderer.ParticleBufferCache cachedBuffer, boolean translucent) {
+            if (translucent != this.spec.translucent() || this.pending == null) return null;
+            MeshData mesh = this.pending.build();
+            this.pending = null;
+            try {
+                if (mesh == null) return null;
+                cachedBuffer.write(mesh.vertexBuffer());
+                int indexCount = mesh.drawState().indexCount();
+                RenderSystem.getSequentialBuffer(VertexFormat.Mode.QUADS).getBuffer(indexCount);
+                GpuBufferSlice dynamicTransforms = RenderSystem.getDynamicUniforms()
+                    .writeTransform(RenderSystem.getModelViewMatrix(), new Vector4f(1.0F, 1.0F, 1.0F, 1.0F), new Vector3f(), new Matrix4f());
+                return new QuadParticleRenderState.PreparedBuffers(indexCount, dynamicTransforms, Map.of());
+            } finally {
+                if (mesh != null) mesh.close();
+                this.discard();
+            }
+        }
+
+        @Override
+        public void render(QuadParticleRenderState.PreparedBuffers preparedBuffers, ParticleFeatureRenderer.ParticleBufferCache bufferCache,
+                           RenderPass renderPass, TextureManager textureManager) {
+            RenderSystem.AutoStorageIndexBuffer indexBuffer = RenderSystem.getSequentialBuffer(VertexFormat.Mode.QUADS);
+            renderPass.setVertexBuffer(0, bufferCache.get());
+            renderPass.setIndexBuffer(indexBuffer.getBuffer(preparedBuffers.indexCount()), indexBuffer.type());
+            renderPass.setUniform("DynamicTransforms", preparedBuffers.dynamicTransforms());
+            renderPass.setPipeline(this.spec.pipeline());
+            AbstractTexture texture = this.spec.texture().apply(textureManager);
+            renderPass.bindTexture("Sampler0", texture.getTextureView(), texture.getSampler());
+            renderPass.drawIndexed(0, 0, preparedBuffers.indexCount(), 1);
+        }
+    }
+}

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import javax.annotation.Nonnull;
+import javax.annotation.meta.TypeQualifierDefault;
+
+/**
+ * The 1.21.1 JSR-305 nullness default {@code @TYPE@}, which 26.1.2 removed: the same meta-annotations (a
+ * {@code @Nonnull} type qualifier default for {@code ElementType.@TARGET@}), runtime retention and empty body.
+ */
+@Nonnull
+@TypeQualifierDefault({ElementType.@TARGET@})
+@Retention(RetentionPolicy.RUNTIME)
+public @interface @NAME@ {
+}

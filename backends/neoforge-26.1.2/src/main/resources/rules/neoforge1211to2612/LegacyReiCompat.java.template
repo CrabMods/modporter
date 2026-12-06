@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import me.shedaniel.rei.api.client.registry.display.DisplayRegistry;
+import me.shedaniel.rei.api.common.display.Display;
+import me.shedaniel.rei.api.common.display.DisplaySerializer;
+import me.shedaniel.rei.api.common.display.basic.BasicDisplay;
+import me.shedaniel.rei.api.common.entry.EntryIngredient;
+import net.minecraft.client.Minecraft;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeInput;
+import net.minecraft.world.item.crafting.RecipeType;
+
+/** 1.21.1 REI BasicDisplay.Serializer & DisplayRegistry recipe filler/manager bridge on 26.1.2. */
+public final class LegacyReiCompat {
+    private LegacyReiCompat() {}
+
+    @FunctionalInterface
+    public interface BasicDisplayConstructor<D extends BasicDisplay> {
+        D create(List<EntryIngredient> inputs, List<EntryIngredient> outputs, Optional<Identifier> location, CompoundTag tag);
+    }
+
+    @FunctionalInterface
+    public interface SimpleBasicDisplayConstructor<D extends BasicDisplay> {
+        D create(List<EntryIngredient> inputs, List<EntryIngredient> outputs, Optional<Identifier> location);
+    }
+
+    public static <D extends BasicDisplay> DisplaySerializer<D> basicSerializer(SimpleBasicDisplayConstructor<D> constructor) {
+        return basicSerializer((inputs, outputs, location, tag) -> constructor.create(inputs, outputs, location), null);
+    }
+
+    public static <D extends BasicDisplay> DisplaySerializer<D> basicSerializer(
+            BasicDisplayConstructor<D> constructor,
+            BiConsumer<D, CompoundTag> extraSerializer
+    ) {
+        Codec<List<EntryIngredient>> ingredientsCodec = EntryIngredient.codec().listOf();
+        MapCodec<D> mapCodec = RecordCodecBuilder.mapCodec(instance -> instance.group(
+                ingredientsCodec.optionalFieldOf("inputs", List.of()).forGetter(BasicDisplay::getInputEntries),
+                ingredientsCodec.optionalFieldOf("outputs", List.of()).forGetter(BasicDisplay::getOutputEntries),
+                Identifier.CODEC.optionalFieldOf("location").forGetter(BasicDisplay::getDisplayLocation),
+                CompoundTag.CODEC.optionalFieldOf("tag", new CompoundTag()).forGetter(display -> encodeExtraTag(display, extraSerializer))
+        ).apply(instance, constructor::create));
+
+        StreamCodec<RegistryFriendlyByteBuf, List<EntryIngredient>> ingredientsStream =
+                EntryIngredient.streamCodec().apply(ByteBufCodecs.list());
+        StreamCodec<RegistryFriendlyByteBuf, D> streamCodec = StreamCodec.composite(
+                ingredientsStream, BasicDisplay::getInputEntries,
+                ingredientsStream, BasicDisplay::getOutputEntries,
+                ByteBufCodecs.optional(Identifier.STREAM_CODEC), BasicDisplay::getDisplayLocation,
+                ByteBufCodecs.COMPOUND_TAG, display -> encodeExtraTag(display, extraSerializer),
+                constructor::create
+        );
+        return DisplaySerializer.of(mapCodec, streamCodec);
+    }
+
+    private static <D extends BasicDisplay> CompoundTag encodeExtraTag(D display, BiConsumer<D, CompoundTag> extraSerializer) {
+        CompoundTag tag = new CompoundTag();
+        if (extraSerializer != null) {
+            extraSerializer.accept(display, tag);
+        }
+        return tag;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <R extends Recipe<?>, D extends Display> void registerRecipeFiller(
+            DisplayRegistry registry,
+            Class<R> typeClass,
+            RecipeType<R> recipeType,
+            Function<? super R, ? extends D> filler
+    ) {
+        registry.beginFiller(typeClass).fill(filler::apply);
+        registry.beginFiller(RecipeHolder.class)
+                .filter(holder -> typeClass.isInstance(holder.value()) && (recipeType == null || holder.value().getType() == recipeType))
+                .fill(holder -> filler.apply((R) holder.value()));
+        MinecraftServer server = Minecraft.getInstance().getSingleplayerServer();
+        if (server != null && recipeType != null) {
+            for (RecipeHolder<?> holder : (Collection<RecipeHolder<?>>) (Collection<?>) server.getRecipeManager().recipeMap().byType((RecipeType) recipeType)) {
+                if (typeClass.isInstance(holder.value())) {
+                    registry.add(filler.apply((R) holder.value()), holder);
+                }
+            }
+        }
+    }
+
+    public static RecipeManagerView getRecipeManager(DisplayRegistry registry) {
+        return new RecipeManagerView();
+    }
+
+    public static final class RecipeManagerView {
+        public <I extends RecipeInput, T extends Recipe<I>> List<RecipeHolder<T>> getAllRecipesFor(RecipeType<T> type) {
+            MinecraftServer server = Minecraft.getInstance().getSingleplayerServer();
+            if (server == null) {
+                return List.of();
+            }
+            return List.copyOf(server.getRecipeManager().recipeMap().byType(type));
+        }
+    }
+}

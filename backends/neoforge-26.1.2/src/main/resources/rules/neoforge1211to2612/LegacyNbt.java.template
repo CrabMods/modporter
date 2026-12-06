@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Optional;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.NonNullList;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.world.item.ItemStack;
+
+public final class LegacyNbt {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(LegacyNbt.class);
+    private LegacyNbt() {}
+
+    /** NeoForge 1.21.1 converted the list by index and encoded each null element as zero. */
+    public static void putIntArray(CompoundTag tag, String key, java.util.List<Integer> values) {
+        java.util.Objects.requireNonNull(tag);
+        int[] copy = new int[values.size()];
+        for (int index = 0; index < values.size(); ++index) {
+            Integer value = values.get(index);
+            copy[index] = value == null ? 0 : value;
+        }
+        tag.putIntArray(key, copy);
+    }
+
+    /**
+     * Item stack payloads of 1.21.1 mod data on 26.1.2 (lead decision 3). 26.1.2 changed the item stack format (data fixes
+     * 4054-4773 of DataFixers.java, for example text components as NBT and the tooltip display component); vanilla fixes its
+     * own stored stacks, but nothing fixes a stack inside mod data. The port writes {@value #DATA_VERSION} with the current
+     * data version into every non-empty stack compound it saves; a stack compound without it was written by the 1.21.1 mod
+     * (1.21.1 SharedConstants.WORLD_VERSION 3955) and goes through the vanilla ITEM_STACK fixer from 3955, as vanilla's own
+     * stacks do, before the 26.1.2 codec reads it. The key cannot be read as item data: ItemStack.CODEC is a record codec that
+     * reads only id, count and components; neither version writes a namespaced key into a stack compound, and the port
+     * rejects a project source naming it. The port proves per read site that its unmarked compounds are 1.21.1 data (the
+     * project's own write path or a 1.21.1 save); a site reading what 26.1.2 vanilla code just wrote uses the
+     * {@code *Current*} reads, which treat an unmarked compound as current.
+     */
+    private static final String DATA_VERSION = "modporter:data_version";
+    private static final int LEGACY_DATA_VERSION = 3955;
+    private static final String MOD_ID = "@MODID@";
+
+    private static int currentDataVersion() {
+        return net.minecraft.SharedConstants.getCurrentVersion().dataVersion().version();
+    }
+
+    /** A saved non-empty stack compound with the version it was written in. */
+    private static Tag markItem(Tag tag) {
+        if (tag instanceof CompoundTag compound && !compound.isEmpty()) {
+            compound.putInt(DATA_VERSION, currentDataVersion());
+        }
+        return tag;
+    }
+
+    /** A stack compound in the current format: unmarked (1.21.1) and older payloads are fixed from their version. */
+    private static Tag upgradeItem(Tag tag) {
+        return upgradeItem(tag, LEGACY_DATA_VERSION);
+    }
+
+    /** A stack compound in the current format; an unmarked one was written in {@code unmarked}. */
+    private static Tag upgradeItem(Tag tag, int unmarked) {
+        if (!(tag instanceof CompoundTag compound)) {
+            return tag;
+        }
+        int version = compound.getIntOr(DATA_VERSION, unmarked);
+        CompoundTag copy = compound.copy();
+        copy.remove(DATA_VERSION);
+        int current = currentDataVersion();
+        if (version >= current) {
+            return copy;
+        }
+        return net.minecraft.util.datafix.DataFixers.getDataFixer().update(net.minecraft.util.datafix.fixes.References.ITEM_STACK,
+            new com.mojang.serialization.Dynamic<>(NbtOps.INSTANCE, (Tag) copy), version, current).getValue();
+    }
+
+    /** The 1.21.1 Tag.TAG_ANY_NUMERIC sentinel accepted by CompoundTag.contains. */
+    public static final int ANY_NUMERIC_TAG = 99;
+
+    public static boolean contains(CompoundTag tag, String key, int requestedType) {
+        Tag value = tag.get(key);
+        int actualType = value == null ? 0 : value.getId();
+        return actualType == requestedType || requestedType == ANY_NUMERIC_TAG && actualType >= 1 && actualType <= 6;
+    }
+
+    public static ListTag getList(CompoundTag tag, String key, int elementType) {
+        Tag value = tag.get(key);
+        if (value instanceof ListTag list && (list.isEmpty() || list.stream().allMatch(entry -> entry.getId() == elementType))) return list;
+        return new ListTag();
+    }
+
+    public static Optional<ItemStack> parseItem(HolderLookup.Provider registries, Tag input) {
+        return parseItem(registries, input, LEGACY_DATA_VERSION);
+    }
+
+    /** A stack compound whose unmarked form was written in {@code unmarked}. */
+    public static Optional<ItemStack> parseItem(HolderLookup.Provider registries, Tag input, int unmarked) {
+        return ItemStack.CODEC.parse(registries.createSerializationContext(NbtOps.INSTANCE), upgradeItem(input, unmarked))
+                .resultOrPartial(error -> LOGGER.error("Tried to load invalid item: '{}'", error));
+    }
+
+    public static ItemStack parseOptionalItem(HolderLookup.Provider registries, CompoundTag input) {
+        return parseOptionalItem(registries, input, LEGACY_DATA_VERSION);
+    }
+
+    public static ItemStack parseOptionalItem(HolderLookup.Provider registries, CompoundTag input, int unmarked) {
+        return input.isEmpty() ? ItemStack.EMPTY : parseItem(registries, input, unmarked).orElse(ItemStack.EMPTY);
+    }
+
+    /** {@link #parseItem} of a compound 26.1.2 code just wrote: an unmarked compound is current. */
+    public static Optional<ItemStack> parseCurrentItem(HolderLookup.Provider registries, Tag input) {
+        return parseItem(registries, input, currentDataVersion());
+    }
+
+    public static ItemStack parseOptionalCurrentItem(HolderLookup.Provider registries, CompoundTag input) {
+        return parseOptionalItem(registries, input, currentDataVersion());
+    }
+
+    public static void loadAllCurrentItems(CompoundTag tag, NonNullList<ItemStack> items, HolderLookup.Provider registries) {
+        loadAllItems(tag, items, registries, currentDataVersion());
+    }
+
+    /**
+     * The version of an unmarked stack compound in a stack's block entity data, by the block entity type that wrote it
+     * (26.1.2 TypedEntityData#type). This mod's types: its own 1.21.1 writer (3955; the port's writes are marked). Vanilla
+     * types: 26.1.2 vanilla writers, and the vanilla ITEM_STACK fixer upgraded their 1.21.1 data (block_entity_data is a
+     * BLOCK_ENTITY, V3818_3), so current. Any other mod's types: read in the 26.1.2 format, as a native 26.1.2 reader of
+     * that data does (lead decision, data round 4): the format of a third-party block entity's data is that mod's concern,
+     * and its 26.1.2 writer writes the current format.
+     */
+    public static int blockEntityDataVersion(ItemStack stack) {
+        var value = stack.get(DataComponents.BLOCK_ENTITY_DATA);
+        if (value == null) return currentDataVersion();
+        net.minecraft.resources.Identifier id = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(value.type());
+        if (id != null && id.getNamespace().equals(MOD_ID)) return LEGACY_DATA_VERSION;
+        return currentDataVersion();
+    }
+
+    public static Tag saveItem(ItemStack stack, HolderLookup.Provider registries, Tag output) {
+        if (stack.isEmpty()) throw new IllegalStateException("Cannot encode empty ItemStack");
+        return markItem(ItemStack.CODEC.encode(stack, registries.createSerializationContext(NbtOps.INSTANCE), output).getOrThrow());
+    }
+
+    public static Tag saveItem(ItemStack stack, HolderLookup.Provider registries) {
+        return saveItem(stack, registries, new CompoundTag());
+    }
+
+    public static Tag saveOptionalItem(ItemStack stack, HolderLookup.Provider registries) {
+        return stack.isEmpty() ? new CompoundTag() : saveItem(stack, registries);
+    }
+
+@CATNIP_ITEM_LIST_METHODS@    public static void loadAllItems(CompoundTag tag, NonNullList<ItemStack> items, HolderLookup.Provider registries) {
+        loadAllItems(tag, items, registries, LEGACY_DATA_VERSION);
+    }
+
+    public static void loadAllItems(CompoundTag tag, NonNullList<ItemStack> items, HolderLookup.Provider registries, int unmarked) {
+        ListTag entries = getList(tag, "Items", 10);
+        for (int i = 0; i < entries.size(); i++) {
+            CompoundTag entry = entries.getCompoundOrEmpty(i);
+            int slot = entry.getByteOr("Slot", (byte) 0) & 255;
+            if (slot < items.size()) items.set(slot, parseItem(registries, entry, unmarked).orElse(ItemStack.EMPTY));
+        }
+    }
+
+    public static CompoundTag saveAllItems(CompoundTag tag, NonNullList<ItemStack> items, HolderLookup.Provider registries) {
+        return saveAllItems(tag, items, true, registries);
+    }
+
+    public static CompoundTag saveAllItems(CompoundTag tag, NonNullList<ItemStack> items, boolean alwaysPutTag, HolderLookup.Provider registries) {
+        ListTag entries = new ListTag();
+        for (int i = 0; i < items.size(); i++) if (!items.get(i).isEmpty()) {
+            CompoundTag entry = new CompoundTag();
+            entry.putByte("Slot", (byte) i);
+            entries.add(saveItem(items.get(i), registries, entry));
+        }
+        if (!entries.isEmpty() || alwaysPutTag) tag.put("Items", entries);
+        return tag;
+    }
+
+    public static CompoundTag blockEntityTag(ItemStack stack) {
+        var value = stack.get(DataComponents.BLOCK_ENTITY_DATA);
+        if (value == null) return new CompoundTag();
+        CompoundTag tag = value.copyTagWithoutId();
+        tag.putString("id", BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(value.type()).toString());
+        return tag;
+    }
+}

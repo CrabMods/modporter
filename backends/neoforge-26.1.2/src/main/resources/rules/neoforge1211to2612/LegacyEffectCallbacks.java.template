@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+
+public final class LegacyEffectCallbacks {
+    private LegacyEffectCallbacks() {}
+
+    /** Source MobEffect.onMobRemoved was empty; static arguments retain their original evaluation. */
+    public static void emptyRemovalSuper(LivingEntity entity, int amplifier, Entity.RemovalReason reason) {}
+}

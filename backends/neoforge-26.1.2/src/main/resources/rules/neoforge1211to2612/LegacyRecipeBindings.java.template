@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+/**
+ * The registered 26.1.2 native serializer records of the project's serializer classes and the source objects they were
+ * built from. 1.21.1 registered each source object itself; 26.1.2 registers the record its registration supplier
+ * builds from that same object, and binds the two here exactly once.
+ */
+public final class LegacyRecipeBindings {
+    private LegacyRecipeBindings() {}
+    private static final java.util.Map<net.minecraft.world.item.crafting.RecipeSerializer<?>, Object> SOURCES = new java.util.IdentityHashMap<>();
+    private static final java.util.Map<Object, net.minecraft.world.item.crafting.RecipeSerializer<?>> REGISTERED = new java.util.IdentityHashMap<>();
+    public static synchronized <T extends net.minecraft.world.item.crafting.Recipe<?>> net.minecraft.world.item.crafting.RecipeSerializer<T> bind(
+            net.minecraft.world.item.crafting.RecipeSerializer<T> serializer, Object source) {
+        if (SOURCES.containsKey(serializer) || REGISTERED.containsKey(source)) throw new IllegalStateException("Recipe serializer was already bound");
+        SOURCES.put(serializer, java.util.Objects.requireNonNull(source));
+        REGISTERED.put(source, serializer);
+        return serializer;
+    }
+    @SuppressWarnings("unchecked")
+    public static synchronized <T> T source(net.minecraft.world.item.crafting.RecipeSerializer<?> serializer) {
+        Object source = SOURCES.get(serializer);
+        if (source == null) throw new IllegalStateException("Recipe serializer has no bound source helper");
+        return (T) source;
+    }
+    /**
+     * The object 1.21.1 held where 26.1.2 holds {@code value}: the source object a registered native serializer was built
+     * from, otherwise {@code value} itself (null stays null). A cast or instanceof of a project serializer class applied to
+     * this sees what 1.21.1 applied it to.
+     */
+    public static synchronized Object view(Object value) {
+        Object source = value == null ? null : SOURCES.get(value);
+        return source != null ? source : value;
+    }
+    /**
+     * The registered native serializer of a source object, which 1.21.1 registered itself (null stays null). Every source
+     * object is bound by its registration supplier right after its constructor and codec getters run.
+     */
+    @SuppressWarnings("unchecked")
+    public static synchronized <T extends net.minecraft.world.item.crafting.Recipe<?>> net.minecraft.world.item.crafting.RecipeSerializer<T> registered(Object source) {
+        if (source == null) return null;
+        net.minecraft.world.item.crafting.RecipeSerializer<?> serializer = REGISTERED.get(source);
+        if (serializer == null) throw new IllegalStateException("Recipe serializer helper is not bound to a registered serializer");
+        return (net.minecraft.world.item.crafting.RecipeSerializer<T>) serializer;
+    }
+}

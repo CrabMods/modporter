@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import com.simibubi.create.content.redstone.rail.ControllerRailBlock;
+import com.simibubi.create.content.contraptions.mounted.CartAssemblerBlock;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.MoverType;
+import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
+import net.minecraft.world.entity.vehicle.minecart.MinecartFurnace;
+import net.minecraft.world.entity.vehicle.minecart.OldMinecartBehavior;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.BaseRailBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
+
+/** The source rail geometry is now exposed by the target's old minecart behavior. */
+public final class LegacyMinecartRails {
+    private LegacyMinecartRails() {}
+
+    private static OldMinecartBehavior projection(AbstractMinecart cart) {
+        // On experimental carts use the old geometry for these reads, without replacing their running behavior.
+        return cart.getBehavior() instanceof OldMinecartBehavior old ? old : new OldMinecartBehavior(cart);
+    }
+
+    public static @Nullable Vec3 getPos(AbstractMinecart cart, double x, double y, double z) {
+        return projection(cart).getPos(x, y, z);
+    }
+
+    public static @Nullable Vec3 getPosOffs(AbstractMinecart cart, double x, double y, double z, double offset) {
+        return projection(cart).getPosOffs(x, y, z, offset);
+    }
+
+    /** The 1.21.1 NeoForge default that the target's OldMinecartBehavior uses directly. */
+    public static double getSlopeAdjustment(AbstractMinecart cart) {
+        Objects.requireNonNull(cart);
+        return 0.0078125;
+    }
+
+    public static BlockPos getCurrentRailPosition(AbstractMinecart cart) {
+        BlockPos pos = BlockPos.containing(cart.getX(), cart.getY(), cart.getZ());
+        return cart.level().getBlockState(pos.below()).is(BlockTags.RAILS) ? pos.below() : pos;
+    }
+
+    /** Create never sets the removed rail permission. Its other checks still read the current rail block. */
+    public static boolean canUseRail(AbstractMinecart cart) {
+        Objects.requireNonNull(cart);
+        return true;
+    }
+
+    public static float getMaxCartSpeedOnRail(AbstractMinecart cart) {
+        Objects.requireNonNull(cart);
+        return cart instanceof MinecartFurnace ? 0.2f : 1.2f;
+    }
+
+    public static float getRailMaxSpeed(BaseRailBlock rail, BlockState state, Level level, BlockPos pos, AbstractMinecart cart) {
+        Objects.requireNonNull(rail);
+        if (cart instanceof MinecartFurnace) return cart.isInWater() ? 0.15f : 0.2f;
+        return cart.isInWater() ? 0.2f : 0.4f;
+    }
+
+    public static double getMaxSpeedWithRail(AbstractMinecart cart) {
+        Level level = cart.level();
+        BlockPos pos = getCurrentRailPosition(cart);
+        BlockState state = level.getBlockState(pos);
+        if (state.is(BlockTags.RAILS)) {
+            return Math.min(getRailMaxSpeed((BaseRailBlock) state.getBlock(), state, level, pos, cart), getMaxCartSpeedOnRail(cart));
+        }
+        if (cart instanceof MinecartFurnace) return cart.isInWater() ? 0.15 : 0.2;
+        return cart.isInWater() ? 0.2 : 0.4;
+    }
+
+    /** Move only the source's forced correction, leaving the target tick and its movement to run separately. */
+    public static void moveMinecartOnRail(AbstractMinecart cart, BlockPos pos) {
+        double passengerFactor = cart.isVehicle() ? 0.75 : 1.0;
+        double limit = getMaxSpeedWithRail(cart);
+        Vec3 movement = cart.getDeltaMovement();
+        cart.move(MoverType.SELF, new Vec3(Mth.clamp(passengerFactor * movement.x, -limit, limit), 0.0,
+            Mth.clamp(passengerFactor * movement.z, -limit, limit)));
+    }
+
+    public static void onPass(AbstractMinecart cart, ServerLevel level, BlockPos pos, BlockState state) {
+        if (state.getBlock() instanceof ControllerRailBlock rail) rail.onMinecartPass(state, level, pos, cart);
+        else if (state.getBlock() instanceof CartAssemblerBlock assembler) assembler.onMinecartPass(state, level, pos, cart);
+    }
+}

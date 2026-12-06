@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.Model;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
+import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.EquipmentAssetManager;
+import net.minecraft.client.resources.model.EquipmentClientInfo;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.data.AtlasIds;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.equipment.EquipmentAsset;
+import net.minecraft.world.item.equipment.Equippable;
+import net.minecraft.world.item.equipment.trim.ArmorTrim;
+import net.neoforged.neoforge.client.ClientHooks;
+import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+
+/**
+ * The 1.21.1 humanoid armor layer. Geometry and pose are 1.21.1: per slot (chest, legs, feet, head) the inner (legs)
+ * or outer armor model copies the parent model's properties, shows the 1.21.1 parts of its slot and draws itself
+ * (its own renderToBuffer, so a young model keeps the 1.21.1 young transform). Which stacks draw and with which
+ * textures, dyes, trims and glint is the 26.1.2 equipment pipeline (EquipmentLayerRenderer.renderLayers): the stack's
+ * equippable asset of that slot, its humanoid or leggings layers with the NeoForge texture and tint hooks, the glint
+ * after the first drawn layer and the trim sprite of the asset. The 1.21.1 64x32 armor mesh takes the adult humanoid
+ * layers for a young wearer too (26.1.2 baby layers are textures for the 26.1.2 baby mesh). An item model of
+ * IClientItemExtensions#getGenericArmorModel other than the original is drawn as 1.21.1 drew a hooked model: with the
+ * properties copied from the posed armor model.
+ */
+public class LegacyHumanoidArmorLayer<T extends LivingEntity, M extends LegacyHumanoidModel<T>, A extends LegacyHumanoidModel<T>>
+    extends LegacyRenderLayer<T, M> {
+    private final A innerModel;
+    private final A outerModel;
+    private final ArmorHandle innerHandle;
+    private final ArmorHandle outerHandle;
+    private final EquipmentAssetManager equipmentAssets;
+    private final TextureAtlas armorTrimAtlas;
+
+    /** The 1.21.1 constructor took the model manager for the trim atlas; the port passes the provider context it came from. */
+    public LegacyHumanoidArmorLayer(LegacyRenderLayerParent<T, M> renderer, A innerModel, A outerModel, EntityRendererProvider.Context context) {
+        super(renderer);
+        this.innerModel = innerModel;
+        this.outerModel = outerModel;
+        this.innerHandle = new ArmorHandle(innerModel);
+        this.outerHandle = new ArmorHandle(outerModel);
+        this.equipmentAssets = context.getEquipmentAssets();
+        this.armorTrimAtlas = context.getAtlas(AtlasIds.ARMOR_TRIMS);
+    }
+
+    /** The armour hooks this layer calls (model, dye, tint, texture) read the drawn entity as their wearer, as 1.21.1 passed it. */
+    @Override
+    public void render(PoseStack poseStack, MultiBufferSource buffers, int packedLight, T entity, float limbSwing, float limbSwingAmount,
+                       float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
+        LegacyArmorWearer.call(entity, () -> {
+            this.renderArmorPiece(poseStack, buffers, entity, EquipmentSlot.CHEST, packedLight, this.getArmorModel(EquipmentSlot.CHEST));
+            this.renderArmorPiece(poseStack, buffers, entity, EquipmentSlot.LEGS, packedLight, this.getArmorModel(EquipmentSlot.LEGS));
+            this.renderArmorPiece(poseStack, buffers, entity, EquipmentSlot.FEET, packedLight, this.getArmorModel(EquipmentSlot.FEET));
+            this.renderArmorPiece(poseStack, buffers, entity, EquipmentSlot.HEAD, packedLight, this.getArmorModel(EquipmentSlot.HEAD));
+            return null;
+        });
+    }
+
+    private void renderArmorPiece(PoseStack poseStack, MultiBufferSource buffers, T entity, EquipmentSlot slot, int packedLight, A model) {
+        ItemStack stack = entity.getItemBySlot(slot);
+        if (!HumanoidArmorLayer.shouldRender(stack, slot)) {
+            return;
+        }
+        Equippable equippable = stack.get(DataComponents.EQUIPPABLE);
+        ResourceKey<EquipmentAsset> assetId = equippable.assetId().orElseThrow();
+        this.getParentModel().copyPropertiesTo(model);
+        this.setPartVisibility(model, slot);
+        EquipmentClientInfo.LayerType layerType = this.usesInnerModel(slot)
+            ? EquipmentClientInfo.LayerType.HUMANOID_LEGGINGS : EquipmentClientInfo.LayerType.HUMANOID;
+        IClientItemExtensions extensions = IClientItemExtensions.of(stack);
+        ArmorHandle original = this.usesInnerModel(slot) ? this.innerHandle : this.outerHandle;
+        original.sync();
+        Model<?> hooked = extensions.getGenericArmorModel(stack, layerType, original);
+        Drawer drawer;
+        if (hooked == original) {
+            drawer = model::renderToBuffer;
+        } else if (hooked instanceof LegacyArmorModelAdapter adapter) {
+            // A 1.21.1 hook's legacy model, drawn right after the hook as 1.21.1 drew it: the hook's own animation, then
+            // the properties of this posed armor model (ClientHooks.copyModelProperties), then its own renderToBuffer.
+            LegacyArmorModelAdapter.copyModelProperties(model, adapter.legacy());
+            drawer = adapter.legacy()::renderToBuffer;
+        } else {
+            drawer = hooked::renderToBuffer;
+        }
+        List<EquipmentClientInfo.Layer> layers = this.equipmentAssets.get(assetId).getLayers(layerType);
+        if (layers.isEmpty()) {
+            return;
+        }
+        int dyeColor = extensions.getDefaultDyeColor(stack);
+        boolean renderFoil = stack.hasFoil();
+        int index = 0;
+        for (EquipmentClientInfo.Layer layer : layers) {
+            int color = extensions.getArmorLayerTintColor(stack, layer, index, dyeColor);
+            if (color != 0) {
+                Identifier texture = ClientHooks.getArmorTexture(stack, layerType, layer, layer.getTextureLocation(layerType));
+                drawer.draw(poseStack, buffers.getBuffer(RenderTypes.armorCutoutNoCull(texture)), packedLight, OverlayTexture.NO_OVERLAY, color);
+                if (renderFoil) {
+                    drawer.draw(poseStack, buffers.getBuffer(RenderTypes.armorEntityGlint()), packedLight, OverlayTexture.NO_OVERLAY, color);
+                }
+                renderFoil = false;
+            }
+            index++;
+        }
+        ArmorTrim trim = stack.get(DataComponents.TRIM);
+        if (trim != null) {
+            TextureAtlasSprite sprite = this.armorTrimAtlas.getSprite(trim.layerAssetId(layerType.trimAssetPrefix(), assetId));
+            RenderType renderType = Sheets.armorTrimsSheet(trim.pattern().value().decal());
+            drawer.draw(poseStack, sprite.wrap(buffers.getBuffer(renderType)), packedLight, OverlayTexture.NO_OVERLAY, -1);
+        }
+    }
+
+    protected void setPartVisibility(A model, EquipmentSlot slot) {
+        model.setAllVisible(false);
+        switch (slot) {
+            case HEAD:
+                model.head.visible = true;
+                model.hat.visible = true;
+                break;
+            case CHEST:
+                model.body.visible = true;
+                model.rightArm.visible = true;
+                model.leftArm.visible = true;
+                break;
+            case LEGS:
+                model.body.visible = true;
+                model.rightLeg.visible = true;
+                model.leftLeg.visible = true;
+                break;
+            case FEET:
+                model.rightLeg.visible = true;
+                model.leftLeg.visible = true;
+                break;
+            default:
+                break;
+        }
+    }
+
+    private A getArmorModel(EquipmentSlot slot) {
+        return this.usesInnerModel(slot) ? this.innerModel : this.outerModel;
+    }
+
+    private boolean usesInnerModel(EquipmentSlot slot) {
+        return slot == EquipmentSlot.LEGS;
+    }
+
+    @FunctionalInterface
+    private interface Drawer {
+        void draw(PoseStack poseStack, VertexConsumer buffer, int packedLight, int packedOverlay, int color);
+    }
+
+    /**
+     * The posed armor model as the 26.1.2 humanoid model an item's armor model hook receives: its body, arms and legs
+     * are the armor model's parts; its head copies the armor head's pose and visibility, and its hat (a child of
+     * the head in 26.1.2, a sibling with the head's pose in 1.21.1) the armor hat's visibility.
+     */
+    private static final class ArmorHandle extends HumanoidModel<HumanoidRenderState> {
+        private final LegacyHumanoidModel<?> legacy;
+
+        ArmorHandle(LegacyHumanoidModel<?> model) {
+            super(rootOf(model), model.renderTypeFunction());
+            this.legacy = model;
+        }
+
+        void sync() {
+            LegacyModelParts.copyFrom(this.head, this.legacy.head);
+            this.head.visible = this.legacy.head.visible;
+            this.hat.visible = this.legacy.hat.visible;
+        }
+
+        private static ModelPart rootOf(LegacyHumanoidModel<?> model) {
+            ModelPart head = new ModelPart(List.of(), Map.of("hat", new ModelPart(List.of(), Map.of())));
+            return new ModelPart(List.of(), Map.of("head", head, "body", model.body, "right_arm", model.rightArm, "left_arm", model.leftArm,
+                "right_leg", model.rightLeg, "left_leg", model.leftLeg));
+        }
+
+        @Override
+        public void setupAnim(HumanoidRenderState state) {
+        }
+    }
+}

@@ -23,6 +23,9 @@ data class Change(
     val ruleId: String
 )
 
+/** A report entry under a named section, for decisions that are not themselves file changes. */
+data class ReportNote(val section: String, val text: String)
+
 /**
  * Result of running a pass on the entire project.
  */
@@ -30,7 +33,9 @@ data class PassResult(
     val passName: String,
     val changes: List<Change>,
     val errors: List<String> = emptyList(),
-    val skipped: List<String> = emptyList()
+    val skipped: List<String> = emptyList(),
+    /** Decisions the report must show with their evidence (for example excluded integrations). */
+    val notes: List<ReportNote> = emptyList()
 ) {
     val changeCount get() = changes.size
     val highConfidence get() = changes.count { it.confidence == Confidence.HIGH }
@@ -61,6 +66,9 @@ interface Pass {
      * Check if this pass is applicable to the given project.
      */
     fun isApplicable(projectDir: Path): Boolean = true
+
+    /** Version-aware entry point. Existing implementations remain scoped by their rule pack. */
+    fun isApplicable(projectDir: Path, context: com.modporter.routes.MigrationContext): Boolean = isApplicable(projectDir)
 
     /**
      * Whether the pass migrates the build root (settings, plugin classpath, wrapper) rather than
