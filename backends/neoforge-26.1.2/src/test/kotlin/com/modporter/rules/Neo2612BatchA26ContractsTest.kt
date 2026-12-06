@@ -948,9 +948,13 @@ class Neo2612BatchA26ContractsTest {
             import net.minecraft.data.loot.EntityLootSubProvider;
             import net.minecraft.world.entity.EntityType;
             public class SampleEntityLoot extends EntityLootSubProvider {
+                static final EntityType<String> FIRST = new EntityType<>();
+                static final EntityType<String> SECOND = new EntityType<>();
+
                 @Override
                 protected Stream<EntityType<?>> getKnownEntityTypes() {
-                    return Stream.empty();
+                    if (Boolean.getBoolean("empty")) return Stream.empty();
+                    return Stream.of(FIRST, SECOND);
                 }
             }
         """)
@@ -958,6 +962,8 @@ class Neo2612BatchA26ContractsTest {
         val result = run(project, api)
         assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
         val rewritten = project.resolve("src/main/java/com/example/SampleEntityLoot.java").readText()
+        assertTrue(rewritten.contains("Stream.<net.minecraft.world.entity.EntityType<?>>empty()"), rewritten)
+        assertTrue(rewritten.contains("Stream.<net.minecraft.world.entity.EntityType<?>>of(FIRST, SECOND)"), rewritten)
         assertTrue(rewritten.contains(".filter("), rewritten)
         assertTrue(rewritten.contains("net.minecraft.world.entity.MobCategory.MISC"), rewritten)
         assertTrue(rewritten.contains("net.minecraft.world.entity.EntityType.PLAYER"), rewritten)

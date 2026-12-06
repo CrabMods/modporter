@@ -2172,11 +2172,25 @@ class Neo2612Datagen {
                     val expr = ret.expression.orElse(null) ?: continue
                     val text = expr.toString()
                     if ("canHaveLootTable" in text || "MobCategory.MISC" in text) continue
+                    val streamFactory = (expr as? MethodCallExpr)?.takeIf { call ->
+                        call.scope.isPresent && call.typeArguments.isEmpty &&
+                            call.nameAsString in setOf("of", "empty") && runCatching {
+                                val method = call.resolve()
+                                method.isStatic && method.declaringType().qualifiedName == "java.util.stream.Stream"
+                            }.getOrDefault(false)
+                    }
                     actions += {
                         val receiver: Expression = if (expr is MethodCallExpr || expr is NameExpr || expr is FieldAccessExpr) {
                             expr.clone()
                         } else {
                             EnclosedExpr(expr.clone())
+                        }
+                        if (streamFactory != null) {
+                            // The appended filter removes the factory's return-context inference.
+                            // Bind the element type to the original provider's Stream<EntityType<?>>.
+                            receiver.asMethodCallExpr().setTypeArguments(
+                                StaticJavaParser.parseType("net.minecraft.world.entity.EntityType<?>")
+                            )
                         }
                         val predicate = StaticJavaParser.parseExpression<Expression>(
                             "modporterEntityType -> java.util.Set.of(" +
