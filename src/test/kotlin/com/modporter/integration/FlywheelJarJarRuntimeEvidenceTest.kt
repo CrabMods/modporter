@@ -8,6 +8,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 import java.util.zip.ZipInputStream
@@ -54,6 +55,14 @@ class FlywheelJarJarRuntimeEvidenceTest {
             mapOf("neoforge-21.1.230.jar" to
                 "c82bc3684dc087b56b0df94236fb0389918cb73aaebfec48747263e46b86ba97"),
             pins.rootEntryPayloadSha256
+        )
+        assertEquals(
+            mapOf(
+                "neoforge-21.1.230.jar" to setOf(
+                    "766f1fa29da7996ca875eb35a204965d6045b509370633051c57336726eb1742"
+                )
+            ),
+            pins.additionalRootEntryPayloadSha256s
         )
         assertEquals(
             listOf(
@@ -121,6 +130,32 @@ class FlywheelJarJarRuntimeEvidenceTest {
         val result = fixture.audit()
         assertEquals(FlywheelJarJarRuntimeEvidence.Status.ACCEPTED, result.status, result.failures.joinToString())
         assertTrue(assertNotNull(result.evidenceSummary).contains("metadataRootSha256="))
+
+        fixture.rewriteJarEntry(root, "net/test/Platform.class") { it + byteArrayOf(9) }
+        fixture.assertRejected("entry payload SHA-256 drifted")
+    }
+
+    @Test
+    fun `generated root admits reviewed additional entry payload digest while rejecting unpinned digest`(@TempDir tempDir: Path) {
+        val baseEntries = linkedMapOf<String, ByteArray>()
+        val probeFixture = Fixture.create(tempDir.resolve("probe"), pinNeoForgePayload = true)
+        val probeRoot = tempDir.resolve("probe/artifacts/neoforge-test.jar")
+        readJarFile(probeRoot).forEach { (name, bytes) ->
+            baseEntries[name] = if (name == "net/test/Platform.class") bytes + byteArrayOf(7) else bytes
+        }
+        val alternatePayloadDigest = entrySetDigest(baseEntries)
+
+        val fixture = Fixture.create(
+            tempDir.resolve("accepted"),
+            pinNeoForgePayload = true,
+            additionalEntryPayloadShasByRoot = mapOf("neoforge-test.jar" to setOf(alternatePayloadDigest))
+        )
+        assertEquals(FlywheelJarJarRuntimeEvidence.Status.ACCEPTED, fixture.audit().status)
+
+        val root = tempDir.resolve("accepted/artifacts/neoforge-test.jar")
+        fixture.rewriteJarEntry(root, "net/test/Platform.class") { it + byteArrayOf(7) }
+        val alternateResult = fixture.audit()
+        assertEquals(FlywheelJarJarRuntimeEvidence.Status.ACCEPTED, alternateResult.status, alternateResult.failures.joinToString())
 
         fixture.rewriteJarEntry(root, "net/test/Platform.class") { it + byteArrayOf(9) }
         fixture.assertRejected("entry payload SHA-256 drifted")
@@ -360,7 +395,11 @@ class FlywheelJarJarRuntimeEvidenceTest {
             private const val SELECTOR_VERSION = "9.9"
             private const val LOADER_VERSION = "8.8"
 
-            fun create(root: Path, pinNeoForgePayload: Boolean = false): Fixture {
+            fun create(
+                root: Path,
+                pinNeoForgePayload: Boolean = false,
+                additionalEntryPayloadShasByRoot: Map<String, Set<String>> = emptyMap()
+            ): Fixture {
                 root.createDirectories()
                 val projectDir = root.resolve("project")
                 val artifacts = root.resolve("artifacts")
@@ -455,7 +494,8 @@ class FlywheelJarJarRuntimeEvidenceTest {
                     selectorVersion = SELECTOR_VERSION,
                     loaderVersion = LOADER_VERSION,
                     selectedDependencyCount = 7,
-                    entryPayloadRootNames = if (pinNeoForgePayload) setOf("neoforge-test.jar") else emptySet()
+                    entryPayloadRootNames = if (pinNeoForgePayload) setOf("neoforge-test.jar") else emptySet(),
+                    additionalEntryPayloadShasByRoot = additionalEntryPayloadShasByRoot
                 )
                 return Fixture(
                     projectDir,
@@ -630,5 +670,15 @@ class FlywheelJarJarRuntimeEvidenceTest {
                     }
                 }
             }
+
+        fun entrySetDigest(files: Map<String, ByteArray>): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            files.keys.sorted().forEach { name ->
+                digest.update(name.toByteArray(Charsets.UTF_8))
+                digest.update(0.toByte())
+                digest.update(MessageDigest.getInstance("SHA-256").digest(files.getValue(name)))
+            }
+            return digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+        }
     }
 }

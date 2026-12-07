@@ -45,7 +45,8 @@ internal object FlywheelJarJarRuntimeEvidence {
         val fileName: String,
         val sha256: String,
         val size: Long? = null,
-        val entryPayloadSha256: String? = null
+        val entryPayloadSha256: String? = null,
+        val additionalEntryPayloadSha256s: Set<String> = emptySet()
     )
 
     private data class CandidatePin(
@@ -187,7 +188,12 @@ internal object FlywheelJarJarRuntimeEvidence {
                     // baseline is the container of the accepted Create runs (c42-acc-e/f/h and the
                     // all-11 c42-all-d, byte-identical); the release build package's AT entries change
                     // four Minecraft classes against the previous 1c40cad9… baseline.
-                    entryPayloadSha256 = "c82bc3684dc087b56b0df94236fb0389918cb73aaebfec48747263e46b86ba97"
+                    entryPayloadSha256 = "c82bc3684dc087b56b0df94236fb0389918cb73aaebfec48747263e46b86ba97",
+                    // 766f1fa2… has 10,556/10,557 byte-identical entries and differs only by a 4-byte
+                    // JST Javadoc/LineNumberTable shift in net/minecraft/world/level/block/entity/BeaconBlockEntity.class.
+                    additionalEntryPayloadSha256s = setOf(
+                        "766f1fa29da7996ca875eb35a204965d6045b509370633051c57336726eb1742"
+                    )
                 ),
                 candidates = listOf(
                     CandidatePin(
@@ -989,10 +995,11 @@ internal object FlywheelJarJarRuntimeEvidence {
                 failures.add("$label ZIP payload could not be verified: ${it.message}")
                 null
             }
-            if (actualPayloadSha != pin.entryPayloadSha256) {
+            val acceptedPayloadShas = setOf(pin.entryPayloadSha256) + pin.additionalEntryPayloadSha256s
+            if (actualPayloadSha !in acceptedPayloadShas) {
                 failures.add(
                     "$label entry payload SHA-256 drifted: " +
-                        "expected=${pin.entryPayloadSha256} actual=$actualPayloadSha; container=$actualSha"
+                        "expected=${acceptedPayloadShas.joinToString("|")} actual=$actualPayloadSha; container=$actualSha"
                 )
             }
         } else if (actualSha != pin.sha256) {
@@ -1063,6 +1070,7 @@ internal object FlywheelJarJarRuntimeEvidence {
             val classPayloadSha256: String,
             val identicalCommonPayloadSha256: String,
             val rootEntryPayloadSha256: Map<String, String>,
+            val additionalRootEntryPayloadSha256s: Map<String, Set<String>>,
             val candidateInventory: List<String>
         )
 
@@ -1078,6 +1086,9 @@ internal object FlywheelJarJarRuntimeEvidence {
                 rootEntryPayloadSha256 = productionSpec.candidateRoots.mapNotNull { root ->
                     root.artifact.entryPayloadSha256?.let { root.artifact.fileName to it }
                 }.toMap(),
+                additionalRootEntryPayloadSha256s = productionSpec.candidateRoots
+                    .filter { it.artifact.additionalEntryPayloadSha256s.isNotEmpty() }
+                    .associate { it.artifact.fileName to it.artifact.additionalEntryPayloadSha256s },
                 candidateInventory = productionSpec.candidateRoots.flatMap { root ->
                     root.candidates.map { candidate ->
                         "${root.artifact.fileName}|${root.artifact.sha256}|${candidate.coordinate}|" +
@@ -1096,7 +1107,8 @@ internal object FlywheelJarJarRuntimeEvidence {
             selectorVersion: String,
             loaderVersion: String,
             selectedDependencyCount: Int,
-            entryPayloadRootNames: Set<String> = emptySet()
+            entryPayloadRootNames: Set<String> = emptySet(),
+            additionalEntryPayloadShasByRoot: Map<String, Set<String>> = emptyMap()
         ): PreparedSpec {
             val failures = mutableListOf<String>()
             val sourceToml = requireNotNull(readJarEntry(sourceFlywheel, "META-INF/neoforge.mods.toml", failures))
@@ -1113,7 +1125,8 @@ internal object FlywheelJarJarRuntimeEvidence {
                         entryPayloadSha256 = if (root.fileName.toString() in entryPayloadRootNames) {
                             val entries = readZipFile(root)
                             entrySetDigest(entries, entries.keys)
-                        } else null
+                        } else null,
+                        additionalEntryPayloadSha256s = additionalEntryPayloadShasByRoot[root.fileName.toString()].orEmpty()
                     ),
                     metadata.candidates.map { it.asPin() }
                 )
