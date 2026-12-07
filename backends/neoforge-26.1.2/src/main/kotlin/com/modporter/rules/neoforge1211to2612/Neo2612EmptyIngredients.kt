@@ -14,22 +14,39 @@ import java.util.IdentityHashMap
 
 /** Keep the 1.21.1 explicitly empty ingredient distinct from an accidentally empty tag. */
 internal class Neo2612EmptyIngredients(private val project: Path, units: List<CompilationUnit>, private val types: TypeSolver,
-                                     required: Boolean = false, preserveStacks: Boolean = false) {
+                                     required: Boolean = false) {
     private val owner = "net.minecraft.world.item.crafting.Ingredient"
+    private val customIngredientInterface = "net.neoforged.neoforge.common.crafting.ICustomIngredient"
     private val actions = IdentityHashMap<CompilationUnit, MutableList<Pair<Node, () -> Unit>>>()
+    private val claimedCalls = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
     private var used = required
     private var stacksUsed = false
     fun requireEmpty() { used = true }
+    fun ownsCall(call: MethodCallExpr): Boolean = call in claimedCalls
     private val target by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.recipes.LegacyEmptyIngredient" }
     private val stackAdapter by lazy { "${target.substringBeforeLast('.')}.LegacyIngredientStacks" }
-
-    private val blockTagOwner = "com.simibubi.create.foundation.recipe.BlockTagIngredient"
-    private val blockTagUnit = if (preserveStacks) units.singleOrNull {
-        it.primaryType.flatMap { type -> type.fullyQualifiedName }.orElse(null) == blockTagOwner
-    } else null
+    private val customIngredientOwners = mutableListOf<String>()
 
     init {
-        blockTagUnit?.let(::planBlockTagStacks)
+        for (unit in units) {
+            for (declaration in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (declaration.isInterface) continue
+                val implementsCustom = declaration.implementedTypes.any {
+                    it.toString() == customIngredientInterface || it.nameAsString == "ICustomIngredient"
+                } || runCatching {
+                    declaration.resolve().allAncestors.any { it.qualifiedName == customIngredientInterface }
+                }.getOrDefault(false)
+                if (!implementsCustom) continue
+                val stacks = declaration.getMethodsByName("getItems").singleOrNull {
+                    it.parameters.isEmpty() && (it.typeAsString.endsWith("Stream<ItemStack>") ||
+                        it.typeAsString == "java.util.stream.Stream<net.minecraft.world.item.ItemStack>")
+                } ?: continue
+                if (declaration.getMethodsByName("items").isNotEmpty()) continue
+                declaration.fullyQualifiedName.orElse(null)?.let { customIngredientOwners += it }
+                planCustomIngredientStacks(unit, declaration, stacks)
+            }
+        }
+        val preserveStacks = customIngredientOwners.isNotEmpty() || required
         if (preserveStacks) for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString == "of" && call.arguments.size == 1 &&
                 call.scope.map { it.toString() == "Ingredient" || it.toString() == owner }.orElse(false) &&
@@ -40,16 +57,19 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
                     Neo2612Resolution.type(call.getArgument(0), types).describe() == "net.minecraft.world.item.ItemStack") {
                     stacksUsed = true
                     used = true
+                    claimedCalls += call
                     actions.getOrPut(unit) { mutableListOf() } += call to {
                         call.setScope(StaticJavaParser.parseExpression(stackAdapter))
                     }
                 }
             }
             if (call.nameAsString != "getItems" || call.arguments.isNotEmpty() || call.scope.isEmpty) continue
+            if (Neo2612CookingAndIngredientTemplates.isDeferredRepairStackCall(call, types)) continue
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             if (method.declaringType().qualifiedName != owner) continue
             stacksUsed = true
             used = true
+            claimedCalls += call
             actions.getOrPut(unit) { mutableListOf() } += call to {
                 val receiver = call.scope.orElseThrow()
                 val replacement = MethodCallExpr(StaticJavaParser.parseExpression(stackAdapter), "getItems")
@@ -159,20 +179,20 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
         }
     }
 
-    private fun planBlockTagStacks(unit: CompilationUnit) {
-        val declaration = unit.primaryType.orElseThrow() as ClassOrInterfaceDeclaration
-        require(declaration.implementedTypes.any { it.toString() == "net.neoforged.neoforge.common.crafting.ICustomIngredient" })
-        val iterator = declaration.getMethodsByName("dissolve").single().findAll(ForEachStmt::class.java).single()
-        val lookup = iterator.iterable.asMethodCallExpr()
-        require(lookup.nameAsString == "getOrCreateTag" && lookup.scope.orElseThrow().toString() == "BuiltInRegistries.BLOCK" &&
-            lookup.arguments.map(Any::toString) == listOf("tag"))
-        val stacks = declaration.getMethodsByName("getItems").single()
-        require(stacks.parameters.isEmpty() && stacks.typeAsString == "java.util.stream.Stream<net.minecraft.world.item.ItemStack>")
-        val override = stacks.getAnnotationByName("Override").orElseThrow()
-        require(declaration.getMethodsByName("items").isEmpty())
-        actions.getOrPut(unit) { mutableListOf() } += lookup to {
-            lookup.setName("getTagOrEmpty")
-            check(override.remove())
+    private fun planCustomIngredientStacks(
+        unit: CompilationUnit,
+        declaration: ClassOrInterfaceDeclaration,
+        stacks: com.github.javaparser.ast.body.MethodDeclaration
+    ) {
+        val tagLookups = declaration.findAll(MethodCallExpr::class.java).filter { call ->
+            call.nameAsString == "getOrCreateTag" &&
+                call.scope.map { it.toString().endsWith("BuiltInRegistries.BLOCK") }.orElse(false) &&
+                call.arguments.size == 1
+        }
+        val override = stacks.getAnnotationByName("Override").orElse(null)
+        actions.getOrPut(unit) { mutableListOf() } += declaration to {
+            tagLookups.forEach { it.setName("getTagOrEmpty") }
+            override?.let { check(it.remove()) }
             declaration.addMember(StaticJavaParser.parseBodyDeclaration("""
                 @Override
                 public java.util.stream.Stream<net.minecraft.core.Holder<net.minecraft.world.item.Item>> items() {
@@ -234,10 +254,11 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
             val name = qualified.substringAfterLast('.')
             val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
                 .bufferedReader().use { it.readText() }.replace("@PACKAGE@", qualified.substringBeforeLast('.')).replace("@MODID@", mod)
-            val blockTagStackCase = if (blockTagUnit == null) "" else
-                "case $blockTagOwner blocks -> blocks.getItems();"
+            val customCases = customIngredientOwners.joinToString("\n            ") { owner ->
+                "case $owner customStacks -> customStacks.getItems();"
+            }
             project.resolve("src/main/java/${qualified.replace('.', '/')}.java") to
-                source.replace("@BLOCK_TAG_STACK_CASE@", blockTagStackCase)
+                source.replace("@CUSTOM_INGREDIENT_STACK_CASES@", customCases)
         }
     }
 }

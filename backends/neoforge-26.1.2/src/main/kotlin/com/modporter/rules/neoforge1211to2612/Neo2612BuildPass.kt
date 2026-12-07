@@ -39,7 +39,6 @@ class Neo2612BuildPass(
     private val carriedOutputs: Neo2612CarriedOutputs = Neo2612CarriedOutputs()
 ) : ProjectScopedPass {
     private val dependencies = Neo2612Dependencies(context.target.coordinate, candidates)
-    private val createSources = Neo2612CreateSourceSnapshot()
     private val neoGradle = Json { ignoreUnknownKeys = false }.decodeFromString<NeoGradleProfile>(
         requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/neogradle.json")).bufferedReader().use { it.readText() }
     ).also {
@@ -103,8 +102,8 @@ class Neo2612BuildPass(
             val apply = if (kotlinDsl) "apply(from = file(\"$scriptPath\"))" else "apply from: file('$scriptPath')"
             return if (script.lineSequence().any { it.trim() == apply }) script else script.trimEnd() + "\n\n$apply\n"
         }
-        fun wireCreateCatnip(dir: Path, script: String, ponderVersion: String?): String {
-            val build = bundleCreateCatnip(dir, script, ponderVersion)
+        fun wireCatnipSides(dir: Path, script: String, ponderVersion: String?): String {
+            val build = bundleCatnipWithSides(script, ponderVersion)
             if (build == script) return script
             val file = dir.resolve(CATNIP_SCRIPT)
             val content = catnipSideScript()
@@ -112,7 +111,7 @@ class Neo2612BuildPass(
             if (!file.exists()) {
                 edits[file] = content
                 changes += Change(file, 1, "Package Ponder's pinned Catnip dependency with client mixin sides", "", content,
-                    Confidence.HIGH, "neo2612-create-catnip-bundle")
+                    Confidence.HIGH, "neo2612-catnip-bundle")
             }
             return build
         }
@@ -136,9 +135,9 @@ class Neo2612BuildPass(
                                 wireXaeroCompileView(dir, migrated, kotlinDsl)
                             else migrated
                             val nativeBuild = if (!kotlinDsl) {
-                                val devRuns = scopeCreateVanillin(dir, build)
-                                val slimArchive = retireCreateSlimRefmap(dir, devRuns)
-                                wireCreateCatnip(dir, slimArchive, dependencyPlan.finalProperties["ponder_version"])
+                                val devRuns = scopeVanillinRuntime(build)
+                                val slimArchive = retireNullRefmap(devRuns)
+                                wireCatnipSides(dir, slimArchive, dependencyPlan.finalProperties["ponder_version"])
                             } else build
                             relaxMigratedCompilerWarnings(
                                 wireNeoGradleRuntime(dir, Neo2612Packaging.migrate(nativeBuild, kotlinDsl), kotlinDsl)
@@ -292,18 +291,18 @@ class Neo2612BuildPass(
         return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors, notes = reported)
     }
 
-    /** Vanillin is a development renderer and embeds Flywheel, which Create already supplies to datagen. */
-    private fun scopeCreateVanillin(project: Path, script: String): String {
+    /** Vanillin is a development renderer and embeds Flywheel, which the mod already supplies to datagen. */
+    private fun scopeVanillinRuntime(script: String): String {
         val coordinate = "\"dev.engine-room.vanillin:vanillin-neoforge:\${vanillin_version}\""
         val runtime = "runtimeOnly($coordinate)"
-        if (runtime !in script || !createSources.matches(project)) return script
+        if (runtime !in script || "dev.engine-room.flywheel:" !in script) return script
         val code = SourceMask.mask(script)
-        val declaration = Regex(Regex.escape(runtime)).findAll(script).single { code.startsWith("runtimeOnly(", it.range.first) }
-        val dependenciesStart = blocks(script, listOf("dependencies")).single { declaration.range.first in it }.first
-        val data = blocks(script, listOf("neoForge", "runs", "data")).single()
-        require(Regex("""\bclientData\s*\(""").containsMatchIn(code.substring(data))) {
-            "The audited Create data run no longer uses ModDevGradle's client data configuration"
-        }
+        val declaration = Regex(Regex.escape(runtime)).findAll(script).singleOrNull { code.startsWith("runtimeOnly(", it.range.first) }
+            ?: return script
+        val dependenciesStart = blocks(script, listOf("dependencies")).singleOrNull { declaration.range.first in it }?.first
+            ?: return script
+        val data = blocks(script, listOf("neoForge", "runs", "data")).singleOrNull() ?: return script
+        if (!Regex("""\bclientData\s*\(""").containsMatchIn(code.substring(data))) return script
         val configuration = """
             def modporterVanillinRuntime = configurations.create("modporterVanillinRuntime") {
                 canBeResolved = false
@@ -320,28 +319,28 @@ class Neo2612BuildPass(
             .replaceRange(dependenciesStart, dependenciesStart, configuration.replace("\n", newline) + newline + newline)
     }
 
-    /** The converted Create build has no refmap producer, but its slim archive still references the null provider. */
-    private fun retireCreateSlimRefmap(project: Path, script: String): String {
-        if ("from(refmap)" !in script || !createSources.matches(project)) return script
+    /** A build without a refmap producer cannot pass an unassigned refmap Provider into its slim archive. */
+    private fun retireNullRefmap(script: String): String {
+        if ("from(refmap)" !in script) return script
         val code = SourceMask.mask(script)
-        val declaration = Regex("""(?m)^Provider<RegularFile> refmap[ \t]*\r?\n""").findAll(code).single()
-        val archiveInput = Regex("""(?m)^[ \t]+from\(refmap\)[ \t]*\r?\n""").findAll(code).single()
+        val declaration = Regex("""(?m)^Provider<RegularFile> refmap[ \t]*\r?\n""").findAll(code).singleOrNull() ?: return script
+        val archiveInput = Regex("""(?m)^[ \t]+from\(refmap\)[ \t]*\r?\n""").findAll(code).singleOrNull() ?: return script
         require(declaration.range.last < archiveInput.range.first && Regex("""\brefmap\b""").findAll(code).count() == 2) {
-            "Create's legacy refmap is assigned or used outside the slim archive; its producer needs an explicit migration"
+            "Legacy refmap is assigned or used outside the slim archive; its producer needs an explicit migration"
         }
         return script.removeRange(archiveInput.range).removeRange(declaration.range)
     }
 
     /** Ponder 26.1.2 declares Catnip as a required mod. ModDev's Jar-in-Jar does not package its Gradle transitives. */
-    private fun bundleCreateCatnip(project: Path, script: String, ponderVersion: String?): String {
-        val ponder = "jarJar(implementation(\"${Neo2612CreateSourceSnapshot.PONDER_MODULE}:\${ponder_version}\"))"
-        if (ponder !in script || !createSources.matches(project)) return script
-        require("${Neo2612CreateSourceSnapshot.PONDER_MODULE}:$ponderVersion" == Neo2612CreateSourceSnapshot.TARGET_PONDER) {
-            "The pinned Create Catnip bundle needs the audited target Ponder version"
+    private fun bundleCatnipWithSides(script: String, ponderVersion: String?): String {
+        val ponder = "jarJar(implementation(\"${Neo2612LibraryApiSurfaces.PONDER_MODULE}:\${ponder_version}\"))"
+        if (ponder !in script) return script
+        require("${Neo2612LibraryApiSurfaces.PONDER_MODULE}:$ponderVersion" == Neo2612LibraryApiSurfaces.TARGET_PONDER) {
+            "The pinned Catnip bundle needs the audited target Ponder version"
         }
-        val coordinate = Neo2612CreateSourceSnapshot.TARGET_CATNIP
+        val coordinate = Neo2612LibraryApiSurfaces.TARGET_CATNIP
         require(dependencies.selectsUpstream(coordinate.substringBeforeLast(':'), coordinate)) {
-            "The pinned Create Catnip bundle needs Ponder's audited Catnip version"
+            "The pinned Catnip bundle needs Ponder's audited Catnip version"
         }
         val code = SourceMask.mask(script)
         val line = Regex("(?m)^([ \\t]*)${Regex.escape(ponder)}[ \\t]*(?=\\r?$)").findAll(script)
@@ -349,7 +348,7 @@ class Neo2612BuildPass(
         val dependenciesStart = blocks(script, listOf("dependencies")).single { line.range.first in it }.first
         val replacement = """
             jarJar(implementation(project.modporterCatnip))
-            jarJar(implementation("${Neo2612CreateSourceSnapshot.PONDER_MODULE}:${'$'}{ponder_version}") {
+            jarJar(implementation("${Neo2612LibraryApiSurfaces.PONDER_MODULE}:${'$'}{ponder_version}") {
                 exclude group: "net.createmod.catnip", module: "catnip-neoforge"
             })
         """.trimIndent()
@@ -362,12 +361,12 @@ class Neo2612BuildPass(
     private fun catnipSideScript(): String {
         fun resource(name: String) = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name"))
             .bufferedReader().use { it.readText() }
-        val coordinate = Neo2612CreateSourceSnapshot.TARGET_CATNIP
-        val evidence = Json.parseToJsonElement(resource("create-ponder-catnip-type-relocations.json")).jsonObject
+        val coordinate = Neo2612LibraryApiSurfaces.TARGET_CATNIP
+        val evidence = Json.parseToJsonElement(resource("ponder-catnip-type-relocations.json")).jsonObject
         val hash = evidence.getValue("targetModules").jsonObject.getValue(coordinate.substringBeforeLast(':')).jsonPrimitive.content
         val version = coordinate.substringAfterLast(':')
         require(hash.matches(Regex("[0-9a-f]{64}")) && evidence.getValue("targetVersion").jsonPrimitive.content == version)
-        return resource("create-catnip-sides.gradle.template").replace("@CATNIP_COORDINATE@", coordinate)
+        return resource("catnip-sides.gradle.template").replace("@CATNIP_COORDINATE@", coordinate)
             .replace("@CATNIP_VERSION@", version).replace("@CATNIP_SHA256@", hash)
     }
 
@@ -473,7 +472,7 @@ class Neo2612BuildPass(
     /**
      * The source Java level a build script sets for the game's compile and its configurations' JVM attribute: the toolchain
      * (`JavaLanguageVersion.of(n)`), `JavaVersion.VERSION_n` and the JavaCompile release. Every Gradle script of the build gets
-     * it, not only the root and mod module scripts: a script they apply (Create's `gradle/java.gradle`, `apply(from:
+     * it, not only the root and mod module scripts: a script they apply (e.g., `gradle/java.gradle`, `apply(from:
      * "./gradle/java.gradle")`, sets `java.toolchain.languageVersion = JavaLanguageVersion.of(21)` and `it.options.release = 21`)
      * otherwise leaves the project at Java 21, whose runtimeClasspath then asks for libraries compatible with JVM 21 and
      * cannot take 26.1.2 libraries published for Java 25 (Ponder, catnip, Flywheel, NeoForge itself).

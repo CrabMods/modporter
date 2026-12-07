@@ -1,10 +1,10 @@
 001-header.ktfrag
-002-cumulus-menu-definition-migration-uses-executable-registry-evidence.ktfrag
-003-constructor-helper-delegates-to-executable-scanner.ktfrag
-004-removed-tag-manager-migration-uses-executable-source-evidence-and-preser.ktfrag
-005-structural-nested-class-replacement-helper-uses-executable-source-eviden.ktfrag
-006-player-clone-capability-lifecycle-migration-uses-executable-method-evide.ktfrag
-007-registry-object-reflection-migration-uses-executable-source-evidence.ktfrag
+002-cumulus-panorama-migration-uses-resolved-mod-id-expression-namespace.ktfrag
+003-offset-invocation-argument-helper-delegates-to-executable-scanner.ktfrag
+004-condition-serializer-codec-migrations-use-executable-structure.ktfrag
+005-structural-method-body-replacement-helper-uses-executable-source-evidenc.ktfrag
+006-entity-capability-optional-chain-migration-uses-executable-source-eviden.ktfrag
+007-record-codec-builder-witness-migration-uses-executable-source-evidence.ktfrag
 008-registry-object-wildcard-holder-migration-uses-executable-source-evidenc.ktfrag
 009-loot-table-registry-migrations-do-not-use-class-name-suffix-inference.ktfrag
 010-placement-ban-display-biome-migration-uses-executable-receiver-evidence.ktfrag

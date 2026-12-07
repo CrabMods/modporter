@@ -10,6 +10,7 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.UnknownType
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedMethodLikeDeclaration
+import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserMethodDeclaration
 import com.modporter.dependencies.PortCandidateCatalog
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.neoforge.ResolvedSourceModule
@@ -103,9 +104,7 @@ internal object ClientContracts {
 
 /** The common strict transport for external linked manifests and a library's own in-memory manifest. */
 private object ClientContractTransport {
-    private const val WINDOW_GEN = "com.simibubi.create.foundation.data.WindowGen"
-    private const val PALETTE_BLOCKS = "com.simibubi.create.content.decoration.palettes.AllPaletteBlocks"
-    private const val BUILDER_TRANSFORMERS = "com.simibubi.create.foundation.data.BuilderTransformers"
+    private const val LAYER_SUPPLIER = "Supplier<Supplier<RenderType>>"
 
     private fun table(manifests: List<ClientContractManifest>, kind: String, select: (ClientContractManifest) -> String?): String {
         val tables = manifests.mapNotNull(select).distinct()
@@ -151,53 +150,148 @@ private object ClientContractTransport {
         return ClientContracts.FACTORIES[factory]
     }
 
-    /** The pinned Create source forwards these suppliers without evaluating them in its window builders. */
-    private val windowLayerParameters = mapOf(
-        ("randomisedWindowBlock" to 5) to 2,
-        ("customWindowBlock" to 6) to 3,
-        ("woodenWindowBlock" to 4) to 2,
-        ("windowBlock" to 8) to 3,
-        ("connectedGlassPane" to 8) to 6,
-        ("customWindowPane" to 4) to 3,
-        ("woodenWindowPane" to 3) to 2,
-        ("standardGlassPane" to 5) to 4,
-        ("glassPane" to 9) to 5
-    )
+    private fun resolveProjectCallee(call: MethodCallExpr, units: Collection<CompilationUnit>, types: TypeSolver): MethodDeclaration? {
+        (runCatching { Neo2612Resolution.method(call, types) }.getOrNull() as? JavaParserMethodDeclaration)
+            ?.wrappedNode?.let { return it }
+        val unit = call.findCompilationUnit().orElse(null) ?: return null
+        val scope = call.scope.orElse(null)
+        val candidates: List<ClassOrInterfaceDeclaration> = when {
+            scope == null -> {
+                val enclosing = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val staticImports = unit.imports.filter { it.isStatic }.mapNotNull { imp ->
+                    if (!imp.isAsterisk && imp.nameAsString.substringAfterLast('.') != call.nameAsString) return@mapNotNull null
+                    val ownerFqn = if (imp.isAsterisk) imp.nameAsString else imp.nameAsString.substringBeforeLast('.')
+                    units.asSequence().flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java).asSequence() }
+                        .firstOrNull { it.fullyQualifiedName.orElse(null) == ownerFqn }
+                }
+                listOfNotNull(enclosing) + staticImports
+            }
+            scope is NameExpr -> {
+                val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+                val imported = unit.imports.firstOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == scope.nameAsString }
+                    ?.nameAsString
+                val fqn = imported ?: if (pkg.isNotEmpty()) "$pkg.${scope.nameAsString}" else scope.nameAsString
+                units.asSequence().flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java).asSequence() }
+                    .filter { it.fullyQualifiedName.orElse(null) == fqn || (imported == null && it.nameAsString == scope.nameAsString && it.findCompilationUnit().flatMap { u -> u.packageDeclaration }.map { p -> p.nameAsString }.orElse("") == pkg) }
+                    .toList()
+            }
+            else -> emptyList()
+        }
+        return candidates.asSequence()
+            .flatMap { it.methods.asSequence() }
+            .singleOrNull { it.nameAsString == call.nameAsString && it.parameters.size == call.arguments.size }
+    }
 
-    private fun windowLayers(unit: CompilationUnit, owner: String, table: String,
-                             layers: Neo2612BlockLayers): List<() -> Unit> {
+    private fun forwardsLayerParameter(method: MethodDeclaration, paramIndex: Int,
+                                       byName: Map<String, List<ClientContractEntry>>,
+                                       units: Collection<CompilationUnit>, types: TypeSolver,
+                                       seen: java.util.IdentityHashMap<MethodDeclaration, MutableSet<Int>>): Boolean {
+        val param = method.parameters.getOrNull(paramIndex) ?: return false
+        if (param.type.asString().replace(" ", "") != LAYER_SUPPLIER) return false
+        val body = method.body.orElse(null) ?: return false
+        val seenParams = seen.getOrPut(method) { hashSetOf() }
+        if (!seenParams.add(paramIndex)) return false
+        val uses = body.findAll(NameExpr::class.java).filter { use ->
+            use.nameAsString == param.nameAsString &&
+                use.findAncestor(VariableDeclarator::class.java).map { it.nameAsString != param.nameAsString }.orElse(true)
+        }
+        if (uses.isEmpty()) return false
+        return uses.all { use ->
+            val call = use.parentNode.orElse(null) as? MethodCallExpr ?: return@all false
+            val argIndex = call.arguments.indexOfFirst { it === use }
+            if (argIndex < 0) return@all false
+            val entry = byName[call.nameAsString]?.let { entryOf(call, it, types) }
+            if (entry != null) return@all entry.kind == "blockLayer" && entry.parameter == argIndex
+            val callee = resolveProjectCallee(call, units, types) ?: return@all false
+            forwardsLayerParameter(callee, argIndex, byName, units, types, seen)
+        }
+    }
+
+    private fun forwardsLayerLocal(variable: VariableDeclarator, byName: Map<String, List<ClientContractEntry>>,
+                                   units: Collection<CompilationUnit>, types: TypeSolver): Boolean {
+        if (variable.type.asString().replace(" ", "") != LAYER_SUPPLIER) return false
+        val init = variable.initializer.orElse(null) ?: return false
+        if (constantLayer(init) == null) return false
+        val method = variable.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        val body = method.body.orElse(null) ?: return false
+        val uses = body.findAll(NameExpr::class.java).filter { it.nameAsString == variable.nameAsString }
+        if (uses.isEmpty()) return false
+        return uses.all { use ->
+            val call = use.parentNode.orElse(null) as? MethodCallExpr ?: return@all false
+            val argIndex = call.arguments.indexOfFirst { it === use }
+            if (argIndex < 0) return@all false
+            val entry = byName[call.nameAsString]?.let { entryOf(call, it, types) }
+            if (entry != null) return@all entry.kind == "blockLayer" && entry.parameter == argIndex
+            val callee = resolveProjectCallee(call, units, types) ?: return@all false
+            forwardsLayerParameter(callee, argIndex, byName, units, types, java.util.IdentityHashMap())
+        }
+    }
+
+    private fun forwardingLayerMethods(unit: CompilationUnit, table: String, layers: Neo2612BlockLayers,
+                                       byName: Map<String, List<ClientContractEntry>>,
+                                       units: Collection<CompilationUnit>,
+                                       types: TypeSolver): Pair<Set<Node>, List<() -> Unit>> {
         val actions = mutableListOf<() -> Unit>()
+        // Identity-backed: JavaParser Node.equals ignores parentNode, which would collapse same-typed `renderType` parameters across methods.
+        val retyped = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Node, Boolean>())
         fun migrate(argument: Expression) {
-            val layer = requireNotNull(constantLayer(argument)) { "Unsupported source window layer supplier: $argument" }
+            val layer = requireNotNull(constantLayer(argument)) { "Unsupported source layer supplier: $argument" }
             layers.link(table, layer, null)
             actions += {
                 check(argument.replace(StaticJavaParser.parseExpression("() -> () -> $table.Layer.$layer"))) {
-                    "Window layer supplier was detached before transport: $argument"
+                    "Layer supplier was detached before transport: $argument"
                 }
             }
         }
         fun retype(declaration: Node) {
             val type = ClientContracts.declaredType(declaration)
-            require(type.asString() == "Supplier<Supplier<RenderType>>") { "Unexpected source window layer declaration: $declaration" }
             actions += { ClientContracts.retype(declaration, "RenderType", "$table.Layer", type) }
+            retyped += declaration
         }
-        if (owner == WINDOW_GEN) {
-            for (method in unit.findAll(MethodDeclaration::class.java)) {
-                val index = windowLayerParameters[method.nameAsString to method.parameters.size] ?: continue
-                retype(method.getParameter(index))
+        for (method in unit.findAll(MethodDeclaration::class.java)) {
+            for (index in method.parameters.indices) {
+                if (forwardsLayerParameter(method, index, byName, units, types, java.util.IdentityHashMap())) retype(method.getParameter(index))
             }
-            val local = unit.findAll(VariableDeclarator::class.java).single { it.nameAsString == "renderType" }
-            retype(local)
-            migrate(local.initializer.orElseThrow())
+        }
+        for (variable in unit.findAll(VariableDeclarator::class.java)) {
+            if (forwardsLayerLocal(variable, byName, units, types)) {
+                retype(variable)
+                migrate(variable.initializer.orElseThrow())
+            }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
-            val index = windowLayerParameters[call.nameAsString to call.arguments.size] ?: continue
-            val argument = call.getArgument(index)
-            if (owner == WINDOW_GEN && (argument as? NameExpr)?.nameAsString == "renderType") continue
-            migrate(argument)
+            if (call.arguments.none { it is LambdaExpr && constantLayer(it) != null }) continue
+            if (byName[call.nameAsString]?.let { entryOf(call, it, types) } != null) continue
+            val callee = resolveProjectCallee(call, units, types) ?: continue
+            for (index in call.arguments.indices) {
+                val argument = call.getArgument(index)
+                if (argument !is LambdaExpr) continue
+                if (forwardsLayerParameter(callee, index, byName, units, types, java.util.IdentityHashMap())) migrate(argument)
+            }
         }
-        actions += { ClientContracts.dropUnused(unit, setOf("RenderType")) }
-        return actions
+        return retyped to actions
+    }
+
+    private fun transformerBlocks(root: MethodCallExpr, units: Collection<CompilationUnit>, types: TypeSolver): List<String> {
+        val method = root.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return emptyList()
+        val ownerFqn = method.findAncestor(ClassOrInterfaceDeclaration::class.java)
+            .flatMap { it.fullyQualifiedName }.orElse(null) ?: return emptyList()
+        val paths = mutableListOf<String>()
+        for (candidate in units) {
+            for (transform in candidate.findAll(MethodCallExpr::class.java)) {
+                if (transform.nameAsString != "transform" || transform.arguments.size != 1) continue
+                val arg = transform.getArgument(0) as? MethodCallExpr ?: continue
+                if (arg.nameAsString != method.nameAsString || arg.arguments.size != method.parameters.size) continue
+                val resolvedOwner = runCatching { Neo2612Resolution.method(arg, types).declaringType().qualifiedName }.getOrNull()
+                    ?: resolveProjectCallee(arg, units, types)
+                        ?.findAncestor(ClassOrInterfaceDeclaration::class.java)
+                        ?.flatMap { it.fullyQualifiedName }
+                        ?.orElse(null)
+                if (resolvedOwner != ownerFqn) continue
+                blockName(transform)?.let { paths += it }
+            }
+        }
+        return paths.distinct()
     }
 
     /**
@@ -226,17 +320,15 @@ private object ClientContractTransport {
     fun plan(project: Path, unit: CompilationUnit, visuals: Neo2612ItemVisuals?, layers: Neo2612BlockLayers,
              colors: Neo2612BlockColors, types: TypeSolver, manifests: List<ClientContractManifest>,
              kinds: Set<String> = setOf("itemColor", "blockColor", "blockLayer", "fluidLayer"),
-             createSnapshot: Neo2612CreateSourceSnapshot? = null,
+             units: Collection<CompilationUnit> = emptyList(),
              sourceSetOwner: (() -> Neo2612GeneratedMixins.Owner)? = null): List<() -> Unit> {
         if (manifests.isEmpty()) return emptyList()
         val actions = mutableListOf<() -> Unit>()
-        val owner = unit.types.singleOrNull()?.fullyQualifiedName?.orElse(null)
-        val pinnedWindowLayers = "blockLayer" in kinds && (owner == WINDOW_GEN || owner == PALETTE_BLOCKS) &&
-            createSnapshot?.matches(project) == true
-        if (pinnedWindowLayers) {
-            actions += windowLayers(unit, requireNotNull(owner), table(manifests, "block layer") { it.blockLayers }, layers)
-        }
         val byName = manifests.flatMap { it.entries }.filter { it.kind in kinds }.groupBy { it.method }
+        val (retypedForwarders, forwardActions) = if ("blockLayer" in kinds && manifests.any { it.blockLayers != null }) {
+            forwardingLayerMethods(unit, table(manifests, "block layer") { it.blockLayers }, layers, byName, units, types)
+        } else emptySet<Node>() to emptyList()
+        actions += forwardActions
         val layerCalls = mutableListOf<Pair<MethodCallExpr, String>>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val named = byName[call.nameAsString] ?: continue
@@ -258,7 +350,14 @@ private object ClientContractTransport {
                 }
                 "blockLayer" -> {
                     val argument = call.getArgument(entry.parameter)
-                    if (pinnedWindowLayers && owner == WINDOW_GEN && (argument as? NameExpr)?.nameAsString == "renderType") continue
+                    if (argument is NameExpr) {
+                        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                        if (method != null && retypedForwarders.any {
+                                it.findAncestor(MethodDeclaration::class.java).orElse(null) === method &&
+                                    ((it as? Parameter)?.nameAsString == argument.nameAsString ||
+                                        (it as? VariableDeclarator)?.nameAsString == argument.nameAsString)
+                            }) continue
+                    }
                     val layer = constantLayer(argument)
                         ?: throw IllegalArgumentException("Library block render layer is not a constant 1.21.1 chunk type with a 26.1.2 pipeline counterpart: $call")
                     val table = table(manifests, "block layer") { it.blockLayers }
@@ -272,16 +371,18 @@ private object ClientContractTransport {
         for ((root, chain) in layerCalls.groupBy { chainRoot(it.first) }) {
             val distinct = chain.map { it.second }.toSet()
             if (distinct.size == 1) continue
-            val copycat = owner == BUILDER_TRANSFORMERS &&
-                root.findAncestor(MethodDeclaration::class.java).orElse(null)?.nameAsString == "copycat" &&
-                distinct == ClientContracts.FACTORIES.values.toSet() && chain.size == distinct.size &&
-                Neo2612ModMetadata.modIdOrNull(project) == "create" && createSnapshot?.matches(project) == true
-            require(copycat) {
+            val modId = Neo2612ModMetadata.modIdOrNull(project)
+            val allFour = distinct == ClientContracts.FACTORIES.values.toSet() && chain.size == distinct.size && modId != null
+            val discoveredBlocks = if (allFour) {
+                blockName(chain.first().first)?.let(::listOf) ?: transformerBlocks(root, units, types)
+            } else emptyList()
+            require(allFour && discoveredBlocks.isNotEmpty()) {
                 "A 1.21.1 block with several chunk render layers (${distinct.joinToString()}) has no single 26.1.2 layer; it needs a per-quad layer contract: ${root.toString().take(240)}"
             }
-            // These are the two registrations calling this transformer in the pinned source. Both install a CopycatModel.
-            layers.requirePerQuadModel("create:copycat_step")
-            layers.requirePerQuadModel("create:copycat_panel")
+            discoveredBlocks.forEach { blockPath -> layers.requirePerQuadModel("$modId:$blockPath") }
+        }
+        if (forwardActions.isNotEmpty() || layerCalls.isNotEmpty()) {
+            actions += { ClientContracts.dropUnused(unit, setOf("RenderType")) }
         }
         // 1.21.1 ItemColor implementations and references become the linked library's interface, when a linked library
         // declares an item colour table; without one they are the mod's own (Neo2612ProjectItemColors).
@@ -636,7 +737,6 @@ class Neo2612LinkedClientContracts(private val candidates: PortCandidateCatalog,
                                    private val modules: () -> List<ResolvedSourceModule>) {
     private var cache: Pair<Set<String>, List<ClientContractManifest>>? = null
     private var librariesCache: Pair<Set<String>, List<Pair<List<String>, java.nio.file.Path>>>? = null
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
 
     fun manifests(): List<ClientContractManifest> {
         val keys = modules().map { it.key }.toSet()
@@ -688,8 +788,8 @@ class Neo2612LinkedClientContracts(private val candidates: PortCandidateCatalog,
     fun datagenContracts(): List<DatagenContractEntry> = DatagenContracts.linked(candidates, target, modules()).flatMap { it.entries }
 
     fun plan(project: Path, unit: CompilationUnit, visuals: Neo2612ItemVisuals?, layers: Neo2612BlockLayers,
-             colors: Neo2612BlockColors, types: TypeSolver): List<() -> Unit> {
+             colors: Neo2612BlockColors, types: TypeSolver, units: Collection<CompilationUnit> = emptyList()): List<() -> Unit> {
         if (ClientContracts.isLibrary(project)) return emptyList()
-        return ClientContractTransport.plan(project, unit, visuals, layers, colors, types, manifests(), createSnapshot = createSnapshot)
+        return ClientContractTransport.plan(project, unit, visuals, layers, colors, types, manifests(), units = units)
     }
 }

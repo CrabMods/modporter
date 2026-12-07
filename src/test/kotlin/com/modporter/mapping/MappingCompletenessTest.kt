@@ -411,7 +411,24 @@ class MappingCompletenessTest {
             "ModPorterScepterRepairRecipe",
             "_scepter",
             "FermenterRecipe",
-            "DistillerRecipe"
+            "DistillerRecipe",
+            "com.aetherteam.aether",
+            "aether.mixins.json",
+            "aether:stripping",
+            "AetherData",
+            "AetherLoot",
+            "AltarRepairRecipe",
+            "legacy-aether",
+            "LegacyAether",
+            "instantworldmirror",
+            "InstantWorldMirror",
+            "beyondtheveil",
+            "BeyondTheVeil",
+            "starmeowcraft",
+            "StarMeowCraft",
+            "rawchickenneg",
+            "com.sk89q.worldedit",
+            "create.mixins.json"
         )
 
         val offenders = scannedRoots

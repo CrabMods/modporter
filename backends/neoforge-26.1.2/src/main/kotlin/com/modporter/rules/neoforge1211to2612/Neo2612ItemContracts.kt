@@ -17,8 +17,6 @@ internal object Neo2612ItemContracts {
     private const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
     private const val HOLDER = "net.minecraft.world.InteractionResultHolder"
     private const val HOLDER_STACK = "net.minecraft.world.InteractionResultHolder<net.minecraft.world.item.ItemStack>"
-    private const val BLAZE_BURNER = "com.simibubi.create.content.processing.burner.BlazeBurnerBlock"
-    private const val ARM_POINTS = "com.simibubi.create.content.kinetics.mechanicalArm.AllArmInteractionPointTypes"
     private val INTERACTION = listOf("net.minecraft.world.level.Level", "net.minecraft.world.entity.player.Player", "net.minecraft.world.InteractionHand")
     val EQUIPMENT_SWAP_ARGUMENTS = listOf(ITEM) + INTERACTION
 
@@ -46,53 +44,134 @@ internal object Neo2612ItemContracts {
             }
         }
 
-    /** These Create helpers return a holder to use(), while useOn() reads its result alone. */
-    fun retainedCreateProducers(project: Path, units: List<CompilationUnit>): Set<String> {
-        val names = mapOf("com.simibubi.create.content.logistics.box.PackageItem" to "open",
-            "com.simibubi.create.content.trains.track.TrackBlockItem" to "clearSelection")
-        val owners = units.flatMap { it.types }.filter { it.fullyQualifiedName.orElse(null) in names }
-        if (owners.size != names.size || !Neo2612CreateSourceSnapshot().matches(project)) return emptySet()
-        return owners.map { owner ->
-            val declaration = owner.getMethodsByName(names.getValue(owner.fullyQualifiedName.orElseThrow())).single().resolve()
-            require(declaration.returnType.describe() == HOLDER_STACK) { "Retained interaction holder changed: ${declaration.qualifiedSignature}" }
-            declaration.qualifiedSignature
-        }.toSet()
+    /** Helpers returning a holder to use() while also exposing getResult() / getObject() reads on callers. */
+    fun retainedProducers(units: List<CompilationUnit>): Set<String> {
+        val autoProducers = producers(units)
+        val candidates = linkedMapOf<String, MethodDeclaration>()
+        for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
+            if (method.body.isEmpty || method.nameAsString == "use") continue
+            if (!method.type.toString().contains("InteractionResultHolder")) continue
+            val resolved = runCatching { method.resolve() }.getOrNull() ?: continue
+            if (resolved.returnType.describe() != HOLDER_STACK) continue
+            val sig = resolved.qualifiedSignature
+            if (sig in autoProducers) continue
+            val returns = method.findAll(ReturnStmt::class.java)
+            if (returns.isEmpty()) continue
+            val allDirectRetainedCalls = returns.all { ret ->
+                when (val expr = ret.expression.orElse(null)) {
+                    is MethodCallExpr -> expr.nameAsString in setOf("success", "consume", "sidedSuccess") &&
+                        runCatching { expr.resolve().declaringType().qualifiedName }.getOrNull() == HOLDER
+                    is ObjectCreationExpr -> holderConstant(expr) in setOf("SUCCESS", "CONSUME")
+                    else -> false
+                }
+            }
+            if (!allDirectRetainedCalls) continue
+            candidates[sig] = method
+        }
+        if (candidates.isEmpty()) return emptySet()
+        val names = candidates.values.map { it.nameAsString }.toSet()
+        for (unit in units) for (ref in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier in names }) {
+            val sig = runCatching { ref.resolve().qualifiedSignature }.getOrNull()
+            if (sig != null) candidates.remove(sig)
+        }
+        val used = mutableSetOf<String>()
+        for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in names }) {
+            val sig = runCatching { call.resolve().qualifiedSignature }.getOrNull() ?: continue
+            if (sig !in candidates) continue
+            val parent = call.parentNode.orElse(null)
+            val readsResult = parent is MethodCallExpr && parent.scope.orElse(null) === call && parent.nameAsString == "getResult" && parent.arguments.isEmpty()
+            val returnsFromUse = parent is ReturnStmt &&
+                (parent.findAncestor(MethodDeclaration::class.java).orElse(null)?.let(::itemUse) == true)
+            if (parent is ExpressionStmt || readsResult || returnsFromUse) {
+                used += sig
+            } else {
+                candidates.remove(sig)
+            }
+        }
+        return used.intersect(candidates.keys)
     }
 
-    /** The burner returns the exact fuel remainder and a SUCCESS/FAIL marker to its block and mechanical-arm callers. */
-    fun createFuelHolder(unit: CompilationUnit, types: TypeSolver, pinnedCreate: Boolean,
-                         results: Neo2612ItemUseResults): List<() -> Unit> {
-        if (!pinnedCreate) return emptyList()
-        val owner = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)
-        if (owner != BLAZE_BURNER && owner != ARM_POINTS) return emptyList()
-        val imported = unit.imports.single { !it.isStatic && !it.isAsterisk && it.nameAsString == HOLDER }
-        val local = unit.findAll(VariableDeclarator::class.java).single { variable ->
-            val call = variable.initializer.orElse(null) as? MethodCallExpr
-            call?.nameAsString == "tryInsert" && call.arguments.size == 7 &&
-                Neo2612Resolution.method(call, types).declaringType().qualifiedName == BLAZE_BURNER &&
-                variable.type.resolve().describe() == HOLDER_STACK
+    /** Static helper methods returning InteractionResultHolder<ItemStack> whose callers bind them to local holder variables. */
+    fun retainedStaticHolders(
+        unit: CompilationUnit,
+        units: List<CompilationUnit>,
+        types: TypeSolver,
+        results: Neo2612ItemUseResults
+    ): List<() -> Unit> {
+        val staticCandidates = linkedMapOf<String, MethodDeclaration>()
+        for (u in units) for (method in u.findAll(MethodDeclaration::class.java)) {
+            if (!method.isStatic || method.body.isEmpty || method.nameAsString == "use") continue
+            if (!method.type.toString().contains("InteractionResultHolder")) continue
+            val resolved = runCatching { method.resolve() }.getOrNull() ?: continue
+            if (resolved.returnType.describe() != HOLDER_STACK) continue
+            val returns = method.findAll(ReturnStmt::class.java)
+            if (returns.isEmpty()) continue
+            val allHolderFactories = returns.all { ret ->
+                val call = ret.expression.orElse(null) as? MethodCallExpr ?: return@all false
+                call.arguments.size == 1 && call.nameAsString in setOf("success", "fail", "consume", "pass") &&
+                    runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() == HOLDER
+            }
+            if (!allHolderFactories) continue
+            staticCandidates[resolved.qualifiedSignature] = method
         }
+        if (staticCandidates.isEmpty()) return emptyList()
+        val names = staticCandidates.values.map { it.nameAsString }.toSet()
+        val matchedSignatures = mutableSetOf<String>()
+        for (u in units) for (variable in u.findAll(VariableDeclarator::class.java)) {
+            val call = variable.initializer.orElse(null) as? MethodCallExpr ?: continue
+            if (call.nameAsString !in names) continue
+            if (runCatching { variable.type.resolve().describe() }.getOrNull() != HOLDER_STACK) continue
+            val sig = runCatching { Neo2612Resolution.method(call, types).qualifiedSignature }.getOrNull() ?: continue
+            if (sig in staticCandidates) matchedSignatures += sig
+        }
+        if (matchedSignatures.isEmpty()) return emptyList()
+
+        val actions = mutableListOf<() -> Unit>()
+        var usesRetained = false
         val holder = results.retainHolder()
-        val actions = mutableListOf<() -> Unit>({ local.setType(holder); imported.remove() })
-        if (owner == BLAZE_BURNER) {
-            val method = unit.primaryType.orElseThrow().getMethodsByName("tryInsert").single()
-            require(method.isStatic && method.type.resolve().describe() == HOLDER_STACK)
-            val returns = method.findAll(ReturnStmt::class.java).map { it.expression.orElseThrow().asMethodCallExpr() }
-            require(returns.size == 6)
-            for (call in returns) {
+        for (variable in unit.findAll(VariableDeclarator::class.java)) {
+            val call = variable.initializer.orElse(null) as? MethodCallExpr ?: continue
+            if (call.nameAsString !in names) continue
+            if (runCatching { variable.type.resolve().describe() }.getOrNull() != HOLDER_STACK) continue
+            val sig = runCatching { Neo2612Resolution.method(call, types).qualifiedSignature }.getOrNull() ?: continue
+            if (sig !in matchedSignatures) continue
+            usesRetained = true
+            actions += { variable.setType(holder); Unit }
+        }
+        for (method in unit.findAll(MethodDeclaration::class.java)) {
+            val sig = runCatching { method.resolve().qualifiedSignature }.getOrNull() ?: continue
+            if (sig !in matchedSignatures) continue
+            usesRetained = true
+            val returns = method.findAll(ReturnStmt::class.java).map { it.expression.orElseThrow() }
+            for (expr in returns) {
+                if (expr is ObjectCreationExpr) {
+                    actions += {
+                        val replacement = ObjectCreationExpr().setType(holder)
+                            .addArgument(expr.getArgument(0).clone()).addArgument(expr.getArgument(1).clone())
+                        check(expr.replace(replacement)) { "Static holder constructor was detached: $expr" }
+                    }
+                    continue
+                }
+                val call = expr.asMethodCallExpr()
                 val result = when (call.nameAsString) {
                     "success" -> "SUCCESS"
                     "fail" -> "FAIL"
-                    else -> error("Unexpected Create fuel result: $call")
+                    "consume" -> "CONSUME"
+                    "pass" -> "PASS"
+                    else -> error("Unexpected holder factory result: $call")
                 }
-                require(call.arguments.size == 1 && Neo2612Resolution.method(call, types).declaringType().qualifiedName == HOLDER)
                 actions += {
                     val replacement = ObjectCreationExpr().setType(holder)
                         .addArgument("net.minecraft.world.InteractionResult.$result").addArgument(call.getArgument(0).clone())
-                    check(call.replace(replacement)) { "Create fuel result was detached: $call" }
+                    check(call.replace(replacement)) { "Static holder result was detached: $call" }
                 }
             }
-            actions += { method.setType(holder) }
+            actions += { method.setType(holder); Unit }
+        }
+        if (usesRetained) {
+            unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == HOLDER }.forEach { imported ->
+                actions += { imported.remove(); Unit }
+            }
         }
         return actions
     }
@@ -202,7 +281,7 @@ internal object Neo2612ItemContracts {
      * call whose InteractionResultHolder<ItemStack> the code reads itself. `.getResult()` of the call is the 26.1.2 result
      * itself (Neo2612ServerCommandContracts), a discarded call needs nothing, and a call returned from an item use or holder
      * producer is that method's return ([plan]). `.getObject()` of the call, and a local holder variable read only through
-     * `getResult()`/`getObject()` (Create's DeployerHandler), read the generated `LegacyItemUseResults.use(receiver,
+     * `getResult()`/`getObject()`, read the generated `LegacyItemUseResults.use(receiver,
      * level, player, hand)` ([Neo2612ItemUseResults]): it evaluates the receiver and the arguments in the same order, opens
      * the game modes' frame around the same call and returns the 1.21.1-shaped holder. Any other reading fails closed.
      */

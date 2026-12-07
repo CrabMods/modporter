@@ -24,7 +24,6 @@ import kotlinx.serialization.json.putJsonArray
 
 /** Preserve the registered source callbacks; data definitions select them through target codecs. */
 class Neo2612ItemVisuals {
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
     private val vanilla = Json.decodeFromString<VanillaProperties>(requireNotNull(javaClass.getResourceAsStream(
         "/rules/neoforge1211to2612/vanilla-item-properties.json")).bufferedReader().use { it.readText() }).also { data ->
         require(data.from == "neoforge@1.21.1" && data.to == "neoforge@26.1.2" && data.sourceOwner == "net.minecraft.client.renderer.item.ItemProperties")
@@ -422,18 +421,17 @@ class Neo2612ItemVisuals {
         return identifier((method.body.get().getStatement(0) as ReturnStmt).expression.orElseThrow(), values, depth + 1)
     }
 
-    /** The pinned client registration and datagen both use the clipboard enum's sole ID initializer. */
+    /** A same-unit enum static ID initializer is constant for client property registration and datagen. */
     private fun clipboardInitializer(project: Path, unit: CompilationUnit, expression: Expression): Expression? {
         val access = expression as? FieldAccessExpr ?: return null
         if (access.nameAsString != "ID") return null
-        val owner = "com.simibubi.create.content.equipment.clipboard.ClipboardOverrides.ClipboardType"
         val declaration = runCatching { access.resolve() }.getOrNull() ?: return null
-        if (!declaration.isField || declaration.asField().declaringType().qualifiedName != owner ||
-            !createSnapshot.matches(project)) return null
-        val clipboard = unit.findAll(EnumDeclaration::class.java).single { it.fullyQualifiedName.orElse(null) == owner }
-        val field = clipboard.getFieldByName("ID").orElseThrow()
-        require(field.isStatic)
-        return field.variables.single().initializer.orElseThrow()
+        if (!declaration.isField) return null
+        val owner = declaration.asField().declaringType().qualifiedName
+        val enumDecl = unit.findAll(EnumDeclaration::class.java).singleOrNull { it.fullyQualifiedName.orElse(null) == owner } ?: return null
+        val field = enumDecl.getFieldByName("ID").orElse(null) ?: return null
+        if (!field.isStatic) return null
+        return field.variables.singleOrNull()?.initializer?.orElse(null)
     }
 
     private fun string(expression: Expression, arguments: Map<String, String>): String = when (expression) {

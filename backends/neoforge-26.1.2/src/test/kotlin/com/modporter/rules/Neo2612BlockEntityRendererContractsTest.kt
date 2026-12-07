@@ -36,9 +36,13 @@ class Neo2612BlockEntityRendererContractsTest {
                 Object getCustomRenderer();
             }
         """)
+        put(sources, "net/minecraft/client/renderer/BlockEntityWithoutLevelRenderer.java", """
+            package net.minecraft.client.renderer;
+            public class BlockEntityWithoutLevelRenderer {}
+        """)
         put(sources, "$renderers/CustomRenderedItemModelRenderer.java", """
             package com.simibubi.create.foundation.item.render;
-            public class CustomRenderedItemModelRenderer {}
+            public class CustomRenderedItemModelRenderer extends net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer {}
         """)
         val source = put(sources, "$renderers/CustomRenderedItems.java", """
             package com.simibubi.create.foundation.item.render;
@@ -56,8 +60,7 @@ class Neo2612BlockEntityRendererContractsTest {
         val previous = StaticJavaParser.getParserConfiguration()
         StaticJavaParser.setConfiguration(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_11))
         try {
-            val planner = Neo2612BlockEntityRenderers(project, emptyList())
-            planner.bindCreateCustomRenderedItems(listOf(unit))
+            val planner = Neo2612BlockEntityRenderers(project, listOf(unit))
             planner.plan(unit).single().invoke()
             val text = Neo2612PrintedSource.printVerified(unit, parser) { LexicalPreservingPrinter.print(unit) }.source
             assertContains(text, "LegacyClientItemExtensions extensions")

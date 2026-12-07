@@ -97,7 +97,7 @@ internal class Neo2612RenderContracts(
         "Render contracts need a literal mod_id or rootProject.name"
     } }
     private val modId = Neo2612ModMetadata.modIdOrNull(project)
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
+    private val hasLegacyCustomRenderTypes by lazy { Neo2612LegacyRenderTypes.cutoutPipeline(project, units.toList()) != null }
     private val pkg by lazy { "com.modporter.generated.$owner.v2612.client" }
     private val worldHelper by lazy { "$pkg.LegacyWorldGeometry" }
     private val lineHelper by lazy { "$pkg.LegacyLineStrips" }
@@ -222,7 +222,60 @@ internal class Neo2612RenderContracts(
         planLevelRendererAndVertexBuffers(unit, actions)
         planCelestialMoonPhases(unit, actions)
         planBatchA26RenderContracts(unit, reprints, actions)
+        planItemFrustum(unit, actions)
         return actions
+    }
+
+    fun retires(unit: CompilationUnit): Boolean {
+        val type = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (!type.isInterface) return false
+        if (type.getAnnotationByName("Mixin").orElse(null)?.toString() != "@Mixin(LevelRenderer.class)") return false
+        if (type.methods.isEmpty() || type.methods.any { m ->
+                m.typeAsString != "Frustum" || m.parameters.isNotEmpty() ||
+                    m.getAnnotationByName("Accessor").orElse(null)?.toString() !in setOf("@Accessor(\"cullingFrustum\")", "@Accessor(\"capturedFrustum\")")
+            }) return false
+        val fqn = type.fullyQualifiedName.orElse(null) ?: return false
+        mixins.retireMainRegistration(project, fqn)
+        return true
+    }
+
+    private fun planItemFrustum(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val frustumAccessors = units.mapNotNull { u ->
+            val type = u.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return@mapNotNull null
+            if (!type.isInterface || type.getAnnotationByName("Mixin").orElse(null)?.toString() != "@Mixin(LevelRenderer.class)") return@mapNotNull null
+            val byTarget = type.methods.associate { m ->
+                m.getAnnotationByName("Accessor").orElse(null)?.toString() to m.nameAsString
+            }
+            val culling = byTarget["@Accessor(\"cullingFrustum\")"] ?: return@mapNotNull null
+            val captured = byTarget["@Accessor(\"capturedFrustum\")"] ?: return@mapNotNull null
+            if (byTarget.size != type.methods.size || type.methods.any { it.typeAsString != "Frustum" || it.parameters.isNotEmpty() }) return@mapNotNull null
+            type.nameAsString to Triple(type.fullyQualifiedName.orElseThrow(), captured, culling)
+        }.toMap()
+        if (frustumAccessors.isEmpty()) return
+        for (method in unit.findAll(MethodDeclaration::class.java)) {
+            val stmts = method.body.orElse(null)?.statements ?: continue
+            for (i in 0 until stmts.size - 1) {
+                val stmt1 = stmts[i]
+                val exprStmt = stmt1 as? ExpressionStmt ?: continue
+                val varDecl = (exprStmt.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr)?.variables?.singleOrNull() ?: continue
+                val accInfo = frustumAccessors[varDecl.typeAsString] ?: continue
+                val cast = varDecl.initializer.orElse(null) as? CastExpr ?: continue
+                if (cast.expression.toString() != "Minecraft.getInstance().levelRenderer") continue
+                val (_, capturedGetter, cullingGetter) = accInfo
+                val varName = varDecl.nameAsString
+                val stmt2 = stmts[i + 1]
+                if (stmt2.toString() != "Frustum frustum = $varName.$capturedGetter() != null ? $varName.$capturedGetter() : $varName.$cullingGetter();") continue
+                val accFqn = accInfo.first
+                actions += {
+                    val body = method.body.orElseThrow()
+                    body.setStatement(i, StaticJavaParser.parseStatement("var camera = Minecraft.getInstance().gameRenderer.getMainCamera();"))
+                    body.setStatement(i + 1, StaticJavaParser.parseStatement(
+                        "Frustum frustum = camera.getCapturedFrustum() != null ? camera.getCapturedFrustum() : camera.getCullFrustum();"
+                    ))
+                    unit.imports.removeIf { it.nameAsString == accFqn }
+                }
+            }
+        }
     }
 
     fun lateActions(unit: CompilationUnit): List<() -> Unit> {
@@ -435,7 +488,6 @@ internal class Neo2612RenderContracts(
         }.orEmpty()
 
     private fun planWeatherAndMultiStageEvents(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
-        if (createSnapshot.matches(project)) return
         val strippedWeatherCalls = setOf(
             "disableCull", "enableBlend", "enableDepthTest", "enableCull", "disableBlend", "defaultBlendFunc"
         )
@@ -857,7 +909,6 @@ internal class Neo2612RenderContracts(
     }
 
     private fun planStageEvents(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
-        if (Neo2612CreateSourceSnapshot().matches(project)) return
         val localStageHandled = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodDeclaration, Boolean>())
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method in worldHandled) continue
@@ -918,6 +969,10 @@ internal class Neo2612RenderContracts(
                 parameter.type.asString().endsWith("RenderLevelStageEvent") &&
                     runCatching { parameter.type.resolve().describe() }.getOrNull() == RENDER_STAGE
             } ?: continue
+            val firstStmt = method.body.orElse(null)?.statements?.firstOrNull() as? IfStmt
+            if (firstStmt != null && !firstStmt.elseStmt.isPresent && isBareReturn(firstStmt.thenStmt) &&
+                firstStmt.condition.toString() == "${event.nameAsString}.getStage() != Stage.AFTER_PARTICLES"
+            ) continue
             val subscribeAnn = method.annotations.firstOrNull { it.nameAsString.endsWith("SubscribeEvent") } ?: continue
             val ownerType = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
             val stageCalls = stageEventMethods(method, event.nameAsString, "getStage")
@@ -1014,7 +1069,6 @@ internal class Neo2612RenderContracts(
     }
 
     private fun planWorldUtilities(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
-        if (createSnapshot.matches(project)) return
         val multiBufferMethods by lazy {
             unit.findAll(MethodDeclaration::class.java).filter { method ->
                 method !in worldHandled &&
@@ -1526,8 +1580,6 @@ internal class Neo2612RenderContracts(
         reprints: MutableList<Expression>,
         actions: MutableList<() -> Unit>
     ) {
-        if (createSnapshot.matches(project)) return
-
         fun resolveTypeFqn(t: com.github.javaparser.ast.type.ClassOrInterfaceType): String? = runCatching {
             val r = t.resolve()
             if (r.isReferenceType) r.asReferenceType().qualifiedName else null
@@ -1985,7 +2037,11 @@ internal class Neo2612RenderContracts(
                     p.type.asString().substringAfterLast('.') in setOf("GuiGraphics", "GuiGraphicsExtractor", "DeltaTracker", "RenderGuiLayerEvent")
                 } == true)
             when (call.nameAsString) {
-                "getBrightness" -> if (call.arguments.size == 2) {
+                "getBrightness" -> if (call.arguments.size == 2 &&
+                    !(hasLegacyCustomRenderTypes && unit.findAll(MethodCallExpr::class.java).any {
+                        it.nameAsString == "entityNoOutline" && methodOwner(it) == OLD_RENDER_TYPE
+                    })
+                ) {
                     val owner = methodOwner(call)
                     val scText = call.scope.orElse(null)?.toString()
                     if (owner == "net.minecraft.client.renderer.LightTexture" || scText == "LightTexture") {
@@ -2014,7 +2070,7 @@ internal class Neo2612RenderContracts(
                         if (call.parentNode.isPresent) call.setScope(StaticJavaParser.parseExpression(skyCloudsHelper))
                     }
                 }
-                "cutout" -> if (call.arguments.isEmpty() &&
+                "cutout" -> if (!hasLegacyCustomRenderTypes && call.arguments.isEmpty() &&
                     (methodOwner(call) in setOf(OLD_RENDER_TYPE, "net.minecraft.client.renderer.rendertype.RenderType") ||
                         call.scope.orElse(null)?.toString() == "RenderType") &&
                     (call.parentNode.orElse(null) as? MethodCallExpr)?.let {

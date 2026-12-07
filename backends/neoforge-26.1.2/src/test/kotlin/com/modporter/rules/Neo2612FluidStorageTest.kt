@@ -10,7 +10,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
-import com.modporter.rules.neoforge1211to2612.Neo2612CreateHosePulleyFluids
+import com.modporter.rules.neoforge1211to2612.Neo2612LegacyWorldFloodFluids
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -21,19 +21,47 @@ class Neo2612FluidStorageTest {
     @TempDir lateinit var temp: Path
 
     @Test fun `pulley snapshot members are parsed even with the default static parser language level`() {
-        val original = StaticJavaParser.getParserConfiguration()
-        StaticJavaParser.setConfiguration(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
-        try {
-            val unit = StaticJavaParser.parse("""
-                package com.simibubi.create.content.fluids.transfer;
-                public class FluidManipulationBehaviour {
+        val sources = temp.resolve("pulley-api").apply {
+            resolve("net/minecraft/world/level/levelgen/structure/BoundingBox.java").apply {
+                parent.createDirectories()
+                writeText("package net.minecraft.world.level.levelgen.structure; public class BoundingBox {}")
+            }
+            resolve("net/minecraft/core/BlockPos.java").apply {
+                parent.createDirectories()
+                writeText("package net.minecraft.core; public class BlockPos {}")
+            }
+        }
+        val sourceFile = sources.resolve("com/example/kinetic/fluids/transfer/FluidManipulationBehaviour.java").apply {
+            parent.createDirectories()
+            writeText("""
+                package com.example.kinetic.fluids.transfer;
+                import net.minecraft.core.BlockPos;
+                import net.minecraft.world.level.levelgen.structure.BoundingBox;
+                public abstract class FluidManipulationBehaviour {
+                    private BoundingBox affectedArea;
+                    private BlockPos rootPos;
+                    private boolean infinite;
+                    private boolean counterpartActed;
+                    private Object frontier;
+                    private Object visited;
+                    private int revalidateIn;
                     public void counterpartActed() { counterpartActed = true; }
                 }
             """.trimIndent())
+        }
+        val original = StaticJavaParser.getParserConfiguration()
+        StaticJavaParser.setConfiguration(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
+        try {
+            val solver = CombinedTypeSolver(JavaParserTypeSolver(sources), ReflectionTypeSolver())
+            val sourceParser = JavaParser(
+                ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
+                    .setSymbolResolver(JavaSymbolSolver(solver))
+            )
+            val unit = sourceParser.parse(sourceFile).result.orElseThrow()
             LexicalPreservingPrinter.setup(unit)
-            val owner = unit.getType(0).fullyQualifiedName.orElseThrow()
-            Neo2612CreateHosePulleyFluids.plan(unit, owner, "test.LegacyFluidHandler", "test.LegacyHosePulleyJournal")
-                .forEach { it() }
+            val actions = Neo2612LegacyWorldFloodFluids.plan(unit, "test.LegacyFluidHandler", "test.LegacyHosePulleyJournal")
+            assertTrue(actions.isNotEmpty(), "Expected manipulation actions")
+            actions.forEach { it() }
             val output = LexicalPreservingPrinter.print(unit)
             val targetParser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
             assertTrue(targetParser.parse(output).isSuccessful, output)

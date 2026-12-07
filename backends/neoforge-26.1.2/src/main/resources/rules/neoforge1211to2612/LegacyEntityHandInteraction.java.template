@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Leashable;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.gameevent.GameEvent;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
+
+/** Legacy 1.21.1 entity interaction without a position hit. */
+public final class LegacyEntityHandInteraction {
+    private record Call(Entity entity, Player player, InteractionHand hand) {}
+    private static final ThreadLocal<Call> ACTIVE = new ThreadLocal<>();
+
+    private LegacyEntityHandInteraction() {}
+
+    public static InteractionResult interact(Entity entity, Player player, InteractionHand hand) {
+        // Vanilla ArmorStand's position-sensitive method was only interactAt in 1.21.1.
+        if (entity.getClass() == ArmorStand.class) return baseInteract(entity, player, hand);
+        Call previous = ACTIVE.get();
+        ACTIVE.set(new Call(entity, player, hand));
+        try {
+            return entity.interact(player, hand, Vec3.ZERO);
+        } finally {
+            if (previous == null) ACTIVE.remove();
+            else ACTIVE.set(previous);
+        }
+    }
+
+    /** Supplies the old superclass body only at its bound virtual dispatch. */
+    public static @Nullable InteractionResult baseIfActive(Entity entity, Player player, InteractionHand hand, Vec3 location) {
+        Call call = ACTIVE.get();
+        return call != null && call.entity() == entity && call.player() == player && call.hand() == hand && location == Vec3.ZERO
+            ? baseInteract(entity, player, hand) : null;
+    }
+
+    private static InteractionResult baseInteract(Entity entity, Player player, InteractionHand hand) {
+        if (!entity.isAlive() || !(entity instanceof Leashable leashable)) return InteractionResult.PASS;
+        boolean client = entity.level().isClientSide();
+        if (leashable.getLeashHolder() == player) {
+            if (!client) {
+                if (player.hasInfiniteMaterials()) leashable.removeLeash();
+                else leashable.dropLeash();
+                entity.gameEvent(GameEvent.ENTITY_INTERACT, player);
+            }
+            return client ? InteractionResult.SUCCESS : InteractionResult.CONSUME;
+        }
+        ItemStack held = player.getItemInHand(hand);
+        if (held.is(Items.LEAD) && leashable.canBeLeashed() && !leashable.isLeashed()) {
+            if (!client) leashable.setLeashedTo(player, true);
+            held.shrink(1);
+            return client ? InteractionResult.SUCCESS : InteractionResult.CONSUME;
+        }
+        return InteractionResult.PASS;
+    }
+}

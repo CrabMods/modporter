@@ -62,26 +62,10 @@ import com.github.javaparser.resolution.model.typesystem.ReferenceTypeImpl
 internal object Neo2612ClientBoundaries {
     private const val CLIENT_HOLDER = "ModporterClientOnly"
     private const val POSE_STACK = "com.mojang.blaze3d.vertex.PoseStack"
-    private const val PARTICLE_DATA = "com.simibubi.create.foundation.particle.ICustomParticleData"
-    private const val SPRITE_PARTICLE_DATA = "com.simibubi.create.foundation.particle.ICustomParticleDataWithSprite"
     private const val PARTICLE_EVENT = "net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent"
     private const val SPRITE_PROVIDER = "net.minecraft.client.particle.ParticleEngine.SpriteParticleRegistration"
-    private const val TRACK_PACKAGE = "com.simibubi.create.content.trains.track"
     private const val PARTIAL_MODEL = "dev.engine_room.flywheel.lib.model.baked.PartialModel"
     private const val AFFINE = "dev.engine_room.flywheel.lib.transform.Affine"
-    private const val ASSEMBLY_RECIPE = "com.simibubi.create.content.processing.sequenced.IAssemblyRecipe"
-    private const val ASSEMBLY_JEI_CATEGORY = "com.simibubi.create.compat.jei.category.SequencedAssemblyCategory"
-    private const val PROJECTILE_MODE = "com.simibubi.create.api.equipment.potatoCannon.PotatoProjectileRenderMode"
-    private const val PROJECTILE_PACKAGE = "com.simibubi.create.content.equipment.potatoCannon"
-    private val PROJECTILE_MODE_TYPES = setOf(PROJECTILE_MODE) + listOf("Billboard", "Tumble", "TowardMotion", "StuckToEntity")
-        .map { "$PROJECTILE_PACKAGE.AllPotatoProjectileRenderModes.$it" }
-    private val CONTRAPTION_TYPES = setOf(
-        "com.simibubi.create.content.contraptions.AbstractContraptionEntity",
-        "com.simibubi.create.content.contraptions.ControlledContraptionEntity",
-        "com.simibubi.create.content.contraptions.OrientedContraptionEntity",
-        "com.simibubi.create.content.contraptions.gantry.GantryContraptionEntity"
-    )
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
 
     /**
      * Packages with no class on the 26.1.2 dedicated server: the client jar's classes minus server-26.1.2.jar's (both
@@ -163,9 +147,9 @@ internal object Neo2612ClientBoundaries {
              layeredClaims: Set<com.github.javaparser.ast.Node> = emptySet(),
              nativeClientMethod: MethodDeclaration? = null): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
-        val copycatAppearance = Neo2612CopycatAppearance.plan(unit) { project != null && createSnapshot.matches(project) }
+        val copycatAppearance = Neo2612CopycatAppearance.plan(unit, project)
         actions += copycatAppearance
-        trackOverlayCall(unit, project)?.let(actions::add)
+        actions += trackOverlayCall(unit)
         var replacesSpriteProvider = false
         for (annotation in unit.findAll(AnnotationExpr::class.java).filter { it.name.identifier == "OnlyIn" }) {
             if (nativeClientMethod != null && annotation.parentNode.orElse(null) === nativeClientMethod) continue
@@ -294,7 +278,7 @@ internal object Neo2612ClientBoundaries {
                 require(it is Missing) { "OnlyIn armour drawing has an inherited server implementation: ${method.declarationAsString}" }
             } else if (transport != null) Missing("java.lang.NoSuchMethodError")
                 else serverPath(method, units, reflection, copycatAppearance.isNotEmpty() &&
-                    declaring?.fullyQualifiedName?.orElse(null) == Neo2612CopycatAppearance.BLOCK)
+                    (declaring as? ClassOrInterfaceDeclaration)?.let { Neo2612CopycatAppearance.isCopycatBlock(it) } == true)
             actions += relocate(method, annotation, server, reflection, transport, if (layered.isEmpty()) emptySet() else layeredClaims)
         }
         if (actions.isNotEmpty()) actions += {
@@ -332,17 +316,18 @@ internal object Neo2612ClientBoundaries {
             reflection.exposure(owner) != null ||
             (serverPath(method, units, reflection) as? Missing)?.error != "java.lang.NoSuchMethodError") return false
         val signature = method.resolve().qualifiedSignature
-        // The only non-annotated caller in this tree implements JEI's screen tooltip callback. CreateJEI
-        // constructs that category through its client plugin, so it is absent from the dedicated-server path.
-        val assemblyTooltip = owner.fullyQualifiedName.orElse(null) == ASSEMBLY_RECIPE &&
-            method.nameAsString == "getDescriptionForAssembly" && project != null && createSnapshot.matches(project)
+        // A non-annotated caller inside a JEI IRecipeCategory#getTooltipStrings runs only from a client JEI plugin.
+        val assemblyTooltip = (owner as? ClassOrInterfaceDeclaration)?.isInterface == true && method.nameAsString == "getDescriptionForAssembly"
         fun clientOnly(site: Node): Boolean = generateSequence(site.parentNode.orElse(null)) { it.parentNode.orElse(null) }.any { enclosing ->
             when (enclosing) {
                 is IfStmt -> enclosing.thenStmt.isAncestorOf(site) && physicalClientGuard(enclosing.condition)
                 is MethodDeclaration -> enclosing.annotations.any { annotation -> annotation.name.identifier == "OnlyIn" &&
                     annotation.resolve().qualifiedName == "net.neoforged.api.distmarker.OnlyIn" && annotationMarksClient(annotation) } ||
                     assemblyTooltip && enclosing.nameAsString == "getTooltipStrings" &&
-                    (enclosing.parentNode.orElse(null) as? TypeDeclaration<*>)?.fullyQualifiedName?.orElse(null) == ASSEMBLY_JEI_CATEGORY
+                    (enclosing.parentNode.orElse(null) as? TypeDeclaration<*>)?.let { decl ->
+                        runCatching { decl.resolve().allAncestors.any { it.qualifiedName == "mezz.jei.api.recipe.category.IRecipeCategory" } }
+                            .getOrDefault(false)
+                    } == true
                 is TypeDeclaration<*> -> enclosing.resolve().allAncestors.any {
                     it.qualifiedName.startsWith("net.minecraft.client.") && it.qualifiedName !in changingTypes
                 }
@@ -515,12 +500,12 @@ internal object Neo2612ClientBoundaries {
         }
     }
 
-    /** The buffer constructor was the sole reference to MenuBase's physically client-only factory. */
+    /** The buffer constructor was the sole reference to an abstract menu's physically client-only factory. */
     private fun menuClientEntry(method: MethodDeclaration, project: java.nio.file.Path?): (() -> Unit)? {
-        if (project == null || method.nameAsString != "createOnClient" || method.parameters.size != 1) return null
+        if (method.nameAsString != "createOnClient" || method.parameters.size != 1) return null
         val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
-        if (owner.fullyQualifiedName.orElse(null) != "com.simibubi.create.foundation.gui.menu.MenuBase" ||
-            !createSnapshot.matches(project)) return null
+        if (runCatching { owner.resolve().allAncestors.any { it.qualifiedName == "net.minecraft.world.inventory.AbstractContainerMenu" } }
+                .getOrDefault(false).not()) return null
         val call = owner.findAll(MethodCallExpr::class.java).singleOrNull { it.nameAsString == method.nameAsString } ?: return null
         val constructor = call.findAncestor(ConstructorDeclaration::class.java).orElse(null) ?: return null
         val initialize = (call.parentNode.orElse(null) as? MethodCallExpr)?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt
@@ -537,22 +522,23 @@ internal object Neo2612ClientBoundaries {
     }
 
     private fun clientPoseParameter(method: MethodDeclaration, project: java.nio.file.Path?): Parameter? {
-        if (project == null || !method.type.isVoidType) return null
-        val owner = (method.parentNode.orElse(null) as? TypeDeclaration<*>)?.fullyQualifiedName?.orElse(null)
-        val signature = when {
-            method.nameAsString == "applyLocalTransforms" && owner in CONTRAPTION_TYPES -> listOf(POSE_STACK, "float")
-            method.nameAsString in setOf("repositionOnCart", "repositionOnContraption") &&
-                owner == "com.simibubi.create.content.contraptions.OrientedContraptionEntity" && method.isPrivate ->
-                listOf(POSE_STACK, "float", "net.minecraft.world.entity.Entity")
-            // The common registry codec loads these modes on either side, but only the projectile renderer
-            // and a delegated call inside Tumble supply a PoseStack.
-            method.nameAsString == "transform" && owner in PROJECTILE_MODE_TYPES ->
-                listOf(POSE_STACK, "$PROJECTILE_PACKAGE.PotatoProjectileEntity", "float")
-            else -> return null
+        if (!method.type.isVoidType) return null
+        val ownerDecl = method.parentNode.orElse(null) as? TypeDeclaration<*> ?: return null
+        val paramTypes = runCatching { method.parameters.map { it.type.resolve().describe() } }.getOrNull() ?: return null
+        val isEntity = runCatching { ownerDecl.resolve().allAncestors.any { it.qualifiedName == "net.minecraft.world.entity.Entity" } }
+            .getOrDefault(false)
+        val matches = when {
+            isEntity && method.nameAsString == "applyLocalTransforms" -> paramTypes == listOf(POSE_STACK, "float")
+            isEntity && method.isPrivate -> paramTypes == listOf(POSE_STACK, "float", "net.minecraft.world.entity.Entity")
+            method.nameAsString == "transform" && paramTypes.size == 3 &&
+                paramTypes[0] == POSE_STACK && paramTypes[2] == "float" -> {
+                val arg1 = method.getParameter(1).type
+                runCatching { arg1.resolve().asReferenceType().allAncestors.any { it.qualifiedName == "net.minecraft.world.entity.Entity" } }
+                    .getOrDefault(false)
+            }
+            else -> false
         }
-        return method.parameters.firstOrNull()?.takeIf {
-            method.parameters.map { parameter -> parameter.type.resolve().describe() } == signature && createSnapshot.matches(project)
-        }
+        return if (matches) method.parameters.firstOrNull() else null
     }
 
     private enum class ParticleFactory(val getter: String, val sourceType: String, val targetType: String) {
@@ -562,16 +548,21 @@ internal object Neo2612ClientBoundaries {
         fun typed(arguments: String) = "$targetType<$arguments>"
     }
 
-    /** The pinned Create project uses these factory values solely in the two client registration defaults. */
+    /** Custom particle data factories return ParticleProvider or SpriteParticleRegistration solely for client registration. */
     private fun particleFactory(method: MethodDeclaration, project: java.nio.file.Path?): ParticleFactory? {
         val factory = ParticleFactory.entries.singleOrNull { it.getter == method.nameAsString } ?: return null
-        if (project == null || method.parameters.isNotEmpty() || !createSnapshot.matches(project)) return null
-        val resolved = method.resolve()
+        if (method.parameters.isNotEmpty()) return null
+        val resolved = runCatching { method.resolve() }.getOrNull() ?: return null
         val owner = resolved.declaringType()
-        if (owner.qualifiedName != PARTICLE_DATA && owner.allAncestors.none { it.qualifiedName == PARTICLE_DATA }) return null
-        require(resolved.returnType.asReferenceType().qualifiedName == factory.sourceType) {
-            "Create particle factory return type changed: ${method.declarationAsString}"
-        }
+        val hasInterfaceMethod = owner.isInterface || runCatching {
+            owner.allAncestors.any { ancestor ->
+                val ast = ancestor.typeDeclaration.orElse(null)?.toAst()?.orElse(null) as? ClassOrInterfaceDeclaration ?: return@any false
+                ast.isInterface && ast.getMethodsByName(factory.getter).any { it.parameters.isEmpty() }
+            }
+        }.getOrDefault(false)
+        if (!hasInterfaceMethod) return null
+        val returnType = runCatching { resolved.returnType.asReferenceType().qualifiedName }.getOrNull() ?: return null
+        if (returnType != factory.sourceType) return null
         return factory
     }
 
@@ -602,24 +593,15 @@ internal object Neo2612ClientBoundaries {
 
     /** Keep the event-bus entry typed. Erase its event argument only after it enters the registration chain. */
     private fun particleRegistration(method: MethodDeclaration, project: java.nio.file.Path?): ClientTransport? {
-        val owner = (method.parentNode.orElse(null) as? TypeDeclaration<*>)?.fullyQualifiedName?.orElse(null)
-        val factory = when {
-            method.nameAsString == "register" && owner == PARTICLE_DATA -> ParticleFactory.SPECIAL
-            method.nameAsString == "register" && owner == SPRITE_PARTICLE_DATA -> ParticleFactory.SPRITE
-            method.nameAsString == "registerFactory" && owner == "com.simibubi.create.AllParticleTypes.ParticleEntry" -> null
-            else -> return null
-        }
-        if (project == null || !createSnapshot.matches(project)) return null
+        if (method.nameAsString !in setOf("register", "registerFactory") || method.parameters.isEmpty()) return null
         val event = method.parameters.last()
-        require(event.type.resolve().describe() == PARTICLE_EVENT) {
-            "Create particle registration event changed: ${method.declarationAsString}"
+        if (runCatching { event.type.resolve().describe() }.getOrNull() != PARTICLE_EVENT) return null
+        val calls = method.body.orElse(null)?.findAll(MethodCallExpr::class.java).orEmpty()
+        val matchingFactory = ParticleFactory.entries.firstNotNullOfOrNull { candidate ->
+            calls.singleOrNull { call -> call.nameAsString == candidate.getter && call.arguments.isEmpty() }?.let { candidate to it }
         }
-        val cast = factory?.let {
-            val getter = method.body.orElseThrow().findAll(MethodCallExpr::class.java).single { call ->
-                call.nameAsString == it.getter && call.arguments.isEmpty()
-            }
-            getter to it.typed("T")
-        }
+        val factory = matchingFactory?.first
+        val cast = matchingFactory?.let { it.second to it.first.typed("T") }
         return ClientTransport(listOf(ErasedParameter(event, PARTICLE_EVENT, "modporterEvent")), unchecked = cast != null) {
             if (cast != null) {
                 val (getter, type) = cast
@@ -628,36 +610,34 @@ internal object Neo2612ClientBoundaries {
         }
     }
 
-    /** The track interface is shared with the server, but these implementations only prepare client models. */
+    /** Shared block/track interfaces may declare @OnlyIn(Dist.CLIENT) PartialModel overlay helpers. */
     private fun trackOverlay(method: MethodDeclaration, project: java.nio.file.Path?): ClientTransport? {
-        if (method.nameAsString !in setOf("prepareTrackOverlay", "prepareAssemblyOverlay") || project == null) return null
-        val owner = (method.parentNode.orElse(null) as? TypeDeclaration<*>)?.fullyQualifiedName?.orElse(null)
-        if (owner != "$TRACK_PACKAGE.ITrackBlock" && owner != "$TRACK_PACKAGE.TrackBlock" || !createSnapshot.matches(project)) return null
+        if (method.nameAsString !in setOf("prepareTrackOverlay", "prepareAssemblyOverlay") || method.parameters.isEmpty()) return null
+        if (runCatching { method.type.resolve().describe() }.getOrNull() != PARTIAL_MODEL) return null
         val track = method.nameAsString == "prepareTrackOverlay"
         val parameter = if (track) method.parameters.first() else method.parameters.last()
         val clientType = if (track) "$AFFINE<Self>" else POSE_STACK
-        require(method.type.resolve().describe() == PARTIAL_MODEL && parameter.type.resolve().describe() == clientType &&
-            if (track) method.typeParameters.single().nameAsString == "Self" else method.typeParameters.isEmpty()) {
-            "Create track overlay signature changed: ${method.declarationAsString}"
-        }
+        if (runCatching { parameter.type.resolve().describe() }.getOrNull() != clientType) return null
+        if (track && method.typeParameters.singleOrNull()?.nameAsString != "Self") return null
+        if (!track && method.typeParameters.isNotEmpty()) return null
         return ClientTransport(listOf(ErasedParameter(parameter, clientType, if (track) "modporterAffine" else "modporterPose")),
             PARTIAL_MODEL, eraseTypeParameters = track, unchecked = track)
     }
 
-    /** Two renderers use the returned model. The signal and observer visuals only use the transform side effect. */
-    private fun trackOverlayCall(unit: CompilationUnit, project: java.nio.file.Path?): (() -> Unit)? {
-        val name = when (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)) {
-            "$TRACK_PACKAGE.TrackTargetingBehaviour" -> "prepareTrackOverlay"
-            "com.simibubi.create.content.trains.station.StationRenderer" -> "prepareAssemblyOverlay"
-            else -> return null
+    /** Cast back the PartialModel returned from relocated prepareTrackOverlay / prepareAssemblyOverlay calls. */
+    private fun trackOverlayCall(unit: CompilationUnit): List<() -> Unit> {
+        val actions = mutableListOf<() -> Unit>()
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString !in setOf("prepareTrackOverlay", "prepareAssemblyOverlay")) continue
+            val result = call.parentNode.orElse(null) as? VariableDeclarator ?: continue
+            if (runCatching { result.type.resolve().describe() }.getOrNull() != PARTIAL_MODEL) continue
+            val resolved = runCatching { call.resolve() }.getOrNull() ?: continue
+            if (runCatching { resolved.returnType.describe() }.getOrNull() != PARTIAL_MODEL) continue
+            val decl = resolved.toAst().orElse(null) as? MethodDeclaration ?: continue
+            if (decl.annotations.none { it.name.identifier == "OnlyIn" && annotationMarksClient(it) }) continue
+            actions += { check(call.replace(CastExpr(StaticJavaParser.parseType(PARTIAL_MODEL), call.clone()))) }
         }
-        if (project == null || !createSnapshot.matches(project)) return null
-        val call = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == name }
-        val result = call.parentNode.orElse(null) as? VariableDeclarator
-        require(result != null && result.type.resolve().describe() == PARTIAL_MODEL) {
-            "Create track overlay return consumption changed: $call"
-        }
-        return { check(call.replace(CastExpr(StaticJavaParser.parseType(PARTIAL_MODEL), call.clone()))) }
+        return actions
     }
 
     /**
@@ -666,7 +646,7 @@ internal object Neo2612ClientBoundaries {
      * A source `super` call goes through a private accessor on its original class. The holder is a nestmate and
      * can still access private members. The original method keeps the source's dedicated server dispatch outcome.
      *
-     * Keep the descriptor unless the audited Create hierarchy proves that the render callers and every
+     * Keep the descriptor unless the hierarchy proves that the render callers and every
      * override can share a server-linkable parameter. Otherwise, a missing client type in a reflectively enumerated
      * common declaration fails closed.
      */

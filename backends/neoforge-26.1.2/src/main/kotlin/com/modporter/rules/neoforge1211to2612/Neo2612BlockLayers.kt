@@ -55,7 +55,7 @@ class Neo2612BlockLayers {
         val HINTS = mapOf("minecraft:solid" to "SOLID", "minecraft:cutout_mipped" to "CUTOUT_MIPPED", "minecraft:cutout_mipped_all" to "CUTOUT_MIPPED",
             "minecraft:cutout" to "CUTOUT", "minecraft:translucent" to "TRANSLUCENT")
         // Both pinned client SDKs retain the empty air geometry and the same three lectern cuboids.
-        val CREATE_PLATFORM_CUTOUT_MODELS = setOf("minecraft:block/air", "minecraft:block/lectern")
+        val PLATFORM_CUTOUT_MODELS = setOf("minecraft:block/air", "minecraft:block/lectern")
         /** 1.21.1 BlockEntityWithoutLevelRenderer.renderByItem drew these block families in entity scenes. */
         val ENTITY_SCENE_BLOCKS = setOf("net.minecraft.world.level.block.AbstractSkullBlock", "net.minecraft.world.level.block.AbstractBannerBlock",
             "net.minecraft.world.level.block.BedBlock", "net.minecraft.world.level.block.ShulkerBoxBlock")
@@ -625,7 +625,7 @@ class Neo2612BlockLayers {
             for (model in ids.distinct()) {
                 val layer = modelHintLayers[model]
                 if (!(layer == "CUTOUT" || (layer.isNullOrEmpty() && defaultCutout))) continue
-                if (copyNativeCutoutSprites && (model in CREATE_PLATFORM_CUTOUT_MODELS ||
+                if (copyNativeCutoutSprites && (model in PLATFORM_CUTOUT_MODELS ||
                         asset(project, model, "models", "json")?.let(::json) != null)) continue
                 val textures = drawnTextures(project, model, modId) ?: run { errors += "Cutout block $block uses a model this port cannot read: $model"; null } ?: continue
                 for (texture in textures) {

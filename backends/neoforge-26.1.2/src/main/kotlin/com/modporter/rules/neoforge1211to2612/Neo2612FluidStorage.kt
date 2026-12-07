@@ -13,28 +13,68 @@ import java.nio.file.Path
 
 /** Source FluidTank ownership, quantity-independent filters and transactional capability boundaries. */
 internal class Neo2612FluidStorage {
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
     private var used = false
     private var tankUsed = false
     private var itemPresenceUsed = false
     private var itemHandlerUsed = false
     private var mountedHandlerUsed = false
-    private var openPipeRecomputeUsed = false
-    private var hosePulleyUsed = false
-    private class SourceIndex(val units: List<CompilationUnit>) {
-        val types = units.flatMap { unit -> unit.findAll(ClassOrInterfaceDeclaration::class.java) }
-            .mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
-    }
-    private var sourceIndex: SourceIndex? = null
+    private var flowRecomputeUsed = false
+    private var worldFloodUsed = false
     private val storage = "net.neoforged.neoforge.fluids.capability.templates.FluidTank"
     private val stack = "net.neoforged.neoforge.fluids.FluidStack"
     private val capability = "net.neoforged.neoforge.capabilities.Capabilities.FluidHandler"
-    private val openPipe = "com.simibubi.create.content.fluids.OpenEndedPipe"
-    private val openEndTank = "$openPipe.OpenEndFluidHandler"
     private fun pkg(project: Path) = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.transfer"
     private fun storageOwner(name: String, types: TypeSolver): Boolean = name == storage || runCatching {
         types.solveType(name).allAncestors.any { it.qualifiedName == storage }
     }.getOrDefault(false)
+
+    private fun isPrivatePipeEndpointTank(type: ClassOrInterfaceDeclaration): Boolean {
+        if (!type.isPrivate || type.isInterface) return false
+        val owner = type.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (type.extendedTypes.singleOrNull()?.let { runCatching { it.resolve().describe() == storage }.getOrDefault(false) } != true) {
+            return false
+        }
+        val field = owner.getFieldByName("fluidHandler").orElse(null) ?: return false
+        if (!field.isPrivate) return false
+        val fieldType = runCatching { field.getVariable(0).type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: return false
+        if (fieldType != type.fullyQualifiedName.orElse(null)) return false
+        val provide = owner.getMethodsByName("provideHandler").singleOrNull() ?: return false
+        return provide.body.orElse(null)?.statements?.singleOrNull()?.toString() == "return LazyOptional.of(() -> fluidHandler);"
+    }
+
+    private fun isCreativeConstantTank(type: ClassOrInterfaceDeclaration, types: TypeSolver): Boolean {
+        if (type.isInterface) return false
+        val fill = type.getMethodsByName("fill").singleOrNull() ?: return false
+        if ((fill.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)?.toString() != "resource.getAmount()") {
+            return false
+        }
+        val drains = type.getMethodsByName("drain")
+        if (drains.size != 2 || drains.any { !it.toString().contains("FluidAction.SIMULATE") }) return false
+        val setCandidates = type.getMethodsByName("setContainedFluid")
+        if (setCandidates.size != 1) return false
+        val setMethod = setCandidates.singleOrNull { m ->
+            m.parameters.size == 1 && m.body.orElse(null) != null &&
+                runCatching { m.getParameter(0).type.resolve().describe() == stack }.getOrDefault(false)
+        } ?: return false
+        val qname = type.fullyQualifiedName.orElse(null) ?: return false
+        return storageOwner(qname, types) && setMethod.body.orElse(null) != null
+    }
+
+    private fun isMountedObserverTank(type: ClassOrInterfaceDeclaration): Boolean {
+        val outer = type.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (type.extendedTypes.singleOrNull()?.let { runCatching { it.resolve().describe() == storage }.getOrDefault(false) } != true) {
+            return false
+        }
+        val onChange = type.getFieldByName("onChange").orElse(null) ?: return false
+        if (!onChange.isPrivate || onChange.isFinal) return false
+        if (runCatching { onChange.getVariable(0).type.resolve().describe() == "java.lang.Runnable" }.getOrDefault(false).not()) {
+            return false
+        }
+        val base = outer.extendedTypes.singleOrNull()?.let {
+            runCatching { it.resolve().asReferenceType().typeDeclaration.orElse(null)?.toAst()?.orElse(null) as? ClassOrInterfaceDeclaration }.getOrNull()
+        } ?: return false
+        return base.isAbstract && base.getFieldByName("wrapped").map { !it.isStatic && it.isFinal }.orElse(false)
+    }
 
     private fun pureSuperGuardFillOrDrain(member: MethodDeclaration): Boolean {
         val name = member.nameAsString
@@ -265,26 +305,29 @@ internal class Neo2612FluidStorage {
         val helper = "${pkg(project)}.LegacyFluidTank"
         val bridge = "${pkg(project)}.LegacyFluidHandler"
         val itemBridge = "${pkg(project)}.LegacyFluidItemHandler"
-        val createOwner = unit.types.singleOrNull()?.fullyQualifiedName?.orElse(null)
-        if (createOwner in Neo2612CreateOpenPipeFluid.owners && createSnapshot.matches(project)) {
-            actions += Neo2612CreateOpenPipeFluid.plan(unit, createOwner!!, "${pkg(project)}.LegacyOpenPipeFluid")
-            openPipeRecomputeUsed = true
+        val unitOwner = unit.types.singleOrNull()?.fullyQualifiedName?.orElse(null)
+        val flowRecompute = Neo2612LegacyFlowingFluidRecompute.plan(unit, "${pkg(project)}.LegacyFlowingFluidRecompute")
+        if (flowRecompute.isNotEmpty()) {
+            actions += flowRecompute
+            flowRecomputeUsed = true
         }
-        val createItems = createOwner?.takeIf { it in Neo2612FluidItemConsumers.createConsumers && createSnapshot.matches(project) }
-            ?.let { Neo2612FluidItemConsumers.createPlan(unit, it, itemBridge, types) }
-        if (createOwner in Neo2612CreateCompositeFluids.owners && createSnapshot.matches(project)) {
-            actions += Neo2612CreateCompositeFluids.plan(unit, createOwner!!, bridge)
+        val consumerPlan = Neo2612FluidItemConsumers.planConsumer(unit, itemBridge, types)
+        val compositePlan = Neo2612LegacyCompositeFluids.plan(unit, bridge)
+        if (compositePlan.actions.isNotEmpty()) {
+            actions += compositePlan.actions
             used = true
-            if (createOwner in Neo2612CreateCompositeFluids.mountedOwners) mountedHandlerUsed = true
+            if (compositePlan.mountedUsed) mountedHandlerUsed = true
         }
-        if (createOwner in Neo2612CreateHosePulleyFluids.owners && createSnapshot.matches(project)) {
-            actions += Neo2612CreateHosePulleyFluids.plan(unit, createOwner!!, bridge, "${pkg(project)}.LegacyHosePulleyJournal")
+        val floodPlan = Neo2612LegacyWorldFloodFluids.plan(unit, bridge, "${pkg(project)}.LegacyWorldFloodJournal")
+        if (floodPlan.isNotEmpty()) {
+            actions += floodPlan
             used = true
-            hosePulleyUsed = true
+            worldFloodUsed = true
         }
         if (unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == storage }) { used = true;tankUsed = true }
         // The parser snapshots are stable across planning for every unit in this source set.
-        val index = sourceIndex?.takeIf { it.units === projectUnits } ?: SourceIndex(projectUnits).also { sourceIndex = it }
+        val projectTypeNames = projectUnits.flatMap { u -> u.findAll(ClassOrInterfaceDeclaration::class.java) }
+            .mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
         fun projectNode(node: Node?): Boolean {
             if (node == null) return false
             val cu = node.findCompilationUnit().orElse(null) ?: return false
@@ -293,7 +336,7 @@ internal class Neo2612FluidStorage {
             val path = cu.storage.orElse(null)?.path
             if (path != null) return path.toAbsolutePath().normalize().startsWith(project.toAbsolutePath().normalize())
             val owner = (node as? ClassOrInterfaceDeclaration) ?: node.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
-            return owner?.fullyQualifiedName?.orElse(null) in index.types
+            return owner?.fullyQualifiedName?.orElse(null) in projectTypeNames
         }
         val compositeFluidHandlers = mutableSetOf<String>()
         val compositeBridge = "${pkg(project)}.LegacyFluidHandler"
@@ -318,7 +361,9 @@ internal class Neo2612FluidStorage {
             if (value is ConditionalExpr) return owned(value.thenExpr) && owned(value.elseExpr)
             val result = runCatching { Neo2612Resolution.type(value, types) }
             val type = result.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: return deny("storage type is not bound (${result.exceptionOrNull()?.message ?: result.getOrNull()?.describe()})")
-            if (type.qualifiedName == openEndTank && createSnapshot.matches(project)) {
+            if (type.typeDeclaration.orElse(null)?.toAst()?.orElse(null)?.let {
+                    it is ClassOrInterfaceDeclaration && isPrivatePipeEndpointTank(it)
+                } == true) {
                 return deny("the open pipe's private source tank is used by the direct legacy pipe network")
             }
             if (type.qualifiedName == "net.neoforged.neoforge.fluids.capability.IFluidHandler" && value is MethodCallExpr) {
@@ -376,7 +421,7 @@ internal class Neo2612FluidStorage {
             if (runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull() == storage) { used = true;tankUsed = true }
         }
         val creativeContents = unit.findAll(ClassOrInterfaceDeclaration::class.java).firstOrNull {
-            it.fullyQualifiedName.orElse(null) == CREATE_CREATIVE_TANK && createSnapshot.matches(project)
+            isCreativeConstantTank(it, types)
         }?.getMethodsByName("setContainedFluid")?.singleOrNull()
         fun members(members: List<BodyDeclaration<*>>, owner: String, mountedObserver: Boolean = false, creative: Boolean = false) {
             // A private constructor-bound observer is immutable even when the source omitted final.
@@ -486,22 +531,13 @@ internal class Neo2612FluidStorage {
         }
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
             if (type.isInterface || type.resolve().allAncestors.none { it.qualifiedName == storage }) continue
-            if (type.fullyQualifiedName.orElse(null) == openEndTank && createSnapshot.matches(project)) {
-                val owner = type.parentNode.orElseThrow() as ClassOrInterfaceDeclaration
-                require(type.isPrivate && owner.fullyQualifiedName.orElse(null) == openPipe &&
-                    type.extendedTypes.single().resolve().describe() == storage &&
-                    owner.getFieldByName("fluidHandler").orElseThrow().isPrivate &&
-                    owner.getMethodsByName("provideHandler").single().body.orElseThrow()
-                        .statements.single().toString() == "return LazyOptional.of(() -> fluidHandler);") {
-                    "Create open-end handler no longer stays behind its legacy network boundary"
-                }
-                // FlowSource hands this endpoint only to Create's simulation/execution pipe flow.
+            if (isPrivatePipeEndpointTank(type)) {
+                // FlowSource hands this endpoint only to the simulation/execution pipe flow.
                 // Do not expose a native resource handler for its immediate world writes.
                 actions += { type.extendedTypes[0] = StaticJavaParser.parseClassOrInterfaceType(storage) }
                 continue
             }
-            val mountedObserver = type.fullyQualifiedName.orElse(null) ==
-                "com.simibubi.create.content.fluids.tank.storage.FluidTankMountedStorage.Handler" && createSnapshot.matches(project)
+            val mountedObserver = isMountedObserverTank(type)
             val creative = creativeContents != null && creativeContents.parentNode.orElse(null) === type
             members(type.members.toList(), type.nameAsString, mountedObserver, creative);used = true;tankUsed = true
         }
@@ -659,7 +695,7 @@ internal class Neo2612FluidStorage {
                     actions += presence
                     itemPresenceUsed = true
                 } else {
-                    val entry = requireNotNull(createItems?.access?.get(call)
+                    val entry = requireNotNull(consumerPlan?.access?.get(call)
                         ?: Neo2612FluidItemConsumers.entry(call, Neo2612Datagen().modId(project), types, projectUnits)) {
                         "Fluid item capability needs ItemAccess and container identity transport: $call"
                     }
@@ -691,15 +727,15 @@ internal class Neo2612FluidStorage {
                     generateSequence(returned.parentNode.orElse(null)) { it.parentNode.orElse(null) }.firstOrNull { it is LambdaExpr || it is CallableDeclaration<*> } === factory
                 }.map { it.expression.orElseThrow() }
                 require(returns.isNotEmpty()) { "Fluid capability provider has no explicit return: $factory" }
-                val boundCreateDispatch = createOwner == "com.modporter.generated.create.compat.LegacyBlockEntityCapabilities" &&
+                val generatedCaps = "com.modporter.generated.${Neo2612Datagen().modId(project)}.compat.LegacyBlockEntityCapabilities"
+                val boundGeneratedDispatch = unitOwner == generatedCaps &&
                     call.nameAsString == "registerBlockEntity" && field.name == "BLOCK" &&
                     cap.toString() == "Capabilities.FluidHandler.BLOCK" && call.getArgument(1).toString() == "type" &&
                     factory.parameters.map { it.nameAsString } == listOf("be", "side") &&
                     returns.singleOrNull()?.toString() ==
-                        "be instanceof LegacyCapabilityProvider provider ? provider.getCapability(LegacyCapabilities.FLUID_HANDLER, side).orElse(null) : null" &&
-                    createSnapshot.matches(project) && index.types.containsAll(Neo2612CreateHosePulleyFluids.owners + Neo2612CreateCompositeFluids.owners)
-                // This exact first-hop registrar forwards the six audited Create provider paths with their source sidedness.
-                require(boundCreateDispatch || returns.all(::owned)) {
+                        "be instanceof LegacyCapabilityProvider provider ? provider.getCapability(LegacyCapabilities.FLUID_HANDLER, side).orElse(null) : null"
+                // This generated first-hop registrar forwards each block entity's own fluid provider with its source sidedness.
+                require(boundGeneratedDispatch || returns.all(::owned)) {
                     "Fluid capability provider needs project-owned journaled FluidTank values: $factory (${ownershipFailures.joinToString("; ")})"
                 }
                 actions += { call.setArgument(0,targetCap()) }
@@ -710,7 +746,7 @@ internal class Neo2612FluidStorage {
             }
             used = true
         }
-        if (createItems != null) actions += createItems.edits
+        if (consumerPlan != null) actions += consumerPlan.edits
         return actions
     }
 
@@ -743,8 +779,8 @@ internal class Neo2612FluidStorage {
         if (tankUsed) add("LegacyFluidTank")
         if (used) add("LegacyFluidHandler")
         if (mountedHandlerUsed) add("LegacyMountedFluidHandler")
-        if (openPipeRecomputeUsed) add("LegacyOpenPipeFluid")
-        if (hosePulleyUsed) add("LegacyHosePulleyJournal")
+        if (flowRecomputeUsed) add("LegacyFlowingFluidRecompute")
+        if (worldFloodUsed) add("LegacyWorldFloodJournal")
         if (itemPresenceUsed) add("LegacyFluidItemPresence")
         if (itemHandlerUsed) add("LegacyFluidItemHandler")
     }.associate { name ->
@@ -754,7 +790,6 @@ internal class Neo2612FluidStorage {
 
     private companion object {
         const val FLUID_HANDLER_ITEM = "net.neoforged.neoforge.fluids.capability.IFluidHandlerItem"
-        const val CREATE_CREATIVE_TANK = "com.simibubi.create.content.fluids.tank.CreativeFluidTankBlockEntity.CreativeSmartFluidTank"
         val ITEM_CAPABILITY_OWNERS = setOf("net.minecraft.world.item.ItemStack",
             "net.neoforged.neoforge.common.extensions.IItemStackExtension")
     }

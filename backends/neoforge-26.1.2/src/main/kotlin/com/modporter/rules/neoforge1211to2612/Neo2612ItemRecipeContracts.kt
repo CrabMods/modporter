@@ -50,8 +50,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     private val mixins: Neo2612GeneratedMixins = Neo2612GeneratedMixins(), private val types: com.github.javaparser.resolution.TypeSolver? = null,
     private val hitTransport: Neo2612ItemHitTransport = Neo2612ItemHitTransport(project, mixins)) {
     private val crossUnit = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
-    private val projectileFoodCodecs = Neo2612ProjectileFoodCodecs(project)
+    private val projectileFoodCodecs = Neo2612ProjectileFoodCodecs(project, units)
     private val descriptionPlans = IdentityHashMap<CompilationUnit, List<() -> Unit>>()
     private val descriptionClaims = java.util.Collections.newSetFromMap(IdentityHashMap<MethodDeclaration, Boolean>())
     private val dynamicDescriptions = Neo2612DynamicItemNames(project, mixins)
@@ -77,7 +76,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     private val helperPackage by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.items" }
     private val sourceTypes = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
         .mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
-    private val lookups = Neo2612RecipeLookups(project, units, mixins, types)
+    private val lookups: Neo2612RecipeLookups by lazy { Neo2612RecipeLookups(project, units, mixins, types) { it in replacedCalls } }
     /** Source item class -> [eating sound field, drinking sound field] of constant sound overrides. */
     private val consumableSounds = sortedMapOf<String, Array<String?>>()
     /** Food builder steps moved into a Consumable (direct `food(...)` arguments and food constants). */
@@ -108,9 +107,9 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     /** 1.21.1 use effects of project classes with a use animation or a dynamic food hook (generated mixins). */
     private val useEffects = Neo2612UseEffects(project, units, mixins, helperPackage, dynamicFoods::member)
     /** Use animations, release, enchanting answers and enchanted-book factories. */
-    val createArmPoses = Neo2612CreateArmPoses(project, units)
+    val legacyArmPoses = Neo2612LegacyArmPoses(project, units)
     private val itemUse = Neo2612ItemUseContracts(project, units, helperPackage, sourceTypes, dynamicFoods::member, useEffects,
-        createArmPoses::preservesBowPose)
+        legacyArmPoses::preservesBowPose)
     /** 1.21.1 ItemParticleOption(type, ItemStack) creations, as 26.1.2 item templates. */
     private val itemParticles = Neo2612ItemParticles(helperPackage)
     /** Project invokers of the private 1.21.1 LivingEntity#spawnItemParticles, retargeted to its generated replica. */
@@ -131,7 +130,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
-        Neo2612AetherRepairTemplates.plan(unit).takeIf { it.isNotEmpty() }?.let { late.getOrPut(unit) { mutableListOf() } += it }
+        Neo2612CookingAndIngredientTemplates.plan(unit, types).takeIf { it.isNotEmpty() }?.let { late.getOrPut(unit) { mutableListOf() } += it }
         itemNameBlockItems(unit)
         craftingRemainders(unit, actions)
         craftNotifications(unit, actions)
@@ -156,9 +155,8 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         val projectileFood = projectileFoodCodecs.plan(unit)
         actions += projectileFood?.edits.orEmpty()
         foods(unit, actions, projectileFood?.replacedCodec)
-        if (unit.types.singleOrNull()?.fullyQualifiedName?.orElse(null) == Neo2612CreateBlueprintIngredients.OWNER &&
-            createSnapshot.matches(project)) {
-            late.getOrPut(unit) { mutableListOf() } += Neo2612CreateBlueprintIngredients.plan(unit, Neo2612Datagen().modId(project))
+        if (Neo2612LegacyBlueprintIngredients.matches(unit)) {
+            late.getOrPut(unit) { mutableListOf() } += Neo2612LegacyBlueprintIngredients.plan(unit, Neo2612Datagen().modId(project))
         } else ingredientValues(unit, actions)
         tools(unit, actions)
         actions += materials.plan(unit)
@@ -269,7 +267,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     private val replacedCalls = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
 
     /** Whether this contract replaces [call] as a whole, so other rules need not resolve it. */
-    fun replaces(call: MethodCallExpr): Boolean = call in replacedCalls
+    fun replaces(call: MethodCallExpr): Boolean = call in replacedCalls || lookups.ownsCall(call)
 
     init {
         for (unit in units) try {
@@ -335,8 +333,8 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         val lambda = name?.let { generateSequence(receiver.parentNode.orElse(null)) { it.parentNode.orElse(null) }.filterIsInstance<LambdaExpr>()
             .firstOrNull { candidate -> candidate.parameters.any { it.nameAsString == name } } }
         // An implicitly typed RecordCodecBuilder getter parameter: JavaParser cannot infer forGetter's O from the built codec
-        // (it answers O itself or its Object bound), which javac fixes from the codec's declared type (Aether
-        // AetherCookingSerializer); the getter's type comes first.
+        // (it answers O itself or its Object bound), which javac fixes from the codec's declared type (e.g.
+        // custom cooking serializers); the getter's type comes first.
         if (lambda != null && lambda.parameters.single { it.nameAsString == name }.type is com.github.javaparser.ast.type.UnknownType)
             recordGetterOwner(lambda)?.let { return declaration(it) }
         runCatching { receiver.calculateResolvedType() }.getOrNull()?.let { return declaration(it) }
@@ -526,16 +524,15 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 accepted += creation
                 Triple(creation, tag, operand === stack)
             }
-            val deferredTrack = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) ==
-                "com.simibubi.create.content.trains.track.TrackMaterialFactory" &&
-                (call.parentNode.orElse(null) as? VariableDeclarator)?.nameAsString == "railsIngredient" &&
-                createSnapshot.matches(project)
+            val lookup = ingredientValueLookup(call)
+            val deferredTrack = lookup == null && children.all { it.second } &&
+                Neo2612ModMetadata.modIdOrNull(project) != null &&
+                ((call.parentNode.orElse(null) as? VariableDeclarator)?.nameAsString == "railsIngredient" ||
+                    call.findAncestor(com.github.javaparser.ast.body.FieldDeclaration::class.java).isPresent)
             if (deferredTrack) {
-                require(children.all { it.second } && children.map { it.first.getArgument(0).toString() } ==
-                    listOf("CommonMetal.IRON.nuggets", "CommonMetal.ZINC.nuggets"))
                 helpers += "LegacyTrackTags"
             }
-            val lookup = ingredientValueLookup(call) ?: "net.minecraft.core.registries.BuiltInRegistries.ITEM"
+            val registry = lookup ?: "net.minecraft.core.registries.BuiltInRegistries.ITEM"
             actions += {
                 val compound = MethodCallExpr(StaticJavaParser.parseExpression(unionHelper), "union")
                 call.replace(compound)
@@ -546,7 +543,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                     compound.addArgument(child)
                     child.addArgument(when {
                         deferredTrack -> operand.clone()
-                        tag -> MethodCallExpr(StaticJavaParser.parseExpression(lookup), "getOrThrow").addArgument(operand.clone())
+                        tag -> MethodCallExpr(StaticJavaParser.parseExpression(registry), "getOrThrow").addArgument(operand.clone())
                         inlineStack -> (operand as ObjectCreationExpr).getArgument(0).clone()
                         else -> MethodCallExpr(operand.clone(), "getItem")
                     })

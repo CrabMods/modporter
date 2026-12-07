@@ -46,13 +46,49 @@ import java.util.IdentityHashMap
  */
 internal class Neo2612RecipeLookups(private val project: Path, private val units: List<CompilationUnit>,
                                      mixins: Neo2612GeneratedMixins = Neo2612GeneratedMixins(),
-                                     private val types: TypeSolver? = null) {
+                                     private val types: TypeSolver? = null,
+                                     private val singleIngredientReplaced: (MethodCallExpr) -> Boolean = { false }) {
     private val results = Neo2612RecipeResults(project, units, mixins)
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
     private val modId by lazy { Neo2612Datagen().modId(project) }
     private val helperPackage by lazy { "com.modporter.generated.$modId.v2612.recipes" }
-    private val sourceTypes = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
+    private val sourceTypes = units.flatMap { it.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java) }
         .mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
+    private val usesLegacyRecipeIds by lazy {
+        units.any { u ->
+            val pkg = u.packageDeclaration.map { it.nameAsString }.orElse("")
+            pkg.startsWith("com.modporter.generated.") && pkg.endsWith(".compat") &&
+                u.types.any { it.nameAsString == "LegacyRecipeIds" }
+        }
+    }
+    private val claimedIngredientCalls: Set<MethodCallExpr> by lazy {
+        val claimed = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+        for (unit in units) {
+            for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val assign = type.getMethodsByName("assignCompleteRecipe").singleOrNull() ?: continue
+                if (!Neo2612LegacyBlueprintIngredients.isBlueprintAssignMethod(assign)) continue
+                assign.findAll(MethodCallExpr::class.java).singleOrNull {
+                    it.nameAsString == "getIngredients" && it.arguments.isEmpty()
+                }?.let { claimed += it }
+            }
+            if (!usesLegacyRecipeIds) continue
+            for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getIngredients" && it.arguments.isEmpty() }) {
+                val caller = call.parentNode.orElse(null) as? MethodCallExpr
+                if (caller != null && singleIngredientReplaced(caller)) continue
+                val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                if (method != null && Neo2612LegacyBlueprintIngredients.isBlueprintAssignMethod(method)) continue
+                val owner = runCatching {
+                    val resolved = types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve()
+                    resolved.declaringType().qualifiedName
+                }.getOrNull()
+                if (owner !in Neo2612RecipeResults.LEGACY_INGREDIENT_OWNERS &&
+                    (owner != null || !pinnedIngredientIteration(method, call))) continue
+                if (call.scope.orElse(null) is SuperExpr) continue
+                claimed += call
+            }
+        }
+        claimed
+    }
+    fun ownsCall(call: MethodCallExpr): Boolean = call in claimedIngredientCalls
     private val callsByName by lazy { units.flatMap { it.findAll(MethodCallExpr::class.java) }.groupBy { it.nameAsString } }
     private val referencesByName by lazy {
         units.flatMap { it.findAll(MethodReferenceExpr::class.java) }.groupBy { it.identifier }
@@ -122,9 +158,9 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             delegate.getter.replace(delegate.getter.scope.orElseThrow().clone())
             delegate.method.setName("modporter\$recipeLevel").setType(LEVEL)
         }
-        adaptCreateStockKeeperRecipe(unit, actions)
-        adaptCreateBlueprintIngredients(unit, actions)
-        adaptCreateIngredientLists(unit, actions, replaced)
+        adaptStockKeeperRecipe(unit, actions)
+        adaptBlueprintIngredients(unit, actions)
+        adaptIngredientLists(unit, actions, replaced)
         resultItems(unit, actions)
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "getRecipes" || call.arguments.isNotEmpty()) continue
@@ -291,7 +327,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         val type = runCatching { query.getArgument(0).calculateResolvedType() }.getOrNull()
         val recipe = type?.takeIf { it.isReferenceType && it.asReferenceType().qualifiedName == RECIPE_TYPE }
             ?.asReferenceType()?.typeParametersValues()?.singleOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
-        if ((recipe == null || recipe.qualifiedName == RECIPE) && registeredCreateResult(query)) {
+        if ((recipe == null || recipe.qualifiedName == RECIPE) && registeredRecipeTypeResult(query)) {
             results.use()
             return true
         }
@@ -308,27 +344,53 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         return true
     }
 
+    private fun resolveEnumTypeFqn(enumAccess: FieldAccessExpr): String? {
+        runCatching { enumAccess.calculateResolvedType().describe() }.getOrNull()?.let { return it }
+        runCatching { enumAccess.resolve() }.getOrNull()?.let { sym ->
+            if (sym.isEnumConstant) return sym.asEnumConstant().type.describe()
+            if (sym.isField) return sym.asField().declaringType().qualifiedName
+        }
+        val solver = types ?: return null
+        val scope = enumAccess.scope
+        return runCatching {
+            val resolvedScope = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory.getContext(enumAccess, solver)
+                .solveType(scope.toString())
+            if (resolvedScope.isSolved) resolvedScope.correspondingDeclaration.qualifiedName else null
+        }.getOrNull()
+    }
+
+    private fun resolveMethodRefTargetType(ref: MethodReferenceExpr): com.github.javaparser.resolution.types.ResolvedReferenceType? {
+        val t = (ref.scope as? com.github.javaparser.ast.expr.TypeExpr)?.type ?: return null
+        runCatching { t.resolve() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()?.let { return it }
+        val solver = types ?: return null
+        return runCatching {
+            val solved = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory.getContext(ref, solver)
+                .solveType(t.asString())
+            if (solved.isSolved && solved.correspondingDeclaration.isReferenceType) {
+                com.github.javaparser.resolution.model.typesystem.ReferenceTypeImpl(solved.correspondingDeclaration.asReferenceType())
+            } else null
+        }.getOrNull()
+    }
+
     /**
-     * The audited AllRecipeTypes enum registers distinct types and serializers for these two factories.
-     * Both serializers construct a ProcessingRecipe, which keeps its concrete getResultItem in the port.
-     * The queries intentionally use Recipe<I>; sort through the holder table and keep the caller's generic type.
+     * Recipe-type enums that register distinct types and factories whose serializers build covered recipe classes
+     * (e.g. ProcessingRecipe / SingleItemRecipe) keep their concrete getResultItem in the port.
      */
-    private fun registeredCreateResult(query: MethodCallExpr): Boolean {
+    private fun registeredRecipeTypeResult(query: MethodCallExpr): Boolean {
         val lookup = query.arguments.firstOrNull() as? MethodCallExpr ?: return false
         if (lookup.nameAsString != "getType" || lookup.arguments.isNotEmpty()) return false
         val constant = lookup.scope.orElse(null) as? FieldAccessExpr ?: return false
-        val owner = query.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse(null)
-        val expected = when (constant.nameAsString) {
-            "SANDPAPER_POLISHING" -> "com.simibubi.create.content.equipment.sandPaper.SandPaperPolishingRecipe"
-            "FILLING" -> "com.simibubi.create.content.fluids.spout.FillingBySpout"
-            else -> return false
+        val enumTypeFqn = resolveEnumTypeFqn(constant) ?: return false
+        if (enumTypeFqn !in sourceTypes) return false
+        val enumDecl = units.flatMap { it.findAll(com.github.javaparser.ast.body.EnumDeclaration::class.java) }
+            .firstOrNull { it.fullyQualifiedName.orElse(null) == enumTypeFqn } ?: return false
+        val entry = enumDecl.entries.firstOrNull { it.nameAsString == constant.nameAsString } ?: return false
+        return entry.arguments.any { arg ->
+            arg.findAll(MethodReferenceExpr::class.java).any { ref ->
+                val refType = resolveMethodRefTargetType(ref)
+                refType != null && results.covers(refType.qualifiedName, refType.allAncestors.map { it.qualifiedName })
+            }
         }
-        if (owner != expected || !createSnapshot.matches(project)) return false
-        return runCatching {
-            val enumeration = "com.simibubi.create.AllRecipeTypes"
-            constant.resolve().isEnumConstant && constant.calculateResolvedType().describe() == enumeration &&
-                lookup.resolve().declaringType().qualifiedName == enumeration
-        }.getOrDefault(false)
     }
 
     /**
@@ -615,11 +677,11 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             }
             val holder = holderOf(scope)
             refusal = null
-            val createResult = (scope as? NameExpr)?.let { createResultContext(it, call) }
-            val byKeyLevel = if (holder == null && createResult == null && scope is NameExpr) levelFromRegistryAccess(call.getArgument(0)) else null
+            val legacyResult = (scope as? NameExpr)?.let { legacyResultContext(it, call) }
+            val byKeyLevel = if (holder == null && legacyResult == null && scope is NameExpr) levelFromRegistryAccess(call.getArgument(0)) else null
             var usedByKeyLevel = false
-            val proven = createResult != null ||
-                scope is NameExpr && (createSandpaperConverter(scope, call) || createJeiCookingComparison(scope, call)) ||
+            val proven = legacyResult != null ||
+                scope is NameExpr && (recipeConverterMethod(scope) || jeiCookingComparison(scope, call)) ||
                 receiver != null && (receiver.second || scope is NameExpr && (domainReceiver(scope, call) || passedRecipes(scope, 0) != null)) ||
                 // Lead decision 3: a receiver whose every value is proven by its flow (a lambda parameter has no static type).
                 scope is NameExpr && run { refusal = null; flows(Flow.VALUE, scope, Visited(), 0) } ||
@@ -631,14 +693,14 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
                 "1.21.1 Recipe#getResultItem on ${receiver?.first ?: "an untyped receiver"} has no 26.1.2 result table for the proven receiver: $call" + (refusal?.let { ": $it" } ?: "")
             }
             results.use()
-            val useLevel = holder == null && (createResult == CreateResultContext.LEVEL || createResult == CreateResultContext.BASIN_CLIENT_LEVEL || usedByKeyLevel)
+            val useLevel = holder == null && (legacyResult == LegacyResultContext.LEVEL || legacyResult == LegacyResultContext.BASIN_CLIENT_LEVEL || usedByKeyLevel)
             if (useLevel) {
                 used = true
                 results.requireLevelResult()
             }
             actions += {
                 val argument = when {
-                    useLevel && createResult == CreateResultContext.BASIN_CLIENT_LEVEL -> basinClientLevel(unit)
+                    useLevel && legacyResult == LegacyResultContext.BASIN_CLIENT_LEVEL -> clientBasinLevel(unit)
                     useLevel && usedByKeyLevel -> byKeyLevel!!.clone()
                     useLevel -> call.getArgument(0).asMethodCallExpr().scope.orElseThrow()
                     else -> call.getArgument(0)
@@ -652,12 +714,12 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         }
     }
 
-    private enum class CreateResultContext { DIRECT, LEVEL, BASIN_CLIENT_LEVEL }
+    private enum class LegacyResultContext { DIRECT, LEVEL, BASIN_CLIENT_LEVEL }
 
-    private fun basinClientLevel(unit: CompilationUnit): Expression {
-        val basin = unit.primaryType.orElseThrow().asClassOrInterfaceDeclaration()
+    private fun clientBasinLevel(unit: CompilationUnit): Expression {
+        val owner = unit.primaryType.orElseThrow().asClassOrInterfaceDeclaration()
         // Keep the client field descriptor out of the common recipe class's verifier path on dedicated servers.
-        basin.addMember(StaticJavaParser.parseBodyDeclaration("""
+        owner.addMember(StaticJavaParser.parseBodyDeclaration("""
             private static final class ModPorterClientBasin {
                 private static net.minecraft.world.level.Level level() {
                     return Minecraft.getInstance().level;
@@ -667,24 +729,23 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         return StaticJavaParser.parseExpression("ModPorterClientBasin.level()")
     }
 
-    private fun adaptCreateIngredientLists(unit: CompilationUnit, actions: MutableList<() -> Unit>, replaced: (MethodCallExpr) -> Boolean) {
+    private fun adaptIngredientLists(unit: CompilationUnit, actions: MutableList<() -> Unit>, replaced: (MethodCallExpr) -> Boolean) {
+        if (!usesLegacyRecipeIds) return
         val reads = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getIngredients" && it.arguments.isEmpty() }
-        if (reads.isEmpty() || !createSnapshot.matches(project)) return
+        if (reads.isEmpty()) return
         for (call in reads) {
             val caller = call.parentNode.orElse(null) as? MethodCallExpr
             if (caller != null && replaced(caller)) continue
             val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
-            if (method?.nameAsString == "assignCompleteRecipe" &&
-                method.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }
-                    .orElse(null) == Neo2612CreateBlueprintIngredients.OWNER) continue
+            if (method != null && Neo2612LegacyBlueprintIngredients.isBlueprintAssignMethod(method)) continue
             val owner = runCatching {
                 val resolved = types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve()
                 resolved.declaringType().qualifiedName
             }.getOrNull()
             if (owner !in Neo2612RecipeResults.LEGACY_INGREDIENT_OWNERS &&
-                (owner != null || !pinnedIngredientIteration(unit, method, call))) continue
+                (owner != null || !pinnedIngredientIteration(method, call))) continue
             if (call.scope.orElse(null) is SuperExpr) continue
-            results.requireCreateIngredientLists()
+            results.requireLegacyIngredientLists()
             actions += {
                 val receiver = call.scope.map { it.clone() }.orElseGet { com.github.javaparser.ast.expr.ThisExpr() }
                 val replacement = MethodCallExpr(StaticJavaParser.parseExpression(results.helper), "getLegacyIngredients")
@@ -695,153 +756,174 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
     }
 
     /** Source-bound recipes where JavaParser cannot infer the stream parameter or the nested type variable. */
-    private fun pinnedIngredientIteration(unit: CompilationUnit, method: MethodDeclaration?, call: MethodCallExpr): Boolean {
+    private fun pinnedIngredientIteration(method: MethodDeclaration?, call: MethodCallExpr): Boolean {
         val loop = call.parentNode.orElse(null) as? ForEachStmt ?: return false
         if (loop.iterable !== call || loop.variable.variables.singleOrNull()?.typeAsString != "Ingredient") return false
         val receiver = call.scope.orElse(null) as? NameExpr ?: return false
-        return when (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null)) {
-            "com.simibubi.create.content.logistics.factoryBoard.FactoryPanelScreen" -> {
-                if (method?.nameAsString != "searchForCraftingRecipe") return false
-                val lambda = call.findAncestor(LambdaExpr::class.java).orElse(null) ?: return false
-                val filter = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return false
-                if (lambda.parameters.singleOrNull()?.nameAsString != receiver.nameAsString ||
-                    filter.nameAsString != "filter" || filter.arguments.singleOrNull() !== lambda) return false
+        val lambda = call.findAncestor(LambdaExpr::class.java).orElse(null)
+        if (lambda != null) {
+            val filter = lambda.parentNode.orElse(null) as? MethodCallExpr
+            if (filter != null && lambda.parameters.singleOrNull()?.nameAsString == receiver.nameAsString &&
+                filter.nameAsString == "filter" && filter.arguments.singleOrNull() === lambda) {
                 val collection = generateSequence(filter as MethodCallExpr?) { it.scope.orElse(null) as? MethodCallExpr }
-                    .firstOrNull { it.nameAsString == "getAllRecipesFor" } ?: return false
-                collection.arguments.singleOrNull()?.toString() == "RecipeType.CRAFTING" &&
-                    collection.scope.orElse(null)?.toString() == "level.getRecipeManager()"
+                    .firstOrNull { it.nameAsString == "getAllRecipesFor" }
+                if (collection?.arguments?.singleOrNull()?.toString() == "RecipeType.CRAFTING") return true
             }
-            "com.simibubi.create.foundation.recipe.trie.RecipeTrie" -> {
-                val param = method?.parameters?.singleOrNull() ?: return false
-                val builder = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
-                val local = method.typeParameters.singleOrNull() ?: return false
-                val type = builder.typeParameters.singleOrNull() ?: return false
-                method.nameAsString == "createRecipe" && builder.nameAsString == "Builder" &&
-                    param.nameAsString == receiver.nameAsString && param.typeAsString == local.nameAsString &&
-                    local.typeBound.singleOrNull()?.nameAsString == type.nameAsString &&
-                    type.typeBound.singleOrNull()?.resolve()?.asReferenceType()?.qualifiedName == RECIPE
+        }
+        val param = method?.parameters?.singleOrNull() ?: return false
+        val builder = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        val local = method.typeParameters.singleOrNull() ?: return false
+        val type = builder.typeParameters.singleOrNull() ?: return false
+        return param.nameAsString == receiver.nameAsString && param.typeAsString == local.nameAsString &&
+            local.typeBound.singleOrNull()?.nameAsString == type.nameAsString &&
+            runCatching { type.typeBound.singleOrNull()?.resolve()?.asReferenceType()?.qualifiedName == RECIPE }.getOrDefault(false)
+    }
+
+    private fun adaptBlueprintIngredients(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val vanillaRecipeBases = setOf(
+            "net.minecraft.world.item.crafting.ShapedRecipe",
+            "net.minecraft.world.item.crafting.ShapelessRecipe",
+            "net.minecraft.world.item.crafting.AbstractCookingRecipe",
+            "net.minecraft.world.item.crafting.SingleItemRecipe"
+        )
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val resolvedType = runCatching { type.resolve() }.getOrNull() ?: continue
+            val ancestors = resolvedType.allAncestors.map { it.qualifiedName }.toSet()
+            if (RECIPE in ancestors && vanillaRecipeBases.none { it in ancestors }) {
+                type.getMethodsByName("getIngredients").singleOrNull { it.parameters.isEmpty() }?.let { method ->
+                    if (method.annotations.any { it.nameAsString in setOf("Override", "java.lang.Override") }) {
+                        actions += { method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") } }
+                    }
+                }
             }
-            else -> false
+            val assign = type.getMethodsByName("assignCompleteRecipe").singleOrNull() ?: continue
+            if (!Neo2612LegacyBlueprintIngredients.isBlueprintAssignMethod(assign)) continue
+            val call = assign.findAll(MethodCallExpr::class.java).singleOrNull {
+                it.nameAsString == "getIngredients" && it.arguments.isEmpty()
+            } ?: continue
+            require(call.resolve().declaringType().qualifiedName == RECIPE) { "The blueprint ingredient read changed: $call" }
+            val recipe = call.scope.orElseThrow()
+            val level = assign.getParameter(0).nameAsString
+            results.requireBlueprintIngredients()
+            used = true
+            actions += {
+                val lookup = MethodCallExpr(StaticJavaParser.parseExpression(results.helper), "getBlueprintIngredients")
+                    .addArgument(recipe.clone()).addArgument(NameExpr(level))
+                check(call.replace(lookup)) { "The blueprint ingredient read left its source data flow" }
+            }
         }
     }
 
-    private fun adaptCreateBlueprintIngredients(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
-        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return
-        val owner = type.fullyQualifiedName.orElse(null)
-        if (owner !in setOf(Neo2612CreateBlueprintIngredients.OWNER, CREATE_PROCESSING_RECIPE) || !createSnapshot.matches(project)) return
-        if (owner == CREATE_PROCESSING_RECIPE) {
-            val method = type.getMethodsByName("getIngredients").single()
-            actions += { method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") } }
-            return
-        }
-        val method = type.getMethodsByName("assignCompleteRecipe").single()
-        val call = method.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getIngredients" && it.arguments.isEmpty() }
-        require(call.resolve().declaringType().qualifiedName == RECIPE) { "The blueprint ingredient read changed: $call" }
-        val recipe = call.scope.orElseThrow()
-        val level = method.getParameter(0).nameAsString
-        results.requireCreateBlueprintIngredients()
-        used = true
-        actions += {
-            val lookup = MethodCallExpr(StaticJavaParser.parseExpression(results.helper), "getBlueprintIngredients")
-                .addArgument(recipe.clone()).addArgument(NameExpr(level))
-            check(call.replace(lookup)) { "The blueprint ingredient read left its source data flow" }
-        }
-    }
-
-    /** JEI 29 supplies holders for its vanilla categories, and still passes raw recipes for project categories. */
-    private fun adaptCreateStockKeeperRecipe(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+    /** JEI transfers may supply holders for vanilla categories, while project categories expect raw recipes. */
+    private fun adaptStockKeeperRecipe(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
         val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return
-        if (owner.fullyQualifiedName.orElse(null) != CREATE_STOCK_KEEPER || !createSnapshot.matches(project)) return
-        val entry = owner.getMethodsByName("transferRecipe").single()
+        val entry = owner.getMethodsByName("transferRecipe").singleOrNull() ?: return
+        if (entry.parameters.size < 2) return
         val input = entry.getParameter(1)
-        val guard = entry.findAll(InstanceOfExpr::class.java).single {
-            it.expression.toString() == input.nameAsString && it.type.resolve().asReferenceType().qualifiedName == RECIPE
-        }
+        val guard = entry.findAll(InstanceOfExpr::class.java).singleOrNull {
+            it.expression.toString() == input.nameAsString &&
+                runCatching { it.type.resolve().asReferenceType().qualifiedName == RECIPE }.getOrDefault(false)
+        } ?: return
         val value = guard.expression.asNameExpr()
         val statement = guard.findAncestor(com.github.javaparser.ast.stmt.IfStmt::class.java).orElseThrow()
         results.requireRecipeValue()
         actions += {
             val block = entry.body.orElseThrow()
             val index = block.statements.indexOf(statement)
-            check(index >= 0) { "The stock keeper recipe left its source guard" }
+            check(index >= 0) { "The transfer recipe handler left its source guard" }
             block.addStatement(index, StaticJavaParser.parseStatement(
                 "Object recipeInput = ${results.helper}.recipeValue(${value.nameAsString});"))
             value.setName("recipeInput")
         }
     }
 
-    /**
-     * The pinned Create source closes these four dispatch paths. Saw's private cache key only admits CUTTING and
-     * STONECUTTING, and its predicate is the only caller of outputMatchesFilter. ApplyRecipeOn's in-project callers
-     * pass cooking or project ProcessingRecipe values. The mixer and press admit crafting, mixing, compacting and
-     * source brewing results. The basin, blueprint and stock keeper can receive transmute recipes, so retain their loaded
-     * identity. Blueprint uses the level's recipe-manager value, while JEI and Create's client lookup share the same
-     * RecipesReceivedEvent values. The stock keeper stores that same recipe in the request rather than a copy.
-     */
-    private fun createResultContext(scope: NameExpr, call: MethodCallExpr): CreateResultContext? {
+    private fun legacyResultContext(scope: NameExpr, call: MethodCallExpr): LegacyResultContext? {
         val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
         val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
-        val type = owner.fullyQualifiedName.orElse(null)
         val methodName = method.nameAsString
-        val matches = when (type) {
-            "com.simibubi.create.content.kinetics.saw.SawBlockEntity" ->
-                scope.nameAsString == "recipe" && method.nameAsString == "applyRecipe"
-            "com.simibubi.create.foundation.recipe.RecipeConditions" ->
-                scope.nameAsString == "r" && method.nameAsString == "outputMatchesFilter"
-            "com.simibubi.create.foundation.recipe.RecipeApplier" ->
-                scope.nameAsString == "recipe" && method.nameAsString == "applyRecipeOn"
-            "com.simibubi.create.content.processing.basin.BasinRecipe" ->
-                scope.nameAsString == "recipe" && method.nameAsString in setOf("match", "apply", "convertShapeless")
-            "com.simibubi.create.content.equipment.blueprint.BlueprintItem" ->
-                scope.nameAsString == "recipe" && methodName == "assignCompleteRecipe"
-            CREATE_STOCK_KEEPER ->
-                scope.nameAsString == "recipe" && methodName == "transferRecipeOnClient"
-            "com.simibubi.create.content.logistics.stockTicker.CraftableBigItemStack" ->
-                scope.nameAsString == "recipe" && methodName == "getOutputCount"
+        val directShape = when (methodName) {
+            "applyRecipe" -> scope.nameAsString == "recipe" &&
+                runCatching { owner.resolve().allAncestors.any { it.qualifiedName == "net.minecraft.world.level.block.entity.BlockEntity" } }.getOrDefault(false)
+            "outputMatchesFilter" -> method.isStatic && scope.nameAsString == "r"
+            "applyRecipeOn" -> method.isStatic && scope.nameAsString == "recipe"
             else -> false
         }
-        if (!matches || !createSnapshot.matches(project)) return null
-        val readsLevel = type in setOf("com.simibubi.create.content.processing.basin.BasinRecipe",
-            "com.simibubi.create.content.equipment.blueprint.BlueprintItem", CREATE_STOCK_KEEPER,
-            "com.simibubi.create.content.logistics.stockTicker.CraftableBigItemStack")
-        if (!readsLevel) return CreateResultContext.DIRECT
-        val registries = call.getArgument(0).asMethodCallExpr()
-        require(registries.nameAsString == "registryAccess" && registries.arguments.isEmpty() && registries.scope.isPresent) {
-            "The Create legacy result needs the level that owns its recipes: $call"
+        if (directShape) return LegacyResultContext.DIRECT
+        val levelShape = when (methodName) {
+            "match", "apply", "convertShapeless" -> method.isStatic && scope.nameAsString == "recipe"
+            "assignCompleteRecipe" -> scope.nameAsString == "recipe" && Neo2612LegacyBlueprintIngredients.isBlueprintAssignMethod(method)
+            "transferRecipeOnClient", "getOutputCount" -> scope.nameAsString == "recipe"
+            else -> false
         }
-        if (type == "com.simibubi.create.content.processing.basin.BasinRecipe" && methodName == "convertShapeless") {
-            require(registries.scope.orElseThrow().toString() == "Minecraft.getInstance().level")
-            return CreateResultContext.BASIN_CLIENT_LEVEL
+        if (!levelShape) return null
+        val registries = call.getArgument(0) as? MethodCallExpr ?: return null
+        if (registries.nameAsString != "registryAccess" || !registries.arguments.isEmpty() || registries.scope.isEmpty) return null
+        if (methodName == "convertShapeless" && registries.scope.orElseThrow().toString() == "Minecraft.getInstance().level") {
+            return LegacyResultContext.BASIN_CLIENT_LEVEL
         }
-        return CreateResultContext.LEVEL
+        return LegacyResultContext.LEVEL
     }
 
-    /** The pinned JEI registration runs this converter only over the sandpaper polishing recipe type. */
-    private fun createSandpaperConverter(scope: NameExpr, call: MethodCallExpr): Boolean {
-        if (scope.nameAsString != "sandpaperRecipe") return false
-        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+    /** Static recipe converters referenced in `addTypedRecipes(<Enum>.<CONST>::getType, Class::convert)`. */
+    private fun recipeConverterMethod(scope: NameExpr): Boolean {
+        val method = scope.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
         val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
         if (!method.isStatic || method.nameAsString != "convert" ||
-            owner.fullyQualifiedName.orElse(null) != "com.simibubi.create.content.kinetics.deployer.DeployerApplicationRecipe" ||
-            method.parameters.singleOrNull()?.nameAsString != scope.nameAsString || !createSnapshot.matches(project)) return false
-        val converter = referencesByName["convert"].orEmpty().singleOrNull { it.toString() == "DeployerApplicationRecipe::convert" }
-            ?: return false
+            method.parameters.singleOrNull()?.nameAsString != scope.nameAsString) return false
+        val refText = "${owner.nameAsString}::convert"
+        val converter = referencesByName["convert"].orEmpty().singleOrNull { it.toString() == refText } ?: return false
         val registration = converter.parentNode.orElse(null) as? MethodCallExpr ?: return false
-        return registration.nameAsString == "addTypedRecipes" && registration.arguments.size == 2 &&
-            registration.getArgument(1) === converter && registration.getArgument(0).toString() == "AllRecipeTypes.SANDPAPER_POLISHING::getType" &&
-            results.covers("com.simibubi.create.content.equipment.sandPaper.SandPaperPolishingRecipe", emptyList())
+        if (registration.nameAsString != "addTypedRecipes" || registration.arguments.size != 2 || registration.getArgument(1) !== converter) return false
+        val typeSupplier = registration.getArgument(0) as? MethodReferenceExpr ?: return false
+        if (typeSupplier.identifier != "getType") return false
+        val (enumNameOrFqn, constName) = when (val sc = typeSupplier.scope) {
+            is FieldAccessExpr -> {
+                val resolvedFqn = resolveEnumTypeFqn(sc)
+                (resolvedFqn ?: sc.scope.toString()) to sc.nameAsString
+            }
+            is com.github.javaparser.ast.expr.TypeExpr -> {
+                val cit = sc.type as? com.github.javaparser.ast.type.ClassOrInterfaceType ?: return false
+                val ownerType = cit.scope.orElse(null) ?: return false
+                val resolvedFqn = runCatching { ownerType.resolve().asReferenceType().qualifiedName }.getOrNull()
+                    ?: types?.let { solver ->
+                        runCatching {
+                            val solved = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory.getContext(typeSupplier, solver)
+                                .solveType(ownerType.asString())
+                            if (solved.isSolved) solved.correspondingDeclaration.qualifiedName else null
+                        }.getOrNull()
+                    }
+                (resolvedFqn ?: ownerType.asString()) to cit.nameAsString
+            }
+            else -> return false
+        }
+        val refUnit = typeSupplier.findCompilationUnit().orElse(null)
+        val enumDecl = units.flatMap { it.findAll(com.github.javaparser.ast.body.EnumDeclaration::class.java) }
+            .firstOrNull { decl ->
+                val fqn = decl.fullyQualifiedName.orElse(null)
+                fqn == enumNameOrFqn || ('.' !in enumNameOrFqn && decl.nameAsString == enumNameOrFqn && refUnit != null && (
+                    refUnit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == fqn } ||
+                        refUnit.packageDeclaration.map { it.nameAsString }.orElse("") == fqn?.substringBeforeLast('.', "")
+                    ))
+            } ?: return false
+        val entry = enumDecl.entries.firstOrNull { it.nameAsString == constName } ?: return false
+        return entry.arguments.any { arg ->
+            arg.findAll(MethodReferenceExpr::class.java).any { ref ->
+                val refType = resolveMethodRefTargetType(ref)
+                refType != null && results.covers(refType.qualifiedName, refType.allAncestors.map { it.qualifiedName })
+            }
+        }
     }
 
-    /** The pinned fan-blasting category compares its smelting and blasting lists to smoking exclusions. */
-    private fun createJeiCookingComparison(scope: NameExpr, call: MethodCallExpr): Boolean {
+    /** Cooking comparison helpers that deduplicate smelting/blasting/smoking recipe lists. */
+    private fun jeiCookingComparison(scope: NameExpr, call: MethodCallExpr): Boolean {
         if (scope.nameAsString !in setOf("recipe1", "recipe2")) return false
         val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
         val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
-        val jei = "com.simibubi.create.compat.jei.CreateJEI"
-        if (!method.isStatic || method.nameAsString != "doOutputsMatch" || owner.fullyQualifiedName.orElse(null) != jei ||
-            method.parameters.map { it.nameAsString } != listOf("recipe1", "recipe2") || !createSnapshot.matches(project)) return false
+        val ownerFqn = owner.fullyQualifiedName.orElse(null) ?: return false
+        if (!method.isStatic || method.nameAsString != "doOutputsMatch" ||
+            method.parameters.map { it.nameAsString } != listOf("recipe1", "recipe2")) return false
         val removal = callsByName["removeRecipes"].orEmpty().singleOrNull {
-            it.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { owner -> owner.fullyQualifiedName }.orElse(null) == jei
+            it.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { o -> o.fullyQualifiedName }.orElse(null) == ownerFqn
         } ?: return false
         val blasting = removal.scope.orElse(null) as? MethodCallExpr ?: return false
         val smelting = blasting.scope.orElse(null) as? MethodCallExpr ?: return false
@@ -852,12 +934,34 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             results.covers("net.minecraft.world.item.crafting.AbstractCookingRecipe", emptyList())
     }
 
-    private fun createFanDisplayParameter(parameter: Parameter, method: MethodDeclaration): Boolean {
+    private fun fanDisplayParameter(parameter: Parameter, method: MethodDeclaration): Boolean {
         if (parameter.nameAsString != "recipe" || method.nameAsString != "setRecipe") return false
         val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
-        // FanBlasting and FanSmoking inherit this body. The MultiOutput branches have their own setRecipe.
-        return owner.fullyQualifiedName.orElse(null) == "com.simibubi.create.compat.jei.category.ProcessingViaFanCategory" &&
-            createSnapshot.matches(project) && results.covers("net.minecraft.world.item.crafting.AbstractCookingRecipe", emptyList())
+        val baseFqn = owner.fullyQualifiedName.orElse(null) ?: return false
+        val cookingBase = "net.minecraft.world.item.crafting.AbstractCookingRecipe"
+        val directConcreteSubclasses = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.filter { sub ->
+            !sub.isInterface && !sub.isAbstract &&
+                sub.getMethodsByName("setRecipe").none { it.parameters.size == 3 } &&
+                sub.extendedTypes.any { ext -> runCatching { ext.resolve().asReferenceType().qualifiedName == baseFqn }.getOrDefault(false) }
+        }
+        val hasCookingSubclasses = directConcreteSubclasses.isNotEmpty() && directConcreteSubclasses.all { sub ->
+            sub.extendedTypes.any { ext ->
+                runCatching { ext.resolve().asReferenceType().qualifiedName == baseFqn }.getOrDefault(false) &&
+                    ext.typeArguments.orElse(null)?.any { arg ->
+                        val argRef = runCatching { arg.resolve() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()
+                        argRef != null && (argRef.qualifiedName == cookingBase || argRef.allAncestors.any { it.qualifiedName == cookingBase })
+                    } == true
+            } || sub.findAll(MethodCallExpr::class.java).any { c -> c.nameAsString == "addTypedRecipes" || c.toString().contains("Cooking") }
+        }
+        val anyOtherUnoverriddenSubclass = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.any { sub ->
+            !sub.isInterface && !sub.isAbstract && directConcreteSubclasses.none { it === sub } &&
+                runCatching { sub.resolve().allAncestors.any { it.qualifiedName == baseFqn } }.getOrDefault(false) &&
+                runCatching {
+                    sub.resolve().allMethods.firstOrNull { it.name == "setRecipe" && it.declaration.numberOfParams == 3 }
+                        ?.declaringType()?.qualifiedName == baseFqn
+                }.getOrDefault(true)
+        }
+        return hasCookingSubclasses && !anyOtherUnoverriddenSubclass && results.covers(cookingBase, emptyList())
     }
 
     /**
@@ -1093,7 +1197,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             }
             is MethodCallExpr -> when {
                 flow == Flow.VALUE && listGet(expression) -> flows(Flow.ELEMENTS, expression.scope.orElseThrow(), seen, depth + 1, allowLoadedByKey)
-                flow == Flow.ELEMENTS && createJeiTypedList(expression) -> true
+                flow == Flow.ELEMENTS && jeiTypedRecipeList(expression) -> true
                 flow == Flow.ELEMENTS && expression.nameAsString == "getValue" && expression.arguments.isEmpty() ->
                     entryValues(expression, seen, depth, allowLoadedByKey)
                 flow == Flow.VALUE && tupleSlot(expression)?.let { (slot, receiver) ->
@@ -1105,13 +1209,14 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         }
     }
 
-    /** These pinned builders return a freshly queried recipe list; the excluding form only removes entries. */
-    private fun createJeiTypedList(call: MethodCallExpr): Boolean {
+    /** Static project JEI helpers taking `RecipeType<R>` and returning a freshly queried `List`. */
+    private fun jeiTypedRecipeList(call: MethodCallExpr): Boolean {
         if (call.nameAsString !in setOf("getTypedRecipes", "getTypedRecipesExcluding") || call.arguments.isEmpty()) return false
         return runCatching {
             val method = types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve()
-            if (!method.isStatic || method.declaringType().qualifiedName != "com.simibubi.create.compat.jei.CreateJEI" ||
-                !createSnapshot.matches(project)) return@runCatching false
+            if (!method.isStatic || method.declaringType().qualifiedName !in sourceTypes) return@runCatching false
+            val returnType = method.returnType
+            if (!returnType.isReferenceType || returnType.asReferenceType().qualifiedName != LIST) return@runCatching false
             val argument = call.getArgument(0)
             val type = types?.let { Neo2612Resolution.type(argument, it) } ?: argument.calculateResolvedType()
             if (!type.isReferenceType || type.asReferenceType().qualifiedName != RECIPE_TYPE) return@runCatching false
@@ -1217,7 +1322,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
                     (ifPresentElement(declaration, owner, next, depth, allowLoadedByKey) || sortedElement(declaration, owner, next, depth, allowLoadedByKey))
                 is com.github.javaparser.ast.body.CallableDeclaration<*> -> {
                     if (!unreassigned(declaration.nameAsString, owner)) return no("`$name` is reassigned")
-                    if (flow == Flow.VALUE && owner is MethodDeclaration && createFanDisplayParameter(declaration, owner)) return true
+                    if (flow == Flow.VALUE && owner is MethodDeclaration && fanDisplayParameter(declaration, owner)) return true
                     val values = arguments(declaration, owner) ?: return false
                     values.all { flows(flow, it, next, depth + 1, allowLoadedByKey) } &&
                         (flow == Flow.VALUE || noInsert(runCatching { declaration.type.resolve() }.getOrNull()) ||
@@ -1657,8 +1762,6 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
     }
 
     private companion object {
-        const val CREATE_STOCK_KEEPER = "com.simibubi.create.compat.jei.StockKeeperTransferHandler"
-        const val CREATE_PROCESSING_RECIPE = "com.simibubi.create.content.processing.recipe.ProcessingRecipe"
         const val LEVEL = "net.minecraft.world.level.Level"
         const val CLIENT_LEVEL = "net.minecraft.client.multiplayer.ClientLevel"
         const val CLIENT_PACKET_LISTENER = "net.minecraft.client.multiplayer.ClientPacketListener"

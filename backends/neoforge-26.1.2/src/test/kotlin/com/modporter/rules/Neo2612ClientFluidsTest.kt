@@ -453,8 +453,10 @@ class Neo2612ClientFluidsTest {
         assertTrue(output.contains("private static Identifier definition(net.minecraft.world.level.BlockGetter getter, BlockPos pos)"), output)
         assertTrue(Regex(Regex.escape("public void modifyFogRender(Object camera, net.minecraft.client.renderer.fog.environment.FogEnvironment modporterFogEnvironment, " +
             "float modporterRenderDistance, float partialTick, net.minecraft.client.renderer.fog.FogData modporterFogData") + "\\s*\\)").containsMatchIn(output), output)
-        assertTrue(output.contains("modporterFogData.environmentalStart = -8;"), output)
-        assertTrue(output.contains("modporterFogData.environmentalEnd = modporterFogData.skyEnd = modporterFogData.cloudEnd = 96.0f * modifier;"), output)
+        assertTrue(output.contains("modporterFogData.environmentalStart = Float.MAX_VALUE;") &&
+            output.contains("modporterFogData.environmentalEnd = Float.MAX_VALUE;"), output)
+        assertTrue(output.contains("modporterFogData.renderDistanceStart = -8;"), output)
+        assertTrue(output.contains("modporterFogData.renderDistanceEnd = modporterFogData.skyEnd = modporterFogData.cloudEnd = 96.0f * modifier;"), output)
         assertFalse(output.contains("setShaderFogShape") || output.contains("RenderSystem"), output)
         val types = root.resolve("src/main/java/example/Types.java").readText()
         assertTrue(types.contains("return new com.modporter.generated.example.v2612.client.render.LegacyFluidType(properties) {"), types)
@@ -462,7 +464,7 @@ class Neo2612ClientFluidsTest {
         assertTrue(mixin.contains("com.modporter.generated.example.v2612.client.render.LegacyClientFluidTypeExtensions.FogColors.afterEvent(dest);"), mixin)
         val notes = result.notes.joinToString { it.text }
         assertTrue(notes.contains("answers a texture per position") && notes.contains("answers a texture per FluidStack") &&
-            notes.contains("FogShape.CYLINDER has no 26.1.2 counterpart") && notes.contains("bridged to the 26.1.2 Vector4f hook"), notes)
+            notes.contains("26.1.2 cylindrical render-distance fog") && notes.contains("bridged to the 26.1.2 Vector4f hook"), notes)
     }
 
     @Test fun `a texture accessor logging before a constant fallback keeps its texture with a note`() {

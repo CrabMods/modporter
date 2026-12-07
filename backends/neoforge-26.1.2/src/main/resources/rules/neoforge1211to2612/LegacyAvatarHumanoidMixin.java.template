@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @OWNER_FQN@;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(HumanoidModel.class)
+public abstract class @CLASS@ {
+    @Inject(method = "setupAnim(Lnet/minecraft/client/renderer/entity/state/HumanoidRenderState;)V", at = @At("HEAD"))
+    private void modporter$beforeSetupAnim(HumanoidRenderState state, CallbackInfo callbackInfo) {
+        var player = state.getRenderData(@OWNER_SIMPLE@.@KEY_FIELD@);
+        if (player != null) @OWNER_SIMPLE@.@BEFORE_METHOD@(player, (HumanoidModel<?>) (Object) this);
+    }
+
+    @Inject(method = "setupAnim(Lnet/minecraft/client/renderer/entity/state/HumanoidRenderState;)V", at = @At("RETURN"))
+    private void modporter$afterSetupAnim(HumanoidRenderState state, CallbackInfo callbackInfo) {
+        var player = state.getRenderData(@OWNER_SIMPLE@.@KEY_FIELD@);
+        if (player != null) @OWNER_SIMPLE@.@AFTER_METHOD@(player, (HumanoidModel<?>) (Object) this);
+    }
+}

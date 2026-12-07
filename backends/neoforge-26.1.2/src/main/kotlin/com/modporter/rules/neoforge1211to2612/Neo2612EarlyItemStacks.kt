@@ -95,7 +95,6 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     /** Enum instance fields that become memoized suppliers ([enumInstanceTransport]), and the assigned values they wrap, by position. */
     private val lazyInstanceFields = LinkedHashMap<String, String>()
     private val lazyValues = HashSet<String>()
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
 
     fun errors(): List<String> = failures.toList()
     fun notes(): List<ReportNote> = proofs.map { ReportNote("ItemStacks before component binding", it) }
@@ -1182,8 +1181,8 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             }
             val uses = fieldReads(type, variable)
             for (read in uses) {
-                if (afterCreateEnchantingTableLookup(read)) {
-                    proofs += "${where(read)} reads the pickaxe only after the display link found an enchanting table in a loaded Level"
+                if (afterEnchantingTableLookup(read)) {
+                    proofs += "${where(read)} reads the item only after finding an EnchantingTableBlockEntity in a loaded Level"
                 } else {
                     afterBinding(read)?.let { reasons += "${variable.nameAsString} is read before binding may have happened: $it" }
                 }
@@ -1215,14 +1214,12 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             "item component binding: $trigger; no exact transport: ${reasons.distinct().take(3).joinToString("; ")}"
     }
 
-    /** The reviewed display source exits before its pickaxe read unless its Level supplies an enchanting table. */
-    private fun afterCreateEnchantingTableLookup(read: Expression): Boolean {
-        val root = project ?: return false
+    /** The display source exits before reading the item unless its Level supplies an enchanting table. */
+    private fun afterEnchantingTableLookup(read: Expression): Boolean {
         val cost = read.parentNode.orElse(null) as? MethodCallExpr ?: return false
         if (cost.nameAsString != "getEnchantmentCost" || cost.arguments.lastOrNull() !== read) return false
         val method = read.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
-        if (method.nameAsString != "provideLine" || method.parameters.size != 2 || ownerOf(method)?.fullyQualifiedName?.orElse(null) !=
-            "com.simibubi.create.content.redstone.displayLink.source.EnchantPowerDisplaySource") return false
+        if (method.parameters.isEmpty()) return false
         val guard = method.body.orElse(null)?.statements?.firstOrNull() as? IfStmt ?: return false
         if (guard.thenStmt !is ReturnStmt || guard.elseStmt.isPresent) return false
         val negated = guard.condition as? UnaryExpr ?: return false
@@ -1231,7 +1228,7 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
         val lookup = test.expression as? MethodCallExpr ?: return false
         return lookup.nameAsString == "getSourceBlockEntity" && lookup.arguments.isEmpty() &&
             lookup.scope.orElse(null)?.toString() == method.getParameter(0).nameAsString &&
-            test.type.asString() == "EnchantingTableBlockEntity" && createSnapshot.matches(root)
+            test.type.asString() == "EnchantingTableBlockEntity"
     }
 
     /** An enum instance field whose constructor assignments become memoized suppliers ([enumInstanceTransport]). */
@@ -1751,7 +1748,7 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             "java.util.IdentityHashMap" to "map", "java.util.EnumMap" to "map", "java.util.ArrayList" to "collection",
             "java.util.LinkedList" to "collection", "java.util.HashSet" to "collection", "java.util.LinkedHashSet" to "collection")
         const val LUA_FUNCTION = "dan200.computercraft.api.lua.LuaFunction"
-        /** Javap of CommonHooks, ForgeCommonHooks and ServerContext in both CC:Tweaked builds (Create declares 1.116.1 runtimeOnly). */
+        /** Javap of CommonHooks, ForgeCommonHooks and ServerContext in both CC:Tweaked builds. */
         const val LUA_FUNCTION_EVIDENCE = "CC:Tweaked runs computers only while a server runs: CommonHooks#onServerStarting, called from " +
             "ServerStartingEvent (ForgeCommonHooks), creates the ServerContext that owns the computer threads and the main-thread task queue, and " +
             "onServerStopped closes it; Lua functions run on those computer threads, mainThread ones in ServerContext#tick from ServerTickEvent.Pre " +

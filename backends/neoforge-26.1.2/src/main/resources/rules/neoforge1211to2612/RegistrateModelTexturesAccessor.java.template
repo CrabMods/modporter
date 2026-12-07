@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PKG@;
+
+import com.modporter.generated.registrate.v2612.datagen.LegacyItemModelProvider;
+import java.util.Map;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(value = LegacyItemModelProvider.Builder.class, remap = false)
+public interface @INTERFACE@ {
+    @Accessor(value = "textures", remap = false)
+    Map<String, String> @METHOD@();
+}

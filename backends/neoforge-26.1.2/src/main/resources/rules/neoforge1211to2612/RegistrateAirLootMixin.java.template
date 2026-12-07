@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @HELPER@;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.data.loot.BlockLootSubProvider;
+import net.minecraft.world.level.ItemLike;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.storage.loot.entries.LootPoolSingletonContainer;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+@Mixin(BlockLootSubProvider.class)
+abstract class RegistrateAirLootMixin {
+    @WrapOperation(method = "createSingleItemTable(Lnet/minecraft/world/level/ItemLike;)Lnet/minecraft/world/level/storage/loot/LootTable$Builder;",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/storage/loot/entries/LootItem;lootTableItem(Lnet/minecraft/world/level/ItemLike;)Lnet/minecraft/world/level/storage/loot/entries/LootPoolSingletonContainer$Builder;"))
+    private LootPoolSingletonContainer.Builder<?> modporter$createDefaultDrop(ItemLike drop, Operation<LootPoolSingletonContainer.Builder<?>> original) {
+        if (drop instanceof Block block && BuiltInRegistries.BLOCK.getKey(block).getNamespace().equals("@MODID@"))
+            return LegacyAirLootItem.lootTableItem(drop);
+        return original.call(drop);
+    }
+}

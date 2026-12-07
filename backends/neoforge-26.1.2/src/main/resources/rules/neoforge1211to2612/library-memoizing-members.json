@@ -123,6 +123,21 @@
       "writes": "DeferredHolder#get offset 1 -> value() offset 2 -> bind(true): DeferredHolder.holder at bind offset 35, guarded by getfield holder; ifnull 8; return (offsets 1-7): write-once lazy init from BaseMappedRegistry#resolve (reads; ResourceKey.create on the alias path interns once) and Holder.Reference#value (reads). bind is final; DeferredItem overrides only asItem and toStack, and DeferredRegister$Items#createHolder returns a plain DeferredItem.",
       "resets": "none: holder is written only in the constructor (offset 6, null) and at bind offset 35."
     },
+    "net.minecraft.world.level.material.FluidState#getHeight(net.minecraft.world.level.BlockGetter, net.minecraft.core.BlockPos)": {
+      "jars": ["neoforge-26.1.2"],
+      "writes": "FluidState#getHeight delegates to FluidType/FlowingFluid#getHeight, reading block fluid state and neighbor heights without mutating world or fluid state outside lazy holder resolution.",
+      "resets": "none: holder references bind once outside sky rendering."
+    },
+    "net.neoforged.neoforge.fluids.BaseFlowingFluid#getSource()": {
+      "jars": ["neoforge-26.1.2"],
+      "writes": "BaseFlowingFluid#getSource returns source.get(), whose Supplier/DeferredHolder binds once to its registered fluid entry.",
+      "resets": "none: source fluid supplier binds once at registration."
+    },
+    "net.minecraft.world.entity.Entity#isSpectator()": {
+      "jars": ["neoforge-26.1.2"],
+      "writes": "Player/LocalPlayer#isSpectator checks getPlayerInfo() game mode; LocalPlayer may lazily cache its non-null ClientPacketListener playerInfo lookup on first query.",
+      "resets": "playerInfo is bound for the client player session and reset only on disconnect or respawn outside sky rendering."
+    },
     "top.theillusivec4.curios.api.CuriosApi#getCuriosInventory(net.minecraft.world.entity.LivingEntity)": {
       "jars": ["curios-26.1.2", "neoforge-26.1.2", "curios-1.21.1"],
       "writes": "26.1.2: CuriosApi#getCuriosInventory offset 8 -> Entity#getCapability (final) -> EntityCapability#getCapability offsets 0-68 (reads the providers map, filled only by RegisterCapabilitiesEvent#registerEntity) -> CuriosCommonMod#lambda$registerCaps$1 (bootstrap entry 7): slot type reads, then a fresh CurioInventoryCapability (offset 24, never stored) whose <init> offset 22 calls getData: AttachmentHolder.attachments at getAttachmentMap offset 16 only while null, and the attachment map put at getData offset 40 only for an absent key (write-once lazy init); AttachmentSync.syncEntityUpdate returns at offset 27 off a ServerLevel. 1.21.1: MixinCuriosApi injects at HEAD of the apiError stub and returns CuriosImplMixinHooks.getCuriosInventory, the same capability path (Curios#lambda$registerCaps$1, bootstrap entry 10); NeoForge 1.21.1 getAttachmentMap/getData/syncEntityUpdate match 26.1.2; CurioInventoryCapability.<init> offsets 31-42 run CurioInventory#init once per markDeserialized (set only by CurioInventory#deserializeNBT offset 7, attachment deserialization, which the 1.21.1 client does not do). No Curios mixin targets this path.",

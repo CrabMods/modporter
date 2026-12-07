@@ -4,12 +4,14 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import kotlinx.serialization.Serializable
@@ -33,7 +35,6 @@ private data class OutlineContracts(val from: String, val to: String, val source
  */
 class Neo2612BlockOutlines {
     private var used = false
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
     private val data = Json.decodeFromString<OutlineContracts>(requireNotNull(javaClass.getResourceAsStream(
         "/rules/neoforge1211to2612/outline-contracts.json")).bufferedReader().use { it.readText() }).also {
         require(it.from == "neoforge@1.21.1" && it.to == "neoforge@26.1.2" && it.sourceSha256.matches(Regex("[0-9a-f]{64}")) &&
@@ -56,7 +57,9 @@ class Neo2612BlockOutlines {
     private companion object {
         const val POSE = "com.mojang.blaze3d.vertex.PoseStack"
         const val CONSUMER = "com.mojang.blaze3d.vertex.VertexConsumer"
+        const val SHAPE = "net.minecraft.world.phys.shapes.VoxelShape"
         const val EVENT = "net.neoforged.neoforge.client.event.RenderHighlightEvent.Block"
+        const val EXTRACT_EVENT = "net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent"
     }
 
     /** A lambda with its parameters and locals renamed by declaration order and `pose.pose()` vertex poses unwrapped. */
@@ -189,7 +192,11 @@ class Neo2612BlockOutlines {
 
     fun plan(project: Path, unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
-        Neo2612CreateBlockOutlines.planWorldStage(unit) { createSnapshot.matches(project) }?.let(actions::add)
+        planWorldStageLines(unit)?.let(actions::add)
+        planDirectOutlineRenderer(unit, "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.render.LegacyBlockOutline")?.let {
+            actions += it
+            used = true
+        }
         val handlers = unit.findAll(MethodDeclaration::class.java).filter { method ->
             method.parameters.size == 1 && method.getParameter(0).type.let { it.isClassOrInterfaceType && it.asClassOrInterfaceType().nameAsString == "Block" } &&
                 typeOf(method.getParameter(0)) == EVENT
@@ -258,9 +265,9 @@ class Neo2612BlockOutlines {
 
         val rewrites = mutableListOf<() -> Unit>()
         for (method in handlers) {
-            val createOutline = Neo2612CreateBlockOutlines.plan(method, collectorType) { createSnapshot.matches(project) }
-            if (createOutline != null) {
-                rewrites += createOutline
+            val legacyOutline = planLegacyOutlineHandler(method, collectorType)
+            if (legacyOutline != null) {
+                rewrites += legacyOutline
                 used = true
                 continue
             }
@@ -435,5 +442,116 @@ class Neo2612BlockOutlines {
         val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyBlockOutline.java.template"))
             .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
         return mapOf(project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyBlockOutline.java") to template)
+    }
+
+    private fun planWorldStageLines(unit: CompilationUnit): (() -> Unit)? {
+        val calls = unit.findAll(MethodCallExpr::class.java).filter { line ->
+            if (line.toString() != "RenderType.lines()") return@filter false
+            val enclosing = line.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return@filter false
+            if (enclosing.parameters.size == 1 && typeOf(enclosing.getParameter(0)) == EVENT) return@filter false
+            val acquisition = line.parentNode.orElse(null) as? MethodCallExpr ?: return@filter false
+            acquisition.nameAsString == "getBuffer" && acquisition.arguments.singleOrNull() === line &&
+                runCatching { acquisition.resolve().declaringType().qualifiedName }.getOrNull() in setOf(
+                    "net.minecraft.client.renderer.MultiBufferSource",
+                    "net.minecraft.client.renderer.MultiBufferSource.BufferSource"
+                )
+        }
+        if (calls.isEmpty()) return null
+        return {
+            calls.forEach { it.setScope(StaticJavaParser.parseExpression("net.minecraft.client.renderer.rendertype.RenderTypes")) }
+        }
+    }
+
+    private fun planDirectOutlineRenderer(unit: CompilationUnit, collectorType: String): (() -> Unit)? {
+        val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        val directRenderer = owner.getMethodsByName("renderShape").singleOrNull { m ->
+            m.isStatic && m.parameters.size == 4 &&
+                runCatching { m.getParameter(0).type.resolve().describe() }.getOrNull() == SHAPE &&
+                runCatching { m.getParameter(1).type.resolve().describe() }.getOrNull() == POSE &&
+                runCatching { m.getParameter(2).type.resolve().describe() }.getOrNull() == CONSUMER
+        } ?: return null
+        val (shapeArg, poseArg, bufferArg, validArg) = directRenderer.parameters.map { it.nameAsString }
+        return {
+            directRenderer.setBody(StaticJavaParser.parseBlock(
+                "{ $collectorType.drawShape($poseArg, $bufferArg, $shapeArg, modporterOutlineColor($validArg)); }"
+            ))
+            owner.addMember(StaticJavaParser.parseMethodDeclaration("""
+                public static int modporterOutlineColor(Boolean valid) {
+                    if (valid == null) return net.minecraft.util.ARGB.colorFromFloat(.4F, 0F, 0F, 0F);
+                    if (valid) return net.minecraft.util.ARGB.colorFromFloat(.4F, 1F, 1F, 1F);
+                    return net.minecraft.util.ARGB.colorFromFloat(.4F, 1F, .25F, .125F);
+                }
+            """.trimIndent()))
+        }
+    }
+
+    private fun planLegacyOutlineHandler(method: MethodDeclaration, collectorType: String): (() -> Unit)? {
+        val parameter = method.getParameter(0)
+        val event = parameter.nameAsString
+        val body = method.body.orElse(null) ?: return null
+        val cancellations = method.findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString == "setCanceled" && it.arguments.size == 1 && it.getArgument(0).toString() == "true"
+        }
+        if (cancellations.size != 1) return null
+        val cancellation = cancellations.single()
+        val cancelStatement = cancellation.parentNode.orElse(null) as? ExpressionStmt ?: return null
+        val collector = "modporterOutline"
+        val declaration = "$collectorType $collector = new $collectorType($event);"
+        val suppressed = "if ($collectorType.hasSuppressedVanilla($event)) return;"
+        val getters = method.findAll(MethodCallExpr::class.java).filter { it !== cancellation && it.scope.orElse(null)?.toString() == event }
+        if (getters.isEmpty() && cancelStatement === body.statements.lastOrNull() &&
+            cancellation.scope.orElse(null)?.toString() == event) {
+            return {
+                parameter.setType(EXTRACT_EVENT)
+                body.addStatement(0, StaticJavaParser.parseStatement(suppressed))
+                body.addStatement(body.statements.indexOf(cancelStatement), StaticJavaParser.parseStatement(declaration))
+                cancellation.setScope(NameExpr(collector))
+                cancellation.setName("cancel")
+                body.addStatement("$collector.submit();")
+            }
+        }
+        val target = getters.singleOrNull { it.nameAsString == "getTarget" && it.arguments.isEmpty() } ?: return null
+        val pose = getters.singleOrNull { it.nameAsString == "getPoseStack" && it.arguments.isEmpty() } ?: return null
+        val buffer = getters.singleOrNull { it.nameAsString == "getMultiBufferSource" && it.arguments.isEmpty() } ?: return null
+        val poseName = pose.findAncestor(VariableDeclarator::class.java).orElse(null)?.nameAsString ?: return null
+        val bufferVariable = buffer.findAncestor(VariableDeclarator::class.java).orElse(null) ?: return null
+        val bufferStatement = bufferVariable.findAncestor(ExpressionStmt::class.java).orElse(null) ?: return null
+        val render = method.findAll(MethodCallExpr::class.java).singleOrNull {
+            it.nameAsString == "renderShape" && it.arguments.size == 4 && it.getArgument(1).toString() == poseName &&
+                it.getArgument(2).toString() == bufferVariable.nameAsString
+        } ?: return null
+        val renderOwner = runCatching { render.resolve().declaringType().qualifiedName }.getOrNull() ?: return null
+        val guard = cancelStatement.parentNode.orElse(null) as? IfStmt
+        val clipboardGuard = if (guard != null && (guard.condition as? InstanceOfExpr)?.let {
+                it.expression.toString() == event && it.type.toString() == "net.neoforged.bus.api.ICancellableEvent"
+            } == true && guard.thenStmt === cancelStatement && guard.elseStmt.isEmpty) {
+            guard
+        } else {
+            val walk = (render.findAncestor(LambdaExpr::class.java).orElse(null)?.parentNode?.orElse(null) as? MethodCallExpr)
+                ?: return null
+            if (walk.nameAsString != "walkShapes" ||
+                cancellation.findAncestor(LambdaExpr::class.java).orElse(null) !== walk.getArgument(2) ||
+                cancellation.scope.orElse(null)?.toString() != event) return null
+            null
+        }
+        return {
+            parameter.setType(EXTRACT_EVENT)
+            target.setName("getHitResult")
+            check(pose.replace(StaticJavaParser.parseExpression("new com.mojang.blaze3d.vertex.PoseStack()")))
+            check(bufferStatement.replace(StaticJavaParser.parseStatement(declaration)))
+            body.addStatement(0, StaticJavaParser.parseStatement(suppressed))
+            val shape = render.getArgument(0).toString()
+            val valid = render.getArgument(3).toString()
+            check(render.replace(StaticJavaParser.parseExpression(
+                "$collector.transformedShape($poseName, $shape, $renderOwner.modporterOutlineColor($valid))"
+            )))
+            if (clipboardGuard != null) {
+                check(clipboardGuard.replace(StaticJavaParser.parseStatement("$collector.cancel(true);")))
+            } else {
+                cancellation.setScope(NameExpr(collector))
+                cancellation.setName("cancel")
+            }
+            body.addStatement("$collector.submit();")
+        }
     }
 }

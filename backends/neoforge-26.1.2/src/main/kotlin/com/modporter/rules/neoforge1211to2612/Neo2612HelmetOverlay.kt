@@ -12,23 +12,21 @@ import java.nio.file.Path
 
 /** Follow Minecraft's own 26.1.2 texture overlay extraction at NeoForge's first-person equipment hook. */
 internal class Neo2612HelmetOverlay(private val project: Path, private val types: TypeSolver) {
-    private val source = Neo2612CreateSourceSnapshot()
-
     class Plan(val consumed: List<MethodCallExpr>, val apply: () -> Unit)
 
     fun plan(unit: CompilationUnit): Plan? {
-        val overlay = unit.types.singleOrNull()?.takeIf {
-            it.fullyQualifiedName.orElse(null) == "com.simibubi.create.content.equipment.armor.CardboardArmorStealthOverlay"
-        } ?: return null
-        if (!source.matches(project)) return null
-        val method = overlay.getMethodsByName("renderHelmetOverlay").single()
-        val resolved = method.resolve()
-        require((0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() } == OLD_SIGNATURE &&
-            resolved.declaringType().allAncestors.any { it.qualifiedName == "net.neoforged.neoforge.client.extensions.common.IClientItemExtensions" })
+        val overlay = unit.types.singleOrNull() ?: return null
+        val method = overlay.getMethodsByName("renderHelmetOverlay").singleOrNull() ?: return null
+        val resolved = runCatching { method.resolve() }.getOrNull() ?: return null
+        if ((0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() } != OLD_SIGNATURE ||
+            resolved.declaringType().allAncestors.none { it.qualifiedName == "net.neoforged.neoforge.client.extensions.common.IClientItemExtensions" }) {
+            return null
+        }
         val graphics = method.getParameter(2).nameAsString
-        val body = method.body.orElseThrow()
-        val state = body.statements.takeLast(9).map { (it as ExpressionStmt).expression.asMethodCallExpr() }
-        require(state.map { it.nameAsString } == STATE_SEQUENCE)
+        val body = method.body.orElse(null) ?: return null
+        if (body.statements.size < 9) return null
+        val state = body.statements.takeLast(9).mapNotNull { (it as? ExpressionStmt)?.expression as? MethodCallExpr }
+        if (state.size != 9 || state.map { it.nameAsString } != STATE_SEQUENCE) return null
         val blit = state[4]
         val color = state[3]
         require((state[3].scope.orElse(null) as? NameExpr)?.nameAsString == graphics &&
@@ -49,7 +47,10 @@ internal class Neo2612HelmetOverlay(private val project: Path, private val types
             replacement.addArgument(MethodCallExpr(StaticJavaParser.parseExpression("net.minecraft.util.ARGB"), "white")
                 .addArgument(color.getArgument(3).clone()))
             check(blit.replace(replacement))
-            state.filter { it !== blit }.forEach { check(it.parentNode.orElseThrow().remove()) }
+            state.filter { it !== blit }.forEach { call ->
+                val st = call.parentNode.orElse(null)
+                if (st?.parentNode?.isPresent == true) check(st.remove())
+            }
             method.setName("renderFirstPersonOverlay")
             method.getParameter(2).setType("net.minecraft.client.gui.GuiGraphicsExtractor")
             method.parameters.add(1, Parameter(StaticJavaParser.parseType("net.minecraft.world.entity.EquipmentSlot"), "modporterSlot"))

@@ -50,25 +50,27 @@ class Neo2612GeneralContracts {
         levelData.ownsWeatherCall(call, types)
 
     /** [replaced]: calls another contract replaces as a whole, which no rename binds. */
-    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, pinnedCreate: Boolean,
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver,
         replaced: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false },
         reprints: MutableList<com.github.javaparser.ast.expr.Expression> = mutableListOf(),
-        inventoryRenderCall: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false }): List<() -> Unit> {
+        inventoryRenderCall: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false },
+        projectDeclaredTypes: Set<String> = emptySet()): List<() -> Unit> {
         val entityKinds = Neo2612EntityKinds.plan(unit)
         entityKinds.mapNotNull { it.first as? com.github.javaparser.ast.expr.InstanceOfExpr }.forEach { kindPatterns += it }
-        val weights = if (pinnedCreate && Neo2612CreatePersistence.ownsSpawnerWeights(unit)) emptyList()
-            else weightedRandom.plan(project, unit, types)
+        val spawnerWrapperWeights = unit.imports.any { it.nameAsString == "net.minecraft.util.random.WeightedEntry.Wrapper" } &&
+            unit.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).any {
+                it.identifier == "data" && it.scope.toString() == "Wrapper"
+            }
+        val weights = if (spawnerWrapperWeights) emptyList() else weightedRandom.plan(project, unit, types)
         val shared = renames.plan(unit, types, replaced) + entityKinds + Neo2612ChunkContracts.plan(unit, types) +
             Neo2612LoaderContracts.plan(unit, types) + payloads.plan(project, unit, types) + nbt.plan(project, unit, types) + catnipNbt.plan(project, unit, types) +
             levelData.plan(project, unit, types) + gson.plan(project, unit, types) + states.plan(project, unit, types) +
             entities.plan(project, unit, types) + Neo2612VillagerProfessions.plan(unit, types) + Neo2612HolderLookups.plan(unit, types) + Neo2612ContainerUsers.plan(unit) +
             reloadListeners.plan(project, unit, types) + handSlots.plan(project, unit, types) + jeiTooltips.plan(project, unit, types) + randomPatches.plan(project, unit, types) + Neo2612BlockTagRenames.plan(unit, types) + propertyCopies.plan(project, unit, types) +
             weights + lootAndWorldgen.plan(project, unit, types)
-        // The audited Create source tree has dedicated world, recipe/datagen and client adapters.
-        // Those adapters bind whole source expressions and statements, so the generic alternatives
-        // must not claim the same source before the dedicated rules can transport it.
-        val planned = if (pinnedCreate) shared else shared + Neo2612WorldAndUiContracts.plan(project, unit, types) +
-            serverAndDatagen.plan(project, unit, types, reprints) + batchA26ClientAndCompat.plan(project, unit, types, reprints, inventoryRenderCall)
+        val planned = shared + Neo2612WorldAndUiContracts.plan(project, unit, types) +
+            serverAndDatagen.plan(project, unit, types, reprints, replaced) + batchA26ClientAndCompat.plan(project, unit, types, reprints, inventoryRenderCall) +
+            Neo2612ExternalCreateInterop.plan(unit, types, projectDeclaredTypes)
         return planned.withIndex().sortedWith(compareByDescending<IndexedValue<Pair<Node, () -> Unit>>> { depth(it.value.first) }
             .thenBy { it.index }).map { it.value.second }
     }
@@ -89,6 +91,6 @@ class Neo2612GeneralContracts {
         val names: List<String> = Neo2612EntityKinds.names + Neo2612ChunkContracts.names + Neo2612LoaderContracts.names +
             Neo2612PayloadContracts.names + Neo2612NbtValues.names + Neo2612CatnipNbt.names + Neo2612LevelDataContracts.names + Neo2612GsonContracts.names +
             Neo2612StateValues.names + Neo2612EntityData.names + Neo2612VillagerProfessions.names + Neo2612HolderLookups.names +
-            Neo2612JsonReloadListeners.names + Neo2612HandSlots.names + Neo2612JeiTooltips.names + Neo2612RandomPatches.names + Neo2612BlockTagRenames.names + Neo2612BlockPropertyCopies.names + Neo2612ContainerUsers.names + Neo2612WeightedRandom.names + Neo2612LootAndWorldgenContracts.names + Neo2612WorldAndUiContracts.names + Neo2612ServerAndDatagenContracts.names + Neo2612BatchA26ClientAndCompatContracts.names
+            Neo2612JsonReloadListeners.names + Neo2612HandSlots.names + Neo2612JeiTooltips.names + Neo2612RandomPatches.names + Neo2612BlockTagRenames.names + Neo2612BlockPropertyCopies.names + Neo2612ContainerUsers.names + Neo2612WeightedRandom.names + Neo2612LootAndWorldgenContracts.names + Neo2612WorldAndUiContracts.names + Neo2612ServerAndDatagenContracts.names + Neo2612BatchA26ClientAndCompatContracts.names + Neo2612ExternalCreateInterop.names
     }
 }

@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @GUI_PACKAGE@.LegacyGuiLighting;
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.blaze3d.platform.Lighting;
+import net.minecraft.client.renderer.DynamicUniformStorage;
+import net.minecraft.client.renderer.DynamicUniforms;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(DynamicUniforms.class)
+abstract class LegacyGuiLightUniformsMixin implements LegacyGuiLighting.Uniforms {
+    @Unique private DynamicUniformStorage<LegacyGuiLighting.Directions> modporter$guiLights;
+
+    @Override
+    public GpuBufferSlice modporter$writeGuiLights(LegacyGuiLighting.Directions directions) {
+        if (modporter$guiLights == null) {
+            modporter$guiLights = new DynamicUniformStorage<>("ModPorter GUI light directions", Lighting.UBO_SIZE, 16);
+        }
+        return modporter$guiLights.writeUniform(directions);
+    }
+
+    @Inject(method = "reset()V", at = @At("RETURN"))
+    private void modporter$advanceGuiLightingFrame(CallbackInfo callback) {
+        if (modporter$guiLights != null) modporter$guiLights.endFrame();
+    }
+
+    @Inject(method = "close()V", at = @At("RETURN"))
+    private void modporter$closeGuiLighting(CallbackInfo callback) {
+        if (modporter$guiLights != null) {
+            modporter$guiLights.close();
+            modporter$guiLights = null;
+        }
+    }
+}

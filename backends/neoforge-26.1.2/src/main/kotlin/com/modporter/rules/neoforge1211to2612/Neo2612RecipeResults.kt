@@ -41,31 +41,32 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
                                     private val mixins: Neo2612GeneratedMixins) {
     private val helperPackage by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.recipes" }
     val helper: String get() = "$helperPackage.LegacyRecipeResults"
-    private val sourceTypes = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
+    private val sourceTypes = units.flatMap { it.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java) }
         .mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
     private var used = false
     private var levelResult = false
     private var recipeValue = false
-    private var createBlueprintIngredients = false
-    private var createIngredientLists = false
+    private var blueprintIngredients = false
+    private var legacyIngredientLists = false
 
     fun requireLevelResult() { levelResult = true }
     fun requireRecipeValue() { recipeValue = true; use() }
-    fun requireCreateBlueprintIngredients() {
+    fun requireBlueprintIngredients() {
         requireShapelessIngredients()
-        createBlueprintIngredients = true
+        blueprintIngredients = true
         requireLevelResult()
         use()
     }
 
-    fun requireCreateIngredientLists() {
+    fun requireLegacyIngredientLists() {
         requireShapelessIngredients()
-        createIngredientLists = true
+        legacyIngredientLists = true
         use()
     }
 
     private fun requireShapelessIngredients() {
-        if (createBlueprintIngredients || createIngredientLists) return
+        ingredientShapes
+        if (blueprintIngredients || legacyIngredientLists) return
         mixins.register(project, Neo2612GeneratedMixins.Mixin("LegacyShapelessIngredients", """
             // SPDX-License-Identifier: Apache-2.0
             package @PACKAGE@;
@@ -125,7 +126,8 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
                     found.putIfAbsent(resultOwner(resolved).first!!, Declared(resultOwner(resolved).first!!))
                     continue
                 }
-                if (resolved.allAncestors.none { it.qualifiedName in DOMAIN }) continue
+                val ancestors = runCatching { resolved.allAncestors }.getOrNull() ?: continue
+                if (ancestors.none { it.qualifiedName in DOMAIN }) continue
                 val (owner, firstVanilla) = resultOwner(resolved)
                 when {
                     owner in sourceTypes -> found.putIfAbsent(owner!!, Declared(owner))
@@ -163,6 +165,7 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
     /** Marks the table used; refuses here when a project crafting recipe class has no provable 1.21.1 result. */
     fun use() {
         entries
+        emptySingleItemTypes
         if (used) return
         used = true
         for ((vanilla, sha) in ACCESSORS) {
@@ -206,8 +209,8 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
         }
         body.append("        Class<?> type = recipe.getClass();\n")
         for (entry in entries.filterIsInstance<Inherited>()) {
-            // The migrated JEI grouping retains its original empty single result even though its native template is absent.
-            val result = if (createIngredientLists && entry.type == CREATE_CONDENSED_CUTTING) "ItemStack.EMPTY" else value(entry.vanilla)
+            // Inherited single-item recipes built with ItemStack.EMPTY retain an empty single result even without a template.
+            val result = if (legacyIngredientLists && entry.type in emptySingleItemTypes) "ItemStack.EMPTY" else value(entry.vanilla)
             body.append("        if (type == ${entry.type}.class) {\n            return $result;\n        }\n")
         }
         for (vanilla in VANILLA_CLASSES + COOKING_CLASSES.filter { it !in COOKING_OWNERS } + listOf(DYE, IMBUE)) {
@@ -238,7 +241,7 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
             |    }
             |
         """.trimMargin() + "\n" else ""
-        val blueprintIngredients = if (createBlueprintIngredients) """
+        val blueprintIngredients = if (blueprintIngredients) """
             |    /** The 1.21.1 blueprint reads ordered inputs, including the empty cells of shaped recipes. */
             |    public static NonNullList<Ingredient> getBlueprintIngredients(Recipe<?> recipe, Level level) {
             |        return getIngredientList(recipe, value -> {
@@ -249,18 +252,24 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
             |    }
             |
         """.trimMargin() + "\n" else ""
-        val generalIngredients = if (createIngredientLists) """
+        val compatPkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.compat"
+        val generalIngredients = if (legacyIngredientLists) """
             |    public static NonNullList<Ingredient> getLegacyIngredients(Recipe<?> recipe) {
-            |        return getIngredientList(recipe, com.modporter.generated.create.compat.LegacyRecipeIds::id);
+            |        return getIngredientList(recipe, $compatPkg.LegacyRecipeIds::id);
             |    }
             |
         """.trimMargin() + "\n" else ""
-        val ingredientList = if (createBlueprintIngredients || createIngredientLists) """
+        val (customIngredientOwners, customNoIngredientOwners) =
+            if (blueprintIngredients.isNotEmpty() || generalIngredients.isNotEmpty()) ingredientShapes else (emptyList<String>() to emptyList())
+        val customBranches = customIngredientOwners.joinToString("") { owner ->
+            "        if (recipe instanceof $owner customRecipe) {\n            return customRecipe.getIngredients();\n        }\n"
+        }
+        val extraExcluded = customNoIngredientOwners.joinToString("") { owner ->
+            "\n            && !(recipe instanceof $owner)"
+        }
+        val ingredientList = if (blueprintIngredients.isNotEmpty() || generalIngredients.isNotEmpty()) """
             |    private static NonNullList<Ingredient> getIngredientList(Recipe<?> recipe, java.util.function.Function<Recipe<?>, Identifier> idLookup) {
-            |        if (recipe instanceof com.simibubi.create.content.processing.recipe.ProcessingRecipe<?> processing) {
-            |            return processing.getIngredients();
-            |        }
-            |        NonNullList<Ingredient> ingredients = NonNullList.create();
+            |$customBranches        NonNullList<Ingredient> ingredients = NonNullList.create();
             |        if (recipe instanceof $SHAPED shaped) {
             |            for (var cell : shaped.getIngredients()) {
             |                ingredients.add(cell.orElse(LegacyEmptyIngredient.EMPTY));
@@ -278,8 +287,7 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
             |            if (!SPECIAL_1211.contains(idLookup.apply(recipe))) ingredients.addAll(transmute.placementInfo().ingredients());
             |        } else if (!(recipe instanceof $CUSTOM)
             |            && recipe.getClass() != $SMITHING_TRANSFORM.class && recipe.getClass() != $SMITHING_TRIM.class
-            |            && recipe.getClass() != $DYE.class && recipe.getClass() != $IMBUE.class
-            |            && !(recipe instanceof com.simibubi.create.content.processing.sequenced.SequencedAssemblyRecipe)) {
+            |            && recipe.getClass() != $DYE.class && recipe.getClass() != $IMBUE.class$extraExcluded) {
             |            throw new IllegalStateException("1.21.1 ingredients have no 26.1.2 entry for " + recipe.getClass().getName());
             |        }
             |        return ingredients;
@@ -351,12 +359,60 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
         return mapOf(project.resolve("src/main/java/${helperPackage.replace('.', '/')}/LegacyRecipeResults.java") to source)
     }
 
+    private val emptySingleItemTypes: Set<String> by lazy { computeEmptySingleItemResultTypes() }
+
+    private fun computeEmptySingleItemResultTypes(): Set<String> {
+        val result = mutableSetOf<String>()
+        for (unit in units) for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (type.isInterface) continue
+            val fqn = type.fullyQualifiedName.orElse(null) ?: continue
+            val resolved = runCatching { type.resolve() }.getOrNull() ?: continue
+            val ancestors = runCatching { resolved.allAncestors }.getOrNull() ?: continue
+            if (ancestors.none { it.qualifiedName == SINGLE_ITEM }) continue
+            val emptySuper = type.constructors.any { ctor ->
+                val inv = ctor.body.statements.firstOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+                inv != null && !inv.isThis && inv.arguments.any { it.toString() == "ItemStack.EMPTY" || it.toString() == "net.minecraft.world.item.ItemStack.EMPTY" }
+            }
+            if (emptySuper) result += fqn
+        }
+        return result
+    }
+
+    private val ingredientShapes: Pair<List<String>, List<String>> by lazy { computeProjectRecipeIngredientShapes() }
+
+    private fun computeProjectRecipeIngredientShapes(): Pair<List<String>, List<String>> {
+        val withIngredients = mutableListOf<String>()
+        val withoutIngredients = mutableListOf<String>()
+        val vanillaHandled = setOf(SHAPED, SHAPELESS, SINGLE_ITEM, ABSTRACT_COOKING, CUSTOM, SMITHING)
+        for (unit in units) for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (type.isInterface || type.isAbstract) continue
+            val fqn = type.fullyQualifiedName.orElse(null) ?: continue
+            val resolved = runCatching { type.resolve() }.getOrNull() ?: continue
+            val ancestors = runCatching { resolved.allAncestors.map { it.qualifiedName }.toSet() }.getOrNull() ?: continue
+            if (RECIPE !in ancestors || vanillaHandled.any { it in ancestors }) continue
+            val allMethods = runCatching { resolved.allMethods }.getOrNull() ?: continue
+            val ownGetIngredients = allMethods.firstOrNull { m ->
+                m.name == "getIngredients" && m.declaration.numberOfParams == 0 &&
+                    m.declaration.declaringType().qualifiedName in sourceTypes &&
+                    m.declaration.returnType.erasure().describe() == "net.minecraft.core.NonNullList"
+            }
+            if (ownGetIngredients != null) {
+                val declarer = ownGetIngredients.declaration.declaringType()
+                val typeExpr = if (declarer.typeParameters.isNotEmpty()) "${declarer.qualifiedName}<?>" else declarer.qualifiedName
+                if (typeExpr !in withIngredients) withIngredients += typeExpr
+            } else {
+                val typeExpr = if (type.typeParameters.isNotEmpty()) "$fqn<?>" else fqn
+                withoutIngredients += typeExpr
+            }
+        }
+        return withIngredients to withoutIngredients
+    }
+
     companion object {
         const val CRAFTING_RECIPE = "net.minecraft.world.item.crafting.CraftingRecipe"
         private const val RECIPE = "net.minecraft.world.item.crafting.Recipe"
         const val HOLDER_LOOKUP_PROVIDER = "net.minecraft.core.HolderLookup.Provider"
         private const val SHAPED = "net.minecraft.world.item.crafting.ShapedRecipe"
-        private const val CREATE_CONDENSED_CUTTING = "com.simibubi.create.compat.jei.category.BlockCuttingCategory.CondensedBlockCuttingRecipe"
         private const val SHAPELESS = "net.minecraft.world.item.crafting.ShapelessRecipe"
         private const val CUSTOM = "net.minecraft.world.item.crafting.CustomRecipe"
         private const val MAP_EXTENDING = "net.minecraft.world.item.crafting.MapExtendingRecipe"

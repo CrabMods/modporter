@@ -9,10 +9,16 @@ import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
+import com.modporter.platforms.neoforge.ResolvedSourceModule
 import java.nio.file.Path
 
 /** AIR was a valid LootItem in 1.21.1; target Item.CODEC rejects it, so give that entry its own native codec. */
-internal class Neo2612AirLoot(private val project: Path, private val units: List<CompilationUnit>, private val types: TypeSolver) {
+internal class Neo2612AirLoot(
+    private val project: Path,
+    private val units: List<CompilationUnit>,
+    private val types: TypeSolver,
+    private val sourceModules: List<ResolvedSourceModule> = emptyList()
+) {
     private val modId = Neo2612ModMetadata.modIdOrNull(project)
     private val pkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.loot"
     private val helper = "$pkg.LegacyAirLootItem"
@@ -22,15 +28,18 @@ internal class Neo2612AirLoot(private val project: Path, private val units: List
         runCatching { declaration.resolve().allAncestors.any { it.qualifiedName == blockLoot } }.getOrDefault(false)
     }.mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
 
-    /** Registrate's inherited default block loot is outside the mod's sources. Keep Create's itemless drops there too. */
-    fun linkedCreateBlocks(mixins: Neo2612GeneratedMixins) {
-        require(modId == "create")
-        val name = "CreateRegistrateAirLoot"
+    /** Registrate's inherited default block loot is outside the mod's sources. Keep itemless drops there too. */
+    fun linkedRegistrateBlocks(mixins: Neo2612GeneratedMixins) {
+        val id = modId ?: return
+        if (sourceModules.none { it.key == "com.tterrag.registrate:Registrate" }) return
+        val name = "RegistrateAirLootMixin"
         val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
             .bufferedReader().use { it.readText() }
+            .replace("@HELPER@", helper)
+            .replace("@MODID@", id)
         mixins.register(project, Neo2612GeneratedMixins.Mixin(name, template, blockLoot,
             "net/minecraft/data/loot/BlockLootSubProvider.java", "1db11fa1c69ab6619a5c351b3a4dfc46ff9de26ad97a207e79ecf2ae11bb6246",
-            family = "Create default block loot from Registrate"))
+            family = "default block loot from Registrate"))
         used = true
     }
 

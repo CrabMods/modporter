@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PKG@;
+
+import @ACCESSOR_FQN@;
+import com.tterrag.registrate.providers.DataGenContext;
+import com.tterrag.registrate.providers.RegistrateItemModelProvider;
+import java.util.List;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Item;
+
+public class @CLASS@ {
+    private record Trim(String name, float index) {}
+    private static final List<Trim> TRIMS = List.of(
+@TRIMS@
+    );
+
+    private static String layer1Texture(String id, String trim) {
+        return switch (id) {
+@SLOTS@
+            default -> throw new IllegalArgumentException("No source-proven legacy trim model callback for " + id);
+        };
+    }
+
+    public static <T extends Item> void generate(DataGenContext<Item, T> context, RegistrateItemModelProvider provider) {
+        Identifier id = context.getId();
+        var base = provider.generated(context);
+        for (var trim : TRIMS) {
+            String path = "item/" + id.getPath() + "_" + trim.name() + "_trim";
+            var model = provider.withExistingParent(path, "item/generated")
+                .texture("layer0", id.withPrefix("item/"));
+            // These sprites are produced by the paletted item atlas, so they have no standalone PNG to validate here.
+            ((@ACCESSOR_SIMPLE@) (Object) model).@ACCESSOR_METHOD@().put(
+                "layer1", layer1Texture(id.toString(), trim.name()));
+            base.override().predicate(Identifier.withDefaultNamespace("trim_type"), trim.index()).model(model).end();
+        }
+    }
+}

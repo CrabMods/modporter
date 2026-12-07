@@ -66,8 +66,7 @@ internal object Neo2612PlayerContracts {
             }
         }
         // Project Entity#interact(Player, InteractionHand) / Entity#interactAt(Player, Vec3, InteractionHand) -> interact(Player, InteractionHand, Vec3).
-        val pinnedCreate = Neo2612CreateSourceSnapshot().matches(project)
-        if (!pinnedCreate && !Neo2612EntityRendering.isMixinUnit(unit)) {
+        if (!Neo2612EntityRendering.isMixinUnit(unit)) {
             for (call in unit.findAll(MethodCallExpr::class.java)) {
                 if (call.scope.orElse(null) is SuperExpr) continue
                 when {

@@ -39,6 +39,7 @@ internal class Neo2612BlockCallbacks(
     private var stateInside = false
     private var neighborBridged = false
     private var originMixinsUsed = false
+    internal val usesOriginMixins: Boolean get() = originMixinsUsed
     private var falls = false
 
     init {

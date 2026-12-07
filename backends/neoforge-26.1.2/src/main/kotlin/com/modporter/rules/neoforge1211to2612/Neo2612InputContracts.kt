@@ -20,7 +20,12 @@ import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.IdentityHashMap
+import java.util.Properties
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
 
 /** Preserve the source window object when the native key API stops accepting its handle. */
 internal object Neo2612InputContracts {
@@ -28,50 +33,86 @@ internal object Neo2612InputContracts {
     private const val SCREEN = "net.minecraft.client.gui.screens.Screen"
     private const val CLIENT = "net.minecraft.client.Minecraft.getInstance()"
     private val MODIFIER_QUERIES = setOf("hasControlDown", "hasAltDown")
-    const val CREATE_CATEGORY_KEY = "key.category.create.controls"
-    const val CREATE_ENGLISH_LANG = "src/generated/resources/assets/create/lang/en_us.json"
 
-    fun planCreateKeys(unit: CompilationUnit): List<() -> Unit> {
-        val owner = unit.types.filterIsInstance<EnumDeclaration>().singleOrNull {
-            it.fullyQualifiedName.orElse(null) == "com.simibubi.create.AllKeys"
+    fun englishLangPath(project: Path): Path? {
+        val modId = Neo2612ModMetadata.modIdOrNull(project) ?: return null
+        return project.resolve("src/generated/resources/assets/$modId/lang/en_us.json")
+            .takeIf { Files.isRegularFile(it) }
+    }
+
+    fun planKeyCategories(project: Path, unit: CompilationUnit): List<() -> Unit> {
+        val modId = Neo2612ModMetadata.modIdOrNull(project) ?: return emptyList()
+        val owner = unit.types.singleOrNull() ?: return emptyList()
+        val register = owner.getMethodsByName("register").singleOrNull() ?: return emptyList()
+        if (register.parameters.size != 1) return emptyList()
+        val eventType = runCatching { register.getParameter(0).type.resolve().describe() }.getOrNull()
+        if (eventType != null && eventType != "net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent") return emptyList()
+        val constructor = register.findAll(ObjectCreationExpr::class.java).singleOrNull {
+            it.type.nameAsString == "KeyMapping" && it.arguments.size == 3
         } ?: return emptyList()
-        val register = owner.getMethodsByName("register").single()
-        val constructor = register.findAll(ObjectCreationExpr::class.java).single()
-        require(register.parameters.single().nameAsString == "event" &&
-            constructor.typeAsString == "KeyMapping" &&
-            constructor.arguments.map(Any::toString) == listOf("key.description", "key.key", "Create.NAME")) {
-            "Create key category no longer follows the audited registration"
-        }
-
-        val active = owner.getMethodsByName("doesModifierAndCodeMatch").single().findAll(MethodCallExpr::class.java).single {
-            it.nameAsString == "getActiveModifier" && it.scope.orElse(null)?.toString() == "KeyModifier" && it.arguments.isEmpty()
-        }
-        val lang = owner.getMethodsByName("provideLang").single()
-        require(lang.parameters.single().nameAsString == "consumer")
+        val eventName = register.getParameter(0).nameAsString
+        val categoryExpr = constructor.getArgument(2).clone()
+        val categoryKey = "key.category.$modId.controls"
+        val active = owner.getMethodsByName("doesModifierAndCodeMatch").singleOrNull()
+            ?.findAll(MethodCallExpr::class.java)
+            ?.singleOrNull {
+                it.nameAsString == "getActiveModifier" && it.scope.orElse(null)?.toString() == "KeyModifier" && it.arguments.isEmpty()
+            }
+        val lang = owner.getMethodsByName("provideLang").singleOrNull()?.takeIf { it.parameters.size == 1 }
         return listOf({
             val body = register.body.orElseThrow()
             body.addStatement(0, StaticJavaParser.parseStatement(
-                """KeyMapping.Category category = new KeyMapping.Category(Create.asResource("controls"));"""))
-            body.addStatement(1, StaticJavaParser.parseStatement("event.registerCategory(category);"))
+                """net.minecraft.client.KeyMapping.Category category = new net.minecraft.client.KeyMapping.Category(net.minecraft.resources.Identifier.fromNamespaceAndPath("$modId", "controls"));"""))
+            body.addStatement(1, StaticJavaParser.parseStatement("$eventName.registerCategory(category);"))
             constructor.setArgument(2, NameExpr("category"))
-            check(active.replace(StaticJavaParser.parseExpression(
-                "KeyModifier.getActiveModifiers().stream().findFirst().orElse(KeyModifier.NONE)")))
-            lang.body.orElseThrow().addStatement(0, StaticJavaParser.parseStatement(
-                """consumer.accept("$CREATE_CATEGORY_KEY", Create.NAME);"""))
+            active?.let {
+                check(it.replace(StaticJavaParser.parseExpression(
+                    "KeyModifier.getActiveModifiers().stream().findFirst().orElse(KeyModifier.NONE)")))
+            }
+            lang?.let { provideLang ->
+                val consumerName = provideLang.getParameter(0).nameAsString
+                provideLang.body.orElseThrow().addStatement(0, StaticJavaParser.parseStatement(
+                    """$consumerName.accept("$categoryKey", $categoryExpr);"""))
+            }
         })
     }
 
-    fun createCategoryLanguage(before: String): String {
-        val existing = Json.parseToJsonElement(before).jsonObject[CREATE_CATEGORY_KEY]
+    fun categoryLanguage(project: Path, before: String): String {
+        val modId = requireNotNull(Neo2612ModMetadata.modIdOrNull(project)) {
+            "Key category language update needs a literal mod_id or neoforge.mods.toml modId"
+        }
+        val displayName = displayName(project, modId)
+        val key = "key.category.$modId.controls"
+        val existing = Json.parseToJsonElement(before).jsonObject[key]
         if (existing != null) {
-            require(existing == JsonPrimitive("Create")) { "Create key category already has a different English label" }
+            require(existing == JsonPrimitive(displayName)) { "Key category $key already has a different English label" }
             return before
         }
         val firstProperty = before.indexOf('"')
-        require(firstProperty >= 0) { "Create's generated English language file has no entries" }
+        require(firstProperty >= 0) { "Generated English language file has no entries" }
         val lineEnding = if ("\r\n" in before) "\r\n" else "\n"
-        return before.substring(0, firstProperty) + "${JsonPrimitive(CREATE_CATEGORY_KEY)}: ${JsonPrimitive("Create")},$lineEnding  " +
+        return before.substring(0, firstProperty) + "${JsonPrimitive(key)}: ${JsonPrimitive(displayName)},$lineEnding  " +
             before.substring(firstProperty)
+    }
+
+    private fun displayName(project: Path, modId: String): String {
+        val toml = project.resolve("src/main/resources/META-INF/neoforge.mods.toml")
+        if (toml.isRegularFile()) {
+            val raw = Regex("""(?m)^\s*displayName\s*=\s*"([^"]+)"""").find(toml.readText())?.groupValues?.get(1)
+            if (raw != null && !raw.contains("\${")) return raw
+        }
+        var directory: Path? = project.toAbsolutePath().normalize()
+        while (directory != null) {
+            val propsFile = directory.resolve("gradle.properties")
+            if (propsFile.isRegularFile()) {
+                val props = Properties().apply { propsFile.toFile().inputStream().use { load(it) } }
+                val name = props.getProperty("mod_name")?.trim()
+                if (!name.isNullOrEmpty()) return name
+            }
+            if (listOf("settings.gradle", "settings.gradle.kts").any { directory!!.resolve(it).isRegularFile() }) break
+            directory = directory.parent
+        }
+        return modId.replaceFirstChar { it.uppercaseChar() }
     }
 
     private fun windowHandle(expression: Expression): MethodCallExpr? = (expression as? MethodCallExpr)?.takeIf { handle ->

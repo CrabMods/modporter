@@ -1,5 +1,6 @@
 package com.modporter.rules
 
+import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
@@ -1170,26 +1171,52 @@ class Neo2612ItemRecipeContractsTest {
         assertTrue(provider.readText().contains("new Drops(new net.minecraft.world.level.storage.loot.predicates.LootItemCondition[0], net.neoforged.neoforge.common.loot.IGlobalLootModifier.DEFAULT_PRIORITY, \"x\")"), provider.readText())
     }
 
-    @Test fun `Aether repair constructors leave item component loading until native template materialization`() {
-        val parent = com.github.javaparser.StaticJavaParser.parse("""
-            package com.aetherteam.aether.recipe.recipes.item;
-            public abstract class AbstractAetherCookingRecipe extends AbstractCookingRecipe {
-                public AbstractAetherCookingRecipe(RecipeType<?> type, String group, AetherBookCategory category, Ingredient ingredient, ItemStack result, float experience, int ticks) {
-                    super(type, group, CookingBookCategory.MISC, ingredient, result, experience, ticks);
+    @Test fun `repair cooking constructors leave item component loading until native template materialization`() {
+        val sources = temp.resolve("cooking-repair").createDirectories()
+        put(sources, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack {}
+        """)
+        put(sources, "net/minecraft/world/item/crafting/Ingredient.java", """
+            package net.minecraft.world.item.crafting;
+            import net.minecraft.world.item.ItemStack;
+            public class Ingredient { public ItemStack[] getItems() { return new ItemStack[0]; } }
+        """)
+        put(sources, "net/minecraft/world/item/crafting/AbstractCookingRecipe.java", """
+            package net.minecraft.world.item.crafting;
+            import net.minecraft.world.item.ItemStack;
+            public abstract class AbstractCookingRecipe {
+                protected AbstractCookingRecipe(Object type, String group, Object book, Ingredient ingredient, ItemStack result, float experience, int ticks) {}
+            }
+        """)
+        val parentFile = put(sources, "example/recipe/AbstractCustomCookingRecipe.java", """
+            package example.recipe;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.AbstractCookingRecipe;
+            import net.minecraft.world.item.crafting.Ingredient;
+            public abstract class AbstractCustomCookingRecipe extends AbstractCookingRecipe {
+                public AbstractCustomCookingRecipe(Object type, String group, Object category, Ingredient ingredient, ItemStack result, float experience, int ticks) {
+                    super(type, group, category, ingredient, result, experience, ticks);
                     this.category = category;
                 }
             }
-        """.trimIndent())
-        val repair = com.github.javaparser.StaticJavaParser.parse("""
-            package com.aetherteam.aether.recipe.recipes.item;
-            public class AltarRepairRecipe extends AbstractAetherCookingRecipe {
-                public AltarRepairRecipe(String group, AetherBookCategory category, Ingredient ingredient, int ticks) {
+        """)
+        val repairFile = put(sources, "example/recipe/CustomRepairRecipe.java", """
+            package example.recipe;
+            import net.minecraft.world.item.crafting.Ingredient;
+            public class CustomRepairRecipe extends AbstractCustomCookingRecipe {
+                public CustomRepairRecipe(String group, Object category, Ingredient ingredient, int ticks) {
                     super(TYPE, group, category, ingredient, ingredient.getItems()[0], 0.0F, ticks);
                 }
             }
-        """.trimIndent())
-        val rule = com.modporter.rules.neoforge1211to2612.Neo2612AetherRepairTemplates
-        val late = rule.plan(parent) + rule.plan(repair)
+        """)
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(sources), ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver)))
+        val parent = parser.parse(parentFile).result.orElseThrow()
+        val repair = parser.parse(repairFile).result.orElseThrow()
+        val rule = com.modporter.rules.neoforge1211to2612.Neo2612CookingAndIngredientTemplates
+        val late = rule.plan(parent, solver) + rule.plan(repair, solver)
+        assertTrue(late.isNotEmpty(), "Expected cooking template actions")
         val constructor = parent.types.single().asClassOrInterfaceDeclaration().constructors.single()
         val invocation = constructor.body.statements.first().asExplicitConstructorInvocationStmt()
         val nativeArguments = listOf(

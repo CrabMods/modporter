@@ -9,7 +9,7 @@ import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612AccessWidenings
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
-import com.modporter.rules.neoforge1211to2612.Neo2612CreateScreenInput
+import com.modporter.rules.neoforge1211to2612.Neo2612LegacyScreenInput
 import com.modporter.rules.neoforge1211to2612.Neo2612RenderContracts
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -72,7 +72,7 @@ class Neo2612BatchA20ContractsTest {
         assertTrue(widenings.entries(project).any { it.line == "public net.minecraft.client.renderer.LevelRenderer skyRenderer" })
     }
 
-    @Test fun `batch A20 widens SKY_RENDERER_AT on VertexBuffer import, retires ModRecipeBookCategories, and rewrites getOcclusionShape calls and non-Create screen input`() {
+    @Test fun `batch A20 widens SKY_RENDERER_AT on VertexBuffer import, retires ModRecipeBookCategories, and rewrites getOcclusionShape calls and legacy screen input`() {
         val project = temp.resolve("proj-a20-rules").createDirectories()
         put(project, "gradle.properties", "mod_id=example\n")
         put(project, "src/main/java/com/modporter/generated/example/compat/ModRecipeBookCategories.java", """

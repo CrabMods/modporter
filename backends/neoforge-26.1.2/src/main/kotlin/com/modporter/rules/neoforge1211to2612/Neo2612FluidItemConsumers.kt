@@ -23,66 +23,84 @@ internal object Neo2612FluidItemConsumers {
     private const val FLUID_STACK = "net.neoforged.neoforge.fluids.FluidStack"
     private const val BUCKET = "net.neoforged.neoforge.fluids.capability.wrappers.FluidBucketWrapper"
     private const val IN_PLACE_TEMPLATE = "net.neoforged.neoforge.fluids.capability.templates.FluidHandlerItemStack"
-    private const val CREATE = "com.simibubi.create."
-    private const val FILLING = CREATE + "content.fluids.transfer.GenericItemFilling"
-    private const val DRAIN = CREATE + "compat.jei.category.ItemDrainCategory"
-    private const val SPOUT = CREATE + "compat.jei.category.SpoutCategory"
-    val createConsumers = setOf(FILLING, DRAIN, SPOUT)
+    private const val CAP = "Capabilities.FluidHandler.ITEM"
 
-    class CreatePlan(val access: Map<MethodCallExpr, String>, val edits: List<() -> Unit>)
+    class ConsumerPlan(val access: Map<MethodCallExpr, String>, val edits: List<() -> Unit>)
 
-    /** The pinned Create consumers borrow the source stack for reads and mutate only their own fresh copies. */
-    fun createPlan(unit: CompilationUnit, sourceOwner: String, bridge: String, types: TypeSolver): CreatePlan {
+    /** Consumers matching a read-only probe plus fresh-copy or detached-split mutation need no in-place stack writeback. */
+    fun planConsumer(unit: CompilationUnit, bridge: String, types: TypeSolver): ConsumerPlan? {
+        val owner = unit.types.singleOrNull() as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration ?: return null
         val access = IdentityHashMap<MethodCallExpr, String>()
+        fun fluidLookups(method: MethodDeclaration) = method.findAll(MethodCallExpr::class.java).filter { call ->
+            call.nameAsString == "getCapability" && call.arguments.singleOrNull()?.toString() == CAP
+        }
         fun bind(methodName: String, vararg expected: Pair<String, String>) {
-            val method = unit.types.single().getMethodsByName(methodName).single()
-            val lookups = method.findAll(MethodCallExpr::class.java).filter { call ->
-                call.nameAsString == "getCapability" && call.arguments.singleOrNull()?.toString() == "Capabilities.FluidHandler.ITEM"
-            }
-            require(lookups.size == expected.size) { "Create fluid item lookups changed in $methodName" }
+            val method = owner.getMethodsByName(methodName).single()
+            val lookups = fluidLookups(method)
+            require(lookups.size == expected.size) { "Fluid item lookups changed in $methodName" }
             lookups.zip(expected).forEach { (lookup, binding) ->
                 require(lookup.scope.orElseThrow().toString() == binding.first)
                 access[lookup] = binding.second
             }
         }
         val edits = mutableListOf<() -> Unit>()
-        when (sourceOwner) {
-            DRAIN, SPOUT -> bind("consumeRecipes", "stack" to "read", "copy" to "detachedCopy")
-            FILLING -> {
-                bind("canItemBeFilled", "stack" to "read")
-                bind("getRequiredAmountForItem", "stack" to "simulation")
-                bind("fillItem", "split" to "detached")
-                val valid = unit.types.single().getMethodsByName("isFluidHandlerValid").single()
-                val comparison = valid.findAll(BinaryExpr::class.java).single {
-                    it.operator == BinaryExpr.Operator.EQUALS && (it.right as? ClassExpr)?.type?.resolve()?.describe() == BUCKET
-                }
-                val left = comparison.left.asMethodCallExpr()
-                require(left.nameAsString == "getClass" && left.arguments.isEmpty())
-                val milk = valid.findAll(InstanceOfExpr::class.java).single {
-                    it.type.resolve().describe() == "net.minecraft.world.item.MilkBucketItem"
-                }
-                val enclosed = milk.parentNode.orElseThrow() as EnclosedExpr
-                val rejectedMilk = enclosed.parentNode.orElseThrow() as UnaryExpr
-                require(rejectedMilk.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT && milk.expression.toString() == "item")
-                val required = unit.types.single().getMethodsByName("getRequiredAmountForItem").single()
-                val test = required.findAll(InstanceOfExpr::class.java).single { it.type.resolve().describe() == BUCKET }
-                val cast = required.findAll(CastExpr::class.java).single { it.type.resolve().describe() == BUCKET }
-                val operation = (cast.parentNode.orElseThrow() as EnclosedExpr).parentNode.orElseThrow() as MethodCallExpr
-                require(operation.nameAsString == "getFluid" && operation.arguments.isEmpty() && owner(operation, types) == BUCKET)
-                edits += {
-                    fun helper(name: String, value: Expression) =
-                        MethodCallExpr(StaticJavaParser.parseExpression(bridge), name).addArgument(value.clone())
-                    check(comparison.replace(helper("isExactBucketWrapper", left.scope.orElseThrow())))
-                    check(test.replace(helper("isBucketWrapper", test.expression)))
-                    check(operation.replace(helper("bucketFluid", cast.expression)))
-                    check(rejectedMilk.replace(StaticJavaParser.parseExpression("item != Items.MILK_BUCKET")))
-                    unit.imports.removeIf {
-                        it.nameAsString == BUCKET || it.nameAsString == "net.minecraft.world.item.MilkBucketItem"
-                    }
-                }
+        val consume = owner.getMethodsByName("consumeRecipes").singleOrNull()
+        if (consume != null) {
+            val lookups = fluidLookups(consume)
+            if (lookups.size != 2) return null
+            val firstScope = lookups[0].scope.orElse(null) as? NameExpr ?: return null
+            val secondScope = lookups[1].scope.orElse(null) as? NameExpr ?: return null
+            val secondDecl = declaration(secondScope) as? VariableDeclarator ?: return null
+            val copyInit = secondDecl.initializer.orElse(null) as? MethodCallExpr ?: return null
+            if (copyInit.nameAsString != "copy" || copyInit.arguments.isNotEmpty() ||
+                (copyInit.scope.orElse(null) as? NameExpr)?.nameAsString != firstScope.nameAsString) return null
+            access[lookups[0]] = "read"
+            access[lookups[1]] = "detachedCopy"
+            return ConsumerPlan(access, edits)
+        }
+        val valid = owner.getMethodsByName("isFluidHandlerValid").singleOrNull() ?: return null
+        val canFill = owner.getMethodsByName("canItemBeFilled").singleOrNull() ?: return null
+        val required = owner.getMethodsByName("getRequiredAmountForItem").singleOrNull() ?: return null
+        val fill = owner.getMethodsByName("fillItem").singleOrNull() ?: return null
+        val comparison = valid.findAll(BinaryExpr::class.java).singleOrNull {
+            it.operator == BinaryExpr.Operator.EQUALS &&
+                runCatching { (it.right as? ClassExpr)?.type?.resolve()?.describe() == BUCKET }.getOrDefault(false)
+        } ?: return null
+        val left = comparison.left as? MethodCallExpr ?: return null
+        if (left.nameAsString != "getClass" || left.arguments.isNotEmpty()) return null
+        val milk = valid.findAll(InstanceOfExpr::class.java).singleOrNull {
+            runCatching { it.type.resolve().describe() == "net.minecraft.world.item.MilkBucketItem" }.getOrDefault(false)
+        } ?: return null
+        val enclosed = milk.parentNode.orElse(null) as? EnclosedExpr ?: return null
+        val rejectedMilk = enclosed.parentNode.orElse(null) as? UnaryExpr ?: return null
+        if (rejectedMilk.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT || milk.expression.toString() != "item") return null
+        val test = required.findAll(InstanceOfExpr::class.java).singleOrNull {
+            runCatching { it.type.resolve().describe() == BUCKET }.getOrDefault(false)
+        } ?: return null
+        val cast = required.findAll(CastExpr::class.java).singleOrNull {
+            runCatching { it.type.resolve().describe() == BUCKET }.getOrDefault(false)
+        } ?: return null
+        val operation = ((cast.parentNode.orElse(null) as? EnclosedExpr)?.parentNode?.orElse(null) as? MethodCallExpr)
+            ?.takeIf { it.nameAsString == "getFluid" && it.arguments.isEmpty() && owner(it, types) == BUCKET }
+            ?: return null
+        if (fluidLookups(canFill).singleOrNull()?.scope?.orElse(null)?.toString() != "stack" ||
+            fluidLookups(required).singleOrNull()?.scope?.orElse(null)?.toString() != "stack" ||
+            fluidLookups(fill).singleOrNull()?.scope?.orElse(null)?.toString() != "split") return null
+        bind("canItemBeFilled", "stack" to "read")
+        bind("getRequiredAmountForItem", "stack" to "simulation")
+        bind("fillItem", "split" to "detached")
+        edits += {
+            fun helper(name: String, value: Expression) =
+                MethodCallExpr(StaticJavaParser.parseExpression(bridge), name).addArgument(value.clone())
+            check(comparison.replace(helper("isExactBucketWrapper", left.scope.orElseThrow())))
+            check(test.replace(helper("isBucketWrapper", test.expression)))
+            check(operation.replace(helper("bucketFluid", cast.expression)))
+            check(rejectedMilk.replace(StaticJavaParser.parseExpression("item != Items.MILK_BUCKET")))
+            unit.imports.removeIf {
+                it.nameAsString == BUCKET || it.nameAsString == "net.minecraft.world.item.MilkBucketItem"
             }
         }
-        return CreatePlan(access, edits)
+        return ConsumerPlan(access, edits)
     }
 
     fun entry(call: MethodCallExpr, modId: String, types: TypeSolver, projectUnits: List<CompilationUnit> = emptyList()): String? {

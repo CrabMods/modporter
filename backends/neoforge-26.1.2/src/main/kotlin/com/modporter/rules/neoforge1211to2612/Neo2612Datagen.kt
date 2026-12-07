@@ -717,8 +717,8 @@ class Neo2612Datagen {
         // Advancement icons built as ItemStacks become ItemStackTemplates from the source where their flow is proven.
         val icons = Neo2612AdvancementIcons(units, types) { call -> deferred.recorded(call) }.also { it.analyze() }
         advancementIcons = icons
-        val builders = Neo2612CreateDatagenBuilders(project)
-        createBuilders = builders
+        val builders = Neo2612DualContextRecipeBuilders(project)
+        dualContextBuilders = builders
         datagenStacks = Neo2612DatagenStacks(units, types,
             { method -> provider(method) || providedLookup(method) != null }, { call -> callbackLookup(call) != null },
             { creation -> icons.exempt(creation) || builders.handlesAllocation(creation) },
@@ -969,7 +969,7 @@ class Neo2612Datagen {
     private var bootstrapStacksUsed = false
     private var defaultsRequired = false
     fun requireDefaults() { defaultsRequired = true }
-    private var createBuilders: Neo2612CreateDatagenBuilders? = null
+    private var dualContextBuilders: Neo2612DualContextRecipeBuilders? = null
     private val candidateDeclarations = linkedMapOf<String, MethodDeclaration>()
     /** Failures that leave the rest of the pass running, so its other gates stay visible. */
     private val softErrors = mutableListOf<String>()
@@ -1990,7 +1990,7 @@ class Neo2612Datagen {
             }
             if (owner == "net.minecraft.world.item.crafting.Ingredient" && call.nameAsString == "of" && call.arguments.size == 1 &&
                 Neo2612Resolution.type(call.getArgument(0), sourceTypes).describe().startsWith("net.minecraft.tags.TagKey<")) {
-                val registry = createBuilders?.tagLookup(call) ?: lookupFor() ?: continue
+                val registry = dualContextBuilders?.tagLookup(call) ?: lookupFor() ?: continue
                 actions += {
                     val holderSet = MethodCallExpr(StaticJavaParser.parseExpression(registry), "getOrThrow").addArgument(call.getArgument(0).clone())
                     call.setArgument(0, holderSet)
@@ -2036,7 +2036,7 @@ class Neo2612Datagen {
                 }
             }
         }
-        actions += createBuilders?.plan(unit).orEmpty()
+        actions += dualContextBuilders?.plan(unit).orEmpty()
         return actions
     }
 
@@ -2099,7 +2099,7 @@ class Neo2612Datagen {
                 "MultiPartBlockStateBuilder", "LegacyBlockStateProvider") else emptyList()) +
             (if (cookingHelpers) listOf("LegacyCookingRecipes") else emptyList()) +
             (if (smithingTrimHelpers) listOf("LegacySmithingTrimRecipes") else emptyList()) +
-            (if (cookingHelpers || datagenStacks?.used == true || bootstrapStacksUsed || defaultsRequired || createBuilders?.used == true || advancementRecorder) listOf("LegacyDatagenDefaults") else emptyList()) +
+            (if (cookingHelpers || datagenStacks?.used == true || bootstrapStacksUsed || defaultsRequired || dualContextBuilders?.used == true || advancementRecorder) listOf("LegacyDatagenDefaults") else emptyList()) +
             (if (conditionBuilders) listOf("LegacyConditionBuilder") else emptyList()) +
             (if (identifierSerializer) listOf("LegacyIdentifierSerializer") else emptyList()) +
             (if (advancementProviders) listOf("LegacyAdvancementProvider") else emptyList()) +

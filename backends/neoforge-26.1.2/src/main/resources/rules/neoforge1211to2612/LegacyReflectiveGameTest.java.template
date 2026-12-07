@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+/** Metadata read by the project's original reflective generator. */
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.METHOD)
+public @interface LegacyReflectiveGameTest {
+    int timeoutTicks() default 100;
+    String batch() default "defaultBatch";
+    int rotationSteps() default 0;
+    boolean required() default true;
+    String template() default "";
+    long setupTicks() default 0;
+    int attempts() default 1;
+    int requiredSuccesses() default 1;
+}

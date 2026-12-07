@@ -72,7 +72,6 @@ internal class Neo2612ServerApis(
     private val levels = Neo2612LevelInternals(units, widenings)
     private val mirror = Neo2612MirrorEffects(units)
     private val moonPhases = Neo2612MoonPhases(units)
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
 
     /** Nodes the project level data contracts transport as a whole, which the game rule gates skip ([Neo2612LegacyLevelData.transported]). */
     fun gameRulesTransported(node: Node): Boolean = levels.legacyData.transported(node) || levels.legacyClock.transported(node)
@@ -181,7 +180,7 @@ internal class Neo2612ServerApis(
                 // implicit Brigadier requirement lambda parameter as `? super CommandSourceStack`, which is no reference type.
                 "hasPermission" -> if (params == listOf("int") && (isA(owner, COMMAND_SOURCE_STACK) || receiverIs(call, COMMAND_SOURCE_STACK, types))) {
                     val level = constant(call.getArgument(0))
-                    val publicLevel = level == 0 && publicCreateRequirement(project, call, types)
+                    val publicLevel = level == 0 && publicCommandRequirement(call, types)
                     require(publicLevel || level != null && level in 1..4) { "1.21.1 CommandSourceStack#hasPermission(int) compared levels (CommandSourceStack.java:390); 26.1.2 checks " +
                         "Permission.HasCommandLevel against permission sets (PermissionLevel.byId clamps to 0..4, NO_PERMISSIONS refuses level 0): " +
                         "only a constant level 1..4 has an exact Permissions.COMMANDS_* check: $call" }
@@ -362,9 +361,7 @@ internal class Neo2612ServerApis(
         }
     }
 
-    private fun publicCreateRequirement(project: Path, call: MethodCallExpr, types: TypeSolver): Boolean {
-        val owner = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
-        if (owner.fullyQualifiedName.orElse(null) !in CREATE_PUBLIC_COMMANDS || !createSnapshot.matches(project)) return false
+    private fun publicCommandRequirement(call: MethodCallExpr, types: TypeSolver): Boolean {
         val lambda = call.findAncestor(LambdaExpr::class.java).orElse(null) ?: return false
         if (lambda.expressionBody.orElse(null) !== call ||
             (call.scope.orElse(null) as? NameExpr)?.nameAsString != lambda.parameters.singleOrNull()?.nameAsString) return false
@@ -453,9 +450,6 @@ internal class Neo2612ServerApis(
         private const val LEVEL = "net.minecraft.world.level.Level"
         private const val COMPONENT = "net.minecraft.network.chat.Component"
         private const val COMMAND_SOURCE_STACK = "net.minecraft.commands.CommandSourceStack"
-        private val CREATE_PUBLIC_COMMANDS = setOf(
-            "AllCommands", "ClearBufferCacheCommand", "ConfigureConfigCommand", "FixLightingCommand", "OverlayConfigCommand"
-        ).map { "com.simibubi.create.infrastructure.command.$it" }.toSet()
         private const val BOSS_EVENT = "net.minecraft.server.level.ServerBossEvent"
         private const val TICKET_TYPE = "net.minecraft.server.level.TicketType"
         private const val NATURAL_SPAWNER = "net.minecraft.world.level.NaturalSpawner"

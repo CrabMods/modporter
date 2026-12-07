@@ -220,7 +220,7 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
      * evidence (no field write in it or in any 1.21.1 override); calls on the listener's own event are its members.
      */
     private fun stateWrite(node: Node, seen: MutableSet<Node>, event: Parameter? = null, writes: Boolean = true,
-                           memoized: MutableSet<String>? = null, createDivingFog: Boolean = false): String? {
+                           memoized: MutableSet<String>? = null): String? {
         if (writes) {
             node.findAll(AssignExpr::class.java).firstOrNull { isField(it.target) }?.let { return it.toString() }
             node.findAll(UnaryExpr::class.java).firstOrNull { it.operator in INCREMENTS && isField(it.expression) }?.let { return it.toString() }
@@ -229,7 +229,7 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
         for (creation in node.findAll(ObjectCreationExpr::class.java)) {
             val declaration = runCatching { creation.resolve() }.getOrNull() ?: return "$creation (unresolvable constructor)"
             val ast = declaration.toAst().orElse(null)
-            if (ast != null) { if (seen.add(ast)) stateWrite(ast, seen, writes = writes, memoized = memoized, createDivingFog = createDivingFog)?.let { return "$it (through new ${creation.type})" } }
+            if (ast != null) { if (seen.add(ast)) stateWrite(ast, seen, writes = writes, memoized = memoized)?.let { return "$it (through new ${creation.type})" } }
             else if (memberKey(declaration.declaringType().qualifiedName, "<init>", declaration) !in QUERY_MEMBERS) return "$creation (constructor without query evidence)"
         }
         for (call in node.findAll(MethodCallExpr::class.java)) {
@@ -239,16 +239,9 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
             val declaration = resolved.toAst().orElse(null)
             if (declaration is MethodDeclaration) {
                 if (!seen.add(declaration)) continue
-                stateWrite(declaration, seen, writes = writes, memoized = memoized, createDivingFog = createDivingFog)?.let { return "$it (through ${call.nameAsString})" }
+                stateWrite(declaration, seen, writes = writes, memoized = memoized)?.let { return "$it (through ${call.nameAsString})" }
             } else if (declaration == null) {
                 val key = memberKey(resolved.declaringType().qualifiedName, resolved.name, resolved)
-                if (createDivingFog) {
-                    if (key in Neo2612CreateDivingFog.queries) continue
-                    if (key in Neo2612CreateDivingFog.memoizingQueries) {
-                        if (memoized == null) return "$call (may bind an audited Create fluid or player lookup cache)"
-                        continue
-                    }
-                }
                 // Evidence may be scoped to the call's static receiver type (and its 1.21.1 subclasses).
                 val receiver = scope?.let { runCatching { it.calculateResolvedType().takeIf { type -> type.isReferenceType }?.asReferenceType()?.qualifiedName }.getOrNull() }
                 val receiverKey = receiver?.let { memberKey(it, resolved.name, resolved) }
@@ -421,11 +414,10 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
         }
         // A listener that writes no state and calls only proven queries computed the same result in every 1.21.1 sky pass of a
         // frame; any other listener sees every pass, in 1.21.1 count and order (lead decision 1, round 14).
-        val createDivingFog = Neo2612CreateDivingFog.supports(project, method, sourceModules)
-        val state = stateWrite(body, mutableSetOf(), parameter, createDivingFog = createDivingFog)
+        val state = stateWrite(body, mutableSetOf(), parameter)
         val memoized = sortedSetOf<String>()
         if (state != null) {
-            stateWrite(body, mutableSetOf(), parameter, writes = false, memoized = memoized, createDivingFog = createDivingFog)?.let { call ->
+            stateWrite(body, mutableSetOf(), parameter, writes = false, memoized = memoized)?.let { call ->
                 throw IllegalArgumentException("$where makes an unproven call (`$call`): 1.21.1 posted RenderFog once for LevelRenderer 953, once per " +
                     "skyFogSetup run of the dimension's renderSky (956) and once for the terrain (959), interleaved with the frame's sky drawing; the " +
                     "generated adapter posts a frame's passes together at the 26.1.2 RenderFog post, which is exact only for project state, proven " +
@@ -457,11 +449,6 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
         val pkg = pkg(project)
         fogAdapter = "${owner.fullyQualifiedName.orElseThrow()}.${method.nameAsString}"
         allPasses = state != null
-        if (createDivingFog) {
-            notes += ReportNote("Viewport events", "$where: the original fluid height, registered source fluid, equipment and spectator calls are retained. " +
-                "The 1.21.1 runtime artifact and source fingerprints bind their implementations. The fluid holder and client PlayerInfo can bind on a first " +
-                "read, so every original fog pass is replayed.")
-        }
         closerWaterFog = closerWaterFog(project)
         notes += ReportNote("Viewport events", "$where: ViewportEvent.RenderFog posted by the generated LegacyRenderFog as 1.21.1 posted it: " +
             (if (state == null) "per frame one sky pass (the listener writes no state and calls only proven queries, so every 1.21.1 sky pass computed " +

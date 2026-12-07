@@ -26,19 +26,22 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
     private val pkg by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.entity" }
     private var water = false
     private var armor = false
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
-    private val packageArmor by lazy {
-        val type = units.asSequence().flatMap { it.types.asSequence() }.filterIsInstance<ClassOrInterfaceDeclaration>()
-            .singleOrNull { it.fullyQualifiedName.orElse(null) == CREATE_PACKAGE_ENTITY }
-        if (type == null || !createSnapshot.matches(project)) null
-        else type.getMethodsByName("getArmorSlots").single().also { method ->
-            val returned = (method.body.orElseThrow().statements.single() as ReturnStmt).expression.orElseThrow().asMethodCallExpr()
-            val resolved = returned.resolve()
-            require(method.parameters.isEmpty() && method.isPublic && !method.isStatic && method.isAnnotationPresent("Override") &&
-                resolved.declaringType().qualifiedName == "java.util.Collections" && resolved.name == "emptyList" && resolved.numberOfParams == 0) {
-                "Create package no longer has its source empty-armour override: $method"
+    private val emptyArmorOverrides by lazy {
+        val matches = mutableListOf<Triple<CompilationUnit, String, MethodDeclaration>>()
+        for (unit in units) for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (type.isInterface) continue
+            val ownerFqn = type.fullyQualifiedName.orElse(null) ?: continue
+            val resolvedType = runCatching { type.resolve() }.getOrNull() ?: continue
+            if (resolvedType.allAncestors.none { it.qualifiedName == LIVING }) continue
+            val method = type.getMethodsByName("getArmorSlots").singleOrNull() ?: continue
+            if (!method.parameters.isEmpty() || !method.isPublic || method.isStatic || !method.isAnnotationPresent("Override")) continue
+            val returned = (method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null) as? MethodCallExpr ?: continue
+            val resolved = runCatching { returned.resolve() }.getOrNull() ?: continue
+            if (resolved.declaringType().qualifiedName == "java.util.Collections" && resolved.name == "emptyList" && resolved.numberOfParams == 0) {
+                matches += Triple(unit, ownerFqn, method)
             }
         }
+        matches
     }
     private val equipmentMethod by lazy { "modporter\$${Neo2612Datagen().modId(project)}\$equipment" }
     private val rainMethod by lazy { "modporter\$${Neo2612Datagen().modId(project)}\$rain" }
@@ -80,8 +83,8 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
-        if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) == CREATE_PACKAGE_ENTITY) {
-            packageArmor?.let { method ->
+        for ((targetUnit, _, method) in emptyArmorOverrides) {
+            if (targetUnit === unit) {
                 val annotation = method.annotations.single { it.nameAsString == "Override" }
                 actions += { check(annotation.remove()) }
             }
@@ -146,7 +149,7 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
             val owner = runCatching { method.resolve().declaringType() }.getOrElse {
                 throw IllegalArgumentException("Cannot bind possible entity query override: $method", it)
             }
-            if (owner.qualifiedName == CREATE_PACKAGE_ENTITY && method === packageArmor) continue
+            if (emptyArmorOverrides.any { it.second == owner.qualifiedName && it.third === method }) continue
             require(owner.qualifiedName != ENTITY && owner.allAncestors.none { it.qualifiedName == ENTITY }) {
                 "A project entity overrides a transported query or target equipment factory: ${owner.qualifiedName}#${method.nameAsString}"
             }
@@ -185,8 +188,9 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
         if (water) add("LegacyWaterQueries") { it.replace("@RAIN_ACCESSOR@", rainInvoker).replace("@RAIN_METHOD@", rainMethod) }
         if (armor) add("LegacyArmorSlots") { it.replace("@ACCESSOR@", armorAccessor)
             .replace("@EQUIPMENT_METHOD@", equipmentMethod).replace("@PROJECT_ARMOR_DISPATCH@",
-                if (packageArmor == null) "" else
-                    "        if (entity instanceof $CREATE_PACKAGE_ENTITY box) return box.getArmorSlots();\n") }
+                emptyArmorOverrides.joinToString("") { (_, ownerFqn, _) ->
+                    "        if (entity instanceof $ownerFqn legacy) return legacy.getArmorSlots();\n"
+                }) }
         return result
     }
 
@@ -194,7 +198,7 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
         if (water) add(ReportNote("Entity water queries", "Removed 1.21.1 predicates retain virtual water reads, the native rain predicate through a hash-bound invoker, and lazy bubble-column checks in source short-circuit order. " +
             "Entity.java source sha256 8e4d7b36eeea5de997d064ae7f9863d22b702eb650fd7eb22982ebdf76907839; target f03d8ba41fc253b97855aea7f39e058e003c76eabd22df41229d95f0c3b7e1cd."))
         if (armor) {
-            val dispatch = if (packageArmor == null) "" else "The audited Create package dispatches its own empty-armour method. "
+            val dispatch = if (emptyArmorOverrides.isEmpty()) "" else "Audited empty-armour overrides dispatch their own method. "
             add(ReportNote("Four-slot armour iteration", "Source foreach reads FEET, LEGS, CHEST, HEAD, including empty stacks, from the live target equipment store; BODY and SADDLE are excluded. " +
                 "Each iterator reads each slot when next() runs and retains ItemStack identity. A hash-bound accessor avoids introducing virtual getItemBySlot callbacks. " +
                 dispatch + "Unbound project query/factory overrides and collection identity, mutation or escape refuse; native mixin application remains a runtime gate."))
@@ -204,7 +208,6 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
     companion object {
         private const val ENTITY = "net.minecraft.world.entity.Entity"
         private const val LIVING = "net.minecraft.world.entity.LivingEntity"
-        private const val CREATE_PACKAGE_ENTITY = "com.simibubi.create.content.logistics.box.PackageEntity"
         private val ARMOR_OWNERS = setOf(LIVING, "net.minecraft.world.entity.Mob", "net.minecraft.world.entity.player.Player", "net.minecraft.world.entity.decoration.ArmorStand")
         private val QUERY_NAMES = setOf("isInWaterOrBubble", "isInWaterRainOrBubble", "getArmorSlots")
         val names = QUERY_NAMES.toList()

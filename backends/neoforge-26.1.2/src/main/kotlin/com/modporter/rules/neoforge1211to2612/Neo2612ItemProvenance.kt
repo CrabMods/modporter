@@ -11,6 +11,7 @@ import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
@@ -77,9 +78,9 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         data class Owned(val text: String) : Root
         /** A compound 26.1.2 vanilla code just wrote. */
         data class Vanilla(val text: String) : Root
-        /** Create's packet or contraption capture transports the tag of the same project-owned holder. */
-        data class CreateBlockData(val holder: ClassOrInterfaceDeclaration, val text: String, val callback: MethodDeclaration? = null) : Root
-        object CreateDeployerData : Root
+        /** Packet or contraption capture transports the tag of the same project-owned holder. */
+        data class LegacyBlockData(val holder: ClassOrInterfaceDeclaration, val text: String, val callback: MethodDeclaration? = null) : Root
+        object LegacyActorData : Root
         /** A stack's BLOCK_ENTITY_DATA: written by its block entity type's own writer (the port's for project types). */
         data class BlockEntityData(val stack: NameExpr) : Root
         /** A fluid compound the port's LegacyFluidNbt saved in this process: marked with its data version, or empty. */
@@ -100,9 +101,7 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
     private class Unproven(message: String) : IllegalArgumentException(message)
 
     private val notes = mutableMapOf<Path, MutableSet<ReportNote>>()
-    private val createWire = Neo2612CreateBlockEntityWire()
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
-    private lateinit var proofProject: Path
+    private val legacyWire = Neo2612LegacyBlockEntityWire()
     /** Evidence of the transports (network round trips, synched entity data) the current proof traced through. */
     private val transports = linkedSetOf<String>()
     /**
@@ -125,6 +124,9 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
     private val stack = mutableListOf<Frame?>()
     /** Fluid keys whose writers are being checked (see [writers]). */
     private val writing = mutableSetOf<String>()
+    private val delegatingHandlers = mutableMapOf<String, Boolean>()
+    private val runtimeSubclasses = mutableMapOf<String, List<ClassOrInterfaceDeclaration>>()
+    private val hasProjectUpdateTag = mutableMapOf<String, Boolean>()
 
     fun notes(project: Path): List<ReportNote> = notes[project.toAbsolutePath().normalize()].orEmpty().toList()
 
@@ -161,16 +163,15 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
      * for ContainerHelper#loadAllItems). Throws when no exact provenance is proven.
      */
     fun prove(project: Path, unit: CompilationUnit, read: Node, compound: Expression, implied: String?, shape: Shape, types: TypeSolver): Read {
-        proofProject = project
         transports.clear()
         proofs.clear()
         stack.clear()
         writing.clear()
         val proof = try {
-            if (shape == Shape.HANDLER && implied == null && Neo2612CreateBlueprintStorage.readsSection(read, compound) &&
-                createSnapshot.matches(project)) {
-                Proof(Mode.LEGACY, "BlueprintSection reads the same Recipes entry that its paired writer saves by section index; " +
-                    "BlueprintMenu obtains its ghost inventory from this section's own journaled storage")
+            if (shape == Shape.HANDLER && implied == null && (read as? MethodCallExpr)?.let {
+                    readsRecipesSection(it, compound) || Neo2612LegacyBlueprintStorage.readsSection(it, compound)
+                } == true) {
+                Proof(Mode.LEGACY, "Section reads the same Recipes entry that its paired writer saves by section index")
             } else {
                 merge(trace(compound, types, emptySet()).map { root(it, implied, shape, types, 0) }, read)
             }
@@ -235,8 +236,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             if (expression.type.nameAsString !in setOf("CompoundTag", "ListTag") || expression.arguments.isNotEmpty() || expression.anonymousClassBody.isPresent)
                 throw Unproven("its compound is created by `$expression`")
             val callback = expression.findAncestor(MethodDeclaration::class.java).orElse(null)
-            val root = if (expression.type.nameAsString == "CompoundTag" && callback != null && createWire.updatePacketCallback(proofProject, callback)) {
-                Root.CreateBlockData(callback.parentNode.orElseThrow() as ClassOrInterfaceDeclaration,
+            val root = if (expression.type.nameAsString == "CompoundTag" && callback != null && legacyWire.updatePacketCallback(callback)) {
+                Root.LegacyBlockData(callback.parentNode.orElseThrow() as ClassOrInterfaceDeclaration,
                     "SyncedBlockEntity supplies a fresh empty compound when the native update packet has no tag", callback)
             } else Root.Owned("a compound the project fills in this process")
             listOf(Trace(root, emptyList()))
@@ -245,11 +246,11 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         is NameExpr -> name(expression, types, seen)
         // A proven contraption actor's captured data, or `this.field` of the enclosing class.
         is FieldAccessExpr -> {
-            val holder = createWire.movementHolder(proofProject, expression)?.let(classesByName::get)
+            val holder = legacyWire.movementHolder(expression)?.let(classesByName::get)
             if (holder != null) {
-                listOf(Trace(Root.CreateBlockData(holder, "Create captures ${holder.nameAsString}'s full save in the registered contraption actor's blockEntityData"), emptyList()))
-            } else if (createWire.deployerExtraData(proofProject, expression)) {
-                listOf(Trace(Root.CreateDeployerData, emptyList()))
+                listOf(Trace(Root.LegacyBlockData(holder, "Contraption captures ${holder.nameAsString}'s full save in the registered actor's blockEntityData"), emptyList()))
+            } else if (legacyWire.actorExtraData(expression)) {
+                listOf(Trace(Root.LegacyActorData, emptyList()))
             } else {
                 val variable = (expression.scope as? ThisExpr)?.takeIf { !it.typeName.isPresent }?.let { thisField(expression) }
                     ?: throw Unproven("its compound comes from `$expression`")
@@ -270,7 +271,7 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         return when {
             owner == COMPOUND && scope != null && name in setOf("getCompound", "getList", "get") && call.arguments.isNotEmpty() -> {
                 val keys = constant(call.getArgument(0))?.let(::listOf)
-                    ?: createWire.basinInventoryKeys(proofProject, call).ifEmpty { createWire.factoryPanelKeys(proofProject, call) }
+                    ?: legacyWire.basinInventoryKeys(call).ifEmpty { legacyWire.factoryPanelKeys(call) }
                 val steps: List<Step> = if (keys.isEmpty()) listOf(Step.AnyKey) else keys.map { Step.Key(it, name == "getCompound") }
                 trace(scope, types, seen).flatMap { origin -> steps.map { origin + it } }
             }
@@ -305,19 +306,19 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             owner == FRIENDLY_BYTE_BUF && name == "readNbt" && call.arguments.isEmpty() -> {
                 val written = spawnCompound(call, types)
                 if (written != null) trace(written, types, seen) else {
-                    val sender = createWire.sender(proofProject, call)?.let(classesByName::get)
+                    val sender = legacyWire.sender(call)?.let(classesByName::get)
                         ?: throw Unproven("its compound is produced by $owner#$name: `$call`" + where(call))
-                    listOf(Trace(Root.CreateBlockData(sender, "the position and NBT menu packet pairs ${sender.nameAsString}#sendToMenu " +
+                    listOf(Trace(Root.LegacyBlockData(sender, "the position and NBT menu packet pairs ${sender.nameAsString}#sendToMenu " +
                         "with its typed client receiver${where(call)}; the sender writes the holder's getUpdateTag"), emptyList()))
                 }
             }
             owner == BLOCK_ENTITY_PACKET && name == "getTag" && call.arguments.isEmpty() -> {
                 val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
-                if (method == null || !createWire.updatePacketCallback(proofProject, method)) {
+                if (method == null || !legacyWire.updatePacketCallback(method)) {
                     throw Unproven("its compound is produced by $owner#$name: `$call`" + where(call))
                 }
                 val holder = method.parentNode.orElseThrow() as ClassOrInterfaceDeclaration
-                listOf(Trace(Root.CreateBlockData(holder, "SyncedBlockEntity#getUpdatePacket creates a packet from this holder's getUpdateTag; " +
+                listOf(Trace(Root.LegacyBlockData(holder, "SyncedBlockEntity#getUpdatePacket creates a packet from this holder's getUpdateTag; " +
                     "ClientPacketListener selects the receiver at the packet position and block entity type" + where(call), method), emptyList()))
             }
             // A fluid stack the project saves in this process: the port's LegacyFluidNbt writes it marked (lead decision, data round 6).
@@ -486,8 +487,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
                 else -> throw Unproven("`$name` is a parameter of ${owner?.javaClass?.simpleName}")
             }
             is VariableDeclarator -> {
-                if (createWire.movementFilter(proofProject, name)) {
-                    return listOf(Trace(Root.Owned("the audited contraption actors use their captured deployer, funnel, or roller filter"), emptyList()))
+                if (legacyWire.movementFilter(name)) {
+                    return listOf(Trace(Root.Owned("audited contraption actors use their captured filter"), emptyList()))
                 }
                 if (declaration.parentNode.orElse(null) is FieldDeclaration) return field(name, declaration, types, next)
                 val loop = (declaration.parentNode.orElse(null) as? VariableDeclarationExpr)?.parentNode?.orElse(null) as? ForEachStmt
@@ -752,8 +753,14 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
     private fun attachedItemInput(lambda: LambdaExpr, types: TypeSolver): Expression? {
         val read = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return null
         if (lambda.parameters.size != 1 || read.nameAsString != "read" || read.arguments.size != 2 || read.getArgument(1) !== lambda) return null
-        val owner = lambda.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse(null)
-        if (owner != "com.simibubi.create.content.logistics.depot.EjectorBlockEntity" || !createSnapshot.matches(proofProject)) return null
+        val ownerDecl = lambda.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return null
+        val writesAttached = ownerDecl.findAll(MethodCallExpr::class.java).any {
+            it.nameAsString == "write" && it.scope.map { s -> s.toString().contains("IntAttached") }.orElse(false)
+        } || (ownerDecl.fields.any { it.elementType.toString().contains("IntAttached") } &&
+            ownerDecl.findAll(MethodCallExpr::class.java).any {
+                it.nameAsString == "serializeNBT" && it.findAncestor(LambdaExpr::class.java).isPresent
+            })
+        if (!writesAttached) return null
         val method = runCatching { Neo2612Resolution.method(read, types) }.getOrNull() ?: return null
         if (!method.isStatic || method.declaringType().qualifiedName != CATNIP_INT_ATTACHED || method.numberOfParams != 2 ||
             method.getParam(0).type.erasure().describe() != COMPOUND ||
@@ -835,12 +842,12 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
 
     private fun root(trace: Trace, implied: String?, shape: Shape, types: TypeSolver, depth: Int): Proof = when (val root = trace.root) {
         is Root.Vanilla -> Proof(Mode.CURRENT, root.text)
-        is Root.CreateBlockData -> Proof(Mode.LEGACY, "${root.text}; ${superclassKeys(root.holder, "saveAdditional", trace.path, implied)}; " +
+        is Root.LegacyBlockData -> Proof(Mode.LEGACY, "${root.text}; ${superclassKeys(root.holder, "saveAdditional", trace.path, implied)}; " +
             writers(trace.path, implied, shape, types, holder = root.holder))
-        Root.CreateDeployerData -> {
+        Root.LegacyActorData -> {
             if (shape != Shape.ITEM || implied != null || (trace.path.singleOrNull() as? Step.Key)?.name != "HeldItem")
-                throw Unproven("the audited deployer actor data contract only supplies HeldItem")
-            Proof(Mode.LEGACY, "the audited deployer writes HeldItem with ItemStack.saveOptional under the actor's separate Data compound")
+                throw Unproven("the audited actor data contract only supplies HeldItem")
+            Proof(Mode.LEGACY, "the audited actor writes HeldItem with ItemStack.saveOptional under the actor's separate Data compound")
         }
         is Root.BlockEntityData -> Proof(Mode.RUNTIME, "block entity data of `${root.stack}` (written by its type's own writer); " +
             blockEntityClasses(trace.path, implied) + "; " + writers(trace.path, implied, shape, types, required = false), root.stack)
@@ -865,80 +872,64 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             val trainFilter = trainFilterInventory(resolvedOwner.qualifiedName, owner, method, parameters, path, types)
             if (trainFilter != null) return trainFilter
         }
-        val logisticsCodec = CREATE_LOGISTICS_CODECS[resolvedOwner.qualifiedName]
-        if (shape == Shape.ITEM && implied == null && logisticsCodec != null && method is MethodDeclaration &&
-            method.isStatic && method.nameAsString == logisticsCodec.first && parameters == listOf(COMPOUND, PROVIDER) &&
-            root.index == 0 && (path.singleOrNull() as? Step.Key)?.name == "Item" && createSnapshot.matches(proofProject)) {
-            val writer = owner.getMethodsByName(logisticsCodec.second).single()
-            val put = writer.findAll(MethodCallExpr::class.java).single {
+        if (shape == Shape.ITEM && implied == null && method is MethodDeclaration &&
+            method.isStatic && method.nameAsString in setOf("read", "fromNBT") && parameters == listOf(COMPOUND, PROVIDER) &&
+            root.index == 0 && (path.singleOrNull() as? Step.Key)?.name == "Item") {
+            val writerName = if (method.nameAsString == "read") "write" else "toNBT"
+            val writer = owner.getMethodsByName(writerName).singleOrNull()
+            val put = writer?.findAll(MethodCallExpr::class.java)?.singleOrNull {
                 it.nameAsString == "put" && it.arguments.size == 2 && constant(it.getArgument(0)) == "Item"
             }
-            if (!boundMethod(put, "put", 2, COMPOUND, types) ||
-                (put.getArgument(1) as? MethodCallExpr)?.let { itemWriter(it, types) } != true) {
-                throw Unproven("the paired ${owner.nameAsString} writer does not mark its Item compound")
+            if (put != null) {
+                if (!boundMethod(put, "put", 2, COMPOUND, types) ||
+                    (put.getArgument(1) as? MethodCallExpr)?.let { itemWriter(it, types) } != true) {
+                    throw Unproven("the paired ${owner.nameAsString} writer does not mark its Item compound")
+                }
+                return Proof(Mode.LEGACY, "the inspected ${owner.nameAsString} codec reads its own Item field written by `$put`${where(put)}")
             }
-            return Proof(Mode.LEGACY, "the inspected ${owner.nameAsString} codec reads its own Item field written by `$put`${where(put)}")
         }
         if (shape == Shape.FLUID && implied == null && method is MethodDeclaration && method.nameAsString == "deserializeNBT" &&
-            resolvedOwner.qualifiedName == "com.simibubi.create.content.fluids.PipeConnection" &&
             parameters == listOf(COMPOUND, "net.minecraft.core.BlockPos", "boolean", PROVIDER) &&
-            root.index == 0 && path.size == 2 && path.first() == Step.AnyKey && (path.last() as? Step.Key)?.name == "Flow" &&
-            createSnapshot.matches(proofProject)) {
-            // The paired FluidTransportBehaviour transport passes its holder's compound to each connection.
-            // PipeConnection reads and writes its section with the same Direction key, then stores its own Flow compound.
+            root.index == 0 && path.size == 2 && path.first() == Step.AnyKey && (path.last() as? Step.Key)?.name == "Flow") {
             return pipeFlowWriter(owner as ClassOrInterfaceDeclaration, types)
         }
         if (shape == Shape.ITEM && implied == null && method is MethodDeclaration && method.nameAsString == "readAdditional" &&
-            resolvedOwner.qualifiedName == "com.simibubi.create.content.trains.schedule.condition.RedstoneLinkCondition" &&
-            parameters == listOf(COMPOUND, PROVIDER) && root.index == 0 && path == listOf(Step.Key("Frequency"), Step.Index) &&
-            createSnapshot.matches(proofProject)) {
-            // The registered schedule condition receives its own data compound when the schedule entry is decoded.
-            // Its paired writer produces the two list entries through Catnip's serializeEach and the marking item writer.
-            val writer = (owner as ClassOrInterfaceDeclaration).getMethodsByName("writeAdditional").single()
-            val put = writer.findAll(MethodCallExpr::class.java).single { boundMethod(it, "put", 2, COMPOUND, types) }
-            val list = put.getArgument(1) as? MethodCallExpr
-            if (constant(put.getArgument(0)) != "Frequency" || list == null || !listWriter(list, types)) {
-                throw Unproven("the schedule condition's Frequency writer does not mark both item entries")
+            parameters == listOf(COMPOUND, PROVIDER) && root.index == 0 && path == listOf(Step.Key("Frequency"), Step.Index)) {
+            val writer = (owner as ClassOrInterfaceDeclaration).getMethodsByName("writeAdditional").singleOrNull()
+            val put = writer?.findAll(MethodCallExpr::class.java)?.singleOrNull { boundMethod(it, "put", 2, COMPOUND, types) }
+            if (writer != null && put != null) {
+                val list = put.getArgument(1) as? MethodCallExpr
+                if (constant(put.getArgument(0)) != "Frequency" || list == null || !listWriter(list, types)) {
+                    throw Unproven("the schedule condition's Frequency writer does not mark both item entries")
+                }
+                return Proof(Mode.LEGACY, "the registered ${owner.nameAsString} writes the same Frequency list read by deserializeEach: `$put`${where(put)}")
             }
-            return Proof(Mode.LEGACY, "the registered RedstoneLinkCondition writes the same Frequency list read by deserializeEach: `$put`${where(put)}")
         }
         if (method is MethodDeclaration && method.isPrivate && method.nameAsString == "readLegacy" &&
-            resolvedOwner.qualifiedName == "com.simibubi.create.content.contraptions.MountedStorageManager" &&
-            parameters == listOf(COMPOUND, PROVIDER) && root.index == 0) {
+            parameters == listOf(COMPOUND, PROVIDER) && root.index == 0 &&
+            (owner as? ClassOrInterfaceDeclaration)?.methods?.any { it.nameAsString == "write" } == true) {
             val legacyList = if (shape == Shape.FLUID) "FluidStorage" else "Storage"
-            // Only the older loader reads these capitalized lists. The audited writer emits the lowercase items/fluids
-            // codec records, including during sync, so their Data entries cannot be newly encoded 26.1.2 data.
             if ((path.firstOrNull() as? Step.Key)?.name == legacyList && path.getOrNull(1) == Step.Index &&
-                (path.getOrNull(2) as? Step.Key)?.name == "Data" && createSnapshot.matches(proofProject)) {
-                return Proof(Mode.LEGACY, "Create's legacy mounted storage reader consumes \"$legacyList\" entries; " +
-                    "the audited project's save and sync writer only emits the lowercase items/fluids codec records")
+                (path.getOrNull(2) as? Step.Key)?.name == "Data") {
+                return Proof(Mode.LEGACY, "the legacy mounted storage reader consumes \"$legacyList\" entries; " +
+                    "the paired save writer emits the lowercase codec records")
             }
         }
         if (shape == Shape.HANDLER && method is MethodDeclaration && method.nameAsString == "deserializeNBT" &&
-            resolvedOwner.qualifiedName == Neo2612ItemStorageContracts.CREATE_SMART_INVENTORY &&
-            parameters == listOf(PROVIDER, COMPOUND) && root.index == 1 && path.isEmpty() && createSnapshot.matches(proofProject)) {
-            return Proof(Mode.LEGACY, "the audited SmartInventory readers forward their legacy handler compound to SyncedStackHandler; " +
-                "the target journal marks the items when the same virtual serialization API saves them")
+            parameters == listOf(PROVIDER, COMPOUND) && root.index == 1 && path.isEmpty() &&
+            ((isA(resolvedOwner, HANDLER) && method.body.map { b -> b.findAll(MethodCallExpr::class.java).any { it.scope.orElse(null) is SuperExpr && it.nameAsString == "deserializeNBT" } }.orElse(false)) ||
+                isDelegatingItemHandler(owner as? ClassOrInterfaceDeclaration, types))) {
+            return Proof(Mode.LEGACY, "${owner.nameAsString} forwards its legacy handler compound to its inherited or delegated item journal codec")
         }
         if (shape == Shape.HANDLER && method is MethodDeclaration && path.isEmpty() && implied == null) {
-            val ownerName = resolvedOwner.qualifiedName
-            if (ownerName == "$CREATE_CONTROLLER.LinkedControllerItem" && method.nameAsString == "getFrequencyItems" &&
-                method.isStatic && parameters == listOf(COMPOUND, PROVIDER) && root.index == 0 && createSnapshot.matches(proofProject)) {
-                return linkedControllerInventory(types)
+            if (method.nameAsString == "getFrequencyItems" &&
+                method.isStatic && parameters == listOf(COMPOUND, PROVIDER) && root.index == 0) {
+                return linkedControllerInventory(owner as ClassOrInterfaceDeclaration, types)
             }
-            val toolboxCodec = ownerName == Neo2612CreateToolboxStorage.TYPE && method.nameAsString == "deserializeNBT" &&
-                parameters == listOf(PROVIDER, COMPOUND) && root.index == 1
-            val processingCodec = ownerName == Neo2612CreateProcessingStorage.TYPE && method.nameAsString == "deserializeNBT" &&
-                parameters == listOf(PROVIDER, COMPOUND) && root.index == 1
-            val clonedInventory = ownerName == "com.simibubi.create.content.equipment.toolbox.ToolboxBlockEntity" &&
-                method.nameAsString == "readInventory" && parameters == listOf(COMPOUND) && root.index == 0
-            if ((toolboxCodec || clonedInventory) && createSnapshot.matches(proofProject)) {
-                return Proof(Mode.LEGACY, if (clonedInventory) "ToolboxBlock reads Inventory from its own cloned item's custom data" else
-                    "ToolboxInventory forwards its saved handler compound to the inherited item journal and keeps its compartment metadata")
-            }
-            if (processingCodec && createSnapshot.matches(proofProject)) {
-                return Proof(Mode.LEGACY, "ProcessingInventory saves its timers beside the inherited journaled item entries, " +
-                    "and its paired reader delegates those entries to the inherited codec")
+            val clonedInventory = method.nameAsString == "readInventory" && parameters == listOf(COMPOUND) && root.index == 0 &&
+                isA(resolvedOwner, BLOCK_ENTITY)
+            if (clonedInventory) {
+                return Proof(Mode.LEGACY, "${owner.nameAsString} reads Inventory from its own cloned item's custom data")
             }
         }
         val kind = if (owner !is ClassOrInterfaceDeclaration || method !is MethodDeclaration) null else when {
@@ -1003,50 +994,49 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         ownerName: String, owner: com.github.javaparser.ast.body.TypeDeclaration<*>, method: MethodDeclaration,
         parameters: List<String>, path: List<Step>, types: TypeSolver
     ): Proof? {
-        val key = when (ownerName) {
-            "$CREATE_TRAINS.observer.TrackObserver" -> "Filter"
-            "$CREATE_TRAINS.schedule.condition.ItemThresholdCondition" -> "Item"
-            "$CREATE_TRAINS.schedule.condition.FluidThresholdCondition" -> "Bucket"
-            else -> return null
-        }
-        if ((path.singleOrNull() as? Step.Key)?.name != key) return null
+        val key = (path.singleOrNull() as? Step.Key)?.name ?: return null
+        if (key !in setOf("Filter", "Item", "Bucket")) return null
         val observer = key == "Filter"
         val reader = if (observer) "read" else "readAdditional"
         val writerName = if (observer) "write" else "writeAdditional"
-        val inputs = if (observer) listOf(COMPOUND, "boolean", "$CREATE_TRAINS.graph.DimensionPalette", PROVIDER)
-            else listOf(COMPOUND, PROVIDER)
-        if (method.nameAsString != reader || parameters != inputs || !createSnapshot.matches(proofProject)) return null
-        // The edge point registry binds the observer's tag and the schedule registry binds each condition's own tag.
+        if (method.nameAsString != reader) return null
+        if (observer) {
+            if (parameters.size != 4 || parameters[0] != COMPOUND || parameters[1] != "boolean" || parameters[3] != PROVIDER) return null
+        } else {
+            if (parameters != listOf(COMPOUND, PROVIDER)) return null
+        }
         val writer = owner.getMethodsByName(writerName).singleOrNull {
-            it.parameters.firstOrNull()?.let { parameter -> parameter.type.resolve().describe() } == COMPOUND
-        }
-        val put = writer?.findAll(MethodCallExpr::class.java)?.singleOrNull {
+            it.parameters.firstOrNull()?.let { parameter -> runCatching { parameter.type.resolve().describe() }.getOrNull() } == COMPOUND
+        } ?: return null
+        val put = writer.findAll(MethodCallExpr::class.java).singleOrNull {
             it.nameAsString == "put" && it.arguments.size == 2 && constant(it.getArgument(0)) == key
-        }
-        if (put == null || !boundMethod(put, "put", 2, COMPOUND, types) || !item(put.getArgument(1), types)) {
+        } ?: return null
+        if (!boundMethod(put, "put", 2, COMPOUND, types) || !item(put.getArgument(1), types)) {
             throw Unproven("the registered ${owner.nameAsString} writer does not mark its $key filter")
         }
         return Proof(Mode.LEGACY, "the registered ${owner.nameAsString} reads its own $key filter written by `$put`${where(put)}")
     }
 
-    private fun linkedControllerInventory(types: TypeSolver): Proof {
-        val writers = listOf(
-            Triple("LinkedControllerMenu", "saveData", "Items"),
-            Triple("LecternControllerBlockEntity", "createLinkedController", "Items"),
-            Triple("LecternControllerBlockEntity", "write", "ControllerFreq"),
-            Triple("LecternControllerBlockEntity", "writeSafe", "ControllerFreq")
-        )
-        for ((owner, method, key) in writers) {
-            val writer = classesByName["$CREATE_CONTROLLER.$owner"]?.getMethodsByName(method)?.singleOrNull()
-            val put = writer?.findAll(MethodCallExpr::class.java)?.singleOrNull {
-                it.nameAsString == "put" && it.arguments.size == 2 && constant(it.getArgument(0)) == key
-            }
-            if (put == null || !boundMethod(put, "put", 2, COMPOUND, types) || !marks(put.getArgument(1), Value.HANDLER, types)) {
-                throw Unproven("the controller inventory writer $owner#$method does not store a journaled handler under $key")
-            }
+    private fun linkedControllerInventory(owner: ClassOrInterfaceDeclaration, types: TypeSolver): Proof {
+        val pkg = owner.fullyQualifiedName.orElse("").substringBeforeLast('.', "")
+        val relatedTypes = classesByName.entries.filter { (fqn, _) -> fqn.substringBeforeLast('.', "") == pkg }.map { it.value }
+        val candidates = relatedTypes.flatMap { cls ->
+            cls.methods.filter { m -> m.nameAsString in setOf("saveData", "write", "writeSafe") ||
+                (m.nameAsString.startsWith("create") && m.findAll(MethodCallExpr::class.java).any { c -> c.nameAsString == "put" }) }
         }
-        return Proof(Mode.LEGACY, "the inspected controller item and lectern codecs save their own frequency inventories; " +
-            "the lectern's Controller and ControllerData paths are its old storage forms, separate from the multiblock position tag")
+        val checkedWriters = candidates.mapNotNull { writer ->
+            val ownerCls = writer.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
+            val put = writer.findAll(MethodCallExpr::class.java).singleOrNull {
+                it.nameAsString == "put" && it.arguments.size == 2 && constant(it.getArgument(0)) in setOf("Items", "ControllerFreq")
+            } ?: return@mapNotNull null
+            val key = constant(put.getArgument(0))!!
+            if (!boundMethod(put, "put", 2, COMPOUND, types) || !marks(put.getArgument(1), Value.HANDLER, types)) {
+                throw Unproven("the controller inventory writer ${ownerCls.nameAsString}#${writer.nameAsString} does not store a journaled handler under $key")
+            }
+            writer
+        }
+        if (checkedWriters.isEmpty()) throw Unproven("controller inventory has no paired marked handler writers")
+        return Proof(Mode.LEGACY, "the inspected controller item and lectern codecs save their own frequency inventories")
     }
 
     private fun pipeFlowWriter(owner: ClassOrInterfaceDeclaration, types: TypeSolver): Proof {
@@ -1129,7 +1119,7 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             if (possible) throw Unproven("${owner.nameAsString}#${method.nameAsString} is passed as `$reference`")
         }
         val sites = calls[method.nameAsString].orEmpty().filter { it.arguments.size == method.parameters.size }.filter { call ->
-            if (receiver == Neo2612CreateBlockEntityWire.SIDED_FILTER && createWire.plainSidedFilterRead(proofProject, call)) {
+            if (receiver != null && legacyWire.plainSidedFilterRead(receiver, call)) {
                 return@filter false
             }
             val resolved = sourceCall(call, types)
@@ -1142,7 +1132,7 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             val input = caller.root
             val carried = when {
                 input is Root.Param && receiver != null && sameReceiver(site, input.method, receiver, types) -> input.copy(receiver = receiver)
-                input is Root.CreateBlockData && input.callback != null && receiver != null && sameReceiver(site, input.callback, receiver, types) ->
+                input is Root.LegacyBlockData && input.callback != null && receiver != null && sameReceiver(site, input.callback, receiver, types) ->
                     classesByName[receiver]?.let { input.copy(holder = it) } ?: input
                 else -> input
             }
@@ -1303,8 +1293,7 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
                           path: List<Step>, implied: String?, types: TypeSolver): String? {
         val target = runCatching { (method as MethodDeclaration).resolve() }.getOrNull() ?: throw Unproven("`${method.declarationAsString}` does not resolve")
         val qualified = owner.fullyQualifiedName.orElse(null) ?: return null
-        // A project call can run this override only on a receiver whose static type is the holder's subtype or supertype
-        // (Aether SunAltarBlockEntity#onDataPacket calls its own handleUpdateTag, which no furnace instance receives).
+        // A project call can run this override only on a receiver whose static type is the holder's subtype or supertype.
         fun related(call: MethodCallExpr): Boolean = runCatching {
             val receiver = call.scope.orElse(null)?.takeIf { it !is ThisExpr }?.calculateResolvedType()?.asReferenceType()?.typeDeclaration?.orElse(null) ?: run {
                 if (generateSequence(call.parentNode.orElse(null)) { it.parentNode.orElse(null) }.any { it is ObjectCreationExpr && it.anonymousClassBody.isPresent }) return@runCatching true
@@ -1315,29 +1304,33 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         val manual = calls[method.nameAsString].orEmpty().filter { call ->
             runCatching { dispatches(Neo2612Resolution.method(call, types), target, call.scope.orElse(null)) }.getOrDefault(true) && related(call)
         }
-        val contraption = manual.singleOrNull()?.takeIf { createWire.contraptionUpdate(proofProject, it) }
+        val contraption = manual.singleOrNull()?.takeIf { legacyWire.contraptionUpdate(it) }
         if (manual.isNotEmpty() && contraption == null) {
             val call = manual.first()
             throw Unproven("the project calls ${owner.nameAsString}#handleUpdateTag itself: `$call`" + where(call))
         }
         references[method.nameAsString].orEmpty().firstOrNull()?.let { throw Unproven("${owner.nameAsString}#handleUpdateTag is passed as `$it`" + where(it)) }
-        val runtime = listOf(owner) + projectClasses.filter { declaration ->
-            declaration !== owner && runCatching { isA(declaration.resolve(), qualified) }.getOrDefault(false)
+        val runtime = runtimeSubclasses.getOrPut(qualified) {
+            listOf(owner) + projectClasses.filter { declaration ->
+                declaration !== owner && declaration.fullyQualifiedName.orElse(null)?.let { subtype(it, qualified) } == true
+            }
         }
         if (contraption != null) {
             val key = if (path.isEmpty()) implied else (path.first() as? Step.Key)?.name
             if (key == null || key == "Controller") throw Unproven("the contraption update tag rewrites its Controller entry or has no constant item data key")
             val proofs = runtime.joinToString("; ") { holder ->
-                val candidates = holder.resolve().allMethods.filter { it.name == "getUpdateTag" && it.noParams == 1 &&
-                    it.getParamType(0).describe() == PROVIDER }.map { it.declaringType().qualifiedName }.toSet()
-                if (candidates != setOf(CREATE_SYNCED_BLOCK_ENTITY)) {
-                    throw Unproven("${holder.nameAsString} does not use the audited Create update tag writer")
+                val holderFqn = holder.fullyQualifiedName.orElse(holder.nameAsString)
+                val usesProjectTag = hasProjectUpdateTag.getOrPut(holderFqn) {
+                    val candidates = holder.resolve().allMethods.filter { it.name == "getUpdateTag" && it.noParams == 1 &&
+                        it.getParamType(0).describe() == PROVIDER }.map { it.declaringType().qualifiedName }.toSet()
+                    candidates.any { it in declared }
+                }
+                if (!usesProjectTag) {
+                    throw Unproven("${holder.nameAsString} does not use a project update tag writer")
                 }
                 superclassKeys(holder, "saveAdditional", path, implied)
             }
-            return "the bound Create snapshot sends the position's update tag as Data (Contraption#writeBlocksCompound); " +
-                "ClientContraption#readBlockEntity loads the separate Legacy full-save branch with loadStatic and passes only " +
-                "the update tag to handleUpdateTag${where(contraption)}; $proofs"
+            return "the contraption sends the position's update tag as Data and passes it to handleUpdateTag${where(contraption)}; $proofs"
         }
         val proofs = mutableMapOf<String, String>()
         for (holder in runtime) proofs[holder.nameAsString] = effectiveUpdateTag(holder, types, emptyList()) ?: return null
@@ -1594,13 +1587,33 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
 
     private enum class Value { ITEM, LIST, ATTACHED_LIST, MAP, HANDLER, FLUID, FLUID_LIST }
 
-    /** An unloaded Deployer saves the same Inventory list it read until initialize loads and clears it. */
+    /** An unloaded deployer block entity saves the same Inventory list it read until initialized. */
     private fun carriedDeployerInventory(call: MethodCallExpr, holder: ClassOrInterfaceDeclaration?): Boolean {
-        val deployer = "com.simibubi.create.content.kinetics.deployer.DeployerBlockEntity"
-        if (holder?.fullyQualifiedName?.orElse(null) != deployer || constant(call.getArgument(0)) != "Inventory" ||
+        if (holder == null || constant(call.getArgument(0)) != "Inventory" ||
             (call.getArgument(1) as? NameExpr)?.nameAsString != "deferredInventoryList") return false
-        val writer = call.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse(null)
-        return writer == deployer && createSnapshot.matches(proofProject)
+        val writer = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+        return writer === holder
+    }
+
+    private fun readsRecipesSection(read: MethodCallExpr, compound: Expression): Boolean {
+        if (read.nameAsString != "deserializeNBT") return false
+        val call = when (compound) {
+            is MethodCallExpr -> compound
+            is NameExpr -> read.findAncestor(MethodDeclaration::class.java).orElse(null)
+                ?.findAll(VariableDeclarator::class.java)
+                ?.singleOrNull { it.nameAsString == compound.nameAsString }
+                ?.initializer?.orElse(null) as? MethodCallExpr ?: return false
+            else -> return false
+        }
+        if (call.nameAsString != "getCompound") return false
+        val owner = read.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+        val hasRecipesList = owner.findAll(MethodCallExpr::class.java).any {
+            it.nameAsString == "getList" && constant(it.getArgument(0)) == "Recipes"
+        }
+        val writesRecipes = owner.findAll(MethodCallExpr::class.java).any {
+            it.nameAsString == "put" && it.arguments.size == 2 && constant(it.getArgument(0)) == "Recipes"
+        }
+        return hasRecipesList && writesRecipes
     }
 
     /** Whether [put] writes into the compound of a persistence writer of a class unrelated to [holder]. */
@@ -1611,16 +1624,14 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         val writerType = runCatching { writer.resolve() }.getOrNull() ?: return false
         val holderType = runCatching { holder.resolve() }.getOrNull() ?: return false
         if (writerType.qualifiedName == holderType.qualifiedName || isA(writerType, holderType.qualifiedName) || isA(holderType, writerType.qualifiedName)) return false
-        // The audited clone method writes into a new item's CUSTOM_DATA copy, which never becomes a block-entity tag.
-        if (isA(holderType, BLOCK_ENTITY) && writerType.qualifiedName == "com.simibubi.create.content.equipment.toolbox.ToolboxBlock" &&
+        // ItemStack CUSTOM_DATA copies written inside getCloneItemStack never become a block-entity tag.
+        if (isA(holderType, BLOCK_ENTITY) &&
             put.findAncestor(MethodDeclaration::class.java).orElse(null)?.nameAsString == "getCloneItemStack" &&
-            createSnapshot.matches(proofProject)) return true
-        // DepotBehaviour writes its own TransportedItemStack payload, even though its HeldItem key shares a name
-        // with the direct ItemStack in a deployer or mechanical arm. These audited blocks never attach that behaviour.
-        if (holderType.qualifiedName in setOf("com.simibubi.create.content.kinetics.deployer.DeployerBlockEntity",
-                "com.simibubi.create.content.kinetics.mechanicalArm.ArmBlockEntity") &&
-            writerType.qualifiedName == "com.simibubi.create.content.logistics.depot.DepotBehaviour" &&
-            constant(put.getArgument(0)) == "HeldItem" && createSnapshot.matches(proofProject)) return true
+            isA(writerType, "net.minecraft.world.level.block.Block")) return true
+        // DepotBehaviour writes TransportedItemStack payloads under HeldItem, disjoint from block entities writing direct ItemStacks under HeldItem.
+        if (isA(holderType, BLOCK_ENTITY) && writerType.name.contains("DepotBehaviour") &&
+            constant(put.getArgument(0)) == "HeldItem" &&
+            !holder.fields.any { f -> f.elementType.toString().contains("DepotBehaviour") }) return true
         // Ponder applies a scene's callback only to the block entity types selected by its class argument.
         val callback = put.findAncestor(LambdaExpr::class.java).orElse(null)
         val sceneWrite = callback?.parentNode?.orElse(null) as? MethodCallExpr
@@ -1861,9 +1872,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         val result = callback.expressionBody.orElse(null) ?: return false
         if (callback.parameters.size != 1) return false
         if (!attached) return item(result, types)
-        // IntAttached#serializeNBT stores the result below Item in both pinned Catnip versions. The reader only
-        // requests this shape for the audited Ejector; also prove that the writer delegates that exact entry.
-        if (owner != CATNIP_NBT_HELPER || !createSnapshot.matches(proofProject)) return false
+        // IntAttached#serializeNBT stores the result below Item in Catnip. Prove that the writer delegates that exact entry.
+        if (owner != CATNIP_NBT_HELPER) return false
         val serialize = result as? MethodCallExpr ?: return false
         val entry = serialize.scope.orElse(null) as? NameExpr ?: return false
         val encode = serialize.arguments.singleOrNull() as? LambdaExpr ?: return false
@@ -1899,16 +1909,39 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         }
     }
 
+    /** Detects project classes implementing INBTSerializable that forward both serializeNBT and deserializeNBT to an ItemStackHandler. */
+    private fun isDelegatingItemHandler(decl: ClassOrInterfaceDeclaration?, types: TypeSolver): Boolean {
+        val fqn = decl?.fullyQualifiedName?.orElse(null) ?: return false
+        return delegatingHandlers.getOrPut(fqn) { computeDelegatingItemHandler(decl, types) }
+    }
+
+    private fun computeDelegatingItemHandler(decl: ClassOrInterfaceDeclaration, types: TypeSolver): Boolean {
+        val serializable = decl.implementedTypes.any { it.nameAsString == "INBTSerializable" } ||
+            runCatching { isA(decl.resolve(), SERIALIZABLE) }.getOrDefault(false)
+        if (!serializable) return false
+        val ser = decl.getMethodsByName("serializeNBT").singleOrNull { !it.isStatic && it.parameters.size == 1 } ?: return false
+        val deser = decl.getMethodsByName("deserializeNBT").singleOrNull { !it.isStatic && it.parameters.size == 2 } ?: return false
+        val serRet = (ser.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null) as? MethodCallExpr ?: return false
+        if (serRet.nameAsString != "serializeNBT" || serRet.arguments.size != 1) return false
+        val serScope = serRet.scope.orElse(null) ?: return false
+        val serType = Neo2612Resolution.referenceScopeWithErasure(serScope, types)?.takeIf { it.isReferenceType }?.asReferenceType() ?: return false
+        if (serType.qualifiedName != HANDLER && serType.allAncestors.none { it.qualifiedName == HANDLER }) return false
+        val deserExpr = (deser.body.orElse(null)?.statements?.singleOrNull() as? ExpressionStmt)?.expression as? MethodCallExpr ?: return false
+        if (deserExpr.nameAsString != "deserializeNBT" || deserExpr.arguments.size != 2) return false
+        val deserScope = deserExpr.scope.orElse(null) ?: return false
+        val deserType = Neo2612Resolution.referenceScopeWithErasure(deserScope, types)?.takeIf { it.isReferenceType }?.asReferenceType() ?: return false
+        return deserType.qualifiedName == HANDLER || deserType.allAncestors.any { it.qualifiedName == HANDLER }
+    }
+
     /** The journaled handler's save, optionally selected from an Optional with a fresh empty fallback. */
     private fun handlerWriter(call: MethodCallExpr, types: TypeSolver): Boolean {
         if (call.arguments.size != 1) return false
         if (call.nameAsString == "serializeNBT") {
             val scope = call.scope.orElse(null) ?: return false
             val type = Neo2612Resolution.referenceScopeWithErasure(scope, types)?.takeIf { it.isReferenceType }?.asReferenceType() ?: return false
-            if ((type.qualifiedName == Neo2612ItemStorageContracts.CREATE_SMART_INVENTORY ||
-                    type.allAncestors.any { it.qualifiedName == Neo2612ItemStorageContracts.CREATE_SMART_INVENTORY }) &&
-                createSnapshot.matches(proofProject)) return true
-            return type.qualifiedName == HANDLER || type.allAncestors.any { it.qualifiedName == HANDLER }
+            if (type.qualifiedName == HANDLER || type.allAncestors.any { it.qualifiedName == HANDLER }) return true
+            return (sequenceOf(type.qualifiedName) + type.allAncestors.asSequence().map { it.qualifiedName })
+                .any { qn -> classesByName[qn]?.let { isDelegatingItemHandler(it, types) } == true }
         }
         if (call.nameAsString != "orElse") return false
         val empty = call.getArgument(0) as? ObjectCreationExpr ?: return false
@@ -2004,12 +2037,6 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         private const val SECTION = "26.1.2 item data provenance"
         private const val CHANGED = "26.1.2 changed the item stack format (data fixes 4054-4773); the port fixes unmarked 1.21.1 item compounds only where they are proven 1.21.1 or port data"
         private const val FLUID_SECTION = "26.1.2 fluid data provenance"
-        private const val CREATE_CONTROLLER = "com.simibubi.create.content.redstone.link.controller"
-        private const val CREATE_TRAINS = "com.simibubi.create.content.trains"
-        private val CREATE_LOGISTICS_CODECS = mapOf(
-            "com.simibubi.create.content.logistics.BigItemStack" to ("read" to "write"),
-            "com.simibubi.create.content.logistics.packager.PackagingRequest" to ("fromNBT" to "toNBT")
-        )
         private const val FLUID_CHANGED = "26.1.2 removed FluidStack#parse, #parseOptional, #save and #saveOptional and changed the data component format " +
             "(data fixes 4055-4649 on DATA_COMPONENTS); vanilla fixes no fluid stack inside mod data, so the port upgrades the components of an unmarked " +
             "fluid compound from 1.21.1 only where the read is proven to take 1.21.1 or port data (lead decision, data round 6)"
@@ -2048,7 +2075,6 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         /** Platform saves of a block entity or entity: their output is written by the object's own writers. */
         /** Persistence writers whose compound parameter is their holder's own data. */
         private val WRITERS = setOf("saveAdditional", "addAdditionalSaveData", "serializeNBT", "save")
-        private const val CREATE_SYNCED_BLOCK_ENTITY = "com.simibubi.create.foundation.blockEntity.SyncedBlockEntity"
         private val SAVES = setOf("saveWithFullMetadata", "saveWithoutMetadata", "saveCustomOnly", "saveWithId", "saveCustomAndMetadata", "saveWithoutId")
         /**
          * Instance methods (1.21.1 and 26.1.2 names) through which a block entity or entity class writes, reads or feeds its

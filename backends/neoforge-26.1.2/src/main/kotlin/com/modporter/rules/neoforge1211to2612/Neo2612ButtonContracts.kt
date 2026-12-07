@@ -81,8 +81,6 @@ internal object Neo2612ButtonContracts {
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.nameAsString != "renderWidget" || method.parameters.size != 4 || method.isStatic || !method.type.isVoidType) continue
             val ownerClass = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
-            val fqn = ownerClass.fullyQualifiedName.orElse("")
-            if (fqn.startsWith("com.simibubi.create.")) continue
             if (ownerClass.getMethodsByName("extractContents").isNotEmpty() || ownerClass.getMethodsByName("extractWidgetRenderState").isNotEmpty()) continue
             val lineage = owner(method) ?: continue
             val pTypes = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() }
@@ -94,24 +92,28 @@ internal object Neo2612ButtonContracts {
             if (ABSTRACT_BUTTON !in lineage) {
                 if (ABSTRACT_WIDGET !in lineage) continue
                 actions += {
-                    method.setName("extractWidgetRenderState")
-                    for (superCall in superCalls) {
-                        superCall.setName("extractWidgetRenderState")
+                    if (method.nameAsString == "renderWidget") {
+                        method.setName("extractWidgetRenderState")
+                        for (superCall in superCalls) {
+                            superCall.setName("extractWidgetRenderState")
+                        }
                     }
                 }
                 continue
             }
             actions += {
-                method.setName("extractContents")
-                for (superCall in superCalls) {
-                    val stmt = superCall.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: continue
-                    val block = stmt.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.BlockStmt ?: continue
-                    val idx = block.statements.indexOf(stmt)
-                    if (idx >= 0) {
-                        val gArg = superCall.getArgument(0).toString()
-                        block.statements.set(idx, StaticJavaParser.parseStatement("this.extractDefaultSprite($gArg);"))
-                        block.statements.add(idx + 1, StaticJavaParser.parseStatement(
-                            "this.extractDefaultLabel($gArg.textRendererForWidget(this, net.minecraft.client.gui.GuiGraphicsExtractor.HoveredTextEffects.NONE));"))
+                if (method.nameAsString == "renderWidget") {
+                    method.setName("extractContents")
+                    for (superCall in superCalls) {
+                        val stmt = superCall.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: continue
+                        val block = stmt.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.BlockStmt ?: continue
+                        val idx = block.statements.indexOf(stmt)
+                        if (idx >= 0) {
+                            val gArg = superCall.getArgument(0).toString()
+                            block.statements.set(idx, StaticJavaParser.parseStatement("this.extractDefaultSprite($gArg);"))
+                            block.statements.add(idx + 1, StaticJavaParser.parseStatement(
+                                "this.extractDefaultLabel($gArg.textRendererForWidget(this, net.minecraft.client.gui.GuiGraphicsExtractor.HoveredTextEffects.NONE));"))
+                        }
                     }
                 }
             }

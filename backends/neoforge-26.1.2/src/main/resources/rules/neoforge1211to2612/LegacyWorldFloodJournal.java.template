@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectHeapPriorityQueue;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.world.attribute.EnvironmentAttributeReader;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.flag.FeatureFlagSet;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.lighting.LevelLightEngine;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import net.neoforged.neoforge.transfer.transaction.SnapshotJournal;
+import net.neoforged.neoforge.transfer.transaction.Transaction;
+
+/** Journals the flood search's proposed block edits and publishes world effects at root commit. */
+public final class LegacyWorldFloodJournal {
+    private static final ThreadLocal<Map<Level, WorldJournal>> WORLDS = ThreadLocal.withInitial(WeakHashMap::new);
+
+    private LegacyWorldFloodJournal() {}
+
+    public static void watch(Level level) {
+        var transaction = Transaction.getCurrentOpenedTransaction();
+        if (transaction != null) world(level).updateSnapshots(transaction);
+    }
+
+    public static LevelReader view(Level level) {
+        if (Transaction.getCurrentOpenedTransaction() == null) return level;
+        var journal = WORLDS.get().get(level);
+        return journal == null || journal.blocks.isEmpty() ? level : new View(level, journal.blocks);
+    }
+
+    public static void setBlock(Level level, BlockPos pos, BlockState state, int flags) {
+        var transaction = Transaction.getCurrentOpenedTransaction();
+        if (transaction == null) {
+            level.setBlock(pos, state, flags);
+            return;
+        }
+        var journal = world(level);
+        journal.updateSnapshots(transaction);
+        var position = pos.immutable();
+        journal.blocks.put(position, state);
+        journal.effects.add(() -> level.setBlock(position, state, flags));
+    }
+
+    public static void afterCommit(Level level, Runnable effect) {
+        var transaction = Transaction.getCurrentOpenedTransaction();
+        if (transaction == null) {
+            effect.run();
+            return;
+        }
+        var journal = world(level);
+        journal.updateSnapshots(transaction);
+        journal.effects.add(effect);
+    }
+
+    public static BoundingBox copyArea(BoundingBox area) {
+        return area == null ? null : new BoundingBox(area.minX(), area.minY(), area.minZ(),
+            area.maxX(), area.maxY(), area.maxZ());
+    }
+
+    private static WorldJournal world(Level level) {
+        return WORLDS.get().computeIfAbsent(level, ignored -> new WorldJournal());
+    }
+
+    private record State(Map<BlockPos, BlockState> blocks, List<Runnable> effects) {}
+
+    private static final class WorldJournal extends SnapshotJournal<State> {
+        private final Map<BlockPos, BlockState> blocks = new HashMap<>();
+        private final List<Runnable> effects = new ArrayList<>();
+
+        @Override protected State createSnapshot() {
+            return new State(Map.copyOf(blocks), List.copyOf(effects));
+        }
+
+        @Override protected void revertToSnapshot(State previous) {
+            blocks.clear();
+            blocks.putAll(previous.blocks());
+            effects.clear();
+            effects.addAll(previous.effects());
+        }
+
+        @Override protected void onRootCommit(State original) {
+            var committed = List.copyOf(effects);
+            effects.clear();
+            blocks.clear();
+            committed.forEach(Runnable::run);
+        }
+    }
+
+    /** Keep the exact fastutil heap order, including entries with equal priority. */
+    public static final class SearchQueue<E> extends ObjectHeapPriorityQueue<E> {
+        public record State(Object[] entries, int size) {}
+
+        public SearchQueue(Comparator<? super E> comparator) { super(comparator); }
+
+        public State snapshot() { return new State(heap.clone(), size); }
+
+        @SuppressWarnings("unchecked")
+        public void restore(State state) {
+            heap = (E[]) state.entries().clone();
+            size = state.size();
+        }
+    }
+
+    private record View(Level level, Map<BlockPos, BlockState> blocks) implements LevelReader {
+        @Override public BlockState getBlockState(BlockPos pos) {
+            var state = blocks.get(pos);
+            return state == null ? level.getBlockState(pos) : state;
+        }
+
+        @Override public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
+
+        @Override public BlockEntity getBlockEntity(BlockPos pos) {
+            var proposed = blocks.get(pos);
+            return proposed == null || proposed.getBlock() == level.getBlockState(pos).getBlock()
+                ? level.getBlockEntity(pos) : null;
+        }
+
+        @Override public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean load) {
+            return level.getChunk(x, z, status, load);
+        }
+        @Override public boolean hasChunk(int x, int z) { return level.hasChunk(x, z); }
+        @Override public int getHeight(Heightmap.Types type, int x, int z) { return level.getHeight(type, x, z); }
+        @Override public int getSkyDarken() { return level.getSkyDarken(); }
+        @Override public BiomeManager getBiomeManager() { return level.getBiomeManager(); }
+        @Override public Holder<Biome> getUncachedNoiseBiome(int x, int y, int z) {
+            return level.getUncachedNoiseBiome(x, y, z);
+        }
+        @Override public boolean isClientSide() { return level.isClientSide(); }
+        @Override public int getSeaLevel() { return level.getSeaLevel(); }
+        @Override public DimensionType dimensionType() { return level.dimensionType(); }
+        @Override public RegistryAccess registryAccess() { return level.registryAccess(); }
+        @Override public FeatureFlagSet enabledFeatures() { return level.enabledFeatures(); }
+        @Override public EnvironmentAttributeReader environmentAttributes() { return level.environmentAttributes(); }
+        @Override public LevelLightEngine getLightEngine() { return level.getLightEngine(); }
+        @Override public WorldBorder getWorldBorder() { return level.getWorldBorder(); }
+        @Override public BlockGetter getChunkForCollisions(int x, int z) {
+            return level.getChunkForCollisions(x, z) == null ? null : this;
+        }
+        @Override public List<VoxelShape> getEntityCollisions(Entity entity, AABB box) {
+            return level.getEntityCollisions(entity, box);
+        }
+    }
+}

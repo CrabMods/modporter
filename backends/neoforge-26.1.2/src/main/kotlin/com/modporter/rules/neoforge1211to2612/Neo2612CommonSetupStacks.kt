@@ -41,8 +41,7 @@ internal class Neo2612CommonSetupStacks(
     private val types: TypeSolver
 ) {
     private val enabled: Boolean by lazy {
-        !Neo2612CreateSourceSnapshot().matches(project) &&
-            !Neo2612LibraryClientContracts.isLibrary(project) &&
+        !Neo2612LibraryClientContracts.isLibrary(project) &&
             Neo2612ModMetadata.modIdOrNull(project) != null
     }
     private val modId: String? by lazy { Neo2612ModMetadata.modIdOrNull(project) }
@@ -50,6 +49,7 @@ internal class Neo2612CommonSetupStacks(
     private val helperFqn: String by lazy { "$helperPkg.LegacyDeferredSetup" }
     private var used = false
     private val report = linkedSetOf<ReportNote>()
+    private val projectDeclaredTypes: Set<String> by lazy { Neo2612LibraryApiSurfaces.projectDeclaredTypes(units) }
 
     private data class DeferredStmt(val stmt: ExpressionStmt, val phase: Int)
 
@@ -62,12 +62,23 @@ internal class Neo2612CommonSetupStacks(
         return parentCall.nameAsString in ASYNC_OR_DEFERRED_LAMBDAS
     }
 
-    private fun walkSync(node: Node, visit: (Node) -> Unit) {
+    private fun isRegistrationCallback(call: MethodCallExpr): Boolean {
+        if (call.nameAsString != "addPlugin" || call.arguments.size != 1) return false
+        if (!Neo2612LibraryApiSurfaces.isExternalLibraryType("net.createmod.ponder.foundation.PonderIndex", projectDeclaredTypes)) return false
+        val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
+        return owner == "net.createmod.ponder.foundation.PonderIndex" ||
+            call.scope.map { it.toString().substringAfterLast('.') == "PonderIndex" }.orElse(false)
+    }
+
+    private fun walkSync(node: Node, visit: (Node) -> Unit) = walkSyncNode(node, node, visit)
+
+    private fun walkSyncNode(node: Node, root: Node, visit: (Node) -> Unit) {
         if (node is LambdaExpr && isAsyncLambda(node)) return
-        if (node is TypeDeclaration<*>) return
+        if (node is MethodCallExpr && isRegistrationCallback(node)) return
+        if (node !== root && (node is TypeDeclaration<*> || node is MethodDeclaration || node is ConstructorDeclaration)) return
         visit(node)
         for (child in node.childNodes) {
-            walkSync(child, visit)
+            walkSyncNode(child, root, visit)
         }
     }
 
@@ -138,6 +149,7 @@ internal class Neo2612CommonSetupStacks(
 
         fun isSetupCandidate(stmt: ExpressionStmt, eventParam: String, inEnqueuedLambda: Boolean, enclosingMethod: MethodDeclaration): Boolean {
             val expr = stmt.expression
+            if (expr is com.github.javaparser.ast.expr.VariableDeclarationExpr) return false
             if (expr is MethodCallExpr) {
                 if ((expr.scope.orElse(null) as? NameExpr)?.nameAsString == eventParam) return false
                 val owner = runCatching { Neo2612Resolution.method(expr, types).declaringType().qualifiedName }.getOrNull()
@@ -597,7 +609,7 @@ internal class Neo2612CommonSetupStacks(
             "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent"
         )
         private val ASYNC_OR_DEFERRED_LAMBDAS = setOf(
-            "register", "icon", "displayItems", "addListener", "memoize", "defer", "replace", "enqueueWork"
+            "register", "icon", "displayItems", "addListener", "memoize", "defer", "replace", "enqueueWork", "addPlugin"
         )
         private val KEEP_IMMEDIATE_OWNERS = setOf(
             "net.minecraft.client.renderer.item.ItemProperties",

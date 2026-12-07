@@ -36,6 +36,8 @@
     "net.minecraft.world.entity.Entity#getEyeHeight()": "Entity.java:2892-2894 (final method): return this.eyeHeight;",
     "net.minecraft.world.entity.Entity#getUUID()": "Entity.java: return this.uuid; (no override in the sources)",
     "java.util.HashMap#get(java.lang.Object)": "HashMap.java: getNode(key); reads table, hash, key and value fields without mutating map state (unlike access-ordered LinkedHashMap)",
-    "com.mojang.blaze3d.systems.RenderSystem#getModelViewMatrix()": "RenderSystem.java:819-822 (static): assertOnRenderThread() (117-121: throws off the render thread, writes nothing); return modelViewMatrix;"
+    "com.mojang.blaze3d.systems.RenderSystem#getModelViewMatrix()": "RenderSystem.java:819-822 (static): assertOnRenderThread() (117-121: throws off the render thread, writes nothing); return modelViewMatrix;",
+    "net.minecraft.world.item.Item#components()": "Item.java: returns this.components without mutating state (no override mutates state in the 1.21.1 sources)",
+    "net.minecraft.core.component.DataComponentMap#has(net.minecraft.core.component.DataComponentType<?>)": "DataComponentMap.java: default has(type) checks this.get(type) != null; backing map lookups read without mutating state"
   }
 }

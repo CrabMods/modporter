@@ -14,7 +14,6 @@ import java.nio.file.Path
 class Neo2612ItemStorageContracts {
     private var used = false
     private val storage = "net.neoforged.neoforge.items.ItemStackHandler"
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
 
     /**
      * A `getStackLimit(int, ItemStack)` override. NeoForge ItemStackHandler#getStackLimit is `Math.min(getSlotLimit(slot),
@@ -114,22 +113,17 @@ class Neo2612ItemStorageContracts {
         val actions = mutableListOf<() -> Unit>()
         fun refuse(reason: String): Nothing = throw IllegalArgumentException("Named item storage subclass ${type.nameAsString} needs explicit journal transport: $reason")
         val direct = type.extendedTypes.singleOrNull()?.takeIf { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == storage }
-        if (direct != null && type.fullyQualifiedName.orElse(null) == Neo2612CreateToolboxStorage.TYPE && createSnapshot.matches(project)) {
-            return listOf(Neo2612CreateToolboxStorage.plan(type, direct, helper))
+        if (direct != null && Neo2612LegacyToolboxStorage.isToolboxStorage(type)) {
+            return listOf(Neo2612LegacyToolboxStorage.plan(type, direct, helper))
         }
-        if (direct != null && type.fullyQualifiedName.orElse(null) == Neo2612CreateProcessingStorage.TYPE && createSnapshot.matches(project)) {
-            return listOf(Neo2612CreateProcessingStorage.plan(type, direct, helper))
+        if (direct != null && Neo2612LegacyProcessingStorage.isProcessingStorage(type)) {
+            return listOf(Neo2612LegacyProcessingStorage.plan(type, direct, helper))
         }
-        // The audited creative crate reads its filtering supplier without modifying it. Slot one is empty, insertion
-        // discards its argument, and extraction copies the filtered stack. Those operations have no state to journal.
-        if (direct != null && type.fullyQualifiedName.orElse(null) == "com.simibubi.create.content.logistics.crate.BottomlessItemHandler" &&
-            createSnapshot.matches(project)) return listOf({ direct.replace(StaticJavaParser.parseClassOrInterfaceType(helper)) })
-        // The audited SmartInventory delegate changes its configuration through explicit setup methods. Its transfer
-        // writes only touch the inherited stacks, and its content callback moves to the journal's commit hook.
-        val smartDelegate = direct != null && type.fullyQualifiedName.orElse(null) == "$CREATE_SMART_INVENTORY.SyncedStackHandler" &&
-            createSnapshot.matches(project)
-        val depotObserver = direct != null && type.fullyQualifiedName.orElse(null) ==
-            "com.simibubi.create.content.logistics.depot.storage.DepotMountedStorage.Handler" && createSnapshot.matches(project)
+        if (direct != null && isReadOnlySupplierHandler(type)) {
+            return listOf({ direct.replace(StaticJavaParser.parseClassOrInterfaceType(helper)) })
+        }
+        val smartDelegate = direct != null && isSyncedStackHandler(type)
+        val depotObserver = direct != null && isMountedObserverHandler(type)
         for (member in type.members) {
             when (member) {
                 is com.github.javaparser.ast.body.FieldDeclaration -> {
@@ -181,7 +175,7 @@ class Neo2612ItemStorageContracts {
         for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == "new" }) {
             val type = (reference.scope as? TypeExpr)?.type ?: continue
             if (!type.resolve().let { it.isReferenceType && it.asReferenceType().qualifiedName == storage }) continue
-            require(createCodecFactory(project, unit, reference, types)) {
+            require(slotCodecFactory(reference, types)) {
                 "Item storage constructor reference needs source-bound journal construction: $reference"
             }
             val factory = reference.parentNode.orElseThrow() as MethodCallExpr
@@ -200,15 +194,16 @@ class Neo2612ItemStorageContracts {
         }
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
             if (creation.anonymousClassBody.isPresent && storageCreation(creation, project)) {
-                val owner = creation.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
-                    .flatMap { it.fullyQualifiedName }.orElse(null)
+                val baseDecl = runCatching {
+                    creation.type.resolve().asReferenceType().typeDeclaration.orElse(null)
+                        ?.toAst()?.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+                }.getOrNull()
                 val override = creation.anonymousClassBody.orElseThrow().singleOrNull() as? MethodDeclaration
-                require(owner == Neo2612CreateProcessingStorage.CRUSHER &&
-                    creation.type.resolve().asReferenceType().qualifiedName == Neo2612CreateProcessingStorage.TYPE &&
-                    override?.nameAsString == "isItemValid" && stackLimit(override) && createSnapshot.matches(project)) {
+                require(baseDecl != null && Neo2612LegacyProcessingStorage.isProcessingStorage(baseDecl) &&
+                    override?.nameAsString == "isItemValid" && stackLimit(override)) {
                     "An anonymous subclass of a named item storage subclass needs explicit journal transport: $creation"
                 }
-                // This instance only filters slots. Its writes and callback timing are inherited from ProcessingInventory.
+                // This instance only filters slots. Its writes and callback timing are inherited from its processing storage base.
                 continue
             }
             if (creation.type.nameAsString != "ItemStackHandler" || creation.type.resolve().asReferenceType().qualifiedName != storage) continue
@@ -253,12 +248,14 @@ class Neo2612ItemStorageContracts {
             if (call.arguments.size != arity) continue
             val method = Neo2612Resolution.method(call, types)
             val scope = call.scope.orElse(null) ?: continue
-            val owner = call.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
-                .flatMap { it.fullyQualifiedName }.orElse(null)
-            if ((method.declaringType().qualifiedName in CREATE_VIRTUAL_STORAGE_CODECS ||
-                    scope is SuperExpr && owner in CREATE_VIRTUAL_STORAGE_CODECS) && createSnapshot.matches(project)) {
+            val ownerDecl = call.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).orElse(null)
+            val owner = ownerDecl?.fullyQualifiedName?.orElse(null)
+            val methodDeclType = runCatching {
+                method.declaringType().toAst().orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+            }.getOrNull()
+            if (isVirtualExtensionStorage(methodDeclType) || (scope is SuperExpr && isVirtualExtensionStorage(ownerDecl))) {
                 // These overrides surround the inherited journaled codec with their own metadata.
-                actions += { require(call.arguments.size == arity) { "Create storage NBT requires its legacy unmarked data format: $call" } }
+                actions += { require(call.arguments.size == arity) { "Virtual storage NBT requires its legacy unmarked data format: $call" } }
                 used = true
                 continue
             }
@@ -269,12 +266,12 @@ class Neo2612ItemStorageContracts {
             }
             // LegacyItemStackHandler keeps the 1.21.1 NBT of the handlers the project creates (each `new ItemStackHandler`
             // becomes one); any other handler would reach its run-time refusal, so the receiver must be proven project-made.
-            val origins = mapValues(call, scope, types, project) ?: listOf(optionalElement(call, scope, types) ?: scope)
+            val origins = mapValues(call, scope, types) ?: listOf(optionalElement(call, scope, types) ?: scope)
             val createdHere = origins.all { created(it, emptySet(), 0, project) } ||
-                packageContentsWriter(call, scope, owner, project) ||
-                stationBufferWriter(call, scope, owner, project) ||
-                ((Neo2612CreateBlueprintStorage.writesSection(call) || Neo2612CreateBlueprintStorage.writesFilter(call)) &&
-                    createSnapshot.matches(project))
+                packageContentsWriter(call, scope) ||
+                stationBufferWriter(call, scope, types) ||
+                Neo2612LegacyBlueprintStorage.writesSection(call) ||
+                Neo2612LegacyBlueprintStorage.writesFilter(call)
             if (!createdHere && scope !is SuperExpr && receiver.asReferenceType().typeDeclaration.orElse(null)?.let {
                     storageClass(it, project)
                 } == true) {
@@ -303,48 +300,76 @@ class Neo2612ItemStorageContracts {
         return actions
     }
 
-    /** Create's slot codec passes the serialized inventory size to exactly one fresh handler. */
-    private fun createCodecFactory(project: Path, unit: CompilationUnit, reference: MethodReferenceExpr, types: TypeSolver): Boolean {
-        if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) != "com.simibubi.create.foundation.utility.CreateCodecs" ||
-            !createSnapshot.matches(project)) return false
-        val field = reference.findAncestor(com.github.javaparser.ast.body.VariableDeclarator::class.java).orElse(null)
+    /** A slot-map codec factory passes the serialized inventory size to exactly one fresh handler. */
+    private fun slotCodecFactory(reference: MethodReferenceExpr, types: TypeSolver): Boolean {
         val call = reference.parentNode.orElse(null) as? MethodCallExpr ?: return false
-        if (field?.nameAsString != "ITEM_STACK_HANDLER" || call.nameAsString != "toHandler" || call.scope.orElse(null) !is NameExpr ||
+        if (call.nameAsString != "toHandler" || call.scope.orElse(null) !is NameExpr ||
             call.arguments.singleOrNull() !== reference) return false
-        val slots = types.solveType("com.simibubi.create.foundation.item.ItemSlots")
-        val factory = slots.declaredMethods.single { it.name == "toHandler" && it.numberOfParams == 1 }
-        return factory.getParam(0).type.describe() == "java.util.function.IntFunction<T>"
+        val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return false
+        if (method.numberOfParams != 1 || method.getParam(0).type.describe() != "java.util.function.IntFunction<T>") return false
+        val decl = runCatching { method.toAst().orElse(null) as? MethodDeclaration }.getOrNull() ?: return false
+        val paramName = decl.getParameter(0).nameAsString
+        val body = decl.body.orElse(null) ?: return false
+        val local = body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).singleOrNull { v ->
+            val init = v.initializer.orElse(null) as? MethodCallExpr
+            init != null && init.nameAsString == "apply" && (init.scope.orElse(null) as? NameExpr)?.nameAsString == paramName
+        } ?: return false
+        return body.findAll(ReturnStmt::class.java).singleOrNull()?.expression?.orElse(null)?.toString() == local.nameAsString
     }
 
-    /**
-     * The pinned PackageItem overload receives its own list-to-handler allocation, PackagerBlockEntity's
-     * extractedItems, or one of the three repackager calls with a locally allocated target. The repackager
-     * also replaces target with a new SDK handler after each full box. Every allocation is migrated to the
-     * journaled handler, and the same source helper owns the corresponding package read.
-     */
-    private fun packageContentsWriter(call: MethodCallExpr, scope: Expression, owner: String?, project: Path): Boolean {
-        if (owner != "com.simibubi.create.content.logistics.box.PackageItem" || call.nameAsString != "serializeNBT" || scope !is NameExpr) return false
+    /** A static helper writing its passed-in ItemStackHandler under "Items" in item custom data. */
+    private fun packageContentsWriter(call: MethodCallExpr, scope: Expression): Boolean {
+        if (call.nameAsString != "serializeNBT" || scope !is NameExpr) return false
         val writer = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
-        return writer.isStatic && writer.nameAsString == "containing" && writer.parameters.size == 2 &&
-            writer.getParameter(0).nameAsString == scope.nameAsString && scope.resolve().isParameter &&
-            (call.arguments.singleOrNull() as? NameExpr)?.nameAsString == writer.getParameter(1).nameAsString &&
-            createSnapshot.matches(project)
+        if (!writer.isStatic || writer.parameters.size != 2) return false
+        if (runCatching {
+                writer.type.resolve().describe() == "net.minecraft.world.item.ItemStack" &&
+                    writer.getParameter(0).type.resolve().describe() == storage &&
+                    writer.getParameter(1).type.resolve().describe() == "net.minecraft.core.HolderLookup.Provider"
+            }.getOrDefault(false).not()) return false
+        if (writer.getParameter(0).nameAsString != scope.nameAsString || !runCatching { scope.resolve().isParameter }.getOrDefault(false)) {
+            return false
+        }
+        val put = call.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        return put.nameAsString == "put" && put.arguments.size == 2 &&
+            put.getArgument(0).toString() == "\"Items\"" && put.getArgument(1) === call &&
+            (call.arguments.singleOrNull() as? NameExpr)?.nameAsString == writer.getParameter(1).nameAsString
     }
 
-    /** The pinned station writer visits its GlobalPackagePort values in the map that owns their buffers. */
-    private fun stationBufferWriter(call: MethodCallExpr, scope: Expression, owner: String?, project: Path): Boolean {
-        if (owner != "com.simibubi.create.content.trains.station.GlobalStation" || call.nameAsString != "serializeNBT") return false
+    /** Iterating entrySet of a map whose value class owns an unmodified ItemStackHandler field initialized inline. */
+    private fun stationBufferWriter(call: MethodCallExpr, scope: Expression, types: TypeSolver): Boolean {
+        if (call.nameAsString != "serializeNBT") return false
         val buffer = scope as? FieldAccessExpr ?: return false
         val entry = buffer.scope as? MethodCallExpr ?: return false
         val lambda = call.findAncestor(LambdaExpr::class.java).orElse(null) ?: return false
         val listWriter = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return false
         val entrySet = listWriter.arguments.firstOrNull() as? MethodCallExpr ?: return false
         val parameter = lambda.parameters.singleOrNull()?.nameAsString ?: return false
-        return buffer.nameAsString == "offlineBuffer" && entry.nameAsString == "getValue" && entry.arguments.isEmpty() &&
-            (entry.scope.orElse(null) as? NameExpr)?.nameAsString == parameter &&
-            listWriter.nameAsString == "writeCompoundList" && listWriter.arguments.getOrNull(1) === lambda &&
-            entrySet.nameAsString == "entrySet" && entrySet.arguments.isEmpty() &&
-            entrySet.scope.orElse(null).toString() == "connectedPorts" && createSnapshot.matches(project)
+        if (entry.nameAsString != "getValue" || entry.arguments.isNotEmpty() ||
+            (entry.scope.orElse(null) as? NameExpr)?.nameAsString != parameter ||
+            listWriter.nameAsString != "writeCompoundList" || listWriter.arguments.getOrNull(1) !== lambda ||
+            entrySet.nameAsString != "entrySet" || entrySet.arguments.isNotEmpty()) return false
+        var resolvedField = runCatching { buffer.resolve().toAst().orElse(null) }.getOrNull() as? com.github.javaparser.ast.body.FieldDeclaration
+        if (resolvedField == null) {
+            val mapType = entrySet.scope.orElse(null)?.let { runCatching { Neo2612Resolution.type(it, types) }.getOrNull() }
+                ?.takeIf { it.isReferenceType }?.asReferenceType()
+            val mapAncestor = mapType?.allAncestors?.firstOrNull { it.qualifiedName == "java.util.Map" }
+                ?: mapType?.takeIf { it.qualifiedName == "java.util.Map" }
+            val valueAst = mapAncestor?.typeParametersValues()?.getOrNull(1)
+                ?.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+                ?.let { runCatching { it.toAst().orElse(null) }.getOrNull() as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration }
+            resolvedField = valueAst?.getFieldByName(buffer.nameAsString)?.orElse(null)
+        }
+        if (resolvedField == null) return false
+        val variable = resolvedField.variables.singleOrNull { it.nameAsString == buffer.nameAsString } ?: return false
+        val init = variable.initializer.orElse(null) as? ObjectCreationExpr ?: return false
+        val declaringUnit = resolvedField.findCompilationUnit().orElse(null) ?: return false
+        val noWrites = declaringUnit.findAll(AssignExpr::class.java).none { assign ->
+            val target = assign.target
+            (target as? NameExpr)?.nameAsString == variable.nameAsString ||
+                (target as? FieldAccessExpr)?.nameAsString == variable.nameAsString
+        }
+        return noWrites && runCatching { init.type.resolve().asReferenceType().qualifiedName == storage }.getOrDefault(false)
     }
 
     /** An inline Optional.of[Nullable](handler).map(value -> value.serializeNBT(...)) carries the same handler. */
@@ -361,7 +386,7 @@ class Neo2612ItemStorageContracts {
     }
 
     /** Synchronous Map.forEach over a local HashMap filled only by its direct puts before the callback. */
-    private fun mapValues(call: MethodCallExpr, scope: Expression, types: TypeSolver, project: Path): List<Expression>? {
+    private fun mapValues(call: MethodCallExpr, scope: Expression, types: TypeSolver): List<Expression>? {
         val value = scope as? NameExpr ?: return null
         val lambda = call.findAncestor(LambdaExpr::class.java).orElse(null) ?: return null
         if (lambda.parameters.size != 2 || lambda.getParameter(1).nameAsString != value.nameAsString) return null
@@ -369,11 +394,27 @@ class Neo2612ItemStorageContracts {
         if (iteration.nameAsString != "forEach" || iteration.arguments.singleOrNull() !== lambda) return null
         val owner = call.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).orElse(null)
         val inventoryFactory = iteration.scope.orElse(null) as? MethodCallExpr
-        if (call.nameAsString == "serializeNBT" && inventoryFactory?.nameAsString == "getOrReadInventory" &&
-            owner?.fullyQualifiedName?.orElse(null) == "com.simibubi.create.content.processing.basin.BasinMovementBehaviour" && createSnapshot.matches(project)) {
-            val factory = owner.getMethodsByName("getOrReadInventory").single()
-            return factory.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "put" && it.arguments.size == 2 }
-                .map { it.getArgument(1) }.takeIf { it.size == 2 }
+        if (call.nameAsString == "serializeNBT" && inventoryFactory != null && owner != null &&
+            (inventoryFactory.scope.isEmpty || inventoryFactory.scope.orElse(null) is ThisExpr)) {
+            val factory = owner.getMethodsByName(inventoryFactory.nameAsString).singleOrNull {
+                it.parameters.size == inventoryFactory.arguments.size
+            }
+            if (factory != null) {
+                val mapBody = factory.body.orElse(null)
+                val mapDecls = mapBody?.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+                    ?.filter { v ->
+                        val init = v.initializer.orElse(null) as? ObjectCreationExpr
+                        init != null && runCatching { init.type.resolve().asReferenceType().qualifiedName == "java.util.HashMap" }.getOrDefault(false)
+                    }.orEmpty()
+                if (mapDecls.size == 1) {
+                    val mapName = mapDecls.single().nameAsString
+                    val puts = mapBody!!.findAll(MethodCallExpr::class.java).filter {
+                        it.nameAsString == "put" && it.arguments.size == 2 &&
+                            (it.scope.orElse(null) as? NameExpr)?.nameAsString == mapName
+                    }
+                    if (puts.isNotEmpty()) return puts.map { it.getArgument(1) }
+                }
+            }
         }
         if (lambda.expressionBody.orElse(null) !== call) return null
         val map = iteration.scope.orElse(null) as? NameExpr ?: return null
@@ -429,24 +470,34 @@ class Neo2612ItemStorageContracts {
                 } ?: return false
                 if (variable in seen) return false
                 val field = variable.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration
-                val declaringType = field?.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
-                    ?.flatMap { it.fullyQualifiedName }?.orElse(null)
-                val caller = expression.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
-                    .flatMap { it.fullyQualifiedName }.orElse(null)
-                // In the audited Create source every station buffer belongs to GlobalPackagePort's own handler. Each
-                // read creates a port before deserializing it, and the ports assigned to the station retain that buffer.
-                val stationBuffer = declaringType == "com.simibubi.create.content.trains.station.GlobalPackagePort" &&
-                    name == "offlineBuffer" && caller == "com.simibubi.create.content.trains.station.GlobalStation" &&
-                    createSnapshot.matches(project)
-                if (expression is FieldAccessExpr && expression.scope !is ThisExpr && !stationBuffer) return false
-                // The built-in filter and controller menus install their ghost handler through their respective factories.
-                // All Create overrides that can reach these saveData methods create a project-owned handler.
-                if (declaringType == "com.simibubi.create.foundation.gui.menu.GhostItemMenu" && name == "ghostInventory" &&
-                    caller in CREATE_GHOST_SERIALIZERS && createSnapshot.matches(project)) return true
+                val declaringClass = field?.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)?.orElse(null)
+                val callerClass = expression.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)?.orElse(null)
+                val inlineBufferOwned = field != null && variable.initializer.isPresent &&
+                    runCatching { variable.type.resolve().asReferenceType().qualifiedName }.getOrNull() == storage &&
+                    created(variable.initializer.get(), seen + variable, depth + 1, project) &&
+                    declaringClass?.findCompilationUnit()?.orElse(null)?.findAll(AssignExpr::class.java)?.none { assign ->
+                        val t = assign.target
+                        (t as? NameExpr)?.nameAsString == name || (t as? FieldAccessExpr)?.nameAsString == name
+                    } == true
+                if (expression is FieldAccessExpr && expression.scope !is ThisExpr && !inlineBufferOwned) return false
+                if (field != null && declaringClass != null && callerClass != null &&
+                    isAbstractFactoryMenuField(declaringClass, callerClass, name)) return true
                 val scope: com.github.javaparser.ast.Node = if (field != null) {
                     if (!field.isPrivate && !field.isFinal) {
-                        // These fields are assigned to project-owned handlers during construction in the audited snapshot.
-                        if (!stationBuffer && (name !in CREATE_CONSTRUCTOR_FIELDS[declaringType].orEmpty() || !createSnapshot.matches(project))) return false
+                        val constructorAssigned = declaringClass != null && callerClass === declaringClass &&
+                            variable.initializer.isEmpty &&
+                            declaringClass.findAll(AssignExpr::class.java).let { allWrites ->
+                                val ownWrites = allWrites.filter { assign ->
+                                    val t = assign.target
+                                    (t as? NameExpr)?.nameAsString == name || (t as? FieldAccessExpr)?.nameAsString == name
+                                }
+                                ownWrites.isNotEmpty() && ownWrites.all { w ->
+                                    w.operator == AssignExpr.Operator.ASSIGN &&
+                                        w.findAncestor(com.github.javaparser.ast.body.ConstructorDeclaration::class.java)
+                                            .map { it.parentNode.orElse(null) === declaringClass }.orElse(false)
+                                }
+                            }
+                        if (!inlineBufferOwned && !constructorAssigned) return false
                     }
                     generateSequence(field.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java).orElse(null) as com.github.javaparser.ast.Node?) {
                         it.parentNode.orElse(null)?.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java)?.orElse(null)
@@ -477,17 +528,108 @@ class Neo2612ItemStorageContracts {
         }
     }
 
+    private fun isVirtualExtensionStorage(decl: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration?): Boolean =
+        decl != null && (Neo2612LegacyToolboxStorage.isToolboxStorage(decl) || Neo2612LegacyProcessingStorage.isProcessingStorage(decl))
+
+    private fun isSyncedStackHandler(type: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration): Boolean {
+        val outer = type.parentNode.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration ?: return false
+        return type.getMethodsByName("whenContentsChange").size == 1 &&
+            type.getMethodsByName("onContentsChanged").size == 1 &&
+            outer.extendedTypes.singleOrNull()?.let {
+                runCatching { it.resolve().asReferenceType().qualifiedName == RECIPE_WRAPPER }.getOrDefault(false)
+            } == true
+    }
+
+    private fun isMountedObserverHandler(type: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration): Boolean {
+        val outer = type.parentNode.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration ?: return false
+        val onChange = type.getFieldByName("onChange").orElse(null) ?: return false
+        if (!onChange.isPrivate || onChange.isFinal) return false
+        if (runCatching { onChange.getVariable(0).type.resolve().describe() == "java.lang.Runnable" }.getOrDefault(false).not()) {
+            return false
+        }
+        val base = outer.extendedTypes.singleOrNull()?.let {
+            runCatching { it.resolve().asReferenceType().typeDeclaration.orElse(null)?.toAst()?.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration }.getOrNull()
+        } ?: return false
+        return base.isAbstract && base.getFieldByName("wrapped").map { !it.isStatic && it.isFinal }.orElse(false)
+    }
+
+    private fun isAbstractFactoryMenuField(
+        declaringClass: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration,
+        callerClass: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration,
+        fieldName: String
+    ): Boolean {
+        if (!declaringClass.isAbstract) return false
+        val declFqn = declaringClass.fullyQualifiedName.orElse(null) ?: return false
+        val isSubtype = callerClass === declaringClass || runCatching {
+            callerClass.resolve().allAncestors.any { it.qualifiedName == declFqn }
+        }.getOrDefault(false)
+        if (!isSubtype) return false
+        val writes = declaringClass.findAll(AssignExpr::class.java).filter { assign ->
+            val t = assign.target
+            (t as? NameExpr)?.nameAsString == fieldName || (t as? FieldAccessExpr)?.nameAsString == fieldName
+        }
+        if (writes.size != 1) return false
+        val factoryCall = writes.single().value as? MethodCallExpr ?: return false
+        val factoryMethod = declaringClass.getMethodsByName(factoryCall.nameAsString).singleOrNull {
+            it.isAbstract && it.parameters.isEmpty() &&
+                runCatching { it.type.resolve().describe() == STORAGE }.getOrDefault(false)
+        }
+        return factoryMethod != null && callerClass.getMethodsByName("saveData").isNotEmpty()
+    }
+
     companion object {
-        internal const val CREATE_SMART_INVENTORY = "com.simibubi.create.foundation.item.SmartInventory"
         private const val STORAGE = "net.neoforged.neoforge.items.ItemStackHandler"
-        private val CREATE_VIRTUAL_STORAGE_CODECS = setOf(Neo2612CreateToolboxStorage.TYPE, Neo2612CreateProcessingStorage.TYPE)
-        private val CREATE_CONSTRUCTOR_FIELDS = mapOf(
-            "com.simibubi.create.content.logistics.vault.ItemVaultBlockEntity" to setOf("inventory"),
-            "com.simibubi.create.content.logistics.depot.DepotBehaviour" to setOf("processingOutputBuffer"),
-            "com.simibubi.create.content.kinetics.millstone.MillstoneBlockEntity" to setOf("inputInv", "outputInv")
-        )
-        private val CREATE_GHOST_SERIALIZERS = setOf("com.simibubi.create.content.logistics.filter.AbstractFilterMenu",
-            "com.simibubi.create.content.redstone.link.controller.LinkedControllerMenu")
+        private const val STACK = "net.minecraft.world.item.ItemStack"
+        private const val RECIPE_WRAPPER = "net.neoforged.neoforge.items.wrapper.RecipeWrapper"
+
+        fun isReadOnlySupplierHandler(type: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration): Boolean {
+            val direct = type.extendedTypes.singleOrNull()?.let {
+                runCatching { it.resolve().asReferenceType().qualifiedName == STORAGE }.getOrDefault(false)
+            } ?: false
+            if (!direct || type.fields.size != 1) return false
+            val field = type.fields.single()
+            if (field.isStatic || field.variables.size != 1) return false
+            if (runCatching { field.getVariable(0).type.resolve().describe() == "java.util.function.Supplier<$STACK>" }.getOrDefault(false).not()) {
+                return false
+            }
+            val setSlot = type.getMethodsByName("setStackInSlot").singleOrNull()
+            val insert = type.getMethodsByName("insertItem").singleOrNull()
+            return setSlot?.body?.orElse(null)?.statements?.isEmpty() == true &&
+                (insert?.body?.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)?.toString() == "ItemStack.EMPTY"
+        }
+
+        fun isSmartDelegatingInventory(type: com.github.javaparser.ast.body.ClassOrInterfaceDeclaration): Boolean {
+            if (type.isInterface) return false
+            val extendsRecipe = type.extendedTypes.singleOrNull()?.let {
+                runCatching { it.resolve().asReferenceType().qualifiedName == RECIPE_WRAPPER }.getOrDefault(false)
+            } ?: false
+            if (!extendsRecipe) return false
+            val impls = type.implementedTypes.mapNotNull { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() }.toSet()
+            if (!impls.containsAll(setOf("net.minecraft.world.Container", "net.neoforged.neoforge.items.IItemHandlerModifiable",
+                    "net.neoforged.neoforge.common.util.INBTSerializable"))) return false
+            val wrappedField = type.getFieldByName("wrapped").orElse(null) ?: return false
+            val delegateDecl = runCatching {
+                wrappedField.getVariable(0).type.resolve().asReferenceType().typeDeclaration.orElse(null)
+                    ?.toAst()?.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+            }.getOrNull() ?: return false
+            return delegateDecl.getMethodsByName("whenContentsChange").size == 1 &&
+                delegateDecl.extendedTypes.singleOrNull()?.let {
+                    runCatching { it.resolve().asReferenceType().qualifiedName == STORAGE }.getOrDefault(false)
+                } == true
+        }
+
+        fun isSmartDelegatingInventoryType(type: com.github.javaparser.resolution.types.ResolvedReferenceType): Boolean {
+            val decl = runCatching {
+                type.typeDeclaration.orElse(null)?.toAst()?.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+            }.getOrNull()
+            if (decl != null && isSmartDelegatingInventory(decl)) return true
+            return type.allAncestors.any { anc ->
+                val ancDecl = runCatching {
+                    anc.typeDeclaration.orElse(null)?.toAst()?.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+                }.getOrNull()
+                ancDecl != null && isSmartDelegatingInventory(ancDecl)
+            }
+        }
 
         /**
          * Whether [type] is a named project subclass of ItemStackHandler: its superclass chain reaches NeoForge ItemStackHandler

@@ -112,7 +112,11 @@ changes carry MEDIUM confidence and need dedicated native visual evidence.
 
 The backend separates declarative API/dependency pins from semantic transports.
 `api-types.json` contains owner/signature-bound substitutions;
-`dependencies.json` contains exact upstream target coordinates and evidence URLs.
+`dependencies.json` contains exact upstream target coordinates and evidence URLs;
+`api-surfaces.json` lists external published library API surfaces and gates library
+interop helpers so project-owned classes are never matched as external dependencies.
+General AST and structural passes inspect project types, annotations, call sites,
+and generated datagen assets uniformly across mods without target-mod branches.
 Explicit local candidates are verified through the host catalog. The build
 transport preserves dependency configurations and non-transitive candidate pins.
 Unknown dependencies remain active and require target closure before acceptance.

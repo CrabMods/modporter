@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.util.ARGB;
+import net.minecraft.util.Mth;
+
+/** Per-draw color for legacy station sprites and shop previews. */
+public final class LegacyGuiVisuals {
+    private static final ThreadLocal<Integer> spriteTint = new ThreadLocal<>();
+    private static final int SHOP_COLOR = 0x55000000;
+
+    private LegacyGuiVisuals() {}
+
+    @FunctionalInterface
+    public interface TintedSpriteRenderer<T> {
+        int render(T renderer, int kind, GuiGraphicsExtractor graphics, int x, int y);
+    }
+
+    /** Keep the virtual render call and scope its old shader color to this sprite. */
+    public static <T> int fadeSprite(T renderer, TintedSpriteRenderer<T> action, int kind,
+            GuiGraphicsExtractor graphics, int x, int y, float alpha) {
+        Integer previous = spriteTint.get();
+        spriteTint.set(ARGB.colorFromFloat(Mth.clamp(alpha, 0F, 1F), 1F, 1F, 1F));
+        try {
+            return action.render(renderer, kind, graphics, x, y);
+        } finally {
+            if (previous == null) spriteTint.remove();
+            else spriteTint.set(previous);
+        }
+    }
+
+    public static int spriteTint() {
+        Integer color = spriteTint.get();
+        return color == null ? -1 : color;
+    }
+
+    /** The shop used equal background colors and an invisible border. Its four corner pixels were empty. */
+    public static void shopBackground(GuiGraphicsExtractor graphics, int x, int y, int width, int height) {
+        int left = x - 3;
+        int top = y - 3;
+        int right = x + width + 3;
+        int bottom = y + height + 3;
+        graphics.fill(left, top - 1, right, top, SHOP_COLOR);
+        graphics.fill(left, bottom, right, bottom + 1, SHOP_COLOR);
+        graphics.fill(left, top, right, bottom, SHOP_COLOR);
+        graphics.fill(left - 1, top, left, bottom, SHOP_COLOR);
+        graphics.fill(right, top, right + 1, bottom, SHOP_COLOR);
+    }
+}

@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.ProjectionType;
+import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.blaze3d.pipeline.BlendFunction;
+import com.mojang.blaze3d.pipeline.ColorTargetState;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.client.gui.render.pip.PictureInPictureRenderer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.Projection;
+import net.minecraft.client.renderer.ProjectionMatrixBuffer;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.state.gui.pip.PictureInPictureRenderState;
+import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.resources.Identifier;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterPictureInPictureRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
+import com.mojang.blaze3d.vertex.PoseStack;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.joml.Vector4f;
+
+/** The six source textures retain their projection, sample order, spin and alpha in the target GUI draw. */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyPanorama {
+    private static final Identifier VANILLA_TEXTURES = Identifier.withDefaultNamespace("textures/gui/title/background/panorama");
+    private static final RenderPipeline FIRST_SAMPLE = pipeline("panorama", ColorTargetState.WRITE_ALL);
+    private static final RenderPipeline EXTRA_SAMPLE = pipeline("panorama_rgb", ColorTargetState.WRITE_COLOR);
+    private static final byte[][] FACES = {
+        {-1,-1, 1,  -1, 1, 1,   1, 1, 1,   1,-1, 1},
+        { 1,-1, 1,   1, 1, 1,   1, 1,-1,   1,-1,-1},
+        { 1,-1,-1,   1, 1,-1,  -1, 1,-1,  -1,-1,-1},
+        {-1,-1,-1,  -1, 1,-1,  -1, 1, 1,  -1,-1, 1},
+        {-1,-1,-1,  -1,-1, 1,   1,-1, 1,   1,-1,-1},
+        {-1, 1, 1,  -1, 1,-1,   1, 1,-1,   1, 1, 1}
+    };
+
+    public interface VanillaSpin {
+        float modporter$getPanoramaSpin();
+        void modporter$setPanoramaSpin(float spin);
+    }
+
+    private record Pass(Identifier textures, float yaw, int alpha) {}
+    private final Identifier textures;
+    private final boolean sharedVanilla;
+    private float spin;
+
+    public LegacyPanorama(Identifier textures) {
+        this(textures, false);
+    }
+
+    private LegacyPanorama(Identifier textures, boolean sharedVanilla) {
+        this.textures = textures;
+        this.sharedVanilla = sharedVanilla;
+    }
+
+    public static LegacyPanorama vanilla() {
+        return new LegacyPanorama(VANILLA_TEXTURES, true);
+    }
+
+    public void addTo(SceneBuilder scene, float partialTick, float alpha) {
+        var client = Minecraft.getInstance();
+        var renderer = client.gameRenderer;
+        var vanilla = sharedVanilla ? (VanillaSpin) (Object) renderer.getPanorama() : null;
+        float advance = (float) ((double) partialTick * client.options.panoramaSpeed().get()) * 0.1F;
+        float next = (vanilla == null ? spin : vanilla.modporter$getPanoramaSpin()) + advance;
+        if (next > 360.0F) next -= 360.0F;
+        if (vanilla != null) vanilla.modporter$setPanoramaSpin(next);
+        else spin = next;
+        scene.passes.add(new Pass(textures, -next, Math.round(255.0F * alpha)));
+    }
+
+    public static final class SceneBuilder {
+        private final List<Pass> passes = new ArrayList<>();
+
+        /** A full opaque source panorama followed by any translucent source panorama passes. */
+        public void submit(GuiGraphicsExtractor graphics, int width, int height) {
+            if (passes.isEmpty() || passes.getFirst().alpha() != 255) {
+                throw new IllegalStateException("The legacy panorama scene must start with an opaque pass");
+            }
+            var scissor = graphics.peekScissorStack();
+            var bounds = PictureInPictureRenderState.getBounds(0, 0, width, height, scissor);
+            if (bounds != null) {
+                graphics.nextStratum();
+                graphics.submitPictureInPictureRenderState(new Scene(List.copyOf(passes), width, height, scissor, bounds));
+            }
+        }
+    }
+
+    private static RenderPipeline pipeline(String path, int mask) {
+        return RenderPipeline.builder(RenderPipelines.GUI_TEXTURED_SNIPPET)
+            .withLocation(Identifier.fromNamespaceAndPath("@MODID@", "pipeline/modporter_" + path))
+            .withColorTargetState(new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT), mask))
+            .withDepthStencilState(Optional.empty()).withCull(false).build();
+    }
+
+    @SubscribeEvent
+    public static void register(RegisterRenderPipelinesEvent event) {
+        event.registerPipeline(FIRST_SAMPLE);
+        event.registerPipeline(EXTRA_SAMPLE);
+    }
+
+    @SubscribeEvent
+    public static void registerRenderer(RegisterPictureInPictureRenderersEvent event) {
+        event.register(Scene.class, Drawer::new);
+    }
+
+    private record Scene(List<Pass> passes, int x1, int y1, ScreenRectangle scissorArea,
+                         ScreenRectangle bounds) implements PictureInPictureRenderState {
+        @Override public int x0() { return 0; }
+        @Override public int y0() { return 0; }
+        @Override public float scale() { return 1; }
+    }
+
+    private static final class Drawer extends PictureInPictureRenderer<Scene> {
+        private final Projection projection = new Projection();
+        private final ProjectionMatrixBuffer projectionBuffer;
+        private final GpuBuffer vertices;
+
+        private Drawer(MultiBufferSource.BufferSource buffers) {
+            super(buffers);
+            projectionBuffer = new ProjectionMatrixBuffer("Legacy panorama");
+            try {
+                vertices = vertices();
+            } catch (RuntimeException | Error failure) {
+                projectionBuffer.close();
+                super.close();
+                throw failure;
+            }
+        }
+
+        @Override public Class<Scene> getRenderStateClass() { return Scene.class; }
+        @Override protected String getTextureLabel() { return "Legacy panorama"; }
+
+        private static GpuBuffer vertices() {
+            var format = DefaultVertexFormat.POSITION_TEX_COLOR;
+            try (var memory = ByteBufferBuilder.exactlySized(FACES.length * 4 * format.getVertexSize())) {
+                var builder = new BufferBuilder(memory, VertexFormat.Mode.QUADS, format);
+                for (byte[] face : FACES) {
+                    for (int i = 0; i < 4; i++) {
+                        int p = i * 3;
+                        builder.addVertex(face[p], face[p + 1], face[p + 2])
+                            .setUv(i / 2, i == 1 || i == 2 ? 1 : 0).setColor(-1);
+                    }
+                }
+                try (var mesh = builder.buildOrThrow()) {
+                    return RenderSystem.getDevice().createBuffer(() -> "Legacy panorama vertices", GpuBuffer.USAGE_VERTEX, mesh.vertexBuffer());
+                }
+            }
+        }
+
+        @Override protected void renderToTexture(Scene scene, PoseStack unused) {
+            var mc = Minecraft.getInstance();
+            var window = mc.gameRenderer.getGameRenderState().windowRenderState;
+            projection.setupPerspective(0.05F, 10.0F, 85.0F, window.width, window.height);
+            RenderSystem.backupProjectionMatrix();
+            try {
+                RenderSystem.setProjectionMatrix(projectionBuffer.getBuffer(projection), ProjectionType.PERSPECTIVE);
+                var layers = prepare(mc, scene.passes());
+                var sequential = RenderSystem.getSequentialBuffer(VertexFormat.Mode.QUADS);
+                var indices = sequential.getBuffer(6);
+                try (var render = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                        () -> "Legacy panorama", java.util.Objects.requireNonNull(RenderSystem.outputColorTextureOverride), OptionalInt.empty(),
+                        RenderSystem.outputDepthTextureOverride, OptionalDouble.empty())) {
+                    for (var layer : layers) {
+                        for (int sample = 0; sample < 4; sample++) {
+                            render.setPipeline(sample == 0 ? FIRST_SAMPLE : EXTRA_SAMPLE);
+                            RenderSystem.bindDefaultUniforms(render);
+                            render.setUniform("DynamicTransforms", layer.samples()[sample]);
+                            render.setVertexBuffer(0, vertices);
+                            render.setIndexBuffer(indices, sequential.type());
+                            for (int face = 0; face < FACES.length; face++) {
+                                var texture = layer.textures()[face];
+                                render.bindTexture("Sampler0", texture.getTextureView(), texture.getSampler());
+                                render.drawIndexed(face * 4, 0, 6, 1);
+                            }
+                        }
+                    }
+                }
+            } finally {
+                RenderSystem.restoreProjectionMatrix();
+            }
+        }
+
+        private static List<PreparedLayer> prepare(Minecraft mc, List<Pass> passes) {
+            var layers = new ArrayList<PreparedLayer>(passes.size());
+            for (var pass : passes) {
+                var textures = new AbstractTexture[FACES.length];
+                for (int face = 0; face < textures.length; face++) {
+                    textures[face] = mc.getTextureManager().getTexture(pass.textures().withSuffix("_" + face + ".png"));
+                }
+                var samples = new GpuBufferSlice[4];
+                for (int sample = 0; sample < samples.length; sample++) {
+                    var model = new Matrix4f().rotationX((float) Math.PI)
+                        .translate((sample % 2 * 0.5F - 0.5F) / 256.0F, (sample / 2 * 0.5F - 0.5F) / 256.0F, 0)
+                        .rotateX(10.0F * (float) (Math.PI / 180.0)).rotateY(pass.yaw() * (float) (Math.PI / 180.0));
+                    int alpha = pass.alpha() / (sample + 1);
+                    samples[sample] = RenderSystem.getDynamicUniforms()
+                        .writeTransform(model, new Vector4f(1, 1, 1, alpha / 255.0F), new Vector3f(), new Matrix4f());
+                }
+                layers.add(new PreparedLayer(textures, samples));
+            }
+            return layers;
+        }
+
+        private record PreparedLayer(AbstractTexture[] textures, GpuBufferSlice[] samples) {}
+
+        @Override public void close() {
+            try { super.close(); }
+            finally {
+                try { vertices.close(); }
+                finally { projectionBuffer.close(); }
+            }
+        }
+    }
+}

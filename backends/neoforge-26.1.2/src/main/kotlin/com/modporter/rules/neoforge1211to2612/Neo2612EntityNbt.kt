@@ -60,7 +60,6 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
     private val checked = mutableSetOf<Path>()
     private val keyUsers = mutableSetOf<Path>()
     private val flyingMobUsers = mutableSetOf<Path>()
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
     private val notes = mutableMapOf<Path, MutableSet<com.modporter.core.pipeline.ReportNote>>()
 
     fun notes(project: Path): List<com.modporter.core.pipeline.ReportNote> = notes[key(project)].orEmpty().toList() + provenance.notes(project)
@@ -271,17 +270,15 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             is FieldAccessExpr -> { require(scope.scope is ThisExpr || scope.scope is NameExpr) { "An entity data receiver with evaluation effects needs explicit transport: $call" }; scope.clone() }
             else -> throw IllegalArgumentException("An entity data receiver with evaluation effects needs explicit transport: $call")
         }
-        val packageSave = write && owner == "net.minecraft.world.entity.item.ItemEntity" &&
-            method?.nameAsString == "verifyInitialEntity" &&
-            enclosingClass(call)?.fullyQualifiedName?.orElse(null) == "com.simibubi.create.content.logistics.box.PackageEntity" &&
-            receiver.toString() == "itemEntity" && call.getArgument(0).toString() == "nbt" && createSnapshot.matches(project)
-        val externalAccess = !packageSave && scope != null && scope !is SuperExpr && scope !is ThisExpr
+        val itemEntitySave = write && owner == "net.minecraft.world.entity.item.ItemEntity" &&
+            scope != null && scope !is SuperExpr && scope !is ThisExpr
+        val externalAccess = !itemEntitySave && scope != null && scope !is SuperExpr && scope !is ThisExpr
         val invoker = when {
-            packageSave -> mixins.register(project, Neo2612GeneratedMixins.Mixin(
-                "LegacyPackageItemSave", template("LegacyPackageItemSave"), owner,
+            itemEntitySave -> mixins.register(project, Neo2612GeneratedMixins.Mixin(
+                "LegacyItemEntitySaveMixin", template("LegacyItemEntitySaveMixin"), owner,
                 "net/minecraft/world/entity/item/ItemEntity.java",
                 "f7bf28cd189136b340f65f6c7be26da1c586a0aa858d8f753eb1e7687ab2aa50",
-                family = "Create package source item save"
+                family = "legacy item entity additional save data"
             ))
             externalAccess -> mixins.register(project, Neo2612GeneratedMixins.Mixin(
                 "LegacyEntityDataAccess", template("LegacyEntityDataAccess"), ENTITY,
@@ -297,7 +294,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
                 else -> current
             }
             val methodName = when {
-                packageSave -> "modporter${'$'}saveAdditional"
+                itemEntitySave -> "modporter${'$'}saveAdditional"
                 externalAccess -> if (write) "modporter${'$'}saveAdditional" else "modporter${'$'}readAdditional"
                 else -> call.nameAsString
             }

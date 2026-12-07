@@ -344,7 +344,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
     private val avatarPatternTests = java.util.Collections.newSetFromMap(IdentityHashMap<InstanceOfExpr, Boolean>())
     private var playerRenderHelpersUsed = false
     private val claimableUnits = units
-    private val createGogglesSource = Neo2612CreateSourceSnapshot()
+    /** A Curios renderer may store its own HumanoidModel instance constructed from a layer part. */
     /** Claims [nodes] and binds their units again (this family bound every unit when it was built, before the claiming family existed). */
     fun claim(nodes: Collection<com.github.javaparser.ast.Node>) {
         if (nodes.isEmpty()) return
@@ -632,11 +632,11 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
     /** A pattern consumed or diagnosed whole by the legacy-saddle family. */
     fun ownsPattern(test: InstanceOfExpr): Boolean = test in avatarPatternTests || saddles.ownsPattern(test) ||
         (test.findAncestor(MethodDeclaration::class.java).orElse(null)?.nameAsString == "registerOn" &&
-            (createBacktankLayer.retargetsPattern(test) || createHatLayer?.retargetsPattern(test) == true))
+            (legacyBacktankLayer.retargetsPattern(test) || legacyHatLayer?.retargetsPattern(test) == true))
     /** A model-view pattern proved safe for the api-types pass's existing deferred type retarget. */
     fun retargetsPattern(test: InstanceOfExpr): Boolean = renderEvents.ownsVisibilityPattern(test) ||
         firstPerson.retargetsPattern(test) ||
-        createBacktankLayer.retargetsPattern(test) || createHatLayer?.retargetsPattern(test) == true ||
+        legacyBacktankLayer.retargetsPattern(test) || legacyHatLayer?.retargetsPattern(test) == true ||
         retargetsLegacyModelPattern(test)
 
     private fun retargetsLegacyModelPattern(test: InstanceOfExpr): Boolean {
@@ -694,7 +694,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
 
     fun patternOperandRewrites(unit: CompilationUnit): Map<InstanceOfExpr, String> = renderEvents.patternOperandRewrites(unit)
 
-    fun retiresCreateHatAccessor(unit: CompilationUnit): Boolean = createHatLayer?.retires(unit) == true
+    fun retiresLegacyHatAccessor(unit: CompilationUnit): Boolean = legacyHatLayer?.retires(unit) == true
     /** The Curios client renderer API on its Curios 15 transport, when the project's Curios coordinates have a contract. */
     private val curios = Neo2612CuriosClientContracts(units, types, modules, { pkg }, firstPerson::retargets)
 
@@ -763,11 +763,11 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         val sig = runCatching { Neo2612Resolution.method(call, types).qualifiedSignature }.getOrNull() ?: return false
         return pos in shadowHelpers.params[sig].orEmpty()
     }
-    private val createHandRenderers = Neo2612CreateHandRenderers(project, units) { pkg }
-    private val createBacktankLayer = Neo2612CreateBacktankLayer(project, units) { pkg }
-    private val createHatLayer = mixins?.let { Neo2612CreateHatLayer(project, units, { pkg }, it) }
+    private val legacyHandRenderers = Neo2612LegacyHandRenderers(project, units) { pkg }
+    private val legacyBacktankLayer = Neo2612LegacyBacktankLayer(project, units) { pkg }
+    private val legacyHatLayer = mixins?.let { Neo2612LegacyHatLayer(project, units, { pkg }, it) }
     /** 1.21.1 render listeners of the project on the 26.1.2 events (the generated LegacyRenderEvents). */
-    private val renderEvents = Neo2612RenderEventListeners(units, createHandRenderers.nativeListeners, ::isShadowHelperCall) { pkg }
+    private val renderEvents = Neo2612RenderEventListeners(units, legacyHandRenderers.nativeListeners, ::isShadowHelperCall) { pkg }
     /** 1.21.1 EntityRenderer factory value types (library builders) as 26.1.2 EntityRenderer<A, ?>. */
     private val factoryValues = Neo2612RendererFactoryValues(units, types)
 
@@ -777,7 +777,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
     private val vanillaLayers = Neo2612LegacyVanillaLayers(units, types, { pkg }, curios)
 
     init {
-        if (vanillaLayers.used || curios.used || firstPerson.used || renderEvents.used || createBacktankLayer.used || createHatLayer?.used == true) {
+        if (vanillaLayers.used || curios.used || firstPerson.used || renderEvents.used || legacyBacktankLayer.used || legacyHatLayer?.used == true) {
             models = true
             renderers = true
         }
@@ -796,7 +796,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         }
         // The layer target sites are re-expressed whole by the vanilla layer adapter (their renderer types included).
         claimedNodes += vanillaLayers.claims
-        claimedNodes += createHandRenderers.claims
+        claimedNodes += legacyHandRenderers.claims
         claimedNodes += renderEvents.claims
         claimedNodes += shadowHelpers.claims
         // The entity types of a Boat.Type extension's variants draw with the legacy boat renderer.
@@ -908,7 +908,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         }
         // The Curios renames come first: later retypes copy the types they name. A first-person hand mixin is retargeted last.
         return curios.plan(unit) + shadowHelpers.actions[unit].orEmpty() + actions[unit].orEmpty() + boatActions + saddleActions + layerActions + firstPerson.plan(unit) +
-            createHandRenderers.plan(unit) + createBacktankLayer.plan(unit) + createHatLayer?.plan(unit).orEmpty() + renderEvents.plan(unit) +
+            legacyHandRenderers.plan(unit) + legacyBacktankLayer.plan(unit) + legacyHatLayer?.plan(unit).orEmpty() + renderEvents.plan(unit) +
             factoryValues.plan(unit) +
             Neo2612SmithingPreview.plan(unit, "$pkg.LegacyVanillaLayers".takeIf { vanillaLayers.used })
     }
@@ -931,7 +931,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         val modelSet = models || renderers
         // The legacy dispatcher render tells the 26.1.2 vanilla living renderers apart with LegacyVanillaLayers' type table.
         val modelClasses = withDependencies(vanillaModels + vanillaRenderers +
-            listOfNotNull("LegacyVanillaLayers".takeIf { vanillaLayers.used || dispatches || firstPerson.used || renderEvents.used || createBacktankLayer.used || createHatLayer?.used == true || playerRenderHelpersUsed },
+            listOfNotNull("LegacyVanillaLayers".takeIf { vanillaLayers.used || dispatches || firstPerson.used || renderEvents.used || legacyBacktankLayer.used || legacyHatLayer?.used == true || playerRenderHelpersUsed },
                 "LegacyRenderEvents".takeIf { renderEvents.used }) +
             (if (curios.used) listOf("LegacyCurioRenderer", "LegacyCuriosRendererRegistry") else emptyList()))
         if (modelSet) (MODEL_TEMPLATES + modelClasses).forEach { output[client(it)] = template(it) }
@@ -974,21 +974,21 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         if (saddles.used || "LegacySaddleLayer" in modelClasses) output[common("LegacySaddleable")] = template("LegacySaddleable")
         if (modelSet || animations) output[common("LegacyAnimationState")] = template("LegacyAnimationState")
         if (renderers || culling) output[common("LegacyCulling")] = template("LegacyCulling")
-        output += createHatLayer?.generated().orEmpty()
+        output += legacyHatLayer?.generated().orEmpty()
         return output
     }
 
     private fun ancestors(declaration: ResolvedReferenceTypeDeclaration): Set<String> =
         runCatching { declaration.getAllAncestors().map { it.qualifiedName }.toSet() }.getOrDefault(emptySet()) + declaration.qualifiedName
 
-    /** The private final Curios model comes only from its own constructor and has no vanilla-origin alias. */
-    private fun createGogglesModel(unit: CompilationUnit, type: ClassOrInterfaceType): Boolean {
-        val owner = unit.getClassByName("GogglesCurioRenderer").orElse(null) ?: return false
-        if (owner.fullyQualifiedName.orElse(null) != "com.simibubi.create.compat.curios.GogglesCurioRenderer" ||
-            !createGogglesSource.matches(project)) return false
-        val field = owner.getFieldByName("model").orElseThrow()
-        return field.isPrivate && field.isFinal && field.variables.single().type === type &&
-            owner.constructors.single().body.statements.single().toString() == "this.model = new HumanoidModel<>(part);"
+    /** A private final HumanoidModel initialized directly from new HumanoidModel<>(part) has no vanilla-origin alias. */
+    private fun privateFinalSingleCtorHumanoidModel(unit: CompilationUnit, type: ClassOrInterfaceType): Boolean {
+        val owner = type.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+        val field = owner.fields.firstOrNull { it.variables.any { v -> v.type === type } } ?: return false
+        val varName = field.variables.singleOrNull()?.nameAsString ?: return false
+        return field.isPrivate && field.isFinal && owner.constructors.size == 1 &&
+            owner.constructors.single().body.statements.singleOrNull()?.toString()
+                ?.let { it.startsWith("this.$varName = new HumanoidModel<>(") || it.startsWith("$varName = new HumanoidModel<>(") } == true
     }
 
     private fun bindAvatarRenderers(unit: CompilationUnit, unitActions: MutableList<() -> Unit>) {
@@ -1253,8 +1253,8 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             val parent = type.parentNode.orElse(null)
             val createdOrExtended = parent is ObjectCreationExpr && parent.type === type || parent is ClassOrInterfaceDeclaration
             if (!createdOrExtended) mixinInstances[name]?.let { site ->
-                require(createGogglesModel(unit, type) || createBacktankLayer.legacyParentModel(type) ||
-                    createHatLayer?.legacyParentModel(type) == true) {
+                require(privateFinalSingleCtorHumanoidModel(unit, type) || legacyBacktankLayer.legacyParentModel(type) ||
+                    legacyHatLayer?.legacyParentModel(type) == true) {
                     "${type.nameAsString} receives the 26.1.2 vanilla instances that mixin $site hands out, " +
                         "which are not the generated legacy ${name.substringAfterLast('.')}: $type"
                 }
@@ -1655,7 +1655,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         val tests = unit.findAll(CastExpr::class.java).map { it.type to it as Expression } +
             unit.findAll(InstanceOfExpr::class.java).map { it.type to it as Expression }
         for ((type, expression) in tests) {
-            if (claimed(expression) || createHatLayer?.retiresAccessorCall(expression) == true) continue
+            if (claimed(expression) || legacyHatLayer?.retiresAccessorCall(expression) == true) continue
             val name = runCatching { type.resolve().takeIf { it.isReferenceType }?.asReferenceType()?.qualifiedName }.getOrNull() ?: continue
             val target = mixinInterfaces[name] ?: continue
             val implementation = accessorImplementations.getValue(name)

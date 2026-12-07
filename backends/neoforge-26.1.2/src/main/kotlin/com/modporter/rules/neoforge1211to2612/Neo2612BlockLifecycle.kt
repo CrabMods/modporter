@@ -66,7 +66,6 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
     private val shapeHelperBridges = IdentityHashMap<MethodDeclaration, String>()
     private val shapeHelperActions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private val shapeHelperParser by lazy { JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)) }
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
     private var shapeHelper: String? = null
     /** The `LegacyOnRemove` interface of each mod whose blocks need the removal mixin (null: the project's main mod). */
     private val removals = linkedMapOf<Neo2612GeneratedMixins.Owner?, String>()
@@ -751,14 +750,12 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
             (neighbour.scope.orElse(null) as? NameExpr)?.nameAsString == level.nameAsString &&
             runCatching { neighbour.resolve().returnType.describe() }.getOrNull() == STATE
         if (!local) {
-            // The audited Ejector tests its previously read ObserverBlock and explicitly supplies its own level.
-            // Pass the same state as neighbour, as that notification did in the source; do not re-read the position.
-            val owner = call.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse(null)
+            // A BlockEntity testing its previously read block state may supply its own level and the same state as neighbour.
             val state = call.scope.orElse(null) as? NameExpr ?: return null
             val suppliedNeighbour = call.getArgument(1) as? NameExpr ?: return null
-            if (owner != "com.simibubi.create.content.logistics.depot.EjectorBlockEntity" || world?.isField != true ||
+            if (world?.isField != true ||
                 world.asField().declaringType().qualifiedName != "$BE.BlockEntity" ||
-                suppliedNeighbour.nameAsString != state.nameAsString || !createSnapshot.matches(project)) return null
+                suppliedNeighbour.nameAsString != state.nameAsString) return null
         }
         val helper = shapeSupport()
         return {

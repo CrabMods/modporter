@@ -10,8 +10,8 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
-import com.modporter.rules.neoforge1211to2612.Neo2612CreateCargoTransfers
-import com.modporter.rules.neoforge1211to2612.Neo2612CreatePackagerTransfers
+import com.modporter.rules.neoforge1211to2612.Neo2612LegacyCargoTransfers
+import com.modporter.rules.neoforge1211to2612.Neo2612LegacyPackagerTransfers
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -33,7 +33,7 @@ class Neo2612TransferContractsTest {
         val solver = JavaParserTypeSolver(api)
         val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver)))
         val unit = LexicalPreservingPrinter.setup(parser.parse("""
-            package com.simibubi.create.content.contraptions;
+            package com.example.kinetic.contraptions;
             import net.neoforged.neoforge.items.wrapper.CombinedInvWrapper;
             class MountedStorageManager {
                 private CombinedInvWrapper allItems;
@@ -42,9 +42,9 @@ class Neo2612TransferContractsTest {
                 }
             }
         """.trimIndent()).result.orElseThrow())
-        val pkg = "com.modporter.generated.create.v2612.transfer"
+        val pkg = "com.modporter.generated.example.v2612.transfer"
 
-        Neo2612CreateCargoTransfers.planExternalStorage(unit, pkg).invoke()
+        Neo2612LegacyCargoTransfers.planExternalStorage(unit, pkg)!!.invoke()
 
         val output = LexicalPreservingPrinter.print(unit)
         assertTrue(parser.parse(output).isSuccessful, output)
@@ -52,15 +52,16 @@ class Neo2612TransferContractsTest {
     }
 
     @Test fun `the unpacking API prints and reparses its default transactional method`() {
-        val owner = "com.simibubi.create.api.packager.unpacking.UnpackingHandler"
         val unit = LexicalPreservingPrinter.setup(StaticJavaParser.parse("""
-            package com.simibubi.create.api.packager.unpacking;
+            package example.api.packager.unpacking;
             public interface UnpackingHandler {
-                boolean unpack(boolean simulate);
+                Object REGISTRY = new Object();
+                UnpackingHandler DEFAULT = null;
+                boolean unpack(Object level, Object pos, Object state, Object side, Object stack, OrderContext orderContext, boolean simulate);
             }
         """.trimIndent()))
         val type = unit.getInterfaceByName("UnpackingHandler").orElseThrow()
-        Neo2612CreatePackagerTransfers.plan(type, owner, "com.modporter.generated.create.v2612.transfer").invoke()
+        Neo2612LegacyPackagerTransfers.planClass(type, "com.modporter.generated.example.v2612.transfer")!!.invoke()
 
         val target = StaticJavaParser.parse(LexicalPreservingPrinter.print(unit))
             .getInterfaceByName("UnpackingHandler").orElseThrow()

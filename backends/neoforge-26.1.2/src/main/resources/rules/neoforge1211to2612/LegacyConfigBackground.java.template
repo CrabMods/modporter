@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @GUI@.LegacyPanorama;
+import @MENU_CLASS@;
+import net.createmod.catnip.api.client.gui.element.StencilElement;
+import net.createmod.catnip.impl.client.gui.config.AbstractConfigScreen;
+import net.createmod.catnip.impl.client.gui.config.ModConfigScreen;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.RenderPipelines;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(AbstractConfigScreen.class)
+abstract class LegacyConfigBackground {
+    @Shadow @Final protected StencilElement shadowElement;
+
+    @Inject(method = "extractMenuBackground", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter$extractLegacyBackground(GuiGraphicsExtractor graphics, int x, int y, int width, int height, CallbackInfo ci) {
+        if (!((Object) this instanceof ModConfigScreen screen) || !screen.modId.equals("@MODID@")) return;
+        var scene = new LegacyPanorama.SceneBuilder();
+        @MENU_SIMPLE@.@PANORAMA_FIELD@.addTo(scene, Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false), 1);
+        scene.submit(graphics, screen.width, screen.height);
+        graphics.blit(RenderPipelines.GUI_TEXTURED, @MENU_SIMPLE@.@OVERLAY_FIELD@, 0, 0, 0F, 0F,
+            screen.width, screen.height, 16, 128, 16, 128);
+        graphics.fill(0, 0, screen.width, screen.height, 0x90282c34);
+        if (shadowElement != null) shadowElement.at(width * 0.5F, height * 0.5F, 0).submit(graphics);
+        ci.cancel();
+    }
+}

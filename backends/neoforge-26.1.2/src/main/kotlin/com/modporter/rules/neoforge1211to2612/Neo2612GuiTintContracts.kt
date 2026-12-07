@@ -24,7 +24,7 @@ import com.modporter.core.pipeline.ReportNote
 import java.nio.file.Path
 
 /**
- * Removes obsolete global GL blend/depth/matrix state in non-Create GUI methods and `Model#renderToBuffer` overrides,
+ * Removes obsolete global GL blend/depth/matrix state in general GUI methods and `Model#renderToBuffer` overrides,
  * and preserves 1.21.1 `GuiGraphics#setColor` / GUI `RenderSystem.setShaderColor` tint across GUI draws via
  * [LegacyGuiTint] on 26.1.2 `GuiGraphicsExtractor` (`RenderPipelines.GUI_TEXTURED`).
  */
@@ -33,7 +33,13 @@ internal class Neo2612GuiTintContracts(
     private val units: Collection<CompilationUnit>,
     private val types: TypeSolver
 ) {
-    private val isCreate = Neo2612CreateSourceSnapshot().matches(project)
+    private val legacyVisuals by lazy { Neo2612LegacyGuiVisuals(project) }
+    private val legacyToolSelection by lazy { Neo2612LegacyToolSelection(true) }
+    private val legacyGuiWindows by lazy { Neo2612LegacyGuiWindows(project) { "" } }
+    private val legacyTooltips by lazy { Neo2612LegacyTooltips(project, true) }
+    private val legacyGuiFinish by lazy { Neo2612LegacyGuiFinish(project) }
+    private val blockAnimations by lazy { Neo2612GuiBlockAnimations(project) { "" } }
+
     private val owner by lazy {
         requireNotNull(Neo2612ModMetadata.supportOwner(project)) {
             "GUI tint contracts need a literal mod_id or rootProject.name"
@@ -43,7 +49,7 @@ internal class Neo2612GuiTintContracts(
     val tintHelperFqn: String by lazy { "$helperPkg.LegacyGuiTint" }
 
     val tintedProject: Boolean by lazy {
-        if (isCreate) false else units.any(::unitHasNonWhiteGuiTint)
+        units.any { !isOwnedByDedicatedGuiAdapter(it) && unitHasNonWhiteGuiTint(it) }
     }
 
     var used = false
@@ -88,6 +94,34 @@ internal class Neo2612GuiTintContracts(
             "applyModelViewMatrix",
             "blendFunc"
         )
+    }
+
+    private fun isOwnedByDedicatedGuiAdapter(unit: CompilationUnit): Boolean {
+        if (legacyVisuals.matches(unit) ||
+            legacyToolSelection.matches(unit) ||
+            Neo2612LegacyClipboard.isClipboardScreen(unit) ||
+            legacyGuiWindows.matches(unit) ||
+            Neo2612LegacyWrenchMenu.isWrenchMenu(unit) ||
+            legacyTooltips.matches(unit) ||
+            legacyGuiFinish.matches(unit) ||
+            blockAnimations.matches(unit)
+        ) {
+            return true
+        }
+        val primary = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration
+        if (primary != null &&
+            primary.getMethodsByName("renderAndPick").isNotEmpty() &&
+            primary.getMethodsByName("drawPoints").isNotEmpty() &&
+            primary.getMethodsByName("drawTrains").isNotEmpty() &&
+            primary.getMethodsByName("renderToggleWidget").isNotEmpty()
+        ) {
+            return true
+        }
+        return unit.findAll(MethodDeclaration::class.java).any { method ->
+            val names = method.findAll(MethodCallExpr::class.java).map { it.nameAsString }
+            names.containsAll(listOf("disableDepthTest", "depthMask", "enableBlend", "setColor", "blit", "disableBlend", "enableDepthTest")) &&
+                method.parameters.size == 4
+        }
     }
 
     private fun isOneConst(expr: Expression): Boolean = when (expr) {
@@ -166,7 +200,7 @@ internal class Neo2612GuiTintContracts(
     }
 
     fun plan(unit: CompilationUnit, ownedRenderState: (MethodCallExpr) -> Boolean = { false }): List<() -> Unit> {
-        if (isCreate) return emptyList()
+        if (isOwnedByDedicatedGuiAdapter(unit)) return emptyList()
         val actions = mutableListOf<() -> Unit>()
         var strippedHere = false
         var unitUsesTintSetter = false
@@ -259,7 +293,7 @@ internal class Neo2612GuiTintContracts(
     }
 
     fun lateActions(unit: CompilationUnit): List<() -> Unit> {
-        if (isCreate) return emptyList()
+        if (isOwnedByDedicatedGuiAdapter(unit)) return emptyList()
         val actions = mutableListOf<() -> Unit>()
         if (tintedProject) {
             for (call in unit.findAll(MethodCallExpr::class.java)) {
@@ -298,7 +332,6 @@ internal class Neo2612GuiTintContracts(
 
     fun generated(project: Path): Map<Path, String> {
         if (!used && !tintedProject) return emptyMap()
-        if (isCreate) return emptyMap()
         val text = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyGuiTint.java.template")) {
             "Missing template LegacyGuiTint.java.template"
         }.bufferedReader().use { it.readText() }.replace("@PACKAGE@", helperPkg)

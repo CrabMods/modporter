@@ -135,8 +135,6 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
         const val SHEETS = "net.minecraft.client.renderer.Sheets"
         const val BLOCK_ENTITY_RENDERER = "net.minecraft.client.renderer.blockentity.BlockEntityRenderer"
         const val ITEM_STACK_RENDERER = "net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer"
-        const val CREATE_PARTIAL_ITEM = "com.simibubi.create.foundation.item.render.PartialItemModelRenderer"
-        const val CREATE_MODEL_HELPER = "com.simibubi.create.foundation.model.BakedModelHelper"
         const val SIMPLE_BAKED_MODEL = "net.minecraft.client.resources.model.SimpleBakedModel"
         const val COMPOSITE_BUILDER = "net.neoforged.neoforge.client.model.generators.loaders.CompositeModelBuilder"
         /** The NeoForge 21.1 model generators package and its block state generator types (Neo2612Datagen's BlockModelBuilder trigger). */
@@ -171,6 +169,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
         private set
     /** Whether the project installs or reads models through the 1.21.1 registry (needs the bridges). */
     private var registry = false
+    val usesRegistryBridge: Boolean get() = used && registry
     private var registryUnit: CompilationUnit? = null
     /** Whether the project names NeoForge 21.1 geometry types (needs the generated geometry runtime). */
     private var geometry = false
@@ -234,8 +233,8 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
     private val owner = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "Legacy baked models need a mod id or rootProject.name" }
     private val modId = Neo2612ModMetadata.modIdOrNull(project)
     private val pkg = "com.modporter.generated.$owner.v2612.client.model"
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
-    private val createBlockConsumers = Neo2612CreateBlockConsumers(project, createSnapshot, sourceModules, targetPonderPinned)
+    private val legacyBlockConsumers = Neo2612LegacyBlockConsumers(sourceModules, targetPonderPinned)
+    private val cutoutPipeline by lazy { Neo2612LegacyRenderTypes.cutoutPipeline(project, units) }
     private var simpleModel = false
 
     /** Project block classes whose inherited vanilla render shape 26.1.2 changed (1.21.1 BaseEntityBlock INVISIBLE). */
@@ -333,28 +332,27 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
 
     private fun declaringType(call: MethodCallExpr): String? = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
 
-    /** The one Create partial-item target carries the source sheet and foil across all its face and pass draws. */
+    /** A custom partial-item renderer carrying a foil buffer sheet across face and pass draws. */
     private fun bindPartialItemTarget(unit: CompilationUnit, actions: MutableList<() -> Unit>): Set<MethodCallExpr> {
         val type = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptySet()
-        if (type.fullyQualifiedName.orElse(null) != CREATE_PARTIAL_ITEM || !createSnapshot.matches(project)) return emptySet()
-        val render = type.getMethodsByName("render").single { it.parameters.size == 3 }
-        val foil = render.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getFoilBufferDirect" }
-        val buffer = foil.parentNode.orElseThrow() as com.github.javaparser.ast.body.VariableDeclarator
+        val render = type.getMethodsByName("render").singleOrNull { it.parameters.size == 3 } ?: return emptySet()
+        val foil = render.findAll(MethodCallExpr::class.java).singleOrNull { it.nameAsString == "getFoilBufferDirect" } ?: return emptySet()
+        val buffer = foil.parentNode.orElse(null) as? com.github.javaparser.ast.body.VariableDeclarator ?: return emptySet()
         val direct = render.findAll(com.github.javaparser.ast.stmt.IfStmt::class.java)
-            .single { it.condition.toString() == "!model.isCustomRenderer()" }
-        val draw = type.getMethodsByName("renderBakedItemModel").single()
+            .singleOrNull { it.condition.toString() == "!model.isCustomRenderer()" } ?: return emptySet()
+        val draw = type.getMethodsByName("renderBakedItemModel").singleOrNull() ?: return emptySet()
         val drawBuffer = draw.getParameter(3)
         val quads = draw.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "renderQuadList" }
-        val dispatch = render.findAll(MethodCallExpr::class.java).single { it.nameAsString == "renderBakedItemModel" }
-        val custom = direct.elseStmt.orElseThrow().asExpressionStmt()
-        val customCall = custom.expression.asMethodCallExpr()
-        require(declaringType(foil) == ITEM_RENDERER && foil.arguments.size == 4 && foil.getArgument(2).toString() == "true" &&
-            buffer.type.resolve().describe() == VERTEX_CONSUMER && local(dispatch.getArgument(3).asNameExpr()) === buffer &&
-            draw.isPrivate && drawBuffer.type.resolve().describe() == VERTEX_CONSUMER &&
-            quads.size == 2 && quads.all { call -> call.arguments.size == 6 && declaringType(call) == ITEM_RENDERER &&
-                call.getArgument(1).asNameExpr().resolve().toAst().orElse(null) === drawBuffer } &&
-            customCall.nameAsString == "renderByItem" && declaringType(customCall) == ITEM_STACK_RENDERER) {
-            "Create partial item no longer draws into one caller-selected foil and sheet"
+        val dispatch = render.findAll(MethodCallExpr::class.java).singleOrNull { it.nameAsString == "renderBakedItemModel" } ?: return emptySet()
+        val custom = direct.elseStmt.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: return emptySet()
+        val customCall = custom.expression as? MethodCallExpr ?: return emptySet()
+        if (declaringType(foil) != ITEM_RENDERER || foil.arguments.size != 4 || foil.getArgument(2).toString() != "true" ||
+            buffer.type.resolve().describe() != VERTEX_CONSUMER || local(dispatch.getArgument(3) as? com.github.javaparser.ast.expr.NameExpr ?: return emptySet()) !== buffer ||
+            !draw.isPrivate || drawBuffer.type.resolve().describe() != VERTEX_CONSUMER ||
+            quads.size != 2 || !quads.all { call -> call.arguments.size == 6 && declaringType(call) == ITEM_RENDERER &&
+                call.getArgument(1).asNameExpr().resolve().toAst().orElse(null) === drawBuffer } ||
+            customCall.nameAsString != "renderByItem" || declaringType(customCall) != ITEM_STACK_RENDERER) {
+            return emptySet()
         }
         val target = "$pkg.LegacyBlockRenderer"
         val arguments = listOf(foil.getArgument(0), foil.getArgument(1), foil.getArgument(3)).joinToString(", ")
@@ -370,18 +368,19 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
         return quads.toSet()
     }
 
-    /** The sprite-swapped model uses the eight-argument source constructor and its default block and item layers. */
-    private fun bindCreateSimpleModel(unit: CompilationUnit, actions: MutableList<() -> Unit>): ClassOrInterfaceType? {
-        if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) != CREATE_MODEL_HELPER || !createSnapshot.matches(project)) return null
-        val creation = unit.findAll(ObjectCreationExpr::class.java).single { it.type.nameAsString == "SimpleBakedModel" }
-        val sourceType = creation.type
-        val returned = creation.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ReturnStmt
-        val constructor = creation.resolve()
+    /** A helper returning an 8-argument SimpleBakedModel with empty block/item layers becomes LegacySimpleBakedModel. */
+    private fun bindSimpleModelHelper(unit: CompilationUnit, actions: MutableList<() -> Unit>): ClassOrInterfaceType? {
+        val creation = unit.findAll(ObjectCreationExpr::class.java).singleOrNull {
+            it.type.nameAsString == "SimpleBakedModel" && it.anonymousClassBody.isEmpty && it.scope.isEmpty &&
+                it.parentNode.orElse(null) is com.github.javaparser.ast.stmt.ReturnStmt && it.arguments.size == 8
+        } ?: return null
+        val returned = creation.parentNode.orElseThrow() as com.github.javaparser.ast.stmt.ReturnStmt
+        val constructor = runCatching { creation.resolve() }.getOrNull() ?: return null
+        if (constructor.declaringType().qualifiedName != SIMPLE_BAKED_MODEL) return null
         val parameters = (0 until constructor.numberOfParams).map { constructor.getParam(it).type.erasure().describe() }
-        require(returned != null && constructor.declaringType().qualifiedName == SIMPLE_BAKED_MODEL && creation.anonymousClassBody.isEmpty &&
-            creation.scope.isEmpty && parameters == listOf("java.util.List", "java.util.Map", "boolean", "boolean", "boolean",
+        if (parameters != listOf("java.util.List", "java.util.Map", "boolean", "boolean", "boolean",
                 "net.minecraft.client.renderer.texture.TextureAtlasSprite", ITEM_TRANSFORMS, "net.minecraft.client.renderer.block.model.ItemOverrides")) {
-            "Create sprite replacement no longer uses the simple model's default layers: $creation"
+            return null
         }
         simpleModel = true
         used = true
@@ -390,13 +389,13 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             check(returned.replace(StaticJavaParser.parseStatement("return new $pkg.LegacySimpleBakedModel($arguments);")))
             unit.imports.filter { it.nameAsString == SIMPLE_BAKED_MODEL }.forEach { it.remove() }
         }
-        return sourceType
+        return creation.type
     }
 
     private fun bind(unit: CompilationUnit) {
-        val viewActions = createBlockConsumers.planView(unit, pkg) + createBlockConsumers.planLighting(unit, types, pkg)
+        val viewActions = legacyBlockConsumers.planView(unit, pkg) + legacyBlockConsumers.planLighting(unit, types, pkg)
         if (viewActions.isNotEmpty()) actions.getOrPut(unit) { mutableListOf() }.addAll(viewActions)
-        val partialActions = createBlockConsumers.planPartials(unit, types, pkg)
+        val partialActions = legacyBlockConsumers.planPartials(unit, types, pkg)
         if (partialActions.isNotEmpty()) {
             used = true
             actions.getOrPut(unit) { mutableListOf() }.addAll(partialActions)
@@ -406,16 +405,15 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
                 listOf(MODIFY, DISPATCHER, SHAPER, GEOMETRY_EVENT, ITEM_TRANSFORM, ITEM_TRANSFORMS)).map { it.substringAfterLast('.') } +
             listOf("ModelData", "ModelProperty", "getModels", "getBlockModel", "renderSingleBlock", "tesselateBlock", "renderModel", "getModel", "getItemModel", "renderBatched",
                 "renderBreakingTexture", "BLOCK_ATLAS", "identity", "renderQuadList", "translucentCullBlockSheet", "RegisterAdditional", "getParticleIcon", "getBlockRenderer",
-                "getItemRenderer", "renderModelLists", "getTransform", "enableCaching", "clearCache", "getModelRenderer", "solidBlockSheet")
-        val createBufferDraw = "getBuffer" in masked && "RenderType" in masked && createSnapshot.matches(project)
-        val createChunkLayers = "chunkBufferLayers" in masked && createSnapshot.matches(project)
-        val createChainRenderer = unit.packageDeclaration.map { it.nameAsString }.orElse("") ==
-            "com.simibubi.create.content.kinetics.chainConveyor" &&
-            unit.types.any { it.nameAsString == "ChainConveyorRenderer" } && createSnapshot.matches(project)
-        if (!createBufferDraw && !createChunkLayers && !createChainRenderer && names.none { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(masked) }) return
+                "getItemRenderer", "renderModelLists", "getTransform", "enableCaching", "clearCache", "getModelRenderer", "solidBlockSheet",
+                "SimpleBakedModel", "PartialItemModelRenderer", "getFoilBufferDirect")
+        val directBufferDraw = "getBuffer" in masked && "RenderType" in masked
+        val hasChunkLayers = "chunkBufferLayers" in masked
+        val hasBlockEntityRenderType = "getRenderType" in masked && "cutoutMipped" in masked
+        if (!directBufferDraw && !hasChunkLayers && !hasBlockEntityRenderType && names.none { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(masked) }) return
         val unitActions = actions.getOrPut(unit) { mutableListOf() }
         val partialItemQuads = bindPartialItemTarget(unit, unitActions)
-        val simpleModelType = bindCreateSimpleModel(unit, unitActions)
+        val simpleModelType = bindSimpleModelHelper(unit, unitActions)
         // The legacy ModelBaker keeps the 1.21.1 simple name: a single-type import names it and no type node changes;
         // a unit naming it through its package's wildcard import names the legacy type qualified.
         val bakerTypes = unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == "ModelBaker" && qualified(it) == MODEL_BAKER }
@@ -639,29 +637,33 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
                         call.arguments.addFirst(event)
                     }
                 }
-                "chunkBufferLayers" -> if ((modelUnit || createChunkLayers) && call.arguments.isEmpty() && declaringType(call) == LEGACY_RENDER_TYPE) {
+                "chunkBufferLayers" -> if ((modelUnit || (!Neo2612LibraryClientContracts.isLibrary(project) && hasChunkLayers)) &&
+                    call.arguments.isEmpty() && declaringType(call) == LEGACY_RENDER_TYPE) {
                     used = true
                     unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyRenderTypes.chunkBufferLayers()")) }
                 }
-                // Model bridges keep legacy layer identities. Create also draws into these layers through vertex buffers.
+                // Model bridges keep legacy layer identities; buffer-source direct draws also use them when custom block layers exist.
                 "solid", "cutoutMipped", "cutout", "translucent", "tripwire" -> {
                     val bufferCall = call.parentNode.orElse(null) as? MethodCallExpr
                     if (call.arguments.isNotEmpty() || bufferCall?.nameAsString == "setRenderLayer") continue
-                    val directDraw = !modelUnit && call.nameAsString in setOf("solid", "cutoutMipped", "cutout", "translucent") &&
+                    val directDraw = !modelUnit && directBufferDraw &&
                         bufferCall != null && bufferCall.nameAsString == "getBuffer" && bufferCall.arguments.singleOrNull() === call &&
-                        createBufferDraw && declaringType(bufferCall) in setOf(
+                        (call.nameAsString in setOf("solid", "cutoutMipped", "translucent") ||
+                            (call.nameAsString == "cutout" && cutoutPipeline != null)) &&
+                        declaringType(bufferCall) in setOf(
                             "net.minecraft.client.renderer.MultiBufferSource", "net.minecraft.client.renderer.MultiBufferSource.BufferSource"
                         )
-                    val chainLayer = createChainRenderer && call.nameAsString == "cutoutMipped" &&
+                    val blockEntityLayer = hasBlockEntityRenderType && call.nameAsString == "cutoutMipped" &&
                         (call.parentNode.orElse(null) as? ReturnStmt)?.findAncestor(MethodDeclaration::class.java)
                             ?.orElse(null)?.let { method ->
-                                method.nameAsString == "getRenderType" && runCatching {
-                                    method.resolve().qualifiedSignature ==
-                                        "com.simibubi.create.content.kinetics.chainConveyor.ChainConveyorRenderer.getRenderType(" +
-                                        "com.simibubi.create.content.kinetics.chainConveyor.ChainConveyorBlockEntity, net.minecraft.world.level.block.state.BlockState)"
-                                }.getOrDefault(false)
+                                method.nameAsString == "getRenderType" && method.parameters.size == 2 &&
+                                    runCatching {
+                                        method.getParameter(0).type.resolve().asReferenceType().allAncestors.any {
+                                            it.qualifiedName == "net.minecraft.world.level.block.entity.BlockEntity"
+                                        } && method.getParameter(1).type.resolve().describe() == "net.minecraft.world.level.block.state.BlockState"
+                                    }.getOrDefault(false)
                             } == true
-                    if ((modelUnit || directDraw || chainLayer) && declaringType(call) == LEGACY_RENDER_TYPE) {
+                    if ((modelUnit || directDraw || blockEntityLayer) && declaringType(call) == LEGACY_RENDER_TYPE) {
                         used = true
                         unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyRenderTypes.${call.nameAsString}()")) }
                     }
@@ -723,7 +725,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
                                 "transport only through tesselateBlock with the caller's render type: $call"
                         }
                         if (heldConsumer) bulkDataOverrides(call.getArgument(index)).takeIf { it.isNotEmpty() }?.let { overrides ->
-                            unitActions += createBlockConsumers.plan(unit, call, overrides, pkg) ?: throw IllegalArgumentException(
+                            unitActions += legacyBlockConsumers.plan(unit, call, overrides, pkg) ?: throw IllegalArgumentException(
                                 "1.21.1 $owner#tesselateBlock wrote each quad through VertexConsumer#putBulkData, which " +
                                 "${overrides.joinToString()} override${if (overrides.size == 1) "s" else ""}; the 26.1.2 entry point that class's 26.1.2 " +
                                 "version takes quads at has no contract in this port: $call")
@@ -1253,9 +1255,17 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
         unitActions: MutableList<() -> Unit>,
         owner: ClassOrInterfaceDeclaration? = null
     ) {
-        val modelDataRetyped = methods.filter { it.nameAsString == "getModelData" && it.parameters.size == 4 }
+        val modelDataMethods = methods.filter { it.nameAsString == "getModelData" && it.parameters.size == 4 }
+        val modelDataRetyped = modelDataMethods
             .mapNotNull { (it.getParameter(0).type as? ClassOrInterfaceType)?.takeIf { t -> qualified(t) == GETTER } }
-        val helperRetyped = if (modelDataRetyped.isEmpty()) emptyList() else methods.filter { it.isPrivate && !it.isStatic }
+        val delegatedHooks = modelDataMethods.flatMap { md ->
+            val worldParam = md.getParameter(0).nameAsString
+            md.findAll(MethodCallExpr::class.java).filter { call ->
+                call.arguments.any { (it as? com.github.javaparser.ast.expr.NameExpr)?.nameAsString == worldParam }
+            }.map { it.nameAsString }
+        }.toSet()
+        val helperRetyped = if (modelDataRetyped.isEmpty()) emptyList() else methods
+            .filter { !it.isStatic && (it.isPrivate || (it.isAbstract && it.isProtected && it.nameAsString in delegatedHooks)) }
             .flatMap { it.parameters }
             .mapNotNull { (it.type as? ClassOrInterfaceType)?.takeIf { t -> qualified(t) == GETTER } }
         val nestedRetyped = if (modelDataRetyped.isEmpty() || owner == null) emptyList() else {
@@ -1499,7 +1509,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             project.resolve("src/main/resources/assets/$modId/modporter/cutout-contract.json") to buildJsonObject {
                 put("version", 1); put("runtime", "$pkg.LegacyCutoutSprites"); put("source", "$modId:modporter_cutout_copies")
             }.toString() + "\n")
-        val flatView = if (createBlockConsumers.flatView()) mapOf(
+        val flatView = if (legacyBlockConsumers.flatView()) mapOf(
             project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyFlatBlockView.java") to template("LegacyFlatBlockView").replace("@PACKAGE@", pkg)
         ) else emptyMap()
         if (!used) return scenes + cutout + flatView
@@ -1528,8 +1538,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             var text = template(name).replace("@PACKAGE@", pkg).replace("@RENDER_PACKAGE@", render).replace("@MODID@", mod ?: owner)
                 .replace("@LEGACY_COPIES@", (used && registry).toString())
                 .replace("@VANILLA_LAYERS@", vanillaLayers).replace("@OWN_LAYERS@", own)
-            if (name == "LegacyRenderTypes") text = text.replace("@CUTOUT_PIPELINE@", if (createSnapshot.matches(project))
-                "com.simibubi.create.foundation.render.RenderTypes.LEGACY_CUTOUT_BLOCK" else "RenderPipelines.CUTOUT_BLOCK")
+            if (name == "LegacyRenderTypes") text = text.replace("@CUTOUT_PIPELINE@", cutoutPipeline ?: "RenderPipelines.CUTOUT_BLOCK")
             if (name == "LegacyBakedModels") text = text.replace("@ITEM_MODELS@", itemModels().entries.joinToString(",\n        ") { (id, hint) -> "\"$id\", \"$hint\"" })
             if (name == "LegacyGeometries") text = text.replace("@GEOMETRY_HINTS@", hints.entries.joinToString(",\n        ") { (id, hint) -> "\"$id\", \"$hint\"" })
                 .replace("@GEOMETRY_DEPENDENCIES@", geometryDependencies.entries.joinToString(",\n        ") { (type, ids) -> "\"$type\", \"${ids.joinToString(" ")}\"" })

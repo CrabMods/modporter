@@ -31,7 +31,7 @@ internal class Neo2612EntityMixinContracts(
     private val project: Path,
     units: List<CompilationUnit>,
     private val mixins: Neo2612GeneratedMixins,
-    private val skipCreateSkyhook: Boolean = false
+    private val skipSkyhook: Boolean = false
 ) {
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private val notes = linkedSetOf<ReportNote>()
@@ -321,9 +321,24 @@ internal class Neo2612EntityMixinContracts(
         else -> false
     }
 
+    private fun isSkyhookHumanoidMixin(type: ClassOrInterfaceDeclaration): Boolean {
+        val isHumanoidMixin = type.annotations.any { annotation ->
+            qualified(annotation) == "org.spongepowered.asm.mixin.Mixin" &&
+                annotation.findAll(ClassExpr::class.java).any {
+                    runCatching { it.type.resolve().describe() == HUMANOID_MODEL }.getOrDefault(false)
+                }
+        }
+        if (!isHumanoidMixin) return false
+        return type.methods.any { method ->
+            method.annotations.any { qualified(it) == INJECT && injectTargets(it).any { t -> t.startsWith("setupAnim") } } &&
+                method.body.map { body ->
+                    body.findAll(MethodCallExpr::class.java).any { c -> c.nameAsString in setOf("beforeSetupAnim", "afterSetupAnim") }
+                }.orElse(false)
+        }
+    }
+
     private fun planHumanoidSetupAnim(unit: CompilationUnit, type: ClassOrInterfaceDeclaration, avatarState: Boolean = false) {
-        val whereType = type.fullyQualifiedName.orElse(type.nameAsString)
-        if (skipCreateSkyhook && whereType == "com.simibubi.create.foundation.mixin.client.HumanoidModelMixin") return
+        if (skipSkyhook && isSkyhookHumanoidMixin(type)) return
 
         val matches = mutableListOf<Triple<MethodDeclaration, AnnotationExpr, String>>()
         for (method in type.methods) {
@@ -366,7 +381,7 @@ internal class Neo2612EntityMixinContracts(
         if (matches.isEmpty()) return
 
         require(supportOwner != null && modId != null) {
-            "HumanoidModel#setupAnim mixin transport needs a mod id and support package: $whereType"
+            "HumanoidModel#setupAnim mixin transport needs a mod id and support package: ${type.nameAsString}"
         }
         setupAnimUsed = true
         for ((method, annotation, point) in matches) {

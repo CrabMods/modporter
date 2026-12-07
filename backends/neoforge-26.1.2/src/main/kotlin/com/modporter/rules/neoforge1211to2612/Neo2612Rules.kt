@@ -45,14 +45,14 @@ object Neo2612Rules {
                 linked = Neo2612LinkedClientContracts(options.portCandidates, context.target.coordinate) { symbols.modules },
                 staticFields = staticFields, equipmentAssets = equipment, dimensionTypes = dimensionTypes, cutoutAtlas = cutoutAtlas, legacyGeometry = legacyGeometry,
                 hasCutoutAtlasConsumer = true, gameRuleFunctions = gameRuleFunctions, sourceModules = { symbols.modules }, libraryReplicas = Neo2612LibraryReplicas({ symbols.modules }), spawnEggs = spawnEggs,
-                targetPonderPinned = dependencyEvidence.selectsUpstream(Neo2612CreateSourceSnapshot.PONDER_MODULE, Neo2612CreateSourceSnapshot.TARGET_PONDER),
-                targetFtbTrainMapPinned = dependencyEvidence.selectsUpstream(Neo2612CreateTrainMapOverlay.FTB_CHUNKS, Neo2612CreateTrainMapOverlay.TARGET_CHUNKS) &&
-                    dependencyEvidence.selectsUpstream(Neo2612CreateTrainMapOverlay.FTB_LIBRARY, Neo2612CreateTrainMapOverlay.TARGET_LIBRARY),
-                targetComputerDetailsPinned = dependencyEvidence.selectsUpstream(Neo2612CreateComputerDetails.SOURCE_API,
-                    Neo2612CreateComputerDetails.TARGET_API),
+                targetPonderPinned = dependencyEvidence.selectsUpstream(Neo2612LibraryApiSurfaces.PONDER_MODULE, Neo2612LibraryApiSurfaces.TARGET_PONDER),
+                targetFtbPinned = dependencyEvidence.selectsUpstream(Neo2612FtbMapOverlay.FTB_CHUNKS, Neo2612FtbMapOverlay.TARGET_CHUNKS) &&
+                    dependencyEvidence.selectsUpstream(Neo2612FtbMapOverlay.FTB_LIBRARY, Neo2612FtbMapOverlay.TARGET_LIBRARY),
+                targetComputerDetailsPinned = dependencyEvidence.selectsUpstream(Neo2612ComputerDetails.SOURCE_API,
+                    Neo2612ComputerDetails.TARGET_API),
                 targetXaeroWorldMapPinned = dependencyEvidence.selectsUpstream(Neo2612XaeroWorldMap.MODULE, Neo2612XaeroWorldMap.TARGET),
-                targetFlywheelModelsPinned = dependencyEvidence.selectsUpstream(Neo2612CreateFlywheelModels.SOURCE_API,
-                    Neo2612CreateFlywheelModels.TARGET_API)),
+                targetFlywheelModelsPinned = dependencyEvidence.selectsUpstream(Neo2612FlywheelModels.SOURCE_API,
+                    Neo2612FlywheelModels.TARGET_API)),
             // Same order as the API pass and after it: annotation uses of removed 1.21.1 annotation types.
             Neo2612RemovedAnnotationsPass(),
             Neo2612AccessTransformerPass(sourceArtifacts = { symbols.artifacts }, widenings = widenings),

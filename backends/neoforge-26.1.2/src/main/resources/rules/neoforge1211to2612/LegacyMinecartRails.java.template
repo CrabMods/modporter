@@ -2,8 +2,6 @@
 package @PACKAGE@;
 
 import java.util.Objects;
-import com.simibubi.create.content.redstone.rail.ControllerRailBlock;
-import com.simibubi.create.content.contraptions.mounted.CartAssemblerBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
@@ -84,7 +82,6 @@ public final class LegacyMinecartRails {
     }
 
     public static void onPass(AbstractMinecart cart, ServerLevel level, BlockPos pos, BlockState state) {
-        if (state.getBlock() instanceof ControllerRailBlock rail) rail.onMinecartPass(state, level, pos, cart);
-        else if (state.getBlock() instanceof CartAssemblerBlock assembler) assembler.onMinecartPass(state, level, pos, cart);
+@ON_PASS_BODY@
     }
 }

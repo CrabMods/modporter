@@ -5,49 +5,54 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import java.nio.file.Path
 
 /** Copycat connectivity uses a light view and reads model data from the backing client level. */
 internal object Neo2612CopycatAppearance {
-    private const val COPYCAT = "com.simibubi.create.content.decoration.copycat"
-    private const val LEGACY = "com.modporter.generated.create.compat"
     private const val OLD_VIEW = "net.minecraft.world.level.BlockAndTintGetter"
     private const val LIGHT_VIEW = "net.minecraft.world.level.BlockAndLightGetter"
     private const val OLD_REGION = "net.minecraft.client.renderer.chunk.RenderChunkRegion"
     private const val NEW_REGION = "net.minecraft.client.renderer.chunk.RenderSectionRegion"
     private const val CLIENT_LEVEL = "net.minecraft.client.multiplayer.ClientLevel"
-    const val BLOCK = "$COPYCAT.CopycatBlock"
 
-    fun plan(unit: CompilationUnit, pinned: () -> Boolean): List<() -> Unit> {
+    fun isCopycatBlock(owner: ClassOrInterfaceDeclaration): Boolean =
+        owner.getMethodsByName("isIgnoredConnectivitySide").size == 1 &&
+            owner.getMethodsByName("canConnectTexturesToward").size == 1
+
+    fun plan(unit: CompilationUnit, project: Path? = null): List<() -> Unit> {
         val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
-        val name = owner.fullyQualifiedName.orElse(null)
-        if (name !in setOf(BLOCK, "$COPYCAT.CopycatPanelBlock", "$COPYCAT.CopycatStepBlock",
-                "$LEGACY.LegacyModelDataManagers", "$LEGACY.LegacyRenderChunkRegionView",
-                "$LEGACY.mixin.LegacyRenderChunkRegionAccessor") || !pinned()) return emptyList()
-        return when (name) {
-            "$LEGACY.LegacyModelDataManagers" -> listOf(manager(owner))
-            "$LEGACY.LegacyRenderChunkRegionView" -> listOf(backingLevel(owner))
-            "$LEGACY.mixin.LegacyRenderChunkRegionAccessor" -> listOf(accessor(owner))
-            else -> listOf(block(owner, unit))
+        val name = owner.fullyQualifiedName.orElse(null) ?: return emptyList()
+        val modId = project?.let {
+            runCatching { Neo2612Datagen().modId(it) }.getOrNull() ?: Neo2612ModMetadata.supportOwner(it)
+        } ?: return emptyList()
+        val compatPrefix = "com.modporter.generated.$modId.compat"
+        return when {
+            name == "$compatPrefix.LegacyModelDataManagers" -> listOf(manager(owner))
+            name == "$compatPrefix.LegacyRenderChunkRegionView" -> listOf(backingLevel(owner))
+            name == "$compatPrefix.mixin.LegacyRenderChunkRegionAccessor" -> listOf(accessor(owner))
+            isCopycatBlock(owner) -> listOf(block(owner, unit, modId))
+            else -> emptyList()
         }
     }
 
-    private fun block(owner: ClassOrInterfaceDeclaration, unit: CompilationUnit): () -> Unit {
+    private fun block(owner: ClassOrInterfaceDeclaration, unit: CompilationUnit, modId: String): () -> Unit {
         val methods = owner.getMethodsByName("isIgnoredConnectivitySide") + owner.getMethodsByName("canConnectTexturesToward")
         require(methods.size == 2) { "Copycat connectivity declarations changed: ${owner.nameAsString}" }
         val views = methods.map { it.getParameter(0) } + owner.getMethodsByName("getAppearance").map { it.getParameter(1) }
         require(views.all { it.type.resolve().describe() == OLD_VIEW }) { "Copycat connectivity view changed: ${owner.nameAsString}" }
         val enchantPower = owner.getMethodsByName("getEnchantPowerBonus").singleOrNull()
         val enchantPowerBody = enchantPower?.let { method ->
-            require(owner.fullyQualifiedName.orElseThrow() == BLOCK &&
+            if (method.parameters.size == 3 &&
                 method.getParameter(1).type.resolve().describe() == "net.minecraft.world.level.LevelReader" &&
-                method.body.orElseThrow().statements.single().toString() ==
-                    "return getMaterial(level, pos).getEnchantPowerBonus(level, pos);")
-            StaticJavaParser.parseBlock("""
-                {
-                    BlockState material = getMaterial(level, pos);
-                    return material.getBlock().getEnchantPowerBonus(material, level, pos);
-                }
-            """.trimIndent())
+                method.body.orElse(null)?.statements?.singleOrNull()?.toString() ==
+                    "return getMaterial(level, pos).getEnchantPowerBonus(level, pos);") {
+                StaticJavaParser.parseBlock("""
+                    {
+                        BlockState material = getMaterial(level, pos);
+                        return material.getBlock().getEnchantPowerBonus(material, level, pos);
+                    }
+                """.trimIndent())
+            } else null
         }
         val tint = owner.getMembers().filterIsInstance<ClassOrInterfaceDeclaration>()
             .singleOrNull { it.nameAsString == "WrappedBlockColor" }?.let { wrapper ->
@@ -60,12 +65,12 @@ internal object Neo2612CopycatAppearance {
         return {
             tint?.let { lookup ->
                 val colors = lookup.scope.orElseThrow()
-                lookup.setScope(StaticJavaParser.parseExpression("com.modporter.generated.create.v2612.client.LegacyBlockTints"))
+                lookup.setScope(StaticJavaParser.parseExpression("com.modporter.generated.$modId.v2612.client.LegacyBlockTints"))
                 lookup.setName("colorInWorld").arguments.addFirst(colors)
             }
-            if (enchantPower != null) {
+            if (enchantPower != null && enchantPowerBody != null) {
                 enchantPower.getParameter(1).setType("BlockGetter")
-                enchantPower.setBody(requireNotNull(enchantPowerBody))
+                enchantPower.setBody(enchantPowerBody)
             }
             views.forEach { it.setType(LIGHT_VIEW) }
             if (unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).none {

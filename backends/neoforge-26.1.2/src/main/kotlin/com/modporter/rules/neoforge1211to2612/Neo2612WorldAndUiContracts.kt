@@ -27,7 +27,6 @@ import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
-import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
@@ -80,30 +79,7 @@ internal object Neo2612WorldAndUiContracts {
     private const val BLOCK_POS = "net.minecraft.core.BlockPos"
     private const val BLOCK_STATE_SIMPLE_FQN = "net.minecraft.world.level.block.state.BlockState"
     private const val WATER_EVAPORATES = "net.minecraft.world.attribute.EnvironmentAttributes.WATER_EVAPORATES"
-    private const val OPEN_ENDED_PIPE = "com.simibubi.create.content.fluids.OpenEndedPipe"
-    private const val FLOW_SOURCE = "com.simibubi.create.content.fluids.FlowSource"
-    private const val CREATE_FLUID_INGREDIENT = "com.simibubi.create.foundation.fluid.FluidIngredient"
-    private const val SIZED_FLUID_INGREDIENT = "net.neoforged.neoforge.fluids.crafting.SizedFluidIngredient"
-    private const val PROCESSING_RECIPE = "com.simibubi.create.content.processing.recipe.ProcessingRecipe"
-    private const val BLOCK_CAPABILITY_CACHE = "net.neoforged.neoforge.capabilities.BlockCapabilityCache"
-    private const val CREATE_CAPABILITY_PROVIDER = "com.simibubi.create.foundation.ICapabilityProvider"
-    private const val CREATE_LAZY_OPTIONAL = "com.modporter.generated.create.compat.LazyOptional"
-    private const val HOLDER_LOOKUP_PROVIDER = "net.minecraft.core.HolderLookup.Provider"
 
-    private val CREATE_RELOAD_OWNERS = setOf(
-        "com.simibubi.create.foundation.events.ClientEvents",
-        "com.simibubi.create.foundation.events.CommonEvents"
-    )
-    private val CREATE_CHAT_OWNERS = setOf(
-        "com.simibubi.create.CreateClient",
-        "com.simibubi.create.infrastructure.command.DumpRailwaysCommand",
-        "com.simibubi.create.content.schematics.cannon.MaterialChecklist"
-    )
-    private val CREATE_DIMENSION_OWNERS = setOf(
-        "com.simibubi.create.foundation.utility.BlockHelper",
-        "com.simibubi.create.content.fluids.OpenEndedPipe",
-        "com.simibubi.create.content.fluids.transfer.FluidFillingBehaviour"
-    )
     private val FLUID_TYPE_GETTER_METHODS = mapOf(
         "getLightLevel" to 1,
         "getDensity" to 1,
@@ -131,16 +107,6 @@ internal object Neo2612WorldAndUiContracts {
         BLOCK_STATE,
         CHUNK_MAP,
         MIXIN,
-        OPEN_ENDED_PIPE,
-        FLOW_SOURCE,
-        CREATE_FLUID_INGREDIENT,
-        SIZED_FLUID_INGREDIENT,
-        PROCESSING_RECIPE,
-        BLOCK_CAPABILITY_CACHE,
-        CREATE_CAPABILITY_PROVIDER,
-        "getFluidIngredients",
-        "manageSource",
-        "provideHandler",
         "net.minecraft.world.level.FoliageColor",
         "getDefaultColor",
         "getEvergreenColor",
@@ -168,20 +134,17 @@ internal object Neo2612WorldAndUiContracts {
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
-        val primaryFqn = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse("")
-        val primarySimple = unit.primaryType.map { it.nameAsString }.orElse("")
-        reloadListeners(project, unit, primaryFqn, types, actions)
-        chatEvents(unit, primaryFqn, actions)
+        reloadListeners(project, unit, types, actions)
+        chatEvents(unit, actions)
         clientTooltipComponents(unit, actions)
         fluidTypes(unit, actions)
         flowingFluids(unit, actions)
         bucketUsers(unit, actions)
-        ultraWarm(unit, primaryFqn, types, actions)
-        entityHooks(unit, primaryFqn, primarySimple, types, actions)
+        ultraWarm(unit, types, actions)
+        entityHooks(unit, types, actions)
         stateOffsets(unit, types, actions)
         entityMixinHooks(unit, types, actions)
         chunkMapInvokers(unit, types, actions)
-        createPortInterop(unit, types, actions)
         foliageColors(unit, types, actions)
         addParticleCalls(unit, types, actions)
         cauldronInteractions(unit, types, actions)
@@ -223,12 +186,27 @@ internal object Neo2612WorldAndUiContracts {
                     if (scope !is NameExpr && scope !is FieldAccessExpr) continue
                     val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() ?: continue
                     if (owner != "net.minecraft.client.particle.Particle") continue
+                    val scopeRef = runCatching { Neo2612Resolution.type(scope, types).asReferenceType() }.getOrNull()
+                    if (scopeRef != null) {
+                        val isSingleQuad = scopeRef.qualifiedName == "net.minecraft.client.particle.SingleQuadParticle" ||
+                            scopeRef.allAncestors.any { it.qualifiedName == "net.minecraft.client.particle.SingleQuadParticle" }
+                        val directLegacySubclass = (scopeRef.typeDeclaration.orElse(null)?.toAst()?.orElse(null) as? ClassOrInterfaceDeclaration)
+                            ?.extendedTypes?.any { ext ->
+                                runCatching { ext.resolve().asReferenceType().qualifiedName == "net.minecraft.client.particle.Particle" }.getOrDefault(false)
+                            } == true
+                        if (isSingleQuad || directLegacySubclass) continue
+                    }
                     val varName = uniqueName(usedNames(stmt), "modporterQuad")
                     actions += stmt to {
                         val jp = com.github.javaparser.JavaParser(
                             com.github.javaparser.ParserConfiguration().setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_21)
                         )
-                        val ifStmt = jp.parseStatement("if (${scope.clone()} instanceof net.minecraft.client.particle.SingleQuadParticle $varName) ;").result.orElseThrow().asIfStmt()
+                        val checkExpr = if (scopeRef == null || scopeRef.qualifiedName == "net.minecraft.client.particle.Particle") {
+                            scope.clone().toString()
+                        } else {
+                            "((net.minecraft.client.particle.Particle) ${scope.clone()})"
+                        }
+                        val ifStmt = jp.parseStatement("if ($checkExpr instanceof net.minecraft.client.particle.SingleQuadParticle $varName) ;").result.orElseThrow().asIfStmt()
                         val bodyCall = MethodCallExpr(NameExpr(varName), "setColor", com.github.javaparser.ast.NodeList(call.arguments.map { it.clone() }))
                         ifStmt.setThenStmt(ExpressionStmt(bodyCall))
                         stmt.replace(ifStmt)
@@ -263,9 +241,8 @@ internal object Neo2612WorldAndUiContracts {
         ReloadSpec(ADD_CLIENT_RELOAD_SOURCE, ADD_CLIENT_RELOAD_TARGET, "registerReloadListener")
     )
 
-    private fun reloadListeners(project: Path, unit: CompilationUnit, ownerFqn: String, types: TypeSolver,
+    private fun reloadListeners(project: Path, unit: CompilationUnit, types: TypeSolver,
                                 actions: MutableList<Pair<Node, () -> Unit>>) {
-        if (ownerFqn in CREATE_RELOAD_OWNERS) return
         val modId = Neo2612ModMetadata.supportOwner(project) ?: "modporter"
         val replacedEventTypes = mutableSetOf<String>()
         val extraEventTypeEdits = mutableListOf<Pair<ClassOrInterfaceType, (ClassOrInterfaceType) -> com.github.javaparser.ast.type.Type>>()
@@ -395,8 +372,7 @@ internal object Neo2612WorldAndUiContracts {
         return snake.ifEmpty { "listener_$ordinal" }
     }
 
-    private fun chatEvents(unit: CompilationUnit, ownerFqn: String, actions: MutableList<Pair<Node, () -> Unit>>) {
-        if (ownerFqn in CREATE_CHAT_OWNERS) return
+    private fun chatEvents(unit: CompilationUnit, actions: MutableList<Pair<Node, () -> Unit>>) {
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
             if (creation.arguments.size != 2 || creation.anonymousClassBody.isPresent) continue
             val simple = creation.type.nameAsString
@@ -419,9 +395,21 @@ internal object Neo2612WorldAndUiContracts {
                 CLICK_EVENT to "CHANGE_PAGE" -> "$CLICK_EVENT.ChangePage"
                 CLICK_EVENT to "COPY_TO_CLIPBOARD" -> "$CLICK_EVENT.CopyToClipboard"
                 HOVER_EVENT to "SHOW_TEXT" -> "$HOVER_EVENT.ShowText"
+                HOVER_EVENT to "SHOW_ITEM" -> "$HOVER_EVENT.ShowItem"
                 else -> continue
             }
             val payload = creation.getArgument(1)
+            val stackInfo = if (recordName == "$HOVER_EVENT.ShowItem") {
+                val info = payload as? ObjectCreationExpr ?: continue
+                val infoResolved = runCatching { info.resolve() }.getOrNull() ?: continue
+                if (infoResolved.declaringType().qualifiedName != "$HOVER_EVENT.ItemStackInfo" ||
+                    infoResolved.numberOfParams != 1 ||
+                    runCatching { infoResolved.getParam(0).type.describe() }.getOrNull() != ITEM_STACK
+                ) {
+                    continue
+                }
+                info
+            } else null
             val payloadType = runCatching { payload.calculateResolvedType().describe() }.getOrNull()
             actions += creation to {
                 val cloned = payload.clone()
@@ -430,6 +418,10 @@ internal object Neo2612WorldAndUiContracts {
                     else MethodCallExpr(StaticJavaParser.parseExpression("java.net.URI"), "create").addArgument(cloned)
                     "$CLICK_EVENT.ChangePage" -> if (payloadType == "int" || payloadType == "java.lang.Integer") cloned
                     else MethodCallExpr(StaticJavaParser.parseExpression("java.lang.Integer"), "parseInt").addArgument(cloned)
+                    "$HOVER_EVENT.ShowItem" -> MethodCallExpr(
+                        StaticJavaParser.parseExpression("net.minecraft.world.item.ItemStackTemplate"),
+                        "fromNonEmptyStack"
+                    ).addArgument(requireNotNull(stackInfo).getArgument(0).clone())
                     else -> cloned
                 }
                 creation.setType(recordName)
@@ -573,8 +565,7 @@ internal object Neo2612WorldAndUiContracts {
         }
     }
 
-    private fun ultraWarm(unit: CompilationUnit, ownerFqn: String, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
-        if (ownerFqn in CREATE_DIMENSION_OWNERS) return
+    private fun ultraWarm(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "ultraWarm" || call.arguments.isNotEmpty()) continue
             val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
@@ -582,7 +573,9 @@ internal object Neo2612WorldAndUiContracts {
             val dimCall = call.scope.orElse(null) as? MethodCallExpr ?: continue
             if (dimCall.nameAsString != "dimensionType" || dimCall.arguments.isNotEmpty()) continue
             val levelExpr = dimCall.scope.orElse(null) ?: continue
-            val posExpr = enclosingPosExpression(call, entityFallback = null) ?: "$BLOCK_POS.ZERO"
+            val posExpr = call.findAncestor(MethodDeclaration::class.java).orElse(null)?.let {
+                inferBlockPosForLevel(it, call, levelExpr)
+            } ?: enclosingPosExpression(call, entityFallback = null) ?: "$BLOCK_POS.ZERO"
             actions += call to {
                 val envCall = MethodCallExpr(levelExpr.clone(), "environmentAttributes")
                 val replacement = MethodCallExpr(envCall, "getValue")
@@ -593,10 +586,48 @@ internal object Neo2612WorldAndUiContracts {
         }
     }
 
-    private fun entityHooks(unit: CompilationUnit, ownerFqn: String, ownerSimple: String, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
-        val skipEyeFluid = ownerFqn == "com.simibubi.create.content.equipment.armor.RemainingAirOverlay"
+    private fun inferBlockPosForLevel(method: MethodDeclaration, call: MethodCallExpr, level: Expression): String? {
+        val body = method.body.orElse(null) ?: return null
+        val enclosingClass = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+        val inScope = mutableSetOf<String>()
+        method.parameters.forEach { p ->
+            if (describe(p.type) == BLOCK_POS) inScope += p.nameAsString
+        }
+        enclosingClass?.fields?.forEach { f ->
+            f.variables.forEach { v ->
+                if (describe(v.type) == BLOCK_POS) inScope += v.nameAsString
+            }
+        }
+        val callPos = call.begin.orElse(null)
+        body.findAll(VariableDeclarator::class.java).forEach { v ->
+            val vPos = v.begin.orElse(null)
+            if (callPos != null && vPos != null && (vPos.line < callPos.line || (vPos.line == callPos.line && vPos.column < callPos.column)) &&
+                describe(v.type) == BLOCK_POS) {
+                var block: Node? = v.findAncestor(BlockStmt::class.java).orElse(null)
+                while (block != null && block !== body) {
+                    if (block.isAncestorOf(call)) break
+                    block = block.parentNode.orElse(null)
+                }
+                if (block != null && block.isAncestorOf(call)) inScope += v.nameAsString
+            }
+        }
+        val levelText = level.toString()
+        val levelMethods = setOf("getBlockState", "getFluidState", "getBlockEntity", "isLoaded", "setBlock")
+        val usedPositions = body.findAll(MethodCallExpr::class.java).mapNotNull { m ->
+            if (m.nameAsString in levelMethods && m.scope.orElse(null)?.toString() == levelText && m.arguments.isNotEmpty()) {
+                val arg = m.getArgument(0) as? NameExpr
+                arg?.nameAsString?.takeIf { it in inScope }
+            } else null
+        }.distinct()
+        return usedPositions.singleOrNull() ?: inScope.singleOrNull()
+    }
+
+    private fun entityHooks(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
         for (call in unit.findAll(MethodCallExpr::class.java)) {
-            if (!skipEyeFluid && call.nameAsString == "getEyeInFluidType" && call.arguments.isEmpty()) {
+            val passedToCanDrown = (call.parentNode.orElse(null) as? MethodCallExpr)?.let { p ->
+                p.nameAsString == "canDrownInFluidType" && p.arguments.any { it === call }
+            } == true
+            if (!passedToCanDrown && call.nameAsString == "getEyeInFluidType" && call.arguments.isEmpty()) {
                 val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
                 if (owner == ENTITY || owner == I_ENTITY_EXTENSION) {
                     actions += call to { call.setName("getFirstEyeInFluidType") }
@@ -613,12 +644,12 @@ internal object Neo2612WorldAndUiContracts {
                 call.addArgument(StaticJavaParser.parseExpression(posExpr))
             }
         }
-        if (ownerSimple == "ShadowSteelItem") return
         for (field in unit.findAll(FieldAccessExpr::class.java)) {
             if (field.nameAsString != "fallDistance") continue
             val resolved = runCatching { Neo2612Resolution.field(field, types) }.getOrNull() ?: continue
             if (!resolved.isField || resolved.asField().declaringType().qualifiedName != ENTITY) continue
             val parent = field.parentNode.orElse(null)
+            if (parent is CastExpr && parent.typeAsString == "float") continue
             if (parent is AssignExpr && parent.target === field) continue
             if (parent is UnaryExpr && parent.operator in setOf(
                     UnaryExpr.Operator.PREFIX_INCREMENT,
@@ -752,191 +783,6 @@ internal object Neo2612WorldAndUiContracts {
         val accessor = method.getAnnotationByName("Accessor").orElse(null) ?: return false
         val value = (annotationMember(accessor, "value") as? StringLiteralExpr)?.asString() ?: return false
         return value == "visibleChunkMap"
-    }
-
-    private fun createPortInterop(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
-        var rewroteFluidType = false
-        for (call in unit.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString == "fromNBT" && call.arguments.size == 3) {
-                val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
-                if (resolved != null && resolved.declaringType().qualifiedName == OPEN_ENDED_PIPE && resolved.numberOfParams == 3) {
-                    val p1 = runCatching { resolved.getParam(1).type.describe() }.getOrNull()
-                    val p2 = runCatching { resolved.getParam(2).type.describe() }.getOrNull()
-                    val arg2Type = runCatching { call.getArgument(2).calculateResolvedType().describe() }.getOrNull()
-                    if (isHolderLookupProvider(p1) && p2 == BLOCK_POS && isHolderLookupProviderExpr(call.getArgument(1), types) && arg2Type == BLOCK_POS) {
-                        actions += call to {
-                            val registries = call.getArgument(1).clone()
-                            val pos = call.getArgument(2).clone()
-                            call.setArgument(1, pos)
-                            call.setArgument(2, registries)
-                        }
-                    }
-                }
-            }
-            if (call.nameAsString == "manageSource" && call.arguments.size == 2) {
-                val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
-                val owner = resolved?.declaringType()?.qualifiedName
-                if ((owner == OPEN_ENDED_PIPE || owner == FLOW_SOURCE) && resolved.numberOfParams == 2) {
-                    actions += call to { call.getArgument(1).remove() }
-                }
-            }
-            if (call.nameAsString == "getCapability" && call.arguments.isEmpty() && call.scope.isPresent) {
-                val receiver = call.scope.get()
-                val receiverType = runCatching { receiver.calculateResolvedType().describe() }.getOrNull()
-                val methodOwner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
-                val fromCreateCall = receiverType?.startsWith(CREATE_LAZY_OPTIONAL) == true ||
-                    methodOwner?.startsWith(CREATE_LAZY_OPTIONAL) == true ||
-                    receiverType?.startsWith(CREATE_CAPABILITY_PROVIDER) == true ||
-                    methodOwner == CREATE_CAPABILITY_PROVIDER ||
-                    ((receiverType?.startsWith(BLOCK_CAPABILITY_CACHE) == true || methodOwner == BLOCK_CAPABILITY_CACHE || methodOwner == null) &&
-                        isCreateCallResult(receiver, types, mutableSetOf()))
-                if (fromCreateCall) {
-                    actions += call to {
-                        call.setName("orElse")
-                        call.addArgument(StaticJavaParser.parseExpression("null"))
-                    }
-                }
-            }
-            if (call.nameAsString == "amount" && call.arguments.isEmpty() && call.scope.isPresent) {
-                val receiver = call.scope.get()
-                val receiverType = runCatching { receiver.calculateResolvedType().describe() }.getOrNull()
-                val methodOwner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
-                val isDirectCreateFluid = receiverType == CREATE_FLUID_INGREDIENT || methodOwner == CREATE_FLUID_INGREDIENT
-                val isSizedFromCreate = (receiverType == SIZED_FLUID_INGREDIENT || methodOwner == SIZED_FLUID_INGREDIENT || methodOwner == null) &&
-                    isCreateFluidIngredientElement(receiver, types, mutableSetOf())
-                if (isDirectCreateFluid || isSizedFromCreate) {
-                    actions += call to { call.setName("getRequiredAmount") }
-                }
-            }
-        }
-        for (decl in unit.findAll(VariableDeclarator::class.java)) {
-            val loop = enclosingForEachHeader(decl)
-            val fromCreate = if (loop != null) {
-                isCreateFluidIngredientCollection(loop.iterable, types, mutableSetOf())
-            } else {
-                val init = decl.initializer.orElse(null) ?: continue
-                isCreateFluidIngredientElement(init, types, mutableSetOf()) ||
-                    isCreateFluidIngredientCollection(init, types, mutableSetOf())
-            }
-            if (!fromCreate) continue
-            for (typeNode in decl.type.findAll(ClassOrInterfaceType::class.java)) {
-                val fqn = describe(typeNode)
-                if (fqn == SIZED_FLUID_INGREDIENT) {
-                    rewroteFluidType = true
-                    actions += typeNode to {
-                        typeNode.replace(StaticJavaParser.parseClassOrInterfaceType("FluidIngredient"))
-                        if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == CREATE_FLUID_INGREDIENT }) {
-                            unit.addImport(CREATE_FLUID_INGREDIENT)
-                        }
-                    }
-                }
-            }
-        }
-        if (rewroteFluidType) actions += unit to {
-            val stillUsesSized = unit.findAll(ClassOrInterfaceType::class.java).any { describe(it) == SIZED_FLUID_INGREDIENT }
-            if (!stillUsesSized) {
-                unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == SIZED_FLUID_INGREDIENT }.forEach { it.remove() }
-            }
-        }
-    }
-
-    private fun isHolderLookupProvider(name: String?): Boolean =
-        name == HOLDER_LOOKUP_PROVIDER || name == "net.minecraft.core.HolderLookup\$Provider"
-
-    private fun isHolderLookupProviderExpr(expr: Expression, types: TypeSolver): Boolean {
-        val resolved = runCatching { expr.calculateResolvedType() }.getOrNull()
-            ?: (unwrapExpr(expr) as? MethodCallExpr)?.let { call ->
-                runCatching { Neo2612Resolution.method(call, types).returnType }.getOrNull()
-            }
-            ?: return false
-        if (!resolved.isReferenceType) return false
-        val decl = resolved.asReferenceType().typeDeclaration.orElse(null) ?: return false
-        return decl.qualifiedName != BLOCK_POS && (
-            implementsOrExtends(decl, HOLDER_LOOKUP_PROVIDER) ||
-                decl.qualifiedName == "net.minecraft.core.RegistryAccess" ||
-                decl.qualifiedName == "net.minecraft.core.RegistryAccess.Frozen"
-            )
-    }
-
-    private fun unwrapExpr(expr: Expression): Expression = when (expr) {
-        is EnclosedExpr -> unwrapExpr(expr.inner)
-        is CastExpr -> unwrapExpr(expr.expression)
-        else -> expr
-    }
-
-    private fun isCreateCallResult(expr: Expression, types: TypeSolver, visited: MutableSet<String>): Boolean {
-        val inner = unwrapExpr(expr)
-        if (inner is MethodCallExpr) {
-            val owner = runCatching { Neo2612Resolution.method(inner, types).declaringType().qualifiedName }.getOrNull()
-            if (owner != null && owner.startsWith("com.simibubi.create.")) return true
-        }
-        if (inner is NameExpr) {
-            val name = inner.nameAsString
-            if (!visited.add(name)) return false
-            val decl = findLocalVariable(inner, name) ?: return false
-            val init = decl.initializer.orElse(null) ?: return false
-            return isCreateCallResult(init, types, visited)
-        }
-        return false
-    }
-
-    private fun isCreateFluidIngredientsCall(expr: Expression, types: TypeSolver): Boolean {
-        val inner = unwrapExpr(expr) as? MethodCallExpr ?: return false
-        if (inner.nameAsString != "getFluidIngredients" || inner.arguments.isNotEmpty()) return false
-        val resolved = runCatching { Neo2612Resolution.method(inner, types) }.getOrNull() ?: return false
-        return resolved.declaringType().qualifiedName.startsWith("com.simibubi.create.")
-    }
-
-    private fun isCreateFluidIngredientCollection(expr: Expression, types: TypeSolver, visited: MutableSet<String>): Boolean {
-        val inner = unwrapExpr(expr)
-        if (isCreateFluidIngredientsCall(inner, types)) return true
-        if (inner is NameExpr) {
-            val name = inner.nameAsString
-            if (!visited.add(name)) return false
-            val decl = findLocalVariable(inner, name) ?: return false
-            val init = decl.initializer.orElse(null) ?: return false
-            return isCreateFluidIngredientCollection(init, types, visited)
-        }
-        return false
-    }
-
-    private fun isCreateFluidIngredientElement(expr: Expression, types: TypeSolver, visited: MutableSet<String>): Boolean {
-        val inner = unwrapExpr(expr)
-        val resolved = runCatching { inner.calculateResolvedType().describe() }.getOrNull()
-        if (resolved == CREATE_FLUID_INGREDIENT) return true
-        if (inner is MethodCallExpr && inner.nameAsString in setOf("get", "getFirst", "getLast", "remove", "removeFirst")) {
-            val scope = inner.scope.orElse(null) ?: return false
-            if (isCreateFluidIngredientCollection(scope, types, visited)) return true
-        }
-        if (inner is ArrayAccessExpr && isCreateFluidIngredientCollection(inner.name, types, visited)) return true
-        if (inner is NameExpr) {
-            val name = inner.nameAsString
-            if (!visited.add(name)) return false
-            val decl = findLocalVariable(inner, name) ?: return false
-            val loop = enclosingForEachHeader(decl)
-            if (loop != null && isCreateFluidIngredientCollection(loop.iterable, types, visited)) return true
-            val init = decl.initializer.orElse(null) ?: return false
-            return isCreateFluidIngredientElement(init, types, visited)
-        }
-        return false
-    }
-
-    private fun enclosingForEachHeader(decl: VariableDeclarator): ForEachStmt? {
-        val varExpr = decl.parentNode.orElse(null) ?: return null
-        val loop = varExpr.parentNode.orElse(null) as? ForEachStmt ?: return null
-        return loop.takeIf { it.variable === varExpr }
-    }
-
-    private fun findLocalVariable(anchor: Node, name: String): VariableDeclarator? {
-        val scope: Node = anchor.findAncestor(CallableDeclaration::class.java).orElse(null)
-            ?: anchor.findAncestor(BlockStmt::class.java).orElse(null)
-            ?: return null
-        return scope.findAll(VariableDeclarator::class.java).firstOrNull {
-            it.nameAsString == name &&
-                it.range.map { r -> r.begin }.orElse(null)?.let { pos ->
-                    anchor.range.map { ar -> ar.begin }.orElse(null)?.let { aPos -> pos.isBefore(aPos) } ?: true
-                } ?: true
-        }
     }
 
     private fun mixinTargets(type: ClassOrInterfaceDeclaration, types: TypeSolver): List<ResolvedReferenceTypeDeclaration> {

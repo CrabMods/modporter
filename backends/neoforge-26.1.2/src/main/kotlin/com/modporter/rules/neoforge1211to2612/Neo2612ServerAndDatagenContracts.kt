@@ -84,14 +84,15 @@ internal class Neo2612ServerAndDatagenContracts {
         project: Path,
         unit: CompilationUnit,
         types: TypeSolver,
-        reprints: MutableList<Expression> = mutableListOf()
+        reprints: MutableList<Expression> = mutableListOf(),
+        replaced: (MethodCallExpr) -> Boolean = { false }
     ): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
         val skipped: MutableSet<Node> = Collections.newSetFromMap(IdentityHashMap())
         val typeEdits = mutableListOf<Pair<ClassOrInterfaceType, (ClassOrInterfaceType) -> com.github.javaparser.ast.type.Type>>()
 
         planUnusedArmorItemImportCleanup(unit, actions)
-        planRecipeAndBuilderCompat(project, unit, types, skipped, actions)
+        planRecipeAndBuilderCompat(project, unit, types, skipped, actions, replaced)
         planBiomes(project, unit, types, skipped, typeEdits, actions)
         planAdvancementsAndPredicates(project, unit, types, skipped, typeEdits, actions, reprints)
         planLootProviderStaticPredicates(unit, types, actions)
@@ -223,7 +224,8 @@ internal class Neo2612ServerAndDatagenContracts {
         unit: CompilationUnit,
         types: TypeSolver,
         skipped: MutableSet<Node>,
-        actions: MutableList<Pair<Node, () -> Unit>>
+        actions: MutableList<Pair<Node, () -> Unit>>,
+        replaced: (MethodCallExpr) -> Boolean
     ) {
         // ShapedRecipePattern 4-arg ctor (int, int, NonNullList<Ingredient>, Optional<Data>)
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
@@ -432,6 +434,7 @@ internal class Neo2612ServerAndDatagenContracts {
             val name = call.nameAsString
             when (name) {
                 "getItems" -> {
+                    if (replaced(call)) continue
                     if (call.arguments.isNotEmpty()) continue
                     val scope = call.scope.orElse(null) ?: continue
                     val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
@@ -442,6 +445,7 @@ internal class Neo2612ServerAndDatagenContracts {
                     }
                 }
                 "of" -> {
+                    if (replaced(call)) continue
                     if (call.arguments.isEmpty()) continue
                     val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
                     if (resolved.declaringType().qualifiedName != INGREDIENT || !resolved.isStatic) continue
@@ -475,6 +479,7 @@ internal class Neo2612ServerAndDatagenContracts {
                     }
                 }
                 "getIngredients" -> {
+                    if (replaced(call)) continue
                     if (call.arguments.isNotEmpty()) continue
                     val scope = call.scope.orElse(null) ?: continue
                     if (scope is SuperExpr) continue
@@ -997,7 +1002,18 @@ internal class Neo2612ServerAndDatagenContracts {
             if (access.nameAsString == "TYPE") {
                 val scopeSolved = runCatching { access.scope.calculateResolvedType().describe() }.getOrNull()
                 if (scopeSolved == PACK_METADATA_SECTION) {
-                    actions += access to { access.setName("SERVER_TYPE") }
+                    val encMethod = access.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    val encClass = access.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    val packTypeParam = encMethod?.parameters?.singleOrNull { it.typeAsString.substringAfterLast('.') == "PackType" }?.nameAsString
+                    val packTypeField = encClass?.fields?.flatMap { it.variables }?.singleOrNull { it.typeAsString.substringAfterLast('.') == "PackType" }?.nameAsString
+                    val packTypeExpr = packTypeParam ?: packTypeField
+                    if (packTypeExpr != null) {
+                        actions += access to {
+                            access.replace(StaticJavaParser.parseExpression("${access.scope}.forPackType($packTypeExpr)"))
+                        }
+                    } else {
+                        actions += access to { access.setName("SERVER_TYPE") }
+                    }
                 }
             }
         }
@@ -1211,7 +1227,6 @@ internal class Neo2612ServerAndDatagenContracts {
         actions: MutableList<Pair<Node, () -> Unit>>
     ) {
         // ComplexItem -> Item and 1.21.1 -> 26.1.2 moved client/model classes
-        val isCreateDynamicPack = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse("") == "com.simibubi.create.foundation.pack.DynamicPack"
         val movedClasses = mapOf(
             COMPLEX_ITEM to ITEM,
             "net.minecraft.client.model.SkullModelBase" to "net.minecraft.client.model.object.skull.SkullModelBase",
@@ -1221,8 +1236,7 @@ internal class Neo2612ServerAndDatagenContracts {
             "net.minecraft.client.resources.PlayerSkin" to "net.minecraft.world.entity.player.PlayerSkin",
             "net.minecraft.client.gui.MapRenderer" to "net.minecraft.client.renderer.MapRenderer",
             "net.minecraft.client.renderer.blockentity.SignRenderer" to "net.minecraft.client.renderer.blockentity.StandingSignRenderer",
-            "net.minecraft.client.resources.metadata.animation.VillagerMetaDataSection" to "net.minecraft.client.resources.metadata.animation.VillagerMetadataSection"
-        ) + if (isCreateDynamicPack) emptyMap() else mapOf(
+            "net.minecraft.client.resources.metadata.animation.VillagerMetaDataSection" to "net.minecraft.client.resources.metadata.animation.VillagerMetadataSection",
             "net.minecraft.server.packs.metadata.MetadataSectionSerializer" to "net.minecraft.server.packs.metadata.MetadataSectionType"
         )
         val suppressedMapRendererImports = mutableSetOf<String>()
@@ -1421,7 +1435,7 @@ internal class Neo2612ServerAndDatagenContracts {
                 if (resolved.declaringType().qualifiedName == BLOCK_LOOT_SUB_PROVIDER) {
                     actions += c to { c.setScope(ThisExpr()) }
                 }
-            } else if (!isCreateDynamicPack && c.nameAsString == "getMetadataSectionName" && c.arguments.isEmpty()) {
+            } else if (c.nameAsString == "getMetadataSectionName" && c.arguments.isEmpty()) {
                 val resolved = runCatching { Neo2612Resolution.method(c, types).declaringType().qualifiedName }.getOrNull()
                 if (resolved in setOf("net.minecraft.server.packs.metadata.MetadataSectionSerializer", "net.minecraft.server.packs.metadata.MetadataSectionType")) {
                     actions += c to { c.setName("name") }
@@ -1571,7 +1585,14 @@ internal class Neo2612ServerAndDatagenContracts {
                             body.findAll(ExpressionStmt::class.java).filter { stmt ->
                                 val c = stmt.expression as? MethodCallExpr
                                 c != null && c.scope.orElse(null) is SuperExpr && c.nameAsString == superName
-                            }.toList().forEach { it.remove() }
+                            }.toList().forEach { stmt ->
+                                val c = stmt.expression as MethodCallExpr
+                                if (superName == "removeFromBlockToItemMap" && c.arguments.isNotEmpty()) {
+                                    stmt.replace(StaticJavaParser.parseStatement("${c.getArgument(0)}.remove(getBlock());"))
+                                } else {
+                                    stmt.remove()
+                                }
+                            }
                         }
                     }
                 }

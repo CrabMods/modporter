@@ -2,6 +2,8 @@ package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
 import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserClassDeclaration
 import java.io.DataInputStream
@@ -32,7 +34,7 @@ internal class Neo2612LinkedDatagenTypes(private val libraries: () -> List<Pair<
     private val owners = IdentityHashMap<CompilationUnit, Owner?>()
 
     /** The linked library whose replicas [unit] inherits or receives through proven data generator callbacks. */
-    fun owner(unit: CompilationUnit, createCallbacks: Boolean = false): Owner? {
+    fun owner(unit: CompilationUnit, includeCallbacks: Boolean = true): Owner? {
         if (owners.containsKey(unit)) return owners[unit]
         if (!usesGenerators(unit)) {
             owners[unit] = null
@@ -41,8 +43,8 @@ internal class Neo2612LinkedDatagenTypes(private val libraries: () -> List<Pair<
         val linked = libraries()
         val owner = if (linked.isEmpty()) null else {
             val reached = unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { !it.isInterface }
-                .mapNotNull { chainOwner(linked, it) }.toSet() +
-                if (createCallbacks) createCallbackOwners(unit, linked) else emptyList()
+                .mapNotNull { chainOwner(linked, it, hashSetOf()) }.toSet() +
+                if (includeCallbacks) callbackOwners(unit, linked) else emptySet()
             require(reached.size <= 1) {
                 "A source unit receives model-generator types from several linked libraries: ${reached.joinToString { "${it.id} (${it.jar.fileName})" }}"
             }
@@ -63,18 +65,32 @@ internal class Neo2612LinkedDatagenTypes(private val libraries: () -> List<Pair<
     private fun jarOf(linked: List<Pair<List<String>, Path>>, name: String) =
         linked.firstOrNull { (prefixes, _) -> prefixes.any { name.startsWith(it) } }?.second
 
-    /** The pinned Create source passes its model generators through Registrate, including inferred callbacks and overrides of source members that transport those types. */
-    private fun createCallbackOwners(unit: CompilationUnit, linked: List<Pair<List<String>, Path>>): List<Owner> {
-        val providers = unit.imports.map { it.nameAsString }.filter { it in CREATE_PROVIDERS }.toMutableSet()
-        if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) in CREATE_INFERRED_CALLBACKS) providers += CREATE_BLOCKSTATE_PROVIDER
-        return providers.mapNotNull { provider ->
-            if (jarOf(linked, provider) == null) null else requireNotNull(bytecodeOwner(linked, provider)) {
-                "Create's Registrate callback provider does not reach a linked model generator: $provider"
+    /** Resolve linked library providers reached via imports, inferred lambda callbacks, or receiver calls. */
+    private fun callbackOwners(unit: CompilationUnit, linked: List<Pair<List<String>, Path>>): Set<Owner> {
+        val result = linkedSetOf<Owner>()
+        fun recordType(qualifiedName: String) {
+            if (jarOf(linked, qualifiedName) != null) {
+                bytecodeOwner(linked, qualifiedName)?.let { result += it }
             }
         }
+        for (imported in unit.imports) {
+            if (!imported.isAsterisk && !imported.isStatic) recordType(imported.nameAsString)
+        }
+        for (lambda in unit.findAll(LambdaExpr::class.java)) {
+            for (param in lambda.parameters) {
+                val type = runCatching { param.resolve().type }.getOrNull() ?: continue
+                if (type.isReferenceType) recordType(type.asReferenceType().qualifiedName)
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            val scope = call.scope.orElse(null) ?: continue
+            val type = runCatching { scope.calculateResolvedType() }.getOrNull() ?: continue
+            if (type.isReferenceType) recordType(type.asReferenceType().qualifiedName)
+        }
+        return result
     }
 
-    private fun chainOwner(linked: List<Pair<List<String>, Path>>, type: ClassOrInterfaceDeclaration): Owner? {
+    private fun chainOwner(linked: List<Pair<List<String>, Path>>, type: ClassOrInterfaceDeclaration, visitedUnits: MutableSet<CompilationUnit>): Owner? {
         var declaration: ResolvedReferenceTypeDeclaration = runCatching { type.resolve() }.getOrElse {
             throw IllegalArgumentException("Cannot resolve ${type.nameAsString} to follow its superclass chain into linked libraries: ${it.message}")
         }
@@ -86,8 +102,19 @@ internal class Neo2612LinkedDatagenTypes(private val libraries: () -> List<Pair<
             val name = superclass.qualifiedName
             if (!seen.add(name)) return null
             if (jarOf(linked, name) != null || REPLICA.matches(name)) return bytecodeOwner(linked, name)
-            // Only the project's own source classes are followed further; any other class is a platform type.
-            declaration = superclass.typeDeclaration.orElse(null) as? JavaParserClassDeclaration ?: return null
+            // Follow project superclasses both up their inheritance chain and into linked provider callbacks they expose.
+            val projectSuper = superclass.typeDeclaration.orElse(null) as? JavaParserClassDeclaration ?: return null
+            val superUnit = projectSuper.wrappedNode.findCompilationUnit().orElse(null)
+            if (superUnit != null && visitedUnits.add(superUnit)) {
+                val owners = callbackOwners(superUnit, linked)
+                if (owners.isNotEmpty()) {
+                    require(owners.size <= 1) {
+                        "A source unit inherits model-generator types from several linked libraries: ${owners.joinToString { "${it.id} (${it.jar.fileName})" }}"
+                    }
+                    return owners.single()
+                }
+            }
+            declaration = projectSuper
         }
     }
 
@@ -113,16 +140,6 @@ internal class Neo2612LinkedDatagenTypes(private val libraries: () -> List<Pair<
 
     companion object {
         private const val GENERATORS = "net.neoforged.neoforge.client.model.generators"
-        private const val CREATE_BLOCKSTATE_PROVIDER = "com.tterrag.registrate.providers.RegistrateBlockstateProvider"
-        private val CREATE_PROVIDERS = setOf(CREATE_BLOCKSTATE_PROVIDER, "com.tterrag.registrate.providers.RegistrateItemModelProvider")
-        private val CREATE_INFERRED_CALLBACKS = setOf(
-            "com.simibubi.create.AllBlocks",
-            "com.simibubi.create.foundation.data.BuilderTransformers",
-            // Each override of AbstractDiodeGenerator#createModels shares its Registrate model types.
-            "com.simibubi.create.content.redstone.diodes.BrassDiodeGenerator",
-            "com.simibubi.create.content.redstone.diodes.PoweredLatchGenerator",
-            "com.simibubi.create.content.redstone.diodes.ToggleLatchGenerator"
-        )
         private val REPLICA = Regex("""com\.modporter\.generated\.([A-Za-z0-9_]+)\.v2612\.datagen\.[A-Za-z0-9_$.]+""")
 
         /** Whether a type rule is a model-generator replica rename this rule may retarget to a linked library. */

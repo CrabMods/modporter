@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+@SPRITE_IMPORT@
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.util.Mth;
+
+/** The original atlas sprites have binary alpha, so their old Z test can be reproduced by stable submission order. */
+public final class LegacyMapOverlayLayers {
+    private final List<Draw> sprites = new ArrayList<>();
+
+    public void station(GuiGraphicsExtractor graphics, int x, int y, int rotation, @SPRITE_TYPE@ sprite,
+                        @SPRITE_TYPE@ highlightedSprite, boolean highlight) {
+        add(5, () -> drawStation(graphics, x, y, rotation, sprite, sprite, false));
+        if (highlight) add(10, () -> drawStation(graphics, x, y, rotation, sprite, highlightedSprite, true));
+    }
+
+    private void drawStation(GuiGraphicsExtractor graphics, int x, int y, int rotation, @SPRITE_TYPE@ base,
+                             @SPRITE_TYPE@ sprite, boolean highlight) {
+        var pose = graphics.pose();
+        pose.pushMatrix();
+        pose.translate(x - 2, y - 2);
+        pose.translate(base.getWidth() / 2.0F, base.getHeight() / 2.0F);
+        pose.rotate((90 * (rotation / 2)) * Mth.DEG_TO_RAD);
+        pose.translate(-base.getWidth() / 2.0F, -base.getHeight() / 2.0F);
+        if (highlight) {
+            sprite.render(graphics, -1, -1);
+        } else {
+            sprite.render(graphics, 0, 0);
+            sprite.render(graphics, 0, 0);
+        }
+        pose.popMatrix();
+    }
+
+    public void carriage(GuiGraphicsExtractor graphics, float x, float y, float depth, @SPRITE_TYPE@ sprite,
+                         int slices, int rotation, int shiftX, int shiftY, int yOffset, int colorIndex) {
+        add(depth, () -> {
+            var pose = graphics.pose();
+            pose.pushMatrix();
+            pose.translate(x, y);
+            int colorRow = colorIndex / 4;
+            int colorCol = colorIndex % 4;
+            for (int slice = 0; slice < slices; slice++) {
+                int row = slice == 0 ? 1 : slice == slices - 1 ? 2 : 3;
+                int sliceShift = slice == 0 ? 0 : slice == slices - 1 ? slice - 2 : slice - 1;
+                graphics.blit(RenderPipelines.GUI_TEXTURED, sprite.location,
+                    sliceShift * shiftX, sliceShift * shiftY + yOffset,
+                    rotation * 16 + colorCol * 128, row * 16 + colorRow * 64, 16, 16,
+                    sprite.getWidth(), sprite.getHeight());
+            }
+            pose.popMatrix();
+        });
+    }
+
+    public void signal(GuiGraphicsExtractor graphics, float x, float y, float depth) {
+        add(depth, () -> {
+            var pose = graphics.pose();
+            pose.pushMatrix();
+            pose.translate(x, y);
+            @SIGNAL_SPRITE@.render(graphics, 0, -3);
+            pose.popMatrix();
+        });
+    }
+
+    private void add(float depth, Runnable draw) {
+        sprites.add(new Draw(depth, draw));
+    }
+
+    public void submit() {
+        // Preserve encounter order for equal depth, including successive slices of the same carriage.
+        sprites.sort(Comparator.comparingDouble(Draw::depth));
+        for (Draw sprite : sprites) sprite.draw().run();
+    }
+
+    private record Draw(float depth, Runnable draw) {}
+}

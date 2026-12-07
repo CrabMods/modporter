@@ -2,7 +2,7 @@ package com.modporter.rules.neoforge1211to2612
 
 import java.nio.file.Path
 
-/** Pinned 26.1.2 sender descriptors and queue sites for Create's legacy source-position bridge. */
+/** Pinned 26.1.2 sender descriptors and queue sites for legacy source-position neighbor tracking. */
 internal object Neo2612NeighborOriginMixins {
     private const val WORLD = "net.minecraft.world.level"
     private const val UPDATER = "$WORLD.redstone.CollectingNeighborUpdater"
@@ -33,7 +33,7 @@ internal object Neo2612NeighborOriginMixins {
         fun register(name: String, src: String, target: String, sha: String, sourceOwner: String = target) {
             mixins.register(project, Neo2612GeneratedMixins.Mixin(
                 name, src.replace("@HELPER@", helper), target, sourceOwner.replace('.', '/') + ".java", sha,
-                family = "Create legacy neighbor origins"
+                family = "legacy neighbor origins"
             ))
         }
 

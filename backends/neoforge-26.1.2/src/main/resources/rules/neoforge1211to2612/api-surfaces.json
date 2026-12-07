@@ -1,0 +1,195 @@
+[
+  {
+    "id": "catnip",
+    "type": "library-api",
+    "packagePrefixes": [
+      "net.createmod.catnip."
+    ],
+    "coordinatePrefixes": [
+      "net.createmod.catnip:"
+    ],
+    "rationale": "Catnip is a published external library dependency; rules apply only to resolved library types not declared by the ported project."
+  },
+  {
+    "id": "ponder",
+    "type": "library-api",
+    "packagePrefixes": [
+      "net.createmod.ponder."
+    ],
+    "coordinatePrefixes": [
+      "net.createmod.ponder:"
+    ],
+    "rationale": "Ponder is a published external library dependency; rules apply only to resolved library types not declared by the ported project."
+  },
+  {
+    "id": "flywheel",
+    "type": "library-api",
+    "packagePrefixes": [
+      "dev.engine_room.flywheel.",
+      "dev.engine_room.vanillin."
+    ],
+    "coordinatePrefixes": [
+      "dev.engine-room.flywheel:",
+      "dev.engine-room.vanillin:"
+    ],
+    "rationale": "Flywheel and Vanillin are published external rendering library dependencies."
+  },
+  {
+    "id": "registrate",
+    "type": "library-api",
+    "packagePrefixes": [
+      "com.tterrag.registrate."
+    ],
+    "coordinatePrefixes": [
+      "com.tterrag.registrate:"
+    ],
+    "rationale": "Registrate is a published registration and datagen library dependency."
+  },
+  {
+    "id": "jei",
+    "type": "library-api",
+    "packagePrefixes": [
+      "mezz.jei."
+    ],
+    "coordinatePrefixes": [
+      "mezz.jei:"
+    ],
+    "rationale": "JEI is a published recipe-viewer integration API."
+  },
+  {
+    "id": "curios",
+    "type": "library-api",
+    "packagePrefixes": [
+      "top.theillusivec4.curios."
+    ],
+    "coordinatePrefixes": [
+      "top.theillusivec4.curios:"
+    ],
+    "rationale": "Curios is a published accessory slot integration API."
+  },
+  {
+    "id": "computercraft",
+    "type": "library-api",
+    "packagePrefixes": [
+      "dan200.computercraft."
+    ],
+    "coordinatePrefixes": [
+      "cc.tweaked:"
+    ],
+    "rationale": "CC:Tweaked is a published peripheral/detail-registry integration API."
+  },
+  {
+    "id": "ftb-mods",
+    "type": "library-api",
+    "packagePrefixes": [
+      "dev.ftb.mods."
+    ],
+    "coordinatePrefixes": [
+      "dev.ftb.mods:"
+    ],
+    "rationale": "FTB Chunks, FTB Library, and FTB Teams are published external integration APIs."
+  },
+  {
+    "id": "xaero-world-map",
+    "type": "library-api",
+    "packagePrefixes": [
+      "xaero.map.",
+      "xaero.lib."
+    ],
+    "coordinatePrefixes": [
+      "curse.maven:xaeros-world-map-"
+    ],
+    "rationale": "Xaero's World Map is a published external map API."
+  },
+  {
+    "id": "nitrogen",
+    "type": "library-api",
+    "packagePrefixes": [
+      "com.aetherteam.nitrogen."
+    ],
+    "coordinatePrefixes": [
+      "com.aetherteam.nitrogen:"
+    ],
+    "rationale": "Nitrogen is a published external library API dependency."
+  },
+  {
+    "id": "cumulus",
+    "type": "library-api",
+    "packagePrefixes": [
+      "com.aetherteam.cumulus."
+    ],
+    "coordinatePrefixes": [
+      "com.aetherteam.cumulus:"
+    ],
+    "rationale": "Cumulus is a published external menu API dependency."
+  },
+  {
+    "id": "mmlib",
+    "type": "library-api",
+    "packagePrefixes": [
+      "cn.mcmod_mmf.mmlib."
+    ],
+    "coordinatePrefixes": [
+      "maven.modrinth:mmlib"
+    ],
+    "rationale": "Mysterious Mountain Lib (MMLib) is a published external library API dependency."
+  },
+  {
+    "id": "rei",
+    "type": "library-api",
+    "packagePrefixes": [
+      "me.shedaniel.rei."
+    ],
+    "coordinatePrefixes": [
+      "me.shedaniel:RoughlyEnoughItems-"
+    ],
+    "rationale": "RoughlyEnoughItems (REI) is a published external recipe-viewer API."
+  },
+  {
+    "id": "jade",
+    "type": "library-api",
+    "packagePrefixes": [
+      "snownee.jade."
+    ],
+    "coordinatePrefixes": [
+      "curse.maven:jade-"
+    ],
+    "rationale": "Jade is a published external HUD inspection API."
+  },
+  {
+    "id": "the-one-probe",
+    "type": "library-api",
+    "packagePrefixes": [
+      "mcjty.theoneprobe."
+    ],
+    "coordinatePrefixes": [
+      "curse.maven:the-one-probe-"
+    ],
+    "rationale": "The One Probe is a published external HUD inspection API."
+  },
+  {
+    "id": "lootr",
+    "type": "library-api",
+    "packagePrefixes": [
+      "noobanidus.mods.lootr."
+    ],
+    "coordinatePrefixes": [
+      "curse.maven:lootr-"
+    ],
+    "rationale": "Lootr is a published external loot-container API."
+  },
+  {
+    "id": "create-addon-api",
+    "type": "library-api",
+    "packagePrefixes": [
+      "com.simibubi.create."
+    ],
+    "coordinatePrefixes": [
+      "com.simibubi.create:"
+    ],
+    "allowedFiles": [
+      "Neo2612ExternalCreateInterop.kt"
+    ],
+    "rationale": "External Create addon interop rules are strictly gated on Neo2612LibraryApiSurfaces.isExternalLibraryType and never fire on project-declared classes."
+  }
+]

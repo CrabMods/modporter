@@ -10,7 +10,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
-import com.modporter.rules.neoforge1211to2612.Neo2612CreateScreenInput
+import com.modporter.rules.neoforge1211to2612.Neo2612LegacyScreenInput
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -156,7 +156,7 @@ class Neo2612GuiContractsTest {
         val parser = JavaParser(config)
         val unit = parser.parse(source.resolve("src/main/java/example/TestScreen.java")).result.orElseThrow()
         LexicalPreservingPrinter.setup(unit)
-        val plan = Neo2612CreateScreenInput(true).plan(unit, solver)
+        val plan = Neo2612LegacyScreenInput(true).plan(unit, solver)
         assertEquals(2, plan.handlers.size)
         assertEquals(3, plan.calls.size)
         plan.actions.forEach { it() }

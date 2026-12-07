@@ -14,7 +14,6 @@ import java.nio.file.Path
 internal class Neo2612CatnipNbt {
     private var used = false
     private var lerpedFloatUsed = false
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
@@ -24,7 +23,6 @@ internal class Neo2612CatnipNbt {
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             if (!legacy(method)) continue
             if (method.name in lerpedFloatMethods) {
-                if (!createSnapshot.matches(project)) continue
                 lerpedFloatUsed = true
             }
             val receiver = call.scope.orElse(null)
@@ -48,7 +46,6 @@ internal class Neo2612CatnipNbt {
             val method = runCatching { reference.resolve() }.getOrNull() ?: continue
             if (!legacy(method)) continue
             if (method.name in lerpedFloatMethods) {
-                if (!createSnapshot.matches(project)) continue
                 lerpedFloatUsed = true
             }
             require(isTypeQualifier(reference.scope, types)) {

@@ -25,10 +25,44 @@ internal class Neo2612LootTables(private val project: Path, private val units: L
     private var blockEntityProviderUsed = false
     private var checked = false
     private val blockLootProvider = "net.minecraft.data.loot.BlockLootSubProvider"
-    private val legacyAetherContextMixin = units.singleOrNull {
-        val name = it.primaryType.flatMap { type -> type.fullyQualifiedName }.orElse("")
-        name.startsWith("com.aetherteam.aether.mixin.") && name.endsWith(".ModPorterLegacyAetherLootContextsMixin")
+    private val lootContextParamSets = "net.minecraft.world.level.storage.loot.parameters.LootContextParamSets"
+    private val lootContextMixinDescriptors = mapOf(
+        "register(Ljava/lang/String;Ljava/util/function/Consumer;)Lnet/minecraft/world/level/storage/loot/parameters/LootContextParamSet;" to
+            "register(Ljava/lang/String;Ljava/util/function/Consumer;)Lnet/minecraft/util/context/ContextKeySet;",
+        "Lnet/minecraft/resources/ResourceLocation;withDefaultNamespace(Ljava/lang/String;)Lnet/minecraft/resources/ResourceLocation;" to
+            "Lnet/minecraft/resources/Identifier;withDefaultNamespace(Ljava/lang/String;)Lnet/minecraft/resources/Identifier;"
+    )
+    private val legacyLootContextMixins by lazy {
+        units.filter { unit ->
+            unit.findAll(ClassOrInterfaceDeclaration::class.java).any { type ->
+                val mixin = type.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Mixin" } ?: return@any false
+                val target = mixin.findAll(ClassExpr::class.java).singleOrNull()
+                    ?.type?.let { runCatching { it.resolve().describe() }.getOrNull() }
+                if (target != lootContextParamSets) return@any false
+                val literals = type.findAll(StringLiteralExpr::class.java).map { it.asString() }.toSet()
+                lootContextMixinDescriptors.keys.all { it in literals }
+            }
+        }
     }
+    private val lootContextRegisterInvokers by lazy {
+        units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.flatMap { type ->
+            val mixin = type.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Mixin" } ?: return@flatMap emptyList()
+            val target = mixin.findAll(ClassExpr::class.java).singleOrNull()
+                ?.type?.let { runCatching { it.resolve().describe() }.getOrNull() }
+            if (target != lootContextParamSets) return@flatMap emptyList()
+            val ownerName = type.fullyQualifiedName.orElse(null) ?: return@flatMap emptyList()
+            type.methods.mapNotNull { method ->
+                val invoker = method.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Invoker" }
+                    ?: return@mapNotNull null
+                val targetName = (invoker as? SingleMemberAnnotationExpr)?.memberValue
+                    ?.let { (it as? StringLiteralExpr)?.asString() }
+                    ?: method.nameAsString.removePrefix("call").replaceFirstChar { it.lowercase() }
+                if (targetName != "register") return@mapNotNull null
+                ownerName to method.nameAsString
+            }
+        }.toSet()
+    }
+    private var legacyContextIdRegistered = false
     private val blockLootTools = mapOf("HAS_SILK_TOUCH" to "hasSilkTouch", "HAS_SHEARS_OR_SILK_TOUCH" to "hasShearsOrSilkTouch")
     private data class LootAccessor(val owner: String, val declaration: MethodDeclaration, val annotation: AnnotationExpr, val target: String)
     private val lootAccessors by lazy {
@@ -69,8 +103,8 @@ internal class Neo2612LootTables(private val project: Path, private val units: L
         val actions = mutableListOf<() -> Unit>()
         bindBlockEntityProvider(unit, actions)
         bindBlockLootTools(unit, actions)
-        migrateLegacyAetherContextMixin(unit, actions)
-        registerAetherLootContext(unit)
+        migrateLegacyLootContextMixins(unit, actions)
+        registerNamespacedLootContext(unit)
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString !in names || call.arguments.size != 1) continue
             val method = Neo2612Resolution.method(call, types)
@@ -103,37 +137,33 @@ internal class Neo2612LootTables(private val project: Path, private val units: L
         return actions
     }
 
-    private fun migrateLegacyAetherContextMixin(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
-        if (unit !== legacyAetherContextMixin) return
-        val descriptors = mapOf(
-            "register(Ljava/lang/String;Ljava/util/function/Consumer;)Lnet/minecraft/world/level/storage/loot/parameters/LootContextParamSet;" to
-                "register(Ljava/lang/String;Ljava/util/function/Consumer;)Lnet/minecraft/util/context/ContextKeySet;",
-            "Lnet/minecraft/resources/ResourceLocation;withDefaultNamespace(Ljava/lang/String;)Lnet/minecraft/resources/ResourceLocation;" to
-                "Lnet/minecraft/resources/Identifier;withDefaultNamespace(Ljava/lang/String;)Lnet/minecraft/resources/Identifier;"
-        )
-        val fields = unit.findAll(StringLiteralExpr::class.java).filter { it.asString() in descriptors }
-        require(fields.map { it.asString() }.toSet() == descriptors.keys) { "Legacy Aether loot context mixin has an unknown ABI" }
-        val replacements = fields.map { it to descriptors.getValue(it.asString()) }
+    private fun migrateLegacyLootContextMixins(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        if (unit !in legacyLootContextMixins) return
+        val fields = unit.findAll(StringLiteralExpr::class.java).filter { it.asString() in lootContextMixinDescriptors }
+        require(fields.map { it.asString() }.toSet() == lootContextMixinDescriptors.keys) { "Legacy loot context mixin has an unknown ABI" }
+        val replacements = fields.map { it to lootContextMixinDescriptors.getValue(it.asString()) }
         actions += { replacements.forEach { (literal, descriptor) -> literal.setValue(descriptor) } }
     }
 
-    private fun registerAetherLootContext(unit: CompilationUnit) {
-        if (unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) != "com.aetherteam.aether.loot.AetherLootContexts") return
-        val call = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "callRegister" }
-        require(call.arguments.size == 2 && (call.getArgument(0) as? StringLiteralExpr)?.asString() == "aether:stripping" &&
-            Neo2612Resolution.method(call, types).declaringType().qualifiedName ==
-            "com.aetherteam.aether.mixin.mixins.common.accessor.LootContextParamSetsAccessor") {
-            "The Aether stripping loot context does not match its authored identifier"
+    private fun registerNamespacedLootContext(unit: CompilationUnit) {
+        if (legacyContextIdRegistered || legacyLootContextMixins.isNotEmpty() || lootContextRegisterInvokers.isEmpty()) return
+        val hasNamespacedCall = unit.findAll(MethodCallExpr::class.java).any { call ->
+            if (call.arguments.size != 2) return@any false
+            val id = (call.getArgument(0) as? StringLiteralExpr)?.asString() ?: return@any false
+            if (!id.contains(':')) return@any false
+            val ownerName = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() ?: return@any false
+            (ownerName to call.nameAsString) in lootContextRegisterInvokers
         }
-        if (legacyAetherContextMixin != null) return
-        val name = "AetherLootContextIdMixin"
+        if (!hasNamespacedCall) return
+        legacyContextIdRegistered = true
+        val name = "LegacyLootContextIdMixin"
         val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
             .bufferedReader().use { it.readText() }
         mixins.register(project, Neo2612GeneratedMixins.Mixin(name, source,
-            "net.minecraft.world.level.storage.loot.parameters.LootContextParamSets",
+            lootContextParamSets,
             "net/minecraft/world/level/storage/loot/parameters/LootContextParamSets.java",
             "cd087b3cd5a65f8e73bc6df72a745b14f1ba9901140e00d3179e7adc9c5be7c7",
-            family = "Aether stripping loot context identifier"))
+            family = "legacy namespaced loot context identifier"))
     }
 
     private fun bindBlockLootTools(unit: CompilationUnit, actions: MutableList<() -> Unit>) {

@@ -63,7 +63,7 @@ private data class FieldDelta(val owner: String, val name: String, val getter: S
 private data class ApiTypes(val from: String, val to: String, val targetLoaderVersion: String,
     val types: List<TypeDelta>, val methods: List<MethodDelta> = emptyList(), val fields: List<FieldDelta> = emptyList())
 @Serializable
-private data class CreateLibraryTypeDelta(val schemaVersion: Int, val sourceModule: String, val sourceVersion: String,
+private data class PonderCatnipTypeDelta(val schemaVersion: Int, val sourceModule: String, val sourceVersion: String,
     val sourceSha256: String, val targetVersion: String, val targetModules: Map<String, String>, val types: List<TypeDelta>)
 private data class VariableTypeProjection(val variable: VariableDeclarator, val replacement: Type,
     val references: IdentityHashMap<ClassOrInterfaceType, ClassOrInterfaceType>)
@@ -154,7 +154,7 @@ class Neo2612ApiTypesPass(
     /** Library classes the pinned 26.1.2 library no longer ships, replicated from their hash-bound 1.21.1 classes. */
     private val libraryReplicas: Neo2612LibraryReplicas = Neo2612LibraryReplicas(),
     private val targetPonderPinned: Boolean = false,
-    private val targetFtbTrainMapPinned: Boolean = false,
+    private val targetFtbPinned: Boolean = false,
     private val targetComputerDetailsPinned: Boolean = false,
     private val targetXaeroWorldMapPinned: Boolean = false,
     private val targetFlywheelModelsPinned: Boolean = false,
@@ -194,29 +194,29 @@ class Neo2612ApiTypesPass(
     private fun datagenSoftErrors() = datagen.errors().map { "Cannot prove datagen lookup transport: $it" } +
         datagen.stackTimingErrors().map { "Cannot prove ItemStack construction after item component binding: $it" } +
         datagen.trimErrors().map { "Cannot prove trim material transport: $it" }
-    private fun createLibraryTypeMoves(): List<TypeDelta> {
-        val resource = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/create-ponder-catnip-type-relocations.json"))
-        val evidence = Json { ignoreUnknownKeys = true }.decodeFromString<CreateLibraryTypeDelta>(resource.bufferedReader().use { it.readText() })
-        require(evidence.schemaVersion == 1 && evidence.sourceModule == Neo2612CreateSourceSnapshot.PONDER_MODULE &&
-            "${evidence.sourceModule}:${evidence.targetVersion}" == Neo2612CreateSourceSnapshot.TARGET_PONDER &&
-            evidence.targetModules.keys == setOf(evidence.sourceModule, "net.createmod.catnip:catnip-neoforge")) {
-            "Create's client-library relocation manifest does not match the selected dependency route"
+    private fun ponderCatnipLibraryTypeMoves(): List<TypeDelta> {
+        val resource = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/ponder-catnip-type-relocations.json"))
+        val evidence = Json { ignoreUnknownKeys = true }.decodeFromString<PonderCatnipTypeDelta>(resource.bufferedReader().use { it.readText() })
+        require(evidence.schemaVersion == 1 && evidence.sourceModule == Neo2612LibraryApiSurfaces.PONDER_MODULE &&
+            "${evidence.sourceModule}:${evidence.targetVersion}" == Neo2612LibraryApiSurfaces.TARGET_PONDER &&
+            evidence.targetModules.keys == setOf(evidence.sourceModule, Neo2612LibraryApiSurfaces.CATNIP_MODULE)) {
+            "Client-library relocation manifest does not match the selected dependency route"
         }
         val source = sourceModules().filter { it.key == evidence.sourceModule }
         val artifact = source.map { it.file }.distinct().singleOrNull()
         require(artifact != null && source.all { it.version == evidence.sourceVersion } &&
             HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(artifact))) == evidence.sourceSha256) {
-            "Create's client-library type moves require the exact audited 1.21.1 Ponder artifact"
+            "Client-library type moves require the exact audited 1.21.1 Ponder artifact"
         }
-        require(evidence.types.map { it.from }.distinct().size == evidence.types.size) { "Create's client-library source bindings overlap" }
+        require(evidence.types.map { it.from }.distinct().size == evidence.types.size) { "Client-library source bindings overlap" }
         return evidence.types
     }
 
-    private fun createPlatformAliases(base: ApiTypes): ApiTypes = base.copy(
+    private fun legacyPlatformAliases(base: ApiTypes): ApiTypes = base.copy(
         types = base.types + listOf(
-            TypeDelta(Neo2612CreateMinecartFactories.SOURCE_TYPE, Neo2612CreateMinecartFactories.TARGET_TYPE,
-                "/rules/neoforge1211to2612/LegacyCreateMinecartFactories.java.template",
-                "15d02cfe3c793c4a8505bdd23031d6d95f01d0af594407d63ecc328cef07a558"),
+            TypeDelta(Neo2612LegacyMinecartFactories.SOURCE_TYPE, Neo2612LegacyMinecartFactories.targetType("@MODID@"),
+                "/rules/neoforge1211to2612/LegacyMinecartFactories.java.template",
+                "4c5d963ef833dd95bb4a131b275dd691d12cca1bb1bf98fc431c55350765d2a9"),
             // The target PoseStack reuses pushed poses and copies both matrices from the previous entry.
             TypeDelta("dev.engine_room.flywheel.lib.util.RecyclingPoseStack", "com.mojang.blaze3d.vertex.PoseStack",
                 "com/mojang/blaze3d/vertex/PoseStack.java",
@@ -251,14 +251,14 @@ class Neo2612ApiTypesPass(
         gameTestStructures?.required?.clear()
         mixins.reset(project)
         if (!needsSymbols(project)) return PassResult(name, emptyList())
-        val pinnedCreate = Neo2612CreateSourceSnapshot().matches(project)
-        val baseDelta = if (pinnedCreate) createPlatformAliases(this.delta) else this.delta
-        val delta = if (pinnedCreate && targetPonderPinned) try {
-            baseDelta.copy(types = baseDelta.types + createLibraryTypeMoves() + TypeDelta(
+        val baseDelta = legacyPlatformAliases(this.delta)
+        val hasPonderSource = Neo2612LibraryApiSurfaces.hasModule(sourceModules(), Neo2612LibraryApiSurfaces.PONDER_MODULE)
+        val delta = if (targetPonderPinned && hasPonderSource) try {
+            baseDelta.copy(types = baseDelta.types + ponderCatnipLibraryTypeMoves() + TypeDelta(
                 "net.createmod.catnip.data.TriState", "net.minecraft.util.TriState",
                 "net/minecraft/util/TriState.java", "d1b20f261ebdda3d2be317cb5f59211639a23beaa000056736858e968ab250f2"))
         } catch (failure: Exception) {
-            return PassResult(name, emptyList(), errors = listOf("Cannot bind Create's client-library type moves: ${failure.message}"))
+            return PassResult(name, emptyList(), errors = listOf("Cannot bind Ponder/Catnip library type moves: ${failure.message}"))
         } else baseDelta
         val roots = javaRoots(project).map { it.toAbsolutePath().normalize() }.distinct().filter { it.isDirectory() }
         val parser = JavaParser(configuration())
@@ -283,7 +283,7 @@ class Neo2612ApiTypesPass(
             // Item data provenance reads the 26.1.2 bytecode of linked library classes a holder extends.
             linked?.let { nbt.libraries = it.libraries() }
             // A unit inheriting a linked library's model-generator replicas needs none of this project's own.
-            datagen.linkedGenerators = { unit -> linkedDatagen.owner(unit, pinnedCreate) != null }
+            datagen.linkedGenerators = { unit -> linkedDatagen.owner(unit) != null }
             datagen.libraryContracts = { libraryDatagen.contracts() }
             datagen.libraryFiles = { root -> libraryDatagen.generated(root) }
             libraryDatagen.withhold = { root, member -> renderState.withhold(root, member) }
@@ -340,17 +340,16 @@ class Neo2612ApiTypesPass(
         if (staticWrites.isNotEmpty()) return PassResult(name, emptyList(), errors = listOf("Cannot prove custom serializer registration: " +
             "a static field a codec getter reads may be written after class initialization: ${staticWrites.take(8).joinToString("; ")}") + datagenSoftErrors())
         val emptyIngredients = try {
-            val blueprint = sourceUnits.values.any { input -> input.second.types.singleOrNull()?.fullyQualifiedName?.orElse(null) ==
-                Neo2612CreateBlueprintIngredients.OWNER } && Neo2612CreateSourceSnapshot().matches(project)
-            Neo2612EmptyIngredients(project, sourceUnits.values.map { it.second }, types(), required = blueprint, preserveStacks = pinnedCreate)
+            val blueprint = sourceUnits.values.any { Neo2612LegacyBlueprintIngredients.matches(it.second) }
+            Neo2612EmptyIngredients(project, sourceUnits.values.map { it.second }, types(), required = blueprint)
         }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove legacy empty ingredient contracts: ${failure.message}"))
         }
         val recipeOps = Neo2612RecipeOps(project, sourceUnits.values.map { it.second }, types())
         val recipeStacks = Neo2612RecipeStacks(project, sourceUnits.values.map { it.second }, types(), mixins)
-        val airLoot = Neo2612AirLoot(project, sourceUnits.values.map { it.second }, types())
-        if (pinnedCreate) airLoot.linkedCreateBlocks(mixins)
+        val airLoot = Neo2612AirLoot(project, sourceUnits.values.map { it.second }, types(), sourceModules())
+        airLoot.linkedRegistrateBlocks(mixins)
         val entityDrops = Neo2612EntityDrops(project, sourceUnits.values.map { it.second }, types())
         val lootTables = Neo2612LootTables(project, sourceUnits.values.map { it.second }, types(), mixins)
         val effectCallbacks = try { Neo2612EffectCallbacks(project, sourceUnits.values.map { it.second }, types()) }
@@ -454,6 +453,7 @@ class Neo2612ApiTypesPass(
         // Project call sites for constant-argument proofs; a method reference hides its arguments.
         val callsByName by lazy { sourceUnits.values.flatMap { it.second.findAll(MethodCallExpr::class.java) }.groupBy { it.nameAsString } }
         val projectUnits by lazy { sourceUnits.values.map { it.second } }
+        val projectDeclaredTypes by lazy { Neo2612LibraryApiSurfaces.projectDeclaredTypes(projectUnits) }
         val clientReflection by lazy { Neo2612ClientBoundaries.ReflectionSites(projectUnits) }
         val methodReferences by lazy { sourceUnits.values.flatMap { it.second.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java) }.map { it.identifier }.toSet() }
         val blockEntityRenderers = try { Neo2612BlockEntityRenderers(project, sourceUnits.values.map { it.second }, types()) }
@@ -495,7 +495,7 @@ class Neo2612ApiTypesPass(
         val bakedModels = try {
             Neo2612BakedModels(project, sourceUnits.values.map { it.second }, types(), mixins,
                 transportedStaticItemCalls = blockEntityRenderers.transportedStaticItemCalls,
-                linkedGenerators = { unit -> linkedDatagen.owner(unit, pinnedCreate) != null },
+                linkedGenerators = { unit -> linkedDatagen.owner(unit) != null },
                 sourceModules = sourceModules, targetPonderPinned = targetPonderPinned)
         }
         catch (failure: Exception) {
@@ -526,7 +526,7 @@ class Neo2612ApiTypesPass(
             return PassResult(name, emptyList(), errors = listOf("Cannot prove legacy LevelData weather: ${failure.message}"))
         }
         val entityMixinContracts = try {
-            Neo2612EntityMixinContracts(project, sourceUnits.values.map { it.second }, mixins, pinnedCreate && targetPonderPinned)
+            Neo2612EntityMixinContracts(project, sourceUnits.values.map { it.second }, mixins, targetPonderPinned)
         } catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove entity mixin contracts: ${failure.message}"))
         }
@@ -534,7 +534,7 @@ class Neo2612ApiTypesPass(
         replicas.itemExtensionOwners.forEach(blockEntityRenderers::requireItemExtensions)
         // Blocks whose every variant renders through the legacy geometry bridge draw cutout quads from binarized sprite copies.
         layers.binarizedBlocks = bakedModels.geometryBlocks()
-        layers.copyNativeCutoutSprites = pinnedCreate
+        layers.copyNativeCutoutSprites = bakedModels.usesRegistryBridge
         layers.allowNativeCutoutBinarization = hasCutoutAtlasConsumer
         layers.inheritedAnimated = bakedModels.inheritedAnimated
         layers.entitySceneTransport = blockEntityRenderers.legacyItemModelType != null
@@ -568,12 +568,12 @@ class Neo2612ApiTypesPass(
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove base Item descriptions: ${failure.message}"))
         }
-        val createTrimModels = try { Neo2612CreateTrimModels(project, projectUnits, mixins, itemRecipes.materials::registeredItemId) }
+        val legacyTrimModels = try { Neo2612LegacyTrimModels(project, projectUnits, mixins, itemRecipes.materials::registeredItemId) }
         catch (failure: Exception) {
-            return PassResult(name, emptyList(), errors = listOf("Cannot prove Create armour trim models: ${failure.message}"))
+            return PassResult(name, emptyList(), errors = listOf("Cannot prove legacy armour trim models: ${failure.message}"))
         }
-        val createTagAppenders = Neo2612CreateTagAppenders(project, mixins)
-        val armour = try { Neo2612ArmorMaterials(project, projectUnits.filter { createTrimModels.replacement(it) == null && !createTrimModels.retires(it) }, types(), itemRecipes.materials::repairTag, equipmentAssets, mixins,
+        val legacyTagAppenders = Neo2612LegacyTagAppenders(project, mixins)
+        val armour = try { Neo2612ArmorMaterials(project, projectUnits.filter { legacyTrimModels.replacement(it) == null && !legacyTrimModels.retires(it) }, types(), itemRecipes.materials::repairTag, equipmentAssets, mixins,
             registeredItemId = itemRecipes.materials::registeredItemId, trimOwned = datagen::trimOwned) }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove armour material contracts: ${failure.message}"))
@@ -592,7 +592,7 @@ class Neo2612ApiTypesPass(
         val repairs = Neo2612RepairContracts(project, sourceUnits.values.map { it.second }, mixins)
         val useExits = Neo2612ItemContracts.useExits(sourceUnits.values.map { it.second })
         val (itemProducers, retainedItemProducers) = try {
-            Neo2612ItemContracts.producers(projectUnits) to Neo2612ItemContracts.retainedCreateProducers(project, projectUnits)
+            Neo2612ItemContracts.producers(projectUnits) to Neo2612ItemContracts.retainedProducers(projectUnits)
         }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove item interaction holder producers: ${failure.message}"))
@@ -602,7 +602,7 @@ class Neo2612ApiTypesPass(
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove container opener callbacks: ${failure.message}"))
         }
-        val blockCallbacks = try { Neo2612BlockCallbacks(project, sourceUnits.values.map { it.second }, types(), mixins, !pinnedCreate) }
+        val blockCallbacks = try { Neo2612BlockCallbacks(project, sourceUnits.values.map { it.second }, types(), mixins, true) }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove legacy block callbacks: ${failure.message}"))
         }
@@ -625,96 +625,93 @@ class Neo2612ApiTypesPass(
         }
         // HUD layers, the GUI pose with item decorators, and changed screen and widget members (Neo2612GuiContracts).
         val helmetOverlay = Neo2612HelmetOverlay(project, types())
-        val gui = Neo2612GuiContracts(project, types(), mixins, targetPonderPinned, sourceModules, targetFtbTrainMapPinned, sourceUnits.values.map { it.second }) { unit -> sourceUnits.entries.first { it.value.second === unit }.key.let { file ->
+        val gui = Neo2612GuiContracts(project, types(), mixins, targetPonderPinned, sourceModules, targetFtbPinned, sourceUnits.values.map { it.second }) { unit -> sourceUnits.entries.first { it.value.second === unit }.key.let { file ->
             runCatching { project.relativize(file) }.getOrDefault(file).toString().replace('\\', '/') } }
         val guiTint = Neo2612GuiTintContracts(project, sourceUnits.values.map { it.second }, types())
         val commonSetupStacks = Neo2612CommonSetupStacks(project, sourceUnits.values.map { it.second }, types())
         entityRendering.claim(gui.claimedDispatcherCalls())
-        val createSkyhook = Neo2612CreateSkyhook(project, mixins, targetPonderPinned)
-        val createPonderParrot = Neo2612CreatePonderParrot(project, sourceModules, targetPonderPinned)
-        val createTrainMapRenderer = Neo2612CreateTrainMapRenderer(project, targetPonderPinned)
-        val createAddresses = Neo2612CreateAddresses(project, targetPonderPinned, mixins)
-        val createMenuSupport = Neo2612CreateMenuSupport(project, sourceUnits.values.map { it.second }, targetPonderPinned, mixins)
-        val createGuiFinish = Neo2612CreateGuiFinish(project, pinnedCreate)
-        val createGuiVisuals = Neo2612CreateGuiVisuals(project, pinnedCreate)
-        val createModelPreviews = Neo2612CreateModelPreviews(project, pinnedCreate && targetPonderPinned, mixins)
-        val createCachedBuffers = Neo2612CreateCachedBuffers(project, pinnedCreate && targetPonderPinned)
-        val createAnimationClock = Neo2612CreateAnimationClock(project, pinnedCreate && targetPonderPinned)
-        val createBufferTransforms = Neo2612CreateBufferTransforms(project, pinnedCreate && targetPonderPinned)
-        val createTintViews = Neo2612CreateTintViews(pinnedCreate)
-        val createModelQueries = Neo2612CreateModelQueries(project, pinnedCreate)
-        val createConfigSpec = Neo2612CreateConfigSpec(project, pinnedCreate && targetPonderPinned)
-        val createGoggleText = Neo2612CreateGoggleText(project, pinnedCreate && targetPonderPinned)
-        val createPlacementHelpers = Neo2612CreatePlacementHelpers(project, pinnedCreate && targetPonderPinned)
-        val createCatnipServices = Neo2612CreateCatnipServices(pinnedCreate && targetPonderPinned, sourceModules)
-        val createComputerDetails = Neo2612CreateComputerDetails(pinnedCreate && targetComputerDetailsPinned, sourceModules)
-        val createWorldHooks = Neo2612CreateWorldHooks(pinnedCreate)
-        val createBlockParticles = Neo2612CreateBlockParticles(project, pinnedCreate, mixins)
-        val createBlockEntityVisibility = Neo2612CreateBlockEntityVisibility(project, pinnedCreate, mixins)
-        val createPersistence = Neo2612CreatePersistence(project, pinnedCreate)
-        val createEntityCallbacks = Neo2612CreateEntityCallbacks(project, pinnedCreate)
-        val createInteractionPackets = Neo2612CreateInteractionPackets(project, pinnedCreate, mixins)
-        val createDeployer = Neo2612CreateDeployer(project, pinnedCreate, mixins)
-        val createDeployerHandler = Neo2612CreateDeployerHandler(project, pinnedCreate, mixins)
-        val createCuriosSlots = Neo2612CreateCuriosSlots(project, pinnedCreate)
-        val createDynamicPacks = Neo2612CreateDynamicPacks(pinnedCreate)
-        val createStationMarkers = Neo2612CreateStationMarkers(pinnedCreate)
-        val createNeighborOrigins = Neo2612CreateNeighborOrigins(project, pinnedCreate, mixins)
-        val createJeiCallbacks = Neo2612CreateJeiCallbacks(pinnedCreate)
-        val createScreenInput = Neo2612CreateScreenInput(true)
-        val createRecipeIdentity = Neo2612CreateRecipeIdentity(pinnedCreate)
-        val createCraftingRecipes = Neo2612CreateCraftingRecipes(pinnedCreate)
-        val createFluidRecipes = Neo2612CreateFluidRecipes(pinnedCreate)
-        val createMinecartFactories = Neo2612CreateMinecartFactories(pinnedCreate)
-        val createMinecartRails = Neo2612CreateMinecartRails(project, pinnedCreate, mixins)
-        val createItemFrustum = Neo2612CreateItemFrustum(project, pinnedCreate, mixins)
-        val createNoShadowFont = Neo2612CreateNoShadowFont(project, pinnedCreate, mixins)
-        val createClipboard = Neo2612CreateClipboard(pinnedCreate)
-        val createChatEvents = Neo2612CreateChatEvents(pinnedCreate)
-        val createReloadListeners = Neo2612CreateReloadListeners(pinnedCreate)
-        val createStageListeners = Neo2612CreateStageListeners(pinnedCreate, targetPonderPinned)
-        val createFlywheelModels = Neo2612CreateFlywheelModels(pinnedCreate && targetFlywheelModelsPinned)
-        val createPotionProjectiles = Neo2612CreatePotionProjectiles(pinnedCreate)
-        val createFluidEnvironment = Neo2612CreateFluidEnvironment(pinnedCreate)
-        val createRenderTypes = Neo2612CreateRenderTypes(project, pinnedCreate)
-        val createSimpleActions = Neo2612CreateSimpleActions(project, pinnedCreate && targetPonderPinned)
+        val avatarEntityCapture = Neo2612LegacyAvatarEntityCapture(project, mixins, enabled = true, units = projectUnits)
+        val ponderParrot = Neo2612PonderParrotElement(project, sourceModules, targetPonderPinned)
+        val dynamicTileRenderer = Neo2612DynamicTileRenderer(project, targetPonderPinned)
+        val legacyAddresses = Neo2612LegacyAddresses(project, targetPonderPinned, mixins)
+        val legacyMenuSupport = Neo2612LegacyMenuSupport(project, projectUnits, targetPonderPinned, mixins)
+        val legacyGuiFinish = Neo2612LegacyGuiFinish(project)
+        val legacyGuiVisuals = Neo2612LegacyGuiVisuals(project)
+        val legacyModelPreviews = Neo2612LegacyModelPreviews(project, targetPonderPinned, mixins)
+        val legacyCachedBuffers = Neo2612LegacyCachedBuffers(project, targetPonderPinned)
+        val legacyAnimationClock = Neo2612LegacyAnimationClock(project, targetPonderPinned)
+        val legacyBufferTransforms = Neo2612LegacyBufferTransforms(project, targetPonderPinned)
+        val legacyTintViews = Neo2612LegacyTintViews()
+        val legacyModelQueries = Neo2612LegacyModelQueries(project, enabled = true, units = projectUnits)
+        val catnipConfigSpec = Neo2612CatnipConfigSpec(project, targetPonderPinned)
+        val catnipGoggleText = Neo2612CatnipGoggleText(project, targetPonderPinned)
+        val catnipPlacementHelpers = Neo2612CatnipPlacementHelpers(project, targetPonderPinned)
+        val catnipServices = Neo2612CatnipServices(targetPonderPinned, sourceModules)
+        val computerDetails = Neo2612ComputerDetails(targetComputerDetailsPinned, sourceModules, projectUnits)
+        val legacyWorldHooks = Neo2612LegacyWorldHooks(project)
+        val legacyBlockParticles = Neo2612LegacyBlockParticles(project, enabled = true, mixins = mixins)
+        val legacyBlockEntityVisibility = Neo2612LegacyBlockEntityVisibility(project, enabled = true, mixins = mixins)
+        val legacyPersistence = Neo2612LegacyPersistence(project)
+        val legacyEntityCallbacks = Neo2612LegacyEntityCallbacks(project)
+        val legacyInteractionPackets = Neo2612LegacyInteractionPackets(project, enabled = true, mixins = mixins)
+        val legacyFakePlayerFood = Neo2612LegacyFakePlayerFood(project, mixins)
+        val legacyEntityHandInteraction = Neo2612LegacyEntityHandInteraction(project, mixins)
+        val curiosSlots = Neo2612CuriosSlots(project, enabled = true)
+        val legacyStationMarkers = Neo2612LegacyStationMarkers()
+        val legacyNeighborOrigins = Neo2612LegacyNeighborOrigins(project, mixins, blockCallbacks.usesOriginMixins)
+        val jeiCallbacks = Neo2612JeiCallbacks(enabled = true)
+        val legacyScreenInput = Neo2612LegacyScreenInput(enabled = true)
+        val legacyRecipeIdentity = Neo2612LegacyRecipeIdentity()
+        val legacyCraftingRecipes = Neo2612LegacyCraftingRecipes(project)
+        val legacyFluidRecipes = Neo2612LegacyFluidRecipes(project)
+        val legacyMinecartFactories = Neo2612LegacyMinecartFactories(project)
+        val legacyMinecartRails = Neo2612LegacyMinecartRails(project, mixins)
+        val legacyNoShadowFont = Neo2612LegacyNoShadowFont(project, enabled = true, mixins = mixins)
+        val legacyClipboard = Neo2612LegacyClipboard(enabled = true)
+        val legacyStageListeners = Neo2612LegacyStageListeners(enabled = true, targetPonderPinned = targetPonderPinned)
+        val flywheelModels = Neo2612FlywheelModels(project, targetFlywheelModelsPinned)
+        val legacyPotionProjectiles = Neo2612LegacyPotionProjectiles()
+        val legacyFluidEnvironment = Neo2612LegacyFluidEnvironment()
+        val legacyRenderTypes = Neo2612LegacyRenderTypes(project, enabled = true, units = projectUnits)
+        val catnipSimpleActions = Neo2612CatnipSimpleActions(project, targetPonderPinned)
+        val builderDatagen = Neo2612BuilderDatagen(project, projectUnits, targetPonderPinned, mixins)
         val lightCoords = Neo2612LightCoords(project, types())
-        val createGlyphs = Neo2612CreateGlyphs(project, widenings)
-        val createPackageMotion = Neo2612CreatePackageMotion(project)
-        val createDatagenIngredient = Neo2612CreateDatagenIngredient(project)
+        val legacyGlyphs = Neo2612LegacyGlyphs(project, widenings)
+        val legacyPackageMotion = Neo2612LegacyPackageMotion(project)
+        val legacyDatagenIngredient = Neo2612LegacyDatagenIngredient(project)
         val recipeBook = Neo2612RecipeBookContracts(project, projectUnits)
         recipes.onRecipeCompatUsed = general::markRecipeCompatUsed
         for ((file, input) in sourceUnits) {
                 val (before, unit) = input
                 try {
-                    if (entityRendering.retiresCreateHatAccessor(unit)) {
+                    if (entityRendering.retiresLegacyHatAccessor(unit)) {
                         retirements.add(file)
-                        changes += Change(file, 1, "Retire the old conductor hat model accessor", before, "",
-                            Confidence.MEDIUM, "neo2612-create-hat-layer")
+                        changes += Change(file, 1, "Retire the old hat model accessor", before, "",
+                            Confidence.MEDIUM, "neo2612-legacy-hat-layer")
                         continue
                     }
-                    if (createMenuSupport.retires(unit)) {
+                    if (legacyMenuSupport.retires(unit)) {
                         retirements.add(file)
                         changes += Change(file, 1, "Retire the old panorama renderer bridge", before, "",
-                            Confidence.MEDIUM, "neo2612-create-menu")
+                            Confidence.MEDIUM, "neo2612-legacy-menu")
                         continue
                     }
-                    if (createTrimModels.retires(unit)) {
+                    if (legacyTrimModels.retires(unit)) {
                         retirements.add(file)
                         changes += Change(file, 1, "Retire the replaced 1.21.1 armour trim model accessor", before, "",
-                            Confidence.MEDIUM, Neo2612CreateTrimModels.REGISTRY_RULE)
+                            Confidence.MEDIUM, Neo2612LegacyTrimModels.REGISTRY_RULE)
                         continue
                     }
-                    if (createNoShadowFont.retires(unit)) {
+                    if (legacyNoShadowFont.retires(unit)) {
                         retirements.add(file)
                         changes += Change(file, 1, "Use the target Font provider directly", before, "",
-                            Confidence.MEDIUM, "neo2612-create-no-shadow-font")
+                            Confidence.MEDIUM, "neo2612-legacy-no-shadow-font")
                         continue
                     }
-                    if (createItemFrustum.retires(unit)) {
+                    if (renderContracts.retires(unit)) {
                         retirements.add(file)
                         changes += Change(file, 1, "Use the target camera's public frustum methods", before, "",
-                            Confidence.MEDIUM, "neo2612-create-item-frustum")
+                            Confidence.MEDIUM, "neo2612-legacy-item-frustum")
                         continue
                     }
                     if (blockColors.retires(project, unit, mixins)) {
@@ -724,30 +721,30 @@ class Neo2612ApiTypesPass(
                         continue
                     }
                     val gameTestReplacement = gameTests.replacement(unit)
-                    val createArmPoseReplacement = itemRecipes.createArmPoses.replacement(unit)
-                    val createSkyhookReplacement = createSkyhook.replacement(unit, before)
-                    val createPonderParrotReplacement = createPonderParrot.replacement(unit)
-                    val createTrainMapReplacement = createTrainMapRenderer.replacement(unit)
-                    val createAddressReplacement = createAddresses.replacement(unit)
-                    val createMinecartReplacement = createMinecartFactories.replacement(unit)
-                    val createRenderTypesReplacement = createRenderTypes.replacement(unit)
-                    val reviewedReplacement = gameTestReplacement ?: createArmPoseReplacement ?: createSkyhookReplacement
-                        ?: createPonderParrotReplacement ?: createTrainMapReplacement ?: createAddressReplacement
-                        ?: createMinecartReplacement ?: createRenderTypesReplacement ?: createTrimModels.replacement(unit)
+                    val legacyArmPoseReplacement = itemRecipes.legacyArmPoses.replacement(unit)
+                    val avatarEntityCaptureReplacement = avatarEntityCapture.replacement(unit, before)
+                    val ponderParrotReplacement = ponderParrot.replacement(unit)
+                    val dynamicTileReplacement = dynamicTileRenderer.replacement(unit)
+                    val legacyAddressReplacement = legacyAddresses.replacement(unit)
+                    val legacyMinecartReplacement = legacyMinecartFactories.replacement(unit)
+                    val legacyRenderTypesReplacement = legacyRenderTypes.replacement(unit)
+                    val reviewedReplacement = gameTestReplacement ?: legacyArmPoseReplacement ?: avatarEntityCaptureReplacement
+                        ?: ponderParrotReplacement ?: dynamicTileReplacement ?: legacyAddressReplacement
+                        ?: legacyMinecartReplacement ?: legacyRenderTypesReplacement ?: legacyTrimModels.replacement(unit)
                     if (reviewedReplacement != null) {
                         require(targetParser.parse(reviewedReplacement).isSuccessful) { "Invalid reviewed target adapter: $file" }
                         updates[file] = reviewedReplacement
                         changes += Change(file, 1, "Transport reviewed target adapter", before, reviewedReplacement, Confidence.MEDIUM,
                             when {
                                 gameTestReplacement != null -> "neo2612-gametest-registry"
-                                createArmPoseReplacement != null -> Neo2612CreateArmPoses.RULE
-                                createSkyhookReplacement != null -> Neo2612CreateSkyhook.RULE
-                                createPonderParrotReplacement != null -> Neo2612CreatePonderParrot.RULE
-                                createTrainMapReplacement != null -> Neo2612CreateTrainMapRenderer.RULE
-                                createAddressReplacement != null -> Neo2612CreateAddresses.RULE
-                                createMinecartReplacement != null -> Neo2612CreateMinecartFactories.RULE
-                                createRenderTypesReplacement != null -> Neo2612CreateRenderTypes.RULE
-                                else -> Neo2612CreateTrimModels.REGISTRY_RULE
+                                legacyArmPoseReplacement != null -> Neo2612LegacyArmPoses.RULE
+                                avatarEntityCaptureReplacement != null -> Neo2612LegacyAvatarEntityCapture.RULE
+                                ponderParrotReplacement != null -> Neo2612PonderParrotElement.RULE
+                                dynamicTileReplacement != null -> Neo2612DynamicTileRenderer.RULE
+                                legacyAddressReplacement != null -> Neo2612LegacyAddresses.RULE
+                                legacyMinecartReplacement != null -> Neo2612LegacyMinecartFactories.RULE
+                                legacyRenderTypesReplacement != null -> Neo2612LegacyRenderTypes.RULE
+                                else -> Neo2612LegacyTrimModels.REGISTRY_RULE
                             })
                         continue
                     }
@@ -757,8 +754,8 @@ class Neo2612ApiTypesPass(
                     actions += earlyRenderActions
                     actions += recipeBook.plan(unit, types())
                     // Plan the whole-expression families while every source node is still bound, before type deltas claim patterns.
-                    val generalActions = general.plan(project, unit, types(), pinnedCreate, itemRecipes::replaces, reprintExpressions,
-                        gui::ownsInventoryCall)
+                    val generalActions = general.plan(project, unit, types(), { itemRecipes.replaces(it) || emptyIngredients.ownsCall(it) },
+                        reprintExpressions, gui::ownsInventoryCall, projectDeclaredTypes)
                     val variableTypes = mutableListOf<VariableTypeProjection>()
                     val wildcardTypes = mutableListOf<WildcardTypeProjection>()
                     val mixinUnit = Neo2612EntityRendering.isMixinUnit(unit)
@@ -768,10 +765,11 @@ class Neo2612ApiTypesPass(
                     val typeLoopStart = actions.size
                     // A library's chunk layer declarations are re-declared by its client contract, not by the type delta.
                     val libraryClaims = library.claims(project, unit)
-                    val tagAppenderBase = createTagAppenders.sourceBase(unit)
-                    val datagenOwner = linkedDatagen.owner(unit, pinnedCreate)
+                    val tagAppenderBase = legacyTagAppenders.sourceBase(unit)
+                    val datagenOwner = linkedDatagen.owner(unit)
                     for (specification in delta.types) {
                         if (specification.outsideMixins && mixinUnit) continue
+                        if (!Neo2612LibraryApiSurfaces.isExternalLibraryType(specification.from, projectDeclaredTypes)) continue
                         val simple = specification.from.substringAfterLast('.')
                         val relevant = unit.imports.any { it.nameAsString == specification.from || it.nameAsString == specification.from.substringBeforeLast('.') || it.nameAsString.startsWith(specification.from + ".") ||
                             (it.isAsterisk && !it.isStatic && it.nameAsString == specification.from.substringBeforeLast('.')) } ||
@@ -994,7 +992,7 @@ class Neo2612ApiTypesPass(
                     val renamedReferences = mutableListOf<() -> Unit>()
                     for ((root, renames) in renameRoots.entries.sortedByDescending { it.value.first().depth }) {
                         val creation = (root.parentNode.orElse(null) as? ObjectCreationExpr)?.takeIf {
-                            pinnedCreate && it.type === root && root.nameAsString == "Compartment" &&
+                            it.type === root && root.nameAsString == "Compartment" &&
                                 root.scope.orElse(null)?.nameAsString == "SuperByteBufferCache"
                         }
                         if (creation != null) {
@@ -1015,7 +1013,7 @@ class Neo2612ApiTypesPass(
                     actions.addAll(typeLoopStart, renamedReferences)
                     val scopedHelmet = helmetOverlay.plan(unit)
                     scopedHelmet?.let { actions += it.apply }
-                    val inputPlan = createScreenInput.plan(unit, types())
+                    val inputPlan = legacyScreenInput.plan(unit, types())
                     for (call in unit.findAll(MethodCallExpr::class.java)) {
                         if (scopedHelmet?.consumed?.any { it === call } == true) continue
                         if (call in inputPlan.calls) continue
@@ -1235,8 +1233,8 @@ class Neo2612ApiTypesPass(
                     actions += fuseBlockRenderers.plan(unit)
                     // The hat layer and stock keeper preview copy their draw bodies. Bind their buffer
                     // operations before those copies so the removed Catnip calls cannot survive in them.
-                    actions += createCachedBuffers.plan(unit, types())
-                    actions += createBufferTransforms.plan(unit, types())
+                    actions += legacyCachedBuffers.plan(unit, types())
+                    actions += legacyBufferTransforms.plan(unit, types())
                     actions += entityRendering.plan(unit)
                     for ((test, replacementText) in entityRendering.patternOperandRewrites(unit)) {
                         patternOperandReplacements[test] = replacementText
@@ -1245,27 +1243,27 @@ class Neo2612ApiTypesPass(
                     actions += livingRenderHeads.plan(unit)
                     actions += curioChangeListeners.plan(unit)
                     actions += bakedModels.plan(unit)
-                    actions += clientFluids.plan(project, unit, createFluidEnvironment.usesCylindricalFog(unit))
+                    actions += clientFluids.plan(project, unit, legacyFluidEnvironment.usesCylindricalFog(unit))
                     reprintExpressions += clientFluids.reprints(unit)
                     actions += viewportEvents.plan(project, unit)
                     actions += lightCoords.plan(unit, reprintExpressions)
                     actions += Neo2612InputContracts.plan(unit, types())
-                    if (pinnedCreate) actions += Neo2612InputContracts.planCreateKeys(unit)
+                    actions += Neo2612InputContracts.planKeyCategories(project, unit)
                     actions += Neo2612PlayerContracts.plan(project, unit, types())
-                    actions += Neo2612ButtonContracts.plan(unit, types())
                     actions += gui.plan(unit)
-                    actions += createStageListeners.plan(unit)
-                    actions += createFlywheelModels.plan(unit)
-                    actions += Neo2612XaeroWorldMap.plan(unit, pinnedCreate && targetXaeroWorldMapPinned)
-                    actions += createJeiCallbacks.plan(unit)
-                    actions += createMenuSupport.plan(unit)
-                    actions += createGuiFinish.plan(unit)
-                    actions += createGuiVisuals.plan(unit)
-                    actions += createModelPreviews.plan(unit)
-                    if (pinnedCreate) actions += Neo2612CreateBuilderDatagen.plan(unit, targetPonderPinned, project, mixins)
-                    actions += createAnimationClock.plan(unit, types())
-                    actions += createGlyphs.plan(unit)
-                    actions += createPackageMotion.plan(unit)
+                    actions += Neo2612ButtonContracts.plan(unit, types())
+                    actions += legacyStageListeners.plan(unit)
+                    actions += flywheelModels.plan(unit)
+                    actions += Neo2612XaeroWorldMap.plan(unit, targetXaeroWorldMapPinned)
+                    actions += jeiCallbacks.plan(unit)
+                    actions += legacyMenuSupport.plan(unit)
+                    actions += legacyGuiFinish.plan(unit)
+                    actions += legacyGuiVisuals.plan(unit)
+                    actions += legacyModelPreviews.plan(unit)
+                    actions += builderDatagen.plan(unit)
+                    actions += legacyAnimationClock.plan(unit, types())
+                    actions += legacyGlyphs.plan(unit)
+                    actions += legacyPackageMotion.plan(unit)
                     actions += spawnEggs.plan(project, unit, visuals)
                     spawnEggs.observeLibraryUse(project, unit, types())
                     actions += inventories.plan(project, unit, types())
@@ -1300,14 +1298,14 @@ class Neo2612ApiTypesPass(
                     actions += actualHurt.plan(unit)
                     actions += bookEnchanting.plan(unit)
                     actions += serverInternals.plan(unit, types())
-                    val claimedNeighbor = createNeighborOrigins.sender(unit, types())
-                    actions += createNeighborOrigins.plan(unit, claimedNeighbor)
+                    val claimedNeighbor = legacyNeighborOrigins.sender(unit, types())
+                    actions += legacyNeighborOrigins.plan(unit, claimedNeighbor)
                     actions += serverCommands.plan(project, unit, types(), claimedNeighbor)
                     actions += repairs.plan(unit)
                     val itemActions = Neo2612ItemContracts.plan(unit, types(), interactions.itemUse(project, unit, types()),
                         itemProducers, retainedItemProducers, useExits, itemRecipes.itemUseResults, tooltipAppenders)
                     actions += itemActions
-                    actions += Neo2612ItemContracts.createFuelHolder(unit, types(), pinnedCreate, itemRecipes.itemUseResults)
+                    actions += Neo2612ItemContracts.retainedStaticHolders(unit, projectUnits, types(), itemRecipes.itemUseResults)
                     val recipeActions = recipes.plan(project, unit)
                     actions += recipeActions
                     actions += serializers.plan(unit)
@@ -1329,7 +1327,7 @@ class Neo2612ApiTypesPass(
                     actions += datagenRegistries.plan(unit)
                     actions += datagen.plan(project, unit, reprintExpressions)
                     actions += tags.plan(project, unit)
-                    actions += createTagAppenders.plan(unit, tagAppenderBase)
+                    actions += legacyTagAppenders.plan(unit, tagAppenderBase)
                     actions += nbt.plan(project, unit, types(), projectUnits)
                     actions += transfers.plan(project, unit)
                     actions += Neo2612Resolution.memoized {
@@ -1338,7 +1336,7 @@ class Neo2612ApiTypesPass(
                     actions += storage.plan(project, unit, reprintExpressions, types())
                     actions += outlines.plan(project, unit)
                     actions += library.plan(project, unit)
-                    linked?.let { actions += it.plan(project, unit, visuals, layers, blockColors, types()) }
+                    linked?.let { actions += it.plan(project, unit, visuals, layers, blockColors, types(), units = projectUnits) }
                     actions += renderShapeQueries.plan(unit)
                     actions += layers.plan(project, unit, types())
                     clientFluids.mixin(project)?.let { mixins.register(project, it) }
@@ -1352,56 +1350,50 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612ConstantValues.plan(unit, types())
                     val visualActions = visuals?.plan(project, unit, projectUnits).orEmpty()
                     actions += visualActions
-                    val nativePositionCallback = createEntityCallbacks.sourceLerp(unit)
+                    val nativePositionCallback = legacyEntityCallbacks.sourceLerp(unit)
                     actions += Neo2612ClientBoundaries.plan(unit, delta.types.filter { it.from != it.to }.map { it.from }.toSet(),
                         projectUnits, project, clientReflection, armour::layeredClientParameters, armour.layeredClaims,
-                        nativePositionCallback ?: createGuiFinish.iconBind(unit))
-                    actions += createEntityCallbacks.plan(unit, nativePositionCallback)
+                        nativePositionCallback ?: legacyGuiFinish.iconBind(unit))
+                    actions += legacyEntityCallbacks.plan(unit, nativePositionCallback)
                     actions += Neo2612LegacyFluidTint.plan(project, unit)
                     actions += Neo2612LegacyPotionUtils.plan(project, unit)
                     actions += weatherData.plan(unit)
                     actions += guiHeartState.plan(unit)
-                    actions += createDatagenIngredient.plan(unit)
-                    actions += createTintViews.plan(unit)
-                    actions += createModelQueries.plan(unit)
-                    actions += createConfigSpec.plan(unit)
-                    actions += createGoggleText.plan(unit, types())
-                    actions += createPlacementHelpers.plan(unit)
-                    actions += createCatnipServices.plan(unit, types(), gui::ownsFluidBox)
-                    actions += createComputerDetails.plan(unit, types())
-                    actions += createRecipeIdentity.plan(unit)
-                    actions += createCraftingRecipes.plan(unit)
-                    actions += createFluidRecipes.plan(unit)
-                    actions += createMinecartFactories.plan(unit)
-                    actions += createMinecartRails.plan(unit)
-                    actions += createItemFrustum.plan(unit)
-                    actions += createNoShadowFont.plan(unit)
-                    actions += createClipboard.plan(unit)
-                    actions += createChatEvents.plan(unit)
-                    actions += createReloadListeners.plan(unit, types())
-                    actions += createPotionProjectiles.plan(unit)
-                    if (pinnedCreate) actions += Neo2612CreateWorldActions.plan(unit)
-                    actions += createFluidEnvironment.plan(unit)
-                    actions += createRenderTypes.plan(unit)
-                    actions += createSimpleActions.plan(unit)
-                    actions += createWorldHooks.plan(unit, types())
-                    actions += createInteractionPackets.plan(unit)
-                    actions += createBlockParticles.plan(unit)
-                    actions += createBlockEntityVisibility.plan(unit)
-                    if (pinnedCreate) actions += Neo2612CreateToolboxStorage.planMenu(unit)
-                    actions += createPersistence.plan(unit)
-                    actions += createDeployer.plan(unit)
-                    actions += createDeployerHandler.plan(unit)
-                    actions += createCuriosSlots.plan(unit)
-                    actions += createDynamicPacks.plan(unit)
-                    actions += createStationMarkers.plan(unit)
-                    actions += Neo2612CreateBlueprintDirection.plan(unit, pinnedCreate)
+                    actions += legacyDatagenIngredient.plan(unit)
+                    actions += legacyTintViews.plan(unit)
+                    actions += legacyModelQueries.plan(unit)
+                    actions += catnipConfigSpec.plan(unit)
+                    actions += catnipGoggleText.plan(unit, types())
+                    actions += catnipPlacementHelpers.plan(unit)
+                    actions += catnipServices.plan(unit, types(), gui::ownsFluidBox)
+                    actions += computerDetails.plan(unit, types())
+                    actions += legacyRecipeIdentity.plan(unit)
+                    actions += legacyCraftingRecipes.plan(unit)
+                    actions += legacyFluidRecipes.plan(unit)
+                    actions += legacyMinecartFactories.plan(unit)
+                    actions += legacyMinecartRails.plan(unit)
+                    actions += legacyNoShadowFont.plan(unit)
+                    actions += legacyClipboard.plan(unit)
+                    actions += legacyPotionProjectiles.plan(unit)
+                    actions += Neo2612LegacyWorldActions.plan(unit)
+                    actions += legacyFluidEnvironment.plan(unit)
+                    actions += legacyRenderTypes.plan(unit)
+                    actions += catnipSimpleActions.plan(unit)
+                    actions += legacyWorldHooks.plan(unit, types())
+                    actions += legacyInteractionPackets.plan(unit)
+                    actions += legacyBlockParticles.plan(unit)
+                    actions += legacyBlockEntityVisibility.plan(unit)
+                    actions += Neo2612LegacyToolboxStorage.planMenu(unit)
+                    actions += legacyPersistence.plan(unit)
+                    actions += legacyFakePlayerFood.plan(unit)
+                    actions += legacyEntityHandInteraction.plan(unit)
+                    actions += curiosSlots.plan(unit)
+                    actions += legacyStationMarkers.plan(unit)
+                    actions += Neo2612LegacyBlueprintDirection.plan(unit)
                     actions += Neo2612CumulusCubeMap.plan(unit, projectUnits)
-                    if (!pinnedCreate) {
-                        actions += Neo2612BatchA26ClientAndCompatContracts.planLateOptionalSubscriberIsolation(unit)
-                        actions += Neo2612BatchA26ClientAndCompatContracts.planLateDatapackRecordItemStackCodecs(unit, projectUnits)
-                        actions += Neo2612BatchA26ClientAndCompatContracts.planLateCustomDataChildMutationWriteback(unit)
-                    }
+                    actions += Neo2612BatchA26ClientAndCompatContracts.planLateOptionalSubscriberIsolation(unit)
+                    actions += Neo2612BatchA26ClientAndCompatContracts.planLateDatapackRecordItemStackCodecs(unit, projectUnits)
+                    actions += Neo2612BatchA26ClientAndCompatContracts.planLateCustomDataChildMutationWriteback(unit)
                     val semanticTransport = earlyRenderActions.isNotEmpty() || actions.size > apiActionCount
                     boundUnits += BoundJavaUnit(file, before, unit, actions, reprintExpressions,
                         semanticTransport, visualActions.isNotEmpty())
@@ -1529,17 +1521,17 @@ class Neo2612ApiTypesPass(
                     errors += "Cannot print bound API contracts in ${bound.file}: ${failure.message}"
                 }
         }
-        if (errors.isEmpty() && pinnedCreate) try {
-            val language = project.resolve(Neo2612InputContracts.CREATE_ENGLISH_LANG)
-            val before = language.readText()
-            val after = Neo2612InputContracts.createCategoryLanguage(before)
+        val controlsLang = Neo2612InputContracts.englishLangPath(project)
+        if (errors.isEmpty() && controlsLang != null) try {
+            val before = controlsLang.readText()
+            val after = Neo2612InputContracts.categoryLanguage(project, before)
             if (before != after) {
-                updates[language] = after
-                changes += Change(language, 1, "Preserve the Create controls category label", before, after,
+                updates[controlsLang] = after
+                changes += Change(controlsLang, 1, "Preserve the controls category label", before, after,
                     Confidence.HIGH, "neo2612-key-mapping-category")
             }
         } catch (failure: Exception) {
-            errors += "Cannot migrate the Create controls category label: ${failure.message}"
+            errors += "Cannot migrate the controls category label: ${failure.message}"
         }
         if (errors.isEmpty() && patternRenames.isNotEmpty()) errors += "Not every deferred pattern type migration reached its final source reprint"
         if (errors.isEmpty() && patternOperandGetters.isNotEmpty()) errors += "Not every deferred pattern operand migration reached its final source reprint"
@@ -1570,14 +1562,14 @@ class Neo2612ApiTypesPass(
             datagen.legacyItemRendererType = blockEntityRenderers.legacyItemModelType
             recordGeneratedFiles(
             project,
-            createGuiFinish.generated() + createGuiVisuals.generated() + createModelPreviews.generated() + createDeployerHandler.generated() + createCuriosSlots.generated() +
-                createEntityCallbacks.generated() + createInteractionPackets.generated() + createPersistence.generated() + createNeighborOrigins.generated() + createBlockParticles.generated() + createBlockEntityVisibility.generated() +
+            legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
+                legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
                 visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
-                createMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls, guiTint) + guiTint.generated(project) + commonSetupStacks.generated() + general.generated(project) +
+                legacyMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls, guiTint) + guiTint.generated(project) + commonSetupStacks.generated() + general.generated(project) +
                 serverInternals.generated() + serverCommands.generated(project) + entityDrops.generated() + lootTables.generated() + effectCallbacks.generated() + villagerTradeFiles + tagStrings.generated() + itemCooldowns.generated() + attributeComputations.generated() + bookEnchanting.generated() + actualHurt.generated() + clientDamageAmount.generated() + itemHitTransport.generated() + mixins.javaSources(project) + library.generated(project) + armour.generated() + spawnEggs.generated(project) +
-                clientFluids.generated(project) + viewportEvents.generated(project) + dimensionEffects.generated(project) + replicas.generated() + gui.generated() + createTrainMapRenderer.generated() + createAddresses.generated() + createMenuSupport.generated() + createCachedBuffers.generated() + createAnimationClock.generated() + createBufferTransforms.generated() + createConfigSpec.generated() + createGoggleText.generated() + unitCodecs.generated() +
-                createFluidRecipes.generated(project) + createPlacementHelpers.generated() + createSimpleActions.generated() + lightCoords.generated() + createTagAppenders.generated() + containerOpeners.generated() + blockCallbacks.generated() + blockClones.generated() + ownership.generated() + renderContracts.generated() + projectileConstructors.generated() + itemInterfaces.generated() + entityQueries.generated() + entityLootQueries.generated() + toolDropQueries.generated() + brushableBlocks.generated() + entityTypeTags.generated() + entityReferences.generated() + notifySounds.generated() + entityAi.generated() + fuseBlockRenderers.generated() + soundConstants.generated() + modFilePacks.generated() + itemBaseDescriptions.generated() + weatherData.generated() + entityMixinContracts.generated() + renderShapeQueries.generated() + recipeBook.generated(),
+                clientFluids.generated(project) + viewportEvents.generated(project) + dimensionEffects.generated(project) + replicas.generated() + gui.generated() + dynamicTileRenderer.generated() + legacyAddresses.generated() + legacyMenuSupport.generated() + legacyCachedBuffers.generated() + legacyAnimationClock.generated() + legacyBufferTransforms.generated() + catnipConfigSpec.generated() + catnipGoggleText.generated() + unitCodecs.generated() +
+                legacyFluidRecipes.generated(project) + catnipPlacementHelpers.generated() + catnipSimpleActions.generated() + lightCoords.generated() + legacyTagAppenders.generated() + containerOpeners.generated() + blockCallbacks.generated() + blockClones.generated() + ownership.generated() + renderContracts.generated() + projectileConstructors.generated() + itemInterfaces.generated() + entityQueries.generated() + entityLootQueries.generated() + toolDropQueries.generated() + brushableBlocks.generated() + entityTypeTags.generated() + entityReferences.generated() + notifySounds.generated() + entityAi.generated() + fuseBlockRenderers.generated() + soundConstants.generated() + modFilePacks.generated() + itemBaseDescriptions.generated() + weatherData.generated() + entityMixinContracts.generated() + renderShapeQueries.generated() + recipeBook.generated(),
             targetParser, serverCommandFiles, villagerTradeFiles, updates, changes
         )
         }

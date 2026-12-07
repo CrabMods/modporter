@@ -14,21 +14,21 @@ import java.nio.file.Path
  */
 class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612GeneratedMixins, targetPonderPinned: Boolean = false,
                           sourceModules: () -> List<ResolvedSourceModule> = { emptyList() },
-                          targetFtbTrainMapPinned: Boolean = false,
+                          targetFtbPinned: Boolean = false,
                           units: List<CompilationUnit> = emptyList(),
                           fileOf: (CompilationUnit) -> String) {
     private val layers = Neo2612GuiLayers(types, fileOf)
     private val pose = Neo2612GuiPose(project, types, units, fileOf)
     private val blockAnimations = Neo2612GuiBlockAnimations(project, fileOf)
     private val screens = Neo2612GuiScreens(project, types, mixins, fileOf)
-    private val simi = Neo2612CreateSimiScreens(project, targetPonderPinned)
-    private val tooltips = Neo2612CreateTooltips(project, targetPonderPinned)
-    private val toolSelection = Neo2612CreateToolSelection(project, targetPonderPinned)
-    private val trainHud = Neo2612CreateTrainHud(project, sourceModules, targetPonderPinned, mixins)
-    private val trainMap = Neo2612CreateTrainMapOverlay(project, targetPonderPinned, targetFtbTrainMapPinned)
-    private val schedule = Neo2612CreateSchedule(project, targetPonderPinned)
-    private val cannonDecorator = Neo2612CreateCannonDecorator(project, mixins)
-    private val wrenchMenu = Neo2612CreateWrenchMenu(project, targetPonderPinned, mixins)
+    private val simi = Neo2612LegacySimiScreens(project, targetPonderPinned)
+    private val tooltips = Neo2612LegacyTooltips(project, targetPonderPinned)
+    private val toolSelection = Neo2612LegacyToolSelection(targetPonderPinned)
+    private val trainHud = Neo2612LegacyTrainHud(project, sourceModules, targetPonderPinned, mixins)
+    private val trainMap = Neo2612FtbMapOverlay(project, targetPonderPinned, targetFtbPinned)
+    private val schedule = Neo2612LegacySchedule(targetPonderPinned)
+    private val cannonDecorator = Neo2612LegacyCannonDecorator(project, mixins, units)
+    private val wrenchMenu = Neo2612LegacyWrenchMenu(project, targetPonderPinned, mixins)
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()

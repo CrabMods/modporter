@@ -56,7 +56,7 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
     private val shims = linkedSetOf<Path>()
     private val untypedBlockLookups = linkedSetOf<Path>()
     private val modIds = linkedMapOf<Path, String>()
-    private val reflective = Neo2612ReflectiveCreateTests(project, units, mixins)
+    private val reflective = Neo2612ReflectiveGameTests(project, units, mixins)
 
     init {
         val errors = mutableListOf<String>()

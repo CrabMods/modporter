@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+package @MIXIN_PACKAGE@;
+
+import @PACKAGE@.LegacyReflectiveGameTests;
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import java.util.Optional;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTestInstance;
+import net.minecraft.gametest.framework.RetryOptions;
+import net.minecraft.gametest.framework.TestCommand;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.block.entity.TestInstanceBlockEntity;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+@Mixin(TestCommand.class)
+public class @MIXIN_CLASS@ {
+    @ModifyExpressionValue(method = "createGameTestInfo(Lnet/minecraft/core/BlockPos;Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/gametest/framework/RetryOptions;)Ljava/util/Optional;",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/block/entity/TestInstanceBlockEntity;test()Ljava/util/Optional;"), require = 1)
+    private static Optional<ResourceKey<GameTestInstance>> @METHOD_NAME@(
+            Optional<ResourceKey<GameTestInstance>> current, BlockPos pos, CommandSourceStack source, RetryOptions retry) {
+        if (!(source.getLevel().getBlockEntity(pos) instanceof TestInstanceBlockEntity block)) return current;
+        return block.getPersistentData().getString("@NBT_KEY@").map(LegacyReflectiveGameTests::keyForLegacyName).or(() -> current);
+    }
+}

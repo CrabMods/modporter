@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.createmod.catnip.impl.client.gui.config.RootConfigScreen;
+import net.minecraft.client.gui.screens.Screen;
+
+public final class LegacyConfigScreen {
+    private LegacyConfigScreen() {}
+
+    public static Screen open(Screen parent, String modId) {
+        return RootConfigScreen.forMod(modId, parent).orElseThrow(() -> new IllegalStateException("Mod configuration is not registered: " + modId));
+    }
+}

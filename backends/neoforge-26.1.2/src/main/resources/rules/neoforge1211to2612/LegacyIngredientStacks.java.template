@@ -62,8 +62,8 @@ public final class LegacyIngredientStacks {
             case DifferenceIngredient difference -> childStacks(difference.base()).filter(difference.subtracted().negate());
             case IntersectionIngredient intersection -> intersection.children().stream()
                 .flatMap(LegacyIngredientStacks::childStacks).filter(intersection::test);
-            @BLOCK_TAG_STACK_CASE@
-            default -> throw new IllegalStateException("No 1.21.1 stack query for " + custom.getClass().getName());
+            @CUSTOM_INGREDIENT_STACK_CASES@
+            default -> custom.items().map(ItemStack::new);
         };
     }
 

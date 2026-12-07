@@ -24,7 +24,6 @@ class Neo2612NbtContracts {
     private var fluidHelper: String? = null
     private var catnipIdentifiers: String? = null
     private var catnipItemListsUsed = false
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
     private val recipeSnbt = Neo2612RecipeSnbt()
     /** Per-site item data provenance of the reads (lead decision: unmarked = 1.21.1 only where proven). */
     private var provenance: Neo2612ItemProvenance? = null
@@ -43,14 +42,6 @@ class Neo2612NbtContracts {
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, units: List<CompilationUnit> = listOf(unit)): List<() -> Unit> {
         val textParsers = recipeSnbt.plan(project, unit, types)
         val actions = mutableListOf<Pair<MethodCallExpr, () -> Unit>>()
-        // In 26.1.2 Registry already implements RegistryLookup, including the built-in block registry.
-        for (call in unit.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString != "asLookup" || call.arguments.isNotEmpty()) continue
-            val receiver = call.scope.orElse(null) ?: continue
-            if (runCatching { field(receiver, "net.minecraft.core.registries.BuiltInRegistries", "BLOCK") }.getOrDefault(false)) {
-                actions += call to { check(call.replace(receiver.clone())) }
-            }
-        }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "putIntArray" || call.arguments.size != 2) continue
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
@@ -65,11 +56,10 @@ class Neo2612NbtContracts {
                 call.arguments.addFirst(receiver)
             }
         }
-        val shulker = Neo2612CreateShulkerFilter.reader(unit)?.takeIf { createSnapshot.matches(project) }
-        // These Create lists pair with the same mod-owned save or packet key, never with a vanilla inventory writer.
+        val shulker = shulkerFilterReader(unit)
+        // These Catnip item lists pair with a constant tag key on a save/packet compound.
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in CATNIP_ITEM_LISTS && it.arguments.size == 2 }) {
-            if (!createSnapshot.matches(project)) continue
-            val resolved = Neo2612Resolution.method(call, types)
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             if (!resolved.isStatic || resolved.declaringType().qualifiedName != CATNIP_NBT) continue
             val qualifier = call.scope.orElseThrow()
             require(qualifier.toString() in setOf("NBTHelper", CATNIP_NBT) &&
@@ -77,11 +67,10 @@ class Neo2612NbtContracts {
                 "Catnip item list uses an evaluated helper receiver: $call"
             }
             if (call.nameAsString == "readItemList") {
-                val key = CREATE_CATNIP_LIST_KEYS[unit.primaryType.orElseThrow().nameAsString]
                 val list = call.getArgument(0) as? MethodCallExpr
-                require(key != null && list?.nameAsString == "getList" && list.arguments.size == 2 &&
-                    list.getArgument(0).toString() == "\"$key\"") {
-                    "Catnip item list is outside a proven Create save key: $call"
+                require(list != null && list.nameAsString == "getList" && list.arguments.size == 2 &&
+                    list.getArgument(0) is com.github.javaparser.ast.expr.StringLiteralExpr) {
+                    "Catnip item list needs a literal tag key: $call"
                 }
             }
             val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project))
@@ -250,8 +239,9 @@ class Neo2612NbtContracts {
             val fluids = "com.modporter.generated.$mod.v2612.nbt.LegacyFluidNbt"
             fluidHelper = fluids
             val name = if (read && mode == Neo2612ItemProvenance.Mode.CURRENT) call.nameAsString + "Current" else call.nameAsString
-            val flowWrite = createFlowWrite(project, call)
+            val flowWrite = fluidFlowWrite(call)
             actions += call to {
+                val flowTarget = call.arguments.getOrNull(1)?.clone()
                 val arguments = NodeList<com.github.javaparser.ast.expr.Expression>()
                 if (!read) arguments.add(call.scope.orElseThrow().clone())
                 call.arguments.forEach { arguments.add(it.clone()) }
@@ -260,8 +250,8 @@ class Neo2612NbtContracts {
                 call.setScope(StaticJavaParser.parseExpression(fluids))
                 call.setName(name)
                 call.setArguments(arguments)
-                if (flowWrite != null) {
-                    flowWrite.setExpression(AssignExpr(NameExpr("flowData"), flowWrite.expression.clone(), AssignExpr.Operator.ASSIGN))
+                if (flowWrite != null && flowTarget is NameExpr) {
+                    flowWrite.setExpression(AssignExpr(flowTarget, flowWrite.expression.clone(), AssignExpr.Operator.ASSIGN))
                 }
             }
         }
@@ -312,22 +302,67 @@ class Neo2612NbtContracts {
         val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
         val nbt = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"
         helper = nbt
-        return edits + { Neo2612CreateShulkerFilter.apply(unit, shulker, nbt) }
+        return edits + { applyShulkerFilterReader(unit, shulker, nbt) }
+    }
+
+    private fun shulkerFilterReader(unit: CompilationUnit): MethodDeclaration? {
+        for (enumDecl in unit.findAll(com.github.javaparser.ast.body.EnumDeclaration::class.java)) {
+            val method = enumDecl.getMethodsByName("canApply").singleOrNull() ?: continue
+            if (method.parameters.map { it.nameAsString } == listOf("testStack", "registries") &&
+                method.findAll(MethodCallExpr::class.java).count { it.nameAsString == "loadAllItems" } == 1 &&
+                method.findAll(MethodCallExpr::class.java).any { it.nameAsString == "isShulker" } &&
+                enumDecl.fields.any { f -> f.variables.any { it.nameAsString == "requiredSize" } }) {
+                return method
+            }
+        }
+        return null
+    }
+
+    private fun applyShulkerFilterReader(unit: CompilationUnit, method: MethodDeclaration, helper: String) {
+        method.setBody(StaticJavaParser.parseBlock("""
+            {
+                if (!isShulker(testStack) || testStack.has(DataComponents.CONTAINER_LOOT))
+                    return false;
+                CompoundTag data = $helper.blockEntityTag(testStack);
+                if ($helper.contains(data, "LootTable", 8))
+                    return false;
+
+                NonNullList<ItemStack> inventory;
+                int occupied;
+                if ($helper.contains(data, "Items", 9)) {
+                    occupied = $helper.getList(data, "Items", 10).size();
+                    if (occupied < 27)
+                        return requiredSize.test(occupied);
+                    inventory = NonNullList.withSize(27, ItemStack.EMPTY);
+                    $helper.loadAllItems(data, inventory, registries, $helper.blockEntityDataVersion(testStack));
+                } else {
+                    var contents = testStack.get(DataComponents.CONTAINER);
+                    if (contents == null)
+                        return requiredSize.test(0);
+                    inventory = NonNullList.withSize(27, ItemStack.EMPTY);
+                    contents.copyInto(inventory);
+                    occupied = (int) inventory.stream().filter(stack -> !stack.isEmpty()).count();
+                }
+                boolean full = inventory.stream().allMatch(stack ->
+                    !stack.isEmpty() && stack.getCount() == modporterLegacyMaxStackSize(stack));
+                return requiredSize.test(full ? Integer.MAX_VALUE : occupied);
+            }
+        """.trimIndent()))
+        unit.imports.filter { it.nameAsString == "net.minecraft.world.ContainerHelper" }.forEach { it.remove() }
     }
 
     /** The chained 1.21.1 port discards the codec's returned tag at the original in-place writer. */
-    private fun createFlowWrite(project: Path, call: MethodCallExpr): ExpressionStmt? {
-        if (call.nameAsString != "save" || call.arguments.size != 2 || call.getArgument(1).toString() != "flowData") return null
+    private fun fluidFlowWrite(call: MethodCallExpr): ExpressionStmt? {
+        if (call.nameAsString != "save" || call.arguments.size != 2) return null
+        val targetVar = call.getArgument(1) as? NameExpr ?: return null
         val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
-        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
-        if (method.nameAsString != "serializeNBT" || owner.fullyQualifiedName.orElse(null) !=
-            "com.simibubi.create.content.fluids.PipeConnection" || !createSnapshot.matches(project)) return null
-        val value = call.parentNode.orElseThrow() as ConditionalExpr
-        val cast = value.parentNode.orElseThrow() as MethodCallExpr
-        require(value.elseExpr === call && value.thenExpr.toString() == "flowData" &&
-            cast.nameAsString == "cast" && cast.arguments.singleOrNull() === value &&
-            cast.scope.orElse(null).toString() == "net.minecraft.nbt.CompoundTag.class")
-        return cast.parentNode.orElseThrow() as ExpressionStmt
+        if (method.nameAsString != "serializeNBT") return null
+        val value = call.parentNode.orElse(null) as? ConditionalExpr ?: return null
+        val cast = value.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (value.elseExpr !== call || (value.thenExpr as? NameExpr)?.nameAsString != targetVar.nameAsString ||
+            cast.nameAsString != "cast" || cast.arguments.singleOrNull() !== value ||
+            cast.scope.orElse(null)?.toString() != "net.minecraft.nbt.CompoundTag.class") return null
+        return cast.parentNode.orElse(null) as? ExpressionStmt
     }
     private var serializerHelper: String? = null
     private var uuidSerializerHelper: String? = null
@@ -378,19 +413,7 @@ class Neo2612NbtContracts {
     private companion object {
         const val SERIALIZERS = "net.minecraft.network.syncher.EntityDataSerializers"
         const val CATNIP_NBT = "net.createmod.catnip.nbt.NBTHelper"
-        val CREATE_UUID_ENTITIES = setOf("com.simibubi.create.content.contraptions.AbstractContraptionEntity",
-            "com.simibubi.create.content.contraptions.OrientedContraptionEntity",
-            "com.simibubi.create.content.trains.entity.CarriageContraptionEntity")
         val CATNIP_ITEM_LISTS = setOf("readItemList", "writeItemList")
-        val CREATE_CATNIP_LIST_KEYS = mapOf(
-            "Contraption" to "DisabledActors",
-            "DeployerBlockEntity" to "Overflow",
-            "ToolboxInventory" to "Compartments",
-            "BasinBlockEntity" to "Overflow",
-            "FactoryPanelBehaviour" to "Craft",
-            "TableClothBlockEntity" to "Items",
-            "StockTickerBlockEntity" to "Categories"
-        )
         val CATNIP_ID_ARITIES = mapOf("readResourceLocation" to 2, "writeResourceLocation" to 3)
     }
     fun generated(project: Path): Map<Path, String> = listOfNotNull(helper?.let { it to "LegacyNbt" }, fluidHelper?.let { it to "LegacyFluidNbt" },

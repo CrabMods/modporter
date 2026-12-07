@@ -4,9 +4,10 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
-import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.VoidType
 import com.github.javaparser.resolution.TypeSolver
@@ -23,17 +24,17 @@ import java.nio.file.Path
  * - `entity.saveWithoutId(CompoundTag)` wrote the entity's data into the given compound and returned it; 26.1.2 writes
  *   to a `ValueOutput`. A generated helper saves into a context-bound `TagValueOutput` exactly as vanilla
  *   `Entity.restoreFrom` does, puts every written key into the given compound (overwriting, as the 1.21.1 writes
- *   did) and returns it. Create's two pinned serializer overrides write directly into the caller's output.
+ *   did) and returns it. Project overrides returning their `super.saveWithoutId(...)` forwarding chain are migrated
+ *   to `ValueOutput`.
  */
 internal class Neo2612EntityData {
     private val users = mutableSetOf<Path>()
-    private val createSnapshot = Neo2612CreateSourceSnapshot()
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.nameAsString == "saveWithoutId") {
-                createSaveOverride(project, method)?.let { actions += method to it }
+                migrateSaveOverride(method)?.let { actions += method to it }
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
@@ -60,12 +61,14 @@ internal class Neo2612EntityData {
                     if (owner.qualifiedName != ENTITY && runCatching { owner.allAncestors.none { it.qualifiedName == ENTITY } }.getOrDefault(true)) continue
                     // Only a platform declaration is the 1.21.1 save; a project override is an entity serializer.
                     if (!owner.qualifiedName.startsWith("net.minecraft.")) continue
-                    // The only compound-call receiver in the pinned Create tree is a Horse;
-                    // the two project overrides belong to a disjoint contraption ancestry.
-                    require(!overridesCompoundSave(project) || createSnapshot.matches(project) &&
-                        owner.qualifiedName == ENTITY &&
-                        Neo2612Resolution.type(scope, types).describe() == "net.minecraft.world.entity.animal.horse.Horse") {
-                        "A project entity overrides saveWithoutId(CompoundTag); the 26.1.2 ValueOutput save would bypass it: $call"
+                    val unmigrated = unmigratedCompoundSaveOwners(project)
+                    val receiverDecl = runCatching {
+                        Neo2612Resolution.type(scope, types).takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+                    }.getOrNull()
+                    require(unmigrated.isEmpty() || (receiverDecl != null && receiverDecl.qualifiedName != ENTITY &&
+                        receiverDecl.qualifiedName !in unmigrated &&
+                        receiverDecl.packageName.startsWith("net.minecraft."))) {
+                        "A project entity overrides saveWithoutId(CompoundTag) without migration; the 26.1.2 ValueOutput save would bypass it: $call"
                     }
                     users.add(project)
                     val helper = helper(project)
@@ -79,44 +82,52 @@ internal class Neo2612EntityData {
         return actions
     }
 
-    private fun createSaveOverride(project: Path, method: MethodDeclaration): (() -> Unit)? {
-        val owner = (method.parentNode.orElse(null) as? TypeDeclaration<*>)?.fullyQualifiedName?.orElse(null)
-        if (owner !in setOf(ABSTRACT_CONTRAPTION, ORIENTED_CONTRAPTION) || !createSnapshot.matches(project)) return null
+    private fun isSaveOverrideCandidate(method: MethodDeclaration): Boolean {
+        if (method.isStatic || method.parameters.size != 1 || !method.isAnnotationPresent("Override")) return false
         val input = method.parameters.single()
-        require(!method.isStatic && input.type.resolve().describe() == COMPOUND &&
-            method.type.resolve().describe() == COMPOUND && method.isAnnotationPresent("Override")) {
-            "Create entity save override changed: $method"
-        }
-        val body = method.body.orElseThrow()
-        val exit = body.statements.last() as ReturnStmt
-        val value = exit.expression.orElseThrow()
+        val paramType = runCatching { input.type.resolve().describe() }.getOrNull()
+        val returnType = runCatching { method.type.resolve().describe() }.getOrNull()
+        if (paramType != COMPOUND || returnType != COMPOUND) return false
+        val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+        return runCatching { owner.resolve().allAncestors.any { it.qualifiedName == ENTITY } }.getOrDefault(false)
+    }
+
+    private fun migrateSaveOverride(method: MethodDeclaration): (() -> Unit)? {
+        if (!isSaveOverrideCandidate(method)) return null
+        val body = method.body.orElse(null) ?: return null
+        if (body.statements.isEmpty()) return null
+        val input = method.parameters.single()
+        val exit = body.statements.last() as? ReturnStmt ?: return null
+        val value = exit.expression.orElse(null) ?: return null
+
         val superSave: MethodCallExpr
         val rewrite: () -> Unit
-        if (owner == ABSTRACT_CONTRAPTION) {
-            val declaration = body.statements[body.statements.size - 2].asExpressionStmt()
-            val local = declaration.expression.asVariableDeclarationExpr().variables.single()
-            require(value.isNameExpr && value.asNameExpr().nameAsString == local.nameAsString) {
-                "Create contraption no longer returns its superclass save"
-            }
-            superSave = local.initializer.orElseThrow().asMethodCallExpr()
+        if (value is NameExpr && body.statements.size >= 2) {
+            val declaration = body.statements[body.statements.size - 2] as? ExpressionStmt ?: return null
+            val varExpr = declaration.expression as? VariableDeclarationExpr ?: return null
+            val local = varExpr.variables.singleOrNull() ?: return null
+            if (value.nameAsString != local.nameAsString) return null
+            superSave = local.initializer.orElse(null) as? MethodCallExpr ?: return null
             rewrite = {
                 check(declaration.replace(StaticJavaParser.parseStatement("super.saveWithoutId(output);")))
                 check(exit.remove())
             }
-        } else {
-            require(body.statements.size == 1 && value.isConditionalExpr) { "Create furnace cart save guard changed" }
-            val condition = value.asConditionalExpr()
-            require(condition.condition.toString() == "isSerializingFurnaceCart" &&
-                condition.thenExpr.toString() == input.nameAsString) { "Create furnace cart save guard changed" }
-            superSave = condition.elseExpr.asMethodCallExpr()
+        } else if (body.statements.size == 1 && value is ConditionalExpr) {
+            if (value.thenExpr.toString() != input.nameAsString) return null
+            superSave = value.elseExpr as? MethodCallExpr ?: return null
+            val guard = value.condition.clone()
             rewrite = {
-                check(exit.replace(StaticJavaParser.parseStatement("if (!isSerializingFurnaceCart) { super.saveWithoutId(output); }")))
+                check(exit.replace(StaticJavaParser.parseStatement("if (!($guard)) { super.saveWithoutId(output); }")))
             }
+        } else {
+            return null
         }
-        require(superSave.scope.orElse(null) is SuperExpr && superSave.nameAsString == "saveWithoutId" &&
-            superSave.arguments.single().toString() == input.nameAsString) { "Create entity no longer forwards its output: $superSave" }
+
+        if (superSave.scope.orElse(null) !is SuperExpr || superSave.nameAsString != "saveWithoutId" ||
+            superSave.arguments.singleOrNull()?.toString() != input.nameAsString) {
+            return null
+        }
         return {
-            // Keep the passenger position changes and the furnace-cart early exit in their original order.
             rewrite()
             input.setName("output")
             input.setType("net.minecraft.world.level.storage.ValueOutput")
@@ -124,13 +135,51 @@ internal class Neo2612EntityData {
         }
     }
 
-    private val compoundSaves = mutableMapOf<Path, Boolean>()
+    private val unmigratedCompoundSaves = mutableMapOf<Path, Set<String>>()
 
-    /** Whether any project source declares a `saveWithoutId(CompoundTag)` (an override the helper would bypass). */
-    private fun overridesCompoundSave(project: Path): Boolean = compoundSaves.getOrPut(project) {
+    /** Any project entity class declaring `saveWithoutId(CompoundTag)` that cannot be auto-migrated. */
+    private fun unmigratedCompoundSaveOwners(project: Path): Set<String> = unmigratedCompoundSaves.getOrPut(project) {
         val declaration = Regex("""\bCompoundTag\s+saveWithoutId\s*\(\s*(?:final\s+)?(?:net\.minecraft\.nbt\.)?CompoundTag\b""")
-        Neo2612SourceSets.conventionalJavaRoots(project).flatMap { Neo2612SourceSets.javaFiles(it) }
-            .any { declaration.containsMatchIn(com.modporter.platforms.SourceMask.mask(it.toFile().readText())) }
+        val parser = com.github.javaparser.JavaParser()
+        val unmigrated = mutableSetOf<String>()
+        for (file in Neo2612SourceSets.conventionalJavaRoots(project).flatMap { Neo2612SourceSets.javaFiles(it) }) {
+            val masked = com.modporter.platforms.SourceMask.mask(file.toFile().readText())
+            if (!declaration.containsMatchIn(masked)) continue
+            val parsed = runCatching { parser.parse(file) }.getOrNull()?.result?.orElse(null) ?: continue
+            for (method in parsed.findAll(MethodDeclaration::class.java)) {
+                if (method.nameAsString != "saveWithoutId" || method.parameters.size != 1 || method.isStatic) continue
+                val paramName = method.getParameter(0).typeAsString.substringAfterLast('.')
+                val retName = method.typeAsString.substringAfterLast('.')
+                if (paramName != "CompoundTag" || retName != "CompoundTag") continue
+                val body = method.body.orElse(null)
+                val exit = body?.statements?.lastOrNull() as? ReturnStmt
+                val value = exit?.expression?.orElse(null)
+                val inputName = method.getParameter(0).nameAsString
+                val migratable = when {
+                    value is NameExpr && (body.statements.size) >= 2 -> {
+                        val decl = (body.statements[body.statements.size - 2] as? ExpressionStmt)?.expression as? VariableDeclarationExpr
+                        val local = decl?.variables?.singleOrNull()
+                        val init = local?.initializer?.orElse(null) as? MethodCallExpr
+                        local != null && value.nameAsString == local.nameAsString &&
+                            init != null && init.scope.orElse(null) is SuperExpr && init.nameAsString == "saveWithoutId" &&
+                            init.arguments.singleOrNull()?.toString() == inputName
+                    }
+                    body != null && body.statements.size == 1 && value is ConditionalExpr -> {
+                        val elseCall = value.elseExpr as? MethodCallExpr
+                        value.thenExpr.toString() == inputName &&
+                            elseCall != null && elseCall.scope.orElse(null) is SuperExpr && elseCall.nameAsString == "saveWithoutId" &&
+                            elseCall.arguments.singleOrNull()?.toString() == inputName
+                    }
+                    else -> false
+                }
+                if (!migratable) {
+                    val ownerFqn = method.findAncestor(ClassOrInterfaceDeclaration::class.java)
+                        .flatMap { it.fullyQualifiedName }.orElse(file.toString())
+                    unmigrated += ownerFqn
+                }
+            }
+        }
+        unmigrated
     }
 
     private fun helper(project: Path): String {
@@ -178,8 +227,6 @@ internal class Neo2612EntityData {
         private const val ENTITY = "net.minecraft.world.entity.Entity"
         private const val ENTITY_TYPE = "net.minecraft.world.entity.EntityType"
         private const val COMPOUND = "net.minecraft.nbt.CompoundTag"
-        private const val ABSTRACT_CONTRAPTION = "com.simibubi.create.content.contraptions.AbstractContraptionEntity"
-        private const val ORIENTED_CONTRAPTION = "com.simibubi.create.content.contraptions.OrientedContraptionEntity"
         val names = listOf(ENTITY_TYPE, "saveWithoutId")
     }
 }

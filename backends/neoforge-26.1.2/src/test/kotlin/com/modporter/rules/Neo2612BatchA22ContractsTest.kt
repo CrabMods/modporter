@@ -65,7 +65,7 @@ class Neo2612BatchA22ContractsTest {
         assertFailsWith<IllegalArgumentException> { Neo2612VillagerProfessions.plan(unknown, solver) }
     }
 
-    @Test fun `the audited Create profile leaves ingredient calls to its recipe adapters`() {
+    @Test fun `replaced ingredient calls are left to their recipe adapters`() {
         val project = temp.resolve("profile").createDirectories()
         put(project, "gradle.properties", "mod_id=example")
         val api = temp.resolve("recipe-api").createDirectories()
@@ -91,12 +91,12 @@ class Neo2612BatchA22ContractsTest {
         """.trimIndent()
 
         val generic = parser.parse(source).result.orElseThrow()
-        Neo2612GeneralContracts().plan(project, generic, solver, pinnedCreate = false).forEach { it() }
+        Neo2612GeneralContracts().plan(project, generic, solver, replaced = { false }).forEach { it() }
         assertContains(generic.toString(), "getItems(ingredient)")
 
-        val pinned = parser.parse(source).result.orElseThrow()
-        assertTrue(Neo2612GeneralContracts().plan(project, pinned, solver, pinnedCreate = true).isEmpty())
-        assertContains(pinned.toString(), "ingredient.getItems()")
+        val replaced = parser.parse(source).result.orElseThrow()
+        assertTrue(Neo2612GeneralContracts().plan(project, replaced, solver, replaced = { true }).isEmpty())
+        assertContains(replaced.toString(), "ingredient.getItems()")
     }
 
     @Test fun `the criterion package move preserves the exact validator import`() {

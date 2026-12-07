@@ -16,11 +16,10 @@ import java.util.IdentityHashMap
 
 /** Recipe animations keep their 3D pose and share one depth surface for their models and fluid. */
 internal class Neo2612GuiBlockAnimations(private val project: Path, private val fileOf: (CompilationUnit) -> String) {
-    private val source = Neo2612CreateSourceSnapshot()
     private val modId by lazy { Neo2612Datagen().modId(project) }
     private val pkg by lazy { "com.modporter.generated.$modId.v2612.gui" }
     private val helper by lazy { "$pkg.LegacyGuiBlockBatch" }
-    private val createWindows = Neo2612CreateGuiWindows(project) { helper }
+    private val legacyWindows = Neo2612LegacyGuiWindows(project) { helper }
     private val slotHighlight by lazy { "$pkg.LegacyGuiSlotHighlight" }
     private val claimedFluidBoxes = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
     val notes = mutableListOf<ReportNote>()
@@ -29,19 +28,123 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
 
     fun ownsFluidBox(call: MethodCallExpr): Boolean = call in claimedFluidBoxes
 
+    fun matches(unit: CompilationUnit): Boolean {
+        if (legacyWindows.matches(unit)) return true
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        return equipmentPreviewKind(owner) != null || isAssemblyPoses(owner) ||
+            isMechanicalCrafting(owner) || isFanAttachment(owner) || classifyDrawAnimation(owner) != null
+    }
+
+    private enum class DrawAnimationKind { ITEM_APPLICATION, FLUID, SCROLLING_FLAME, FAN, SOLID }
+
+    private fun equipmentPreviewKind(owner: ClassOrInterfaceDeclaration): Boolean? {
+        val method = when {
+            owner.getMethodsByName("renderToolbox").singleOrNull() != null -> "renderToolbox"
+            owner.getMethodsByName("renderBlock").singleOrNull() != null -> "renderBlock"
+            else -> return null
+        }
+        val toolbox = method == "renderToolbox"
+        val preview = owner.getMethodsByName(method).single()
+        val graphics = preview.parameters.singleOrNull { it.typeAsString == "GuiGraphics" }?.nameAsString ?: return null
+        val body = preview.body.orElse(null) ?: return null
+        val pose = body.findAll(VariableDeclarator::class.java).singleOrNull { it.typeAsString == "PoseStack" } ?: return null
+        if (pose.initializer.orElse(null)?.toString() != "$graphics.pose()") return null
+        val draws = body.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "render" }
+        if (draws.size != if (toolbox) 3 else 1) return null
+        val allOf = draws.all { draw ->
+            val factory = draw.scope.orElse(null) as? MethodCallExpr
+            draw.arguments.singleOrNull()?.toString() == graphics &&
+                factory?.nameAsString == "of" && factory.scope.orElse(null)?.toString() == "GuiGameElement" &&
+                factory.arguments.size == 1
+        }
+        return if (allOf) toolbox else null
+    }
+
+    private fun isAssemblyPoses(owner: ClassOrInterfaceDeclaration): Boolean {
+        val poses = owner.findAll(VariableDeclarator::class.java).filter { it.typeAsString == "PoseStack" }
+        if (poses.size != 4) return false
+        return poses.all { pose ->
+            val declaration = pose.parentNode.orElse(null)?.parentNode?.orElse(null) ?: return@all false
+            val body = declaration.parentNode.orElse(null) as? BlockStmt ?: return@all false
+            val name = pose.nameAsString
+            val calls = body.findAll(NameExpr::class.java).filter { it.nameAsString == name }.mapNotNull { use ->
+                (use.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === use }
+            }
+            calls.map { it.nameAsString } == listOf("pushPose", "translate", "scale", "popPose")
+        }
+    }
+
+    private fun isMechanicalCrafting(owner: ClassOrInterfaceDeclaration): Boolean {
+        val draw = owner.getMethodsByName("draw").singleOrNull()?.body?.orElse(null) ?: return false
+        val renderer = owner.members.filterIsInstance<ClassOrInterfaceDeclaration>()
+            .singleOrNull { it.nameAsString == "CrafterIngredientRenderer" } ?: return false
+        val ingredient = renderer.getMethodsByName("render").singleOrNull()?.body?.orElse(null) ?: return false
+        return draw.findAll(VariableDeclarator::class.java).any { it.typeAsString == "PoseStack" } &&
+            ingredient.findAll(VariableDeclarator::class.java).any { it.nameAsString == "modelViewStack" }
+    }
+
+    private fun isFanAttachment(owner: ClassOrInterfaceDeclaration): Boolean {
+        val method = owner.getMethodsByName("renderAttachedBlock").singleOrNull() ?: return false
+        if (method.parameters.size != 1) return false
+        val body = method.body.orElse(null) ?: return false
+        val draw = (body.statements.singleOrNull() as? ExpressionStmt)?.expression as? MethodCallExpr ?: return false
+        val lighting = draw.scope.orElse(null) as? MethodCallExpr ?: return false
+        val offset = lighting.scope.orElse(null) as? MethodCallExpr ?: return false
+        val zoom = offset.scope.orElse(null) as? MethodCallExpr ?: return false
+        val factory = zoom.scope.orElse(null) as? MethodCallExpr ?: return false
+        return draw.nameAsString == "render" && lighting.nameAsString == "lighting" &&
+            lighting.arguments.singleOrNull()?.toString() == "AnimatedKinetics.DEFAULT_LIGHTING" &&
+            offset.nameAsString == "atLocal" && zoom.nameAsString == "scale" &&
+            factory.nameAsString == "of" && factory.scope.orElse(null)?.toString() == "GuiGameElement"
+    }
+
+    private fun classifyDrawAnimation(owner: ClassOrInterfaceDeclaration): DrawAnimationKind? {
+        val draw = owner.getMethodsByName("draw").singleOrNull() ?: return null
+        val graphics = draw.parameters.singleOrNull { it.typeAsString == "GuiGraphics" }?.nameAsString ?: return null
+        val body = draw.body.orElse(null) ?: return null
+        val pose = body.findAll(VariableDeclarator::class.java).firstOrNull { it.typeAsString == "PoseStack" } ?: return null
+        val initializer = pose.initializer.orElse(null) as? MethodCallExpr ?: return null
+        if (initializer.nameAsString != "pose" || initializer.scope.orElse(null)?.toString() != graphics) return null
+        val calls = body.findAll(MethodCallExpr::class.java)
+        return when {
+            calls.any { it.nameAsString == "renderFluidBox" && it.scope.orElse(null)?.toString() == "NeoForgeCatnipServices.FLUID_RENDERER" } ->
+                DrawAnimationKind.FLUID
+            calls.any { it.nameAsString == "shiftUVScrolling" } && calls.any { it.nameAsString == "renderInto" } ->
+                DrawAnimationKind.SCROLLING_FLAME
+            calls.any { it.nameAsString == "renderAttachedBlock" && it.scope.isEmpty && (it.arguments.singleOrNull() as? NameExpr)?.nameAsString == graphics } ->
+                DrawAnimationKind.FAN
+            calls.any { it.nameAsString == "render" && it.arguments.singleOrNull()?.toString() == graphics &&
+                generateSequence(it.scope.orElse(null) as? MethodCallExpr) { cur ->
+                    if (cur.nameAsString in MODEL_OPERATIONS) cur.scope.orElse(null) as? MethodCallExpr else null
+                }.lastOrNull()?.let { leaf ->
+                    leaf.nameAsString == "lighting" && leaf.arguments.singleOrNull()?.toString() == "AnimatedKinetics.DEFAULT_LIGHTING"
+                } == true
+            } -> DrawAnimationKind.ITEM_APPLICATION
+            calls.any { it.nameAsString == "render" && it.arguments.singleOrNull()?.toString() == graphics &&
+                generateSequence(it.scope.orElse(null) as? MethodCallExpr) { cur ->
+                    if (cur.nameAsString in MODEL_OPERATIONS) cur.scope.orElse(null) as? MethodCallExpr else null
+                }.lastOrNull()?.let { leaf -> leaf.nameAsString == "blockElement" && leaf.scope.isEmpty } == true
+            } -> {
+                val has2DSpriteRender = calls.any { it.nameAsString == "render" && it.arguments.size == 3 && (it.getArgument(0) as? NameExpr)?.nameAsString == graphics }
+                val has3DRotation = calls.any { it.nameAsString == "mulPose" || (it.nameAsString == "of" && it.scope.orElse(null)?.toString() == "TransformStack") }
+                if (!has2DSpriteRender || has3DRotation) DrawAnimationKind.SOLID else null
+            }
+            else -> null
+        }
+    }
+
     fun plan(unit: CompilationUnit): List<() -> Unit>? {
-        createWindows.plan(unit)?.let { return it }
+        legacyWindows.plan(unit)?.let { return it }
         val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
-        val qualified = owner.fullyQualifiedName.orElse(null)
-        if (qualified in EQUIPMENT_PREVIEWS && source.matches(project)) return equipmentPreview(unit, owner, qualified == TOOLBOX_SCREEN)
-        if (qualified == SEQUENCED_ASSEMBLY && source.matches(project)) return assemblyPoses(unit, owner)
-        if (qualified == MECHANICAL_CRAFTING && source.matches(project)) return mechanicalCraftingPoses(unit, owner)
-        if (qualified != null && qualified in FAN_ATTACHMENTS && source.matches(project)) return fanAttachment(unit, owner, FAN_ATTACHMENTS.getValue(qualified))
-        val itemApplication = qualified == ITEM_APPLICATION
-        val fluid = qualified in FLUID_ANIMATIONS
-        val scrollingFlame = qualified == BLAZE_BURNER
-        val fan = qualified == FAN_CATEGORY
-        if ((!itemApplication && !fluid && !scrollingFlame && !fan && qualified !in SOLID_ANIMATIONS) || !source.matches(project)) return null
+        equipmentPreviewKind(owner)?.let { return equipmentPreview(unit, owner, it) }
+        if (isAssemblyPoses(owner)) return assemblyPoses(unit, owner)
+        if (isMechanicalCrafting(owner)) return mechanicalCraftingPoses(unit, owner)
+        if (isFanAttachment(owner)) return fanAttachment(unit, owner)
+        val kind = classifyDrawAnimation(owner) ?: return null
+        val itemApplication = kind == DrawAnimationKind.ITEM_APPLICATION
+        val fluid = kind == DrawAnimationKind.FLUID
+        val scrollingFlame = kind == DrawAnimationKind.SCROLLING_FLAME
+        val fan = kind == DrawAnimationKind.FAN
         val draw = owner.getMethodsByName("draw").single()
         val graphics = draw.parameters.single { it.typeAsString == "GuiGraphics" }.nameAsString
         val body = draw.body.orElseThrow()
@@ -68,7 +171,7 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
         var explicitLighting: MethodCallExpr? = null
         for (call in body.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "render" && it.begin.orElseThrow().isAfter(regionStart) }) {
             val scope = call.scope.orElse(null) ?: continue
-            if (scope.toString() == "AllGuiTextures.JEI_SHADOW" && owner.nameAsString == "AnimatedCrafter") {
+            if (call.arguments.size == 3 && (call.getArgument(0) as? NameExpr)?.nameAsString == graphics && shadow == null) {
                 shadow = call.parentNode.orElseThrow() as ExpressionStmt
             } else {
                 var leaf = scope as? MethodCallExpr ?: continue
@@ -197,7 +300,7 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
     }
 
     /** The audited fan subclasses draw one full liquid or fire model into the parent's rotated depth surface. */
-    private fun fanAttachment(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, liquid: Boolean): List<() -> Unit> {
+    private fun fanAttachment(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): List<() -> Unit> {
         val method = owner.getMethodsByName("renderAttachedBlock").single()
         val graphics = method.parameters.single().nameAsString
         val body = method.body.orElseThrow()
@@ -211,6 +314,12 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
             offset.nameAsString == "atLocal" && offset.arguments.map { it.toString() } == listOf("0", "0", "2") &&
             zoom.nameAsString == "scale" && zoom.arguments.single().toString() == "SCALE" &&
             factory.nameAsString == "of" && factory.scope.orElseThrow().toString() == "GuiGameElement" && factory.arguments.size == 1)
+        val arg0 = factory.getArgument(0)
+        val liquid = runCatching {
+            val resolved = arg0.calculateResolvedType()
+            resolved.isReferenceType && (resolved.asReferenceType().qualifiedName == "net.minecraft.world.level.material.Fluid" ||
+                resolved.asReferenceType().allAncestors.any { it.qualifiedName == "net.minecraft.world.level.material.Fluid" })
+        }.getOrNull() ?: arg0.toString().startsWith("Fluids.")
         return listOf({
             method.getParameter(0).setType(helper)
             val model = MethodCallExpr(NameExpr(graphics), if (liquid) "fluid" else "block").addArgument(factory.getArgument(0).clone())
@@ -220,8 +329,8 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
             check(draw.replace(MethodCallExpr(positioned, "draw")))
             unit.imports.removeIf { it.nameAsString in setOf(
                 "net.createmod.catnip.gui.element.GuiGameElement", "net.createmod.catnip.api.client.gui.element.GuiGameElement",
-                "net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.gui.GuiGraphicsExtractor",
-                "com.simibubi.create.compat.jei.category.animations.AnimatedKinetics") }
+                "net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.gui.GuiGraphicsExtractor") ||
+                it.nameAsString.endsWith(".AnimatedKinetics") }
             Unit
         })
     }
@@ -300,7 +409,10 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
             }
             flush.setScope(NameExpr(batch)).setName("finishFluid")
             for (flip in flips) flip.setScope(StaticJavaParser.parseExpression("net.createmod.catnip.api.client.gui.UIRenderHelper"))
-            for (lighting in oldLighting) check(lighting.parentNode.orElseThrow().remove())
+            for (lighting in oldLighting) {
+                val st = lighting.parentNode.orElse(null)
+                if (st?.parentNode?.isPresent == true) check(st.remove())
+            }
             unit.imports.removeIf { it.nameAsString in FLUID_IMPORTS }
         })
     }
@@ -380,7 +492,10 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
                     else -> operation.arguments.removeLast()
                 }
             }
-            for (call in snapshots + globalState) check(call.parentNode.orElseThrow().remove())
+            for (call in snapshots + globalState) {
+                val st = call.parentNode.orElse(null)
+                if (st?.parentNode?.isPresent == true) check(st.remove())
+            }
             check(unusedModelView.parentNode.orElseThrow().parentNode.orElseThrow().remove())
             unit.imports.removeIf { it.nameAsString in setOf("com.mojang.blaze3d.vertex.PoseStack", "com.mojang.blaze3d.systems.RenderSystem") }
             notes += ReportNote("GUI pose", "${fileOf(unit)}: keep the scaled recipe cells and ingredient item/decorations on the 2D matrix. " +
@@ -391,8 +506,8 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
     }
 
     fun generated(): Map<Path, String> {
-        if (!used && !createWindows.usesBlockBatch) return emptyMap()
-        // The audited Create build selects Catnip 1.0.52 via its Ponder pin. Keep its config command usable in the
+        if (!used && !legacyWindows.usesBlockBatch) return emptyMap()
+        // The audited legacy build selects Catnip 1.0.52 via its Ponder pin. Keep its config command usable in the
         // same client, where the server sends the command tree before any of these recipe screens can be opened.
         val templates = listOf("LegacyGuiBlockBatch" to pkg, "LegacyCatnipArguments" to pkg.substringBeforeLast('.') + ".command")
         return (templates + listOfNotNull(("LegacyGuiSlotHighlight" to pkg).takeIf { toolboxUsed }))
@@ -404,25 +519,10 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
     }
 
     companion object {
-        private const val ITEM_APPLICATION = "com.simibubi.create.compat.jei.category.ItemApplicationCategory"
-        private const val BLAZE_BURNER = "com.simibubi.create.compat.jei.category.animations.AnimatedBlazeBurner"
-        private const val MECHANICAL_CRAFTING = "com.simibubi.create.compat.jei.category.MechanicalCraftingCategory"
-        private const val FAN_CATEGORY = "com.simibubi.create.compat.jei.category.ProcessingViaFanCategory"
-        private const val TOOLBOX_SCREEN = "com.simibubi.create.content.equipment.toolbox.ToolboxScreen"
-        private val EQUIPMENT_PREVIEWS = setOf(TOOLBOX_SCREEN, "com.simibubi.create.content.equipment.zapper.ZapperScreen",
-            "com.simibubi.create.content.equipment.symmetryWand.SymmetryWandScreen")
         private val TOOLBOX_RENDER_IMPORTS = setOf("com.mojang.blaze3d.systems.RenderSystem",
             "net.createmod.catnip.gui.element.GuiGameElement", "net.createmod.catnip.api.client.gui.element.GuiGameElement")
-        private val FAN_ATTACHMENTS = mapOf("FanBlastingCategory" to true, "FanWashingCategory" to true,
-            "FanSmokingCategory" to false, "FanHauntingCategory" to false)
-            .mapKeys { (name, _) -> "com.simibubi.create.compat.jei.category.$name" }
-        private const val SEQUENCED_ASSEMBLY = "com.simibubi.create.compat.jei.category.sequencedAssembly.SequencedAssemblySubCategory"
         private val MODEL_OPERATIONS = setOf("rotate", "rotateBlock", "scale", "atLocal")
-        private val FLUID_ANIMATIONS = setOf("com.simibubi.create.compat.jei.category.animations.AnimatedItemDrain",
-            "com.simibubi.create.compat.jei.category.animations.AnimatedSpout")
         private val FLUID_IMPORTS = setOf("net.createmod.catnip.gui.UIRenderHelper", "net.createmod.catnip.platform.NeoForgeCatnipServices",
             "net.minecraft.client.renderer.MultiBufferSource.BufferSource", "com.mojang.blaze3d.platform.Lighting")
-        private val SOLID_ANIMATIONS = setOf("AnimatedCrafter", "AnimatedCrushingWheels", "AnimatedDeployer", "AnimatedMixer", "AnimatedPress", "AnimatedSaw")
-            .map { "com.simibubi.create.compat.jei.category.animations.$it" }.toSet()
     }
 }

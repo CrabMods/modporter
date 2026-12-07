@@ -222,7 +222,10 @@ class Neo2612DependencyPolicyTest {
         assertTrue(build.contains("runtimeOnly(jarJar(\"dev.engine-room.flywheel:flywheel-neoforge:${'$'}{flywheel_version}\") {"), build)
         assertTrue(build.contains("strictly \"[1.0,2.0)\"") && build.contains("prefer flywheel_version"), build)
         assertTrue(build.contains("runtimeOnly(\"dev.engine-room.vanillin:vanillin-neoforge:${'$'}{vanillin_version}\")"), build)
-        assertTrue(build.contains("jarJar(implementation(\"net.createmod.ponder:ponder-neoforge:${'$'}{ponder_version}\"))"), build)
+        assertTrue(build.contains("apply from: file('gradle/modporter-catnip-sides.gradle')"), build)
+        assertTrue(build.contains("jarJar(implementation(project.modporterCatnip))"), build)
+        assertTrue(build.contains("jarJar(implementation(\"net.createmod.ponder:ponder-neoforge:${'$'}{ponder_version}\") {") &&
+            build.contains("exclude group: \"net.createmod.catnip\", module: \"catnip-neoforge\""), build)
         val properties = root.resolve("gradle.properties").readText()
         assertTrue(properties.contains("flywheel_version=1.0.7-mc26.1-16"), properties)
         assertTrue(properties.contains("vanillin_version=1.1.4-mc26.1-16"), properties)

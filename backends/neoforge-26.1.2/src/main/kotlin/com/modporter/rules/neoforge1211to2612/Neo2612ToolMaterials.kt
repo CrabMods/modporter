@@ -98,7 +98,6 @@ internal class Neo2612ToolMaterials(private val project: Path, private val units
         builderRegistrations()
         simpleTiers()
         tierClasses()
-        createCardboardTier()
         tierEnums()
         enchantable()
     }
@@ -529,42 +528,6 @@ internal class Neo2612ToolMaterials(private val project: Path, private val units
         }
     }
 
-    /** The pinned Create enum still owns its tier data and exposes one native material for its sword. */
-    private fun createCardboardTier() {
-        val owner = "com.simibubi.create.content.equipment.tool.AllToolMaterials"
-        val unit = units.singleOrNull { it.primaryType.flatMap { type -> type.fullyQualifiedName }.orElse(null) == owner } ?: return
-        if (!Neo2612CreateSourceSnapshot().matches(project)) return
-        handledEnums += owner
-        val tier = unit.primaryType.orElseThrow().asEnumDeclaration()
-        require(tier.implementedTypes.single().resolve().describe() == "net.minecraft.world.item.Tier")
-        val entry = tier.entries.single()
-        val constructor = tier.constructors.single()
-        val components = listOf("uses", "speed", "damageBonus", "enchantValue")
-        require(entry.nameAsString == "CARDBOARD" && entry.arguments.size == 6 && entry.classBody.isEmpty() &&
-            constructor.parameters.map { it.nameAsString } == listOf("name") + components + "repairMaterial") {
-            "Create's cardboard tier constructor changed"
-        }
-        val tag = repairTag(repairExpression(entry.getArgument(5), entry), "alltoolmaterials/cardboard", entry)
-        val materialType = "net.minecraft.world.item.ToolMaterial"
-        val getters = setOf("getUses", "getSpeed", "getAttackDamageBonus", "getIncorrectBlocksForDrops", "getEnchantmentValue", "getRepairIngredient")
-        require(tier.methods.map { it.nameAsString }.toSet() == getters)
-        add(unit) {
-            tier.implementedTypes.clear()
-            tier.methods.forEach { method -> method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") } }
-            tier.members.add(tier.members.indexOf(constructor), StaticJavaParser.parseBodyDeclaration("private final $materialType material;"))
-            constructor.body.addStatement(StaticJavaParser.parseStatement(
-                "this.material = new $materialType(getIncorrectBlocksForDrops(), ${components.joinToString(", ")}, $tag);"))
-            tier.addMember(StaticJavaParser.parseBodyDeclaration("public $materialType asToolMaterial() { return this.material; }"))
-        }
-        val sword = units.single { it.primaryType.flatMap { type -> type.fullyQualifiedName }.orElse(null) ==
-            "com.simibubi.create.content.equipment.tool.CardboardSwordItem" }
-        val reads = sword.findAll(FieldAccessExpr::class.java).filter { access ->
-            access.nameAsString == "CARDBOARD" && access.resolve().let { it.isEnumConstant && it.type.describe() == owner }
-        }
-        require(reads.size == 2) { "Create's cardboard sword tier reads changed" }
-        for (read in reads) add(sword) { check(read.replace(MethodCallExpr(read.clone(), "asToolMaterial"))) }
-    }
-
     /** Stateless source classes implementing Tier: every getter returns an instance-independent expression. */
     private fun tierClasses() {
         val getters = listOf("getIncorrectBlocksForDrops", "getUses", "getSpeed", "getAttackDamageBonus", "getEnchantmentValue", "getRepairIngredient")
@@ -694,7 +657,19 @@ internal class Neo2612ToolMaterials(private val project: Path, private val units
                     val assign = (stmt as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression as? AssignExpr ?: continue
                     if (assign.operator != AssignExpr.Operator.ASSIGN) continue
                     val targetField = fieldReadName(assign.target) ?: continue
-                    val paramName = (unwrap(assign.value) as? NameExpr)?.nameAsString ?: continue
+                    val paramName = when (val rhs = unwrap(assign.value)) {
+                        is NameExpr -> rhs.nameAsString
+                        is MethodCallExpr -> if (rhs.nameAsString == "memoize" && rhs.arguments.size == 1) {
+                            when (val arg = rhs.getArgument(0)) {
+                                is MethodReferenceExpr -> if (arg.identifier == "get") (arg.scope as? NameExpr)?.nameAsString else null
+                                is LambdaExpr -> (arg.body as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression?.let { ex ->
+                                    (ex as? MethodCallExpr)?.takeIf { it.nameAsString == "get" }?.scope?.orElse(null)?.let { s -> (s as? NameExpr)?.nameAsString }
+                                }
+                                else -> null
+                            }
+                        } else null
+                        else -> null
+                    } ?: continue
                     val idx = paramNames.indexOf(paramName)
                     if (idx >= 0) {
                         fieldToParam[targetField] = idx
