@@ -74,7 +74,7 @@ internal object LegacyLootingPolicyMigration {
     private const val LEGACY_PLATFORM_SHA256 =
         "a1270c7d64018ba097add19d5dcee698abf8eb9971c8d5f91c7f1732e1e84ff3"
     private const val LEGACY_PLATFORM_ENTRY_TREE_SHA256 =
-        "9e8bd1f403ef2f2661e4c02058a025a47f82d021aa5289a9c52b47c17904e6b8"
+        "492818968bab7d3bc80e2998b60d78dcb69704e63504d299dd499eccbb7814b7"
     private const val TARGET_PLATFORM_SHA256 =
         "92552fdc76a29894e7e6af44d0a06a10ed0e2c0e7b25545287144b5906e4a16b"
     private const val TARGET_SOURCES_SHA256 =

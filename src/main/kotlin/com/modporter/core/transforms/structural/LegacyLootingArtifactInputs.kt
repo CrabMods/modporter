@@ -137,11 +137,11 @@ internal data class LegacyLootingArtifactProfile(
                 mixinExtrasSha256 =
                     "9822e773bd9f42d36ed53ea3d67486207291747a7bfacc29beeb92040721bc9b",
                 sourceNamedEntryTreeSha256 =
-                    "9e8bd1f403ef2f2661e4c02058a025a47f82d021aa5289a9c52b47c17904e6b8",
+                    "492818968bab7d3bc80e2998b60d78dcb69704e63504d299dd499eccbb7814b7",
                 sourceMergedEntryTreeSha256 =
-                    "63d889ce66234561e52a89c3e15436d28553072fe8ff256ad8a2488d4b40f2bd",
+                    "b15895d6c4f97b59e19f1e11f826620f987fb39e752cea9d46f9f3380e18d9bc",
                 sourceSourcesEntryTreeSha256 =
-                    "63679b2ccb4b3a5ee9193ef1bf83c90a01d8da9f909fb5c2679055e8702f993e"
+                    "a3059913e1bd7e87efa80e0378f06335922cc225e1d81bac34f692c1cb8ccb0b"
             )
 
         val CREATE_FORGE_47_1_33_TO_NEOFORGE_21_1_230_DEPENDENCY_PREPASS =
@@ -153,11 +153,11 @@ internal data class LegacyLootingArtifactProfile(
                 targetSourcesSha256 =
                     "e3189c01eaddc7abe6c6f71931dc62bc7b1b86ec08eafe9803335236e2ba3ede",
                 targetNamedEntryTreeSha256 =
-                    "f114750c5f944da66932d06f23c7fd05e7dc2651fb148beed1461672a6eb7829",
+                    "6852e93855311e7063d273bf39e76d6e800081664f2458e18d829960859d4899",
                 targetMergedEntryTreeSha256 =
-                    "dc08d36d49561ed9e91643bd59023482f3b9f86bd070af0501e549f8e9c42d9f",
+                    "59a46463301f8e191e0fb5b5d6c761f0980c0372a8f5be583e2de2e6531732fa",
                 targetSourcesEntryTreeSha256 =
-                    "b6f5528dd54005fd8ef9215c01ba4af13201da49e226ed16b41bf19afcd59e69"
+                    "41ceaba00fdd0ad3f102b02e66d09e75600504e7a472c7bc57136ce86bda2458"
             )
 
         private val REVIEWED = listOf(
