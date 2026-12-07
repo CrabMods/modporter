@@ -2,12 +2,16 @@ package com.modporter.core.transforms.structural
 
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeBytes
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -306,6 +310,185 @@ class LegacyLootingArtifactInputsTest {
         assertTrue(unknown.message.orEmpty().contains("exactly one reviewed tuple"))
     }
 
+    @Test
+    fun `timestamp-shifted platform archives resolve when entry-tree digests match and reject extra entries`() {
+        val ownerProject = temporary.resolve("shifted-project").createDirectories()
+        val leafProject = ownerProject.resolve("modules/app").createDirectories()
+        val sealedRunRoot = temporary.resolve("shifted-sealed").createDirectories()
+        val sourceIdentity = LegacyMigrationArtifactInventory.PlatformIdentity(
+            "legacy-forge",
+            "1.20.1",
+            "47.1.33",
+            "net.minecraftforge:forge:1.20.1-47.1.33"
+        )
+        val targetIdentity = LegacyMigrationArtifactInventory.PlatformIdentity(
+            "neoforge",
+            "1.21.1",
+            "21.1.230",
+            "net.neoforged:neoforge:21.1.230"
+        )
+        val mixinExtras = artifact(
+            "io.github.llamalad7:mixinextras-neoforge:0.5.3",
+            LegacyMigrationArtifactInventory.ComponentKind.MODULE,
+            "mixinextras-neoforge-0.5.3.jar",
+            setOf("compileClasspath"),
+            'g',
+            sealedRunRoot
+        )
+        val entriesByRole = mapOf(
+            "sourceNamed" to mapOf("net/minecraftforge/Forge.class" to "forge-named".toByteArray()),
+            "sourceMerged" to mapOf("net/minecraftforge/Forge.java" to "forge-merged".toByteArray()),
+            "sourceSources" to mapOf("net/minecraftforge/Forge.java" to "forge-sources".toByteArray()),
+            "targetNamed" to mapOf("net/neoforged/NeoForge.class" to "neoforge-named".toByteArray()),
+            "targetMerged" to mapOf("net/neoforged/NeoForge.java" to "neoforge-merged".toByteArray()),
+            "targetSources" to mapOf("net/neoforged/NeoForge.java" to "neoforge-sources".toByteArray())
+        )
+        val baseline = entriesByRole.mapValues { (role, entries) ->
+            jarArtifact(
+                component = "platform:$role",
+                kind = if (role.endsWith("Named")) {
+                    LegacyMigrationArtifactInventory.ComponentKind.GENERATED_PLATFORM
+                } else {
+                    LegacyMigrationArtifactInventory.ComponentKind.PLATFORM_AUXILIARY
+                },
+                displayName = "$role.jar",
+                configurations = setOf("compileClasspath", "runtimeClasspath"),
+                entries = entries,
+                entryTime = 0L,
+                sealedRunRoot = sealedRunRoot,
+                suffix = "base-$role"
+            )
+        }
+        val shiftedTime = 1_796_617_600_000L
+        val shifted = entriesByRole.mapValues { (role, entries) ->
+            jarArtifact(
+                component = "platform:$role",
+                kind = if (role.endsWith("Named")) {
+                    LegacyMigrationArtifactInventory.ComponentKind.GENERATED_PLATFORM
+                } else {
+                    LegacyMigrationArtifactInventory.ComponentKind.PLATFORM_AUXILIARY
+                },
+                displayName = "$role.jar",
+                configurations = setOf("compileClasspath", "runtimeClasspath"),
+                entries = entries,
+                entryTime = shiftedTime,
+                sealedRunRoot = sealedRunRoot,
+                suffix = "shifted-$role"
+            )
+        }
+        assertNotEquals(
+            baseline.getValue("sourceNamed").sha256,
+            shifted.getValue("sourceNamed").sha256
+        )
+        assertNotEquals(
+            baseline.getValue("targetMerged").sha256,
+            shifted.getValue("targetMerged").sha256
+        )
+
+        val profile = LegacyLootingArtifactProfile(
+            sourceIdentity = sourceIdentity,
+            targetIdentity = targetIdentity,
+            sourceNamedDisplayName = "sourceNamed.jar",
+            sourceNamedSha256 = baseline.getValue("sourceNamed").sha256,
+            sourceMergedDisplayName = "sourceMerged.jar",
+            sourceMergedSha256 = baseline.getValue("sourceMerged").sha256,
+            sourceSourcesDisplayName = "sourceSources.jar",
+            sourceSourcesSha256 = baseline.getValue("sourceSources").sha256,
+            targetNamedDisplayName = "targetNamed.jar",
+            targetNamedSha256 = baseline.getValue("targetNamed").sha256,
+            targetMergedDisplayName = "targetMerged.jar",
+            targetMergedSha256 = baseline.getValue("targetMerged").sha256,
+            targetSourcesDisplayName = "targetSources.jar",
+            targetSourcesSha256 = baseline.getValue("targetSources").sha256,
+            mixinExtrasComponent = mixinExtras.component,
+            mixinExtrasSha256 = mixinExtras.sha256,
+            sourceNamedEntryTreeSha256 =
+                JarEntryTreeDigest.sha256(baseline.getValue("sourceNamed").file),
+            sourceMergedEntryTreeSha256 =
+                JarEntryTreeDigest.sha256(baseline.getValue("sourceMerged").file),
+            sourceSourcesEntryTreeSha256 =
+                JarEntryTreeDigest.sha256(baseline.getValue("sourceSources").file),
+            targetNamedEntryTreeSha256 =
+                JarEntryTreeDigest.sha256(baseline.getValue("targetNamed").file),
+            targetMergedEntryTreeSha256 =
+                JarEntryTreeDigest.sha256(baseline.getValue("targetMerged").file),
+            targetSourcesEntryTreeSha256 =
+                JarEntryTreeDigest.sha256(baseline.getValue("targetSources").file)
+        )
+        val shiftedInventory = LegacyMigrationArtifactPair(
+            ownerProject = ownerProject,
+            leafProject = leafProject,
+            sealedRunRoot = sealedRunRoot,
+            source = LegacyMigrationArtifactInventory.Source(
+                sourceIdentity,
+                LegacyMigrationArtifactInventory.PlatformArtifacts(
+                    shifted.getValue("sourceNamed"),
+                    shifted.getValue("sourceMerged"),
+                    shifted.getValue("sourceSources")
+                ),
+                listOf(shifted.getValue("sourceNamed")),
+                classRuntimeFeature = 17,
+                compileClasspathConfiguration = ":|compileClasspath"
+            ),
+            target = LegacyMigrationArtifactInventory.Target(
+                targetIdentity,
+                LegacyMigrationArtifactInventory.PlatformArtifacts(
+                    shifted.getValue("targetNamed"),
+                    shifted.getValue("targetMerged"),
+                    shifted.getValue("targetSources")
+                ),
+                listOf(shifted.getValue("targetNamed"), mixinExtras)
+            )
+        )
+
+        val resolved = LegacyLootingArtifactInputs.resolve(
+            ownerProject,
+            shiftedInventory,
+            profile
+        )
+        assertEquals(shifted.getValue("sourceNamed").file, resolved.legacyPlatformJar)
+        assertEquals(shifted.getValue("targetMerged").file, resolved.targetPlatformJar)
+        assertEquals(shifted.getValue("targetSources").file, resolved.targetSourcesJar)
+
+        val tamperedMerged = jarArtifact(
+            component = "platform:targetMerged",
+            kind = LegacyMigrationArtifactInventory.ComponentKind.PLATFORM_AUXILIARY,
+            displayName = "targetMerged.jar",
+            configurations = setOf("compileClasspath", "runtimeClasspath"),
+            entries = entriesByRole.getValue("targetMerged") +
+                ("META-INF/tampered.txt" to "extra".toByteArray()),
+            entryTime = shiftedTime,
+            sealedRunRoot = sealedRunRoot,
+            suffix = "tampered-targetMerged"
+        )
+        val tamperedInventory = LegacyMigrationArtifactPair(
+            ownerProject = ownerProject,
+            leafProject = leafProject,
+            sealedRunRoot = sealedRunRoot,
+            source = shiftedInventory.source,
+            target = LegacyMigrationArtifactInventory.Target(
+                targetIdentity,
+                LegacyMigrationArtifactInventory.PlatformArtifacts(
+                    shifted.getValue("targetNamed"),
+                    tamperedMerged,
+                    shifted.getValue("targetSources")
+                ),
+                listOf(shifted.getValue("targetNamed"), mixinExtras)
+            )
+        )
+        assertFailsWith<IllegalArgumentException> {
+            LegacyLootingArtifactInputs.resolve(ownerProject, tamperedInventory, profile)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            LegacyLootingArtifactProfile.requireReviewedTargetAuxiliaryTuple(
+                tamperedMerged.file,
+                tamperedMerged.sha256,
+                shifted.getValue("targetSources").file,
+                shifted.getValue("targetSources").sha256
+            )
+        }
+    }
+
     private fun fixture(runName: String = "initial"): Fixture {
         val ownerProject = temporary.resolve("project").createDirectories()
         val leafProject = ownerProject.resolve("modules/$runName").createDirectories()
@@ -431,6 +614,43 @@ class LegacyLootingArtifactInputsTest {
             targetMerged,
             targetSources,
             mixinExtras
+        )
+    }
+
+    private fun jarArtifact(
+        component: String,
+        kind: LegacyMigrationArtifactInventory.ComponentKind,
+        displayName: String,
+        configurations: Set<String>,
+        entries: Map<String, ByteArray>,
+        entryTime: Long,
+        sealedRunRoot: Path,
+        suffix: String
+    ): LegacyMigrationArtifactInventory.Artifact {
+        val file = sealedRunRoot.resolve("artifacts/$suffix-$displayName")
+        file.parent.createDirectories()
+        JarOutputStream(Files.newOutputStream(file)).use { output ->
+            entries.toSortedMap().forEach { (name, bytes) ->
+                val entry = JarEntry(name)
+                entry.time = entryTime
+                output.putNextEntry(entry)
+                output.write(bytes)
+                output.closeEntry()
+            }
+        }
+        return LegacyMigrationArtifactInventory.Artifact(
+            component,
+            kind,
+            displayName,
+            configurations,
+            file,
+            sha256(file),
+            resolutionConfigurations = configurations.map {
+                if ('|' in it) it else ":|$it"
+            }.toSet(),
+            configurationOrder = configurations.map {
+                (if ('|' in it) it else ":|$it") to 0
+            }.toMap()
         )
     }
 

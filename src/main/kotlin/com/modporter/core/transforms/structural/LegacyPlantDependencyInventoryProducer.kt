@@ -988,8 +988,7 @@ internal data class PlatformResolutionIdentity(
             developmentPluginVersion == reviewed.developmentPluginVersion &&
             developmentPluginClass == reviewed.developmentPluginClass &&
             developmentPluginSha256 in reviewedAppliedPluginSha256s &&
-            generatedArtifactDisplayName == reviewed.generatedArtifactDisplayName &&
-            generatedArtifactSha256 == reviewed.generatedArtifactSha256
+            generatedArtifactDisplayName == reviewed.generatedArtifactDisplayName
 }
 
 internal data class LegacyPlantResolutionProvenance(

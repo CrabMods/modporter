@@ -749,6 +749,41 @@ class Neo2612ItemRecipeContractsTest {
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/item/LegacyItemBaseDescriptions.java").exists())
     }
 
+    @Test fun `constructor-initialized non-final item description fields transport through constructor and dynamic mixin`() {
+        val (source, api) = fixture("dynamic-nonfinal-description")
+        val itemApi = api.resolve("net/minecraft/world/item/Item.java")
+        put(api, "net/minecraft/world/item/Item.java", itemApi.readText().replace("public Item() {}", """
+            public Item() {}
+            protected String getOrCreateDescriptionId() { return "item.example"; }
+            public String getDescriptionId() { return getOrCreateDescriptionId(); }
+            public net.minecraft.network.chat.Component getDescription() { return net.minecraft.network.chat.Component.translatable(getDescriptionId()); }
+        """.trimIndent()))
+        put(api, "net/minecraft/network/chat/Component.java", "package net.minecraft.network.chat; public class Component {public static Component translatable(String key){return new Component();}}")
+        val boxes = put(source, "src/main/java/example/BoxItem.java", """
+            package example;
+            import net.minecraft.world.item.Item;
+            public class BoxItem extends Item {
+                static final String MOD = "example";
+                public record Style(boolean rare) {}
+                public Style style;
+                public BoxItem(Item.Properties properties, Style style) {
+                    super(properties);
+                    this.style = style;
+                }
+                @Override public String getDescriptionId() {
+                    return "item." + MOD + (style.rare() ? ".rare_box" : ".box");
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = boxes.readText()
+        assertTrue(output.contains("implements LegacyDynamicItemName") || output.contains("implements com.modporter.generated.example.v2612.items.LegacyDynamicItemName"), output)
+        assertTrue(output.contains("overrideDescription(\"item.\" + MOD + (style.rare() ? \".rare_box\" : \".box\"))"), output)
+        assertTrue(output.contains("public String modporter\$example\$legacyDescriptionId()"), output)
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyDynamicItemName.java").exists())
+    }
+
     @Test fun `repeated block operands and dynamic descriptions refuse atomically`() {
         val cases = listOf(
             "Fresh.java" to """

@@ -6,6 +6,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -75,12 +76,24 @@ internal class Neo2612DynamicItemNames(private val project: Path, private val mi
             (ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt)?.isThis != true
         }
         if (directCtors.isEmpty()) return false
-        val finalInstanceFields = owner.fields.filter { !it.isStatic && it.isFinal }
-            .flatMap { it.variables }.map { it.nameAsString }.toSet()
-        val nonFinalInstanceFields = owner.fields.filter { !it.isStatic && !it.isFinal }
+        val instanceFields = owner.fields.filter { !it.isStatic }
             .flatMap { it.variables }.map { it.nameAsString }.toSet()
         val ctorsSafe = directCtors.all { ctor ->
             val paramNames = ctor.parameters.map { it.nameAsString }.toSet()
+            val ctorInitializedFields = ctor.body.findAll(AssignExpr::class.java)
+                .mapNotNull { assign ->
+                    if (assign.operator != AssignExpr.Operator.ASSIGN) return@mapNotNull null
+                    val target = assign.target
+                    val fieldName = when {
+                        target is FieldAccessExpr && target.scope is ThisExpr -> target.nameAsString
+                        target is NameExpr && target.nameAsString in instanceFields && target.nameAsString !in paramNames ->
+                            target.nameAsString
+                        else -> null
+                    } ?: return@mapNotNull null
+                    val valueName = (assign.value as? NameExpr)?.nameAsString ?: return@mapNotNull null
+                    fieldName.takeIf { it in instanceFields && valueName == it && valueName in paramNames }
+                }
+                .toSet()
             val badCall = returned.findAll(MethodCallExpr::class.java).any { call ->
                 if (call.nameAsString == "getDescriptionId" && call.arguments.isEmpty() && call.scope.orElse(null) is SuperExpr) {
                     !isBlockItem
@@ -90,18 +103,17 @@ internal class Neo2612DynamicItemNames(private val project: Path, private val mi
             }
             if (badCall) return@all false
             val badThisField = returned.findAll(FieldAccessExpr::class.java).any { fa ->
-                fa.scope is ThisExpr && (fa.nameAsString !in paramNames || fa.nameAsString !in finalInstanceFields)
+                fa.scope is ThisExpr && fa.nameAsString !in ctorInitializedFields
             }
             if (badThisField) return@all false
             val bareNames = returned.findAll(NameExpr::class.java)
             val usesUnprovenField = bareNames.any { name ->
-                name.nameAsString in nonFinalInstanceFields ||
-                    (name.nameAsString in finalInstanceFields && name.nameAsString !in paramNames)
+                name.nameAsString in instanceFields && name.nameAsString !in ctorInitializedFields
             }
             if (usesUnprovenField) return@all false
             returned.findAll(ThisExpr::class.java).all { t ->
                 val fa = t.parentNode.orElse(null) as? FieldAccessExpr
-                fa != null && fa.scope === t && fa.nameAsString in paramNames && fa.nameAsString in finalInstanceFields
+                fa != null && fa.scope === t && fa.nameAsString in ctorInitializedFields
             } && returned.findAll(SuperExpr::class.java).all { s ->
                 val mc = s.parentNode.orElse(null) as? MethodCallExpr
                 mc != null && mc.scope.orElse(null) === s && mc.nameAsString == "getDescriptionId" && mc.arguments.isEmpty()

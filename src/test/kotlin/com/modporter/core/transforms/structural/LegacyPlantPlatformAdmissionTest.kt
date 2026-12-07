@@ -170,6 +170,82 @@ class LegacyPlantPlatformAdmissionTest {
         )
     }
 
+    @Test
+    fun `timestamp-shifted platform archives with matching entry-tree digests are admitted while extra entries fail`() {
+        val fixture = fixture()
+        val shiftedTime = 1_796_617_600_000L
+        val shiftedPlatform = jar(
+            directory.resolve("shifted-platform.jar"),
+            mapOf(BLOCK_CLASS_ENTRY to fixture.blockClassBytes),
+            entryTime = shiftedTime
+        )
+        val shiftedMerged = jar(
+            directory.resolve("shifted-merged.jar"),
+            mapOf(BLOCK_SOURCE_ENTRY to fixture.blockSourceBytes),
+            entryTime = shiftedTime
+        )
+        val shiftedSources = jar(
+            directory.resolve("shifted-sources.jar"),
+            mapOf(BLOCK_SOURCE_ENTRY to fixture.blockSourceBytes),
+            entryTime = shiftedTime
+        )
+        assertNotEquals(sha256(fixture.platformJar), sha256(shiftedPlatform))
+        assertNotEquals(sha256(fixture.mergedJar), sha256(shiftedMerged))
+        assertNotEquals(sha256(fixture.sourcesJar), sha256(shiftedSources))
+
+        val entryTreeFingerprint = fixture.fingerprint.copy(
+            artifactEntryTreeSha256 = JarEntryTreeDigest.sha256(fixture.platformJar),
+            mergedEntryTreeSha256 = JarEntryTreeDigest.sha256(fixture.mergedJar),
+            sourcesEntryTreeSha256 = JarEntryTreeDigest.sha256(fixture.sourcesJar)
+        )
+        val shiftedIdentity = fixture.identity.copy(
+            generatedArtifactSha256 = sha256(shiftedPlatform)
+        )
+        val admittedScan = Jvm21LegacyPlantBytecodeScanner(listOf(entryTreeFingerprint)).scan(
+            fixture.graph(
+                platformJar = shiftedPlatform,
+                identity = shiftedIdentity,
+                mergedJar = shiftedMerged,
+                sourcesJar = shiftedSources
+            ),
+            fixture.runtimeIdentity,
+            emptyList()
+        )
+        val admittedSurface = admittedScan.artifacts.values.single()
+        assertEquals(emptyList<String>(), admittedScan.blockers)
+        assertTrue(admittedSurface.isVerifiedTargetVanilla)
+        assertTrue(
+            admittedSurface.classFacts.contains(
+                "platformFingerprint=${entryTreeFingerprint.sourceReceiptSha256}"
+            )
+        )
+
+        val tamperedPlatform = jar(
+            directory.resolve("tampered-platform.jar"),
+            mapOf(
+                BLOCK_CLASS_ENTRY to fixture.blockClassBytes,
+                "META-INF/unreviewed.txt" to "unreviewed".toByteArray()
+            ),
+            entryTime = shiftedTime
+        )
+        val rejectedScan = Jvm21LegacyPlantBytecodeScanner(listOf(entryTreeFingerprint)).scan(
+            fixture.graph(
+                platformJar = tamperedPlatform,
+                identity = fixture.identity.copy(generatedArtifactSha256 = sha256(tamperedPlatform)),
+                mergedJar = shiftedMerged,
+                sourcesJar = shiftedSources
+            ),
+            fixture.runtimeIdentity,
+            emptyList()
+        )
+        val rejectedSurface = rejectedScan.artifacts.values.single()
+        assertEquals(
+            listOf("platform fingerprint ${entryTreeFingerprint.sourceReceiptSha256} matched 0 artifacts"),
+            rejectedScan.blockers
+        )
+        assertFalse(rejectedSurface.isVerifiedTargetVanilla)
+    }
+
     private fun fixture(): Fixture {
         val sourceFile = directory.resolve("src/net/minecraft/world/level/block/Block.java")
         Files.createDirectories(sourceFile.parent)
@@ -365,11 +441,15 @@ class LegacyPlantPlatformAdmissionTest {
         )
     }
 
-    private fun jar(path: Path, entries: Map<String, ByteArray>): Path {
+    private fun jar(
+        path: Path,
+        entries: Map<String, ByteArray>,
+        entryTime: Long = 0L
+    ): Path {
         JarOutputStream(Files.newOutputStream(path)).use { output ->
             entries.toSortedMap().forEach { (name, bytes) ->
                 val entry = JarEntry(name)
-                entry.time = 0L
+                entry.time = entryTime
                 output.putNextEntry(entry)
                 output.write(bytes)
                 output.closeEntry()

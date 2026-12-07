@@ -25,6 +25,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.jar.JarFile
+import java.util.zip.ZipFile
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.isRegularFile
@@ -647,7 +648,10 @@ internal data class PlatformArtifactFingerprint(
     val requiredClasses: Set<JvmClassFingerprint>,
     val requiredMethods: Set<JvmMethodFingerprint>,
     val sourceReceiptSha256: String,
-    val closureManifestSha256: String
+    val closureManifestSha256: String,
+    val artifactEntryTreeSha256: String? = null,
+    val mergedEntryTreeSha256: String? = null,
+    val sourcesEntryTreeSha256: String? = null
 ) {
     init {
         require(requiredClasses.isNotEmpty())
@@ -669,12 +673,36 @@ internal data class PlatformArtifactFingerprint(
         }
         require(sourceReceiptSha256.matches(Regex("[0-9a-f]{64}")))
         require(closureManifestSha256.matches(Regex("[0-9a-f]{64}")))
+        require(artifactEntryTreeSha256 == null || artifactEntryTreeSha256.matches(Regex("[0-9a-f]{64}")))
+        require(mergedEntryTreeSha256 == null || mergedEntryTreeSha256.matches(Regex("[0-9a-f]{64}")))
+        require(sourcesEntryTreeSha256 == null || sourcesEntryTreeSha256.matches(Regex("[0-9a-f]{64}")))
     }
 
     fun matchesPlatformIdentity(actual: PlatformResolutionIdentity): Boolean =
         expectedPlatformIdentity?.let {
             actual.matchesReviewedPlatform(it, reviewedAppliedPluginSha256s)
         } == true
+
+    fun matchesArtifactArchive(file: Path, rawSha256: String): Boolean =
+        rawSha256 == artifactSha256 ||
+            (
+                artifactEntryTreeSha256 != null &&
+                    JarEntryTreeDigest.sha256(file, rawSha256) == artifactEntryTreeSha256
+                )
+
+    fun matchesMergedArchive(file: Path, rawSha256: String): Boolean =
+        rawSha256 == mergedArtifactSha256 ||
+            (
+                mergedEntryTreeSha256 != null &&
+                    JarEntryTreeDigest.sha256(file, rawSha256) == mergedEntryTreeSha256
+                )
+
+    fun matchesSourcesArchive(file: Path, rawSha256: String): Boolean =
+        rawSha256 == sourcesArtifactSha256 ||
+            (
+                sourcesEntryTreeSha256 != null &&
+                    JarEntryTreeDigest.sha256(file, rawSha256) == sourcesEntryTreeSha256
+                )
 }
 
 internal data class JvmClassFingerprint(
@@ -857,7 +885,13 @@ internal object ReviewedPlantPlatformFingerprints {
             sourceReceiptSha256 =
                 "117c4685d16414a210ac9c3c2409d0307fb8c5084cfdefde80f23e932e7f63a6",
             closureManifestSha256 =
-                "b630cf006e9b9686ad389f26dcb9278535502724544e7aee9d5d51503dd42a0e"
+                "b630cf006e9b9686ad389f26dcb9278535502724544e7aee9d5d51503dd42a0e",
+            artifactEntryTreeSha256 =
+                "9e8bd1f403ef2f2661e4c02058a025a47f82d021aa5289a9c52b47c17904e6b8",
+            mergedEntryTreeSha256 =
+                "63d889ce66234561e52a89c3e15436d28553072fe8ff256ad8a2488d4b40f2bd",
+            sourcesEntryTreeSha256 =
+                "63679b2ccb4b3a5ee9193ef1bf83c90a01d8da9f909fb5c2679055e8702f993e"
         ),
         PlatformArtifactFingerprint(
             phase = InventoryPhase.TARGET,
@@ -997,7 +1031,13 @@ internal object ReviewedPlantPlatformFingerprints {
             sourcesArtifactSha256 =
                 "e3189c01eaddc7abe6c6f71931dc62bc7b1b86ec08eafe9803335236e2ba3ede",
             sourceReceiptSha256 =
-                "06e1a8f5c644bae7fb67a13ab48284981a2903928a5943d162af6dc021ba41ea"
+                "06e1a8f5c644bae7fb67a13ab48284981a2903928a5943d162af6dc021ba41ea",
+            artifactEntryTreeSha256 =
+                "f114750c5f944da66932d06f23c7fd05e7dc2651fb148beed1461672a6eb7829",
+            mergedEntryTreeSha256 =
+                "dc08d36d49561ed9e91643bd59023482f3b9f86bd070af0501e549f8e9c42d9f",
+            sourcesEntryTreeSha256 =
+                "b6f5528dd54005fd8ef9215c01ba4af13201da49e226ed16b41bf19afcd59e69"
         )
     }
     private val reviewedDependencyOnlySource = original.single {
@@ -1120,15 +1160,17 @@ internal class Jvm21LegacyPlantBytecodeScanner(
                     graph.platformIdentity?.let(fingerprint::matchesPlatformIdentity) == true
                 )
         }
-        val applicableFingerprints = identityFingerprints.filter { fingerprint ->
-            val accepted = matchesReviewedSourceEvidence(graph, fingerprint)
-            if (!accepted) {
+        val sourceMatchedFingerprints = identityFingerprints.filter { fingerprint ->
+            matchesReviewedSourceEvidence(graph, fingerprint)
+        }
+        if (identityFingerprints.isNotEmpty() && sourceMatchedFingerprints.isEmpty()) {
+            identityFingerprints.forEach { fingerprint ->
                 blockers +=
                     "platform merged/sources evidence does not match reviewed receipt " +
                         fingerprint.sourceReceiptSha256
             }
-            accepted
         }
+        val applicableFingerprints = sourceMatchedFingerprints
         if (graph.phase == InventoryPhase.SOURCE && graph.platformIdentity != null &&
             applicableFingerprints.isEmpty()
         ) {
@@ -1138,7 +1180,7 @@ internal class Jvm21LegacyPlantBytecodeScanner(
         for (fingerprint in applicableFingerprints) {
             val matches = graph.artifacts.filter { artifact ->
                 artifact.displayName == fingerprint.artifactDisplayName &&
-                    artifact.sha256 == fingerprint.artifactSha256 &&
+                    fingerprint.matchesArtifactArchive(artifact.file, artifact.sha256) &&
                     matchesFingerprint(artifacts.getValue(artifact), fingerprint) &&
                     artifact.configurations.all { configuration ->
                         fingerprint.requiredClasses.all { required ->
@@ -1456,9 +1498,9 @@ internal class Jvm21LegacyPlantBytecodeScanner(
         val merged = auxiliaries["merged"] ?: return false
         val sources = auxiliaries["sources"] ?: return false
         if (merged.displayName != fingerprint.mergedArtifactDisplayName ||
-            merged.sha256 != fingerprint.mergedArtifactSha256 ||
             sources.displayName != fingerprint.sourcesArtifactDisplayName ||
-            sources.sha256 != fingerprint.sourcesArtifactSha256
+            !fingerprint.matchesMergedArchive(merged.file, merged.sha256) ||
+            !fingerprint.matchesSourcesArchive(sources.file, sources.sha256)
         ) {
             return false
         }
@@ -2303,37 +2345,6 @@ internal object LegacyPlantCoverageV2Verifier {
         require(sha256(runSeed.readBytes()) == runId)
         val sourceGraph = receipt("sourceGraphPath", "sourceGraphSha256")
         val targetGraph = receipt("targetGraphPath", "targetGraphSha256")
-        val sourcePlatformRecord = requireNotNull(graphPlatformIdentity(sourceGraph)) {
-            "Source graph is missing an exact platform resolution identity"
-        }
-        val sourcePlatformIdentity =
-            parsePlatformIdentity(sourcePlatformRecord.canonicalText)
-        val reviewedSourcePlatform = ReviewedPlantPlatformFingerprints.all.singleOrNull {
-            it.phase == InventoryPhase.SOURCE &&
-                it.matchesPlatformIdentity(sourcePlatformIdentity)
-        } ?: error(
-            "Source graph platform identity has no reviewed plant fingerprint: " +
-                sourcePlatformRecord.sha256
-        )
-        val targetPlatformRecord = requireNotNull(graphPlatformIdentity(targetGraph)) {
-            "Target graph is missing an exact platform resolution identity"
-        }
-        val targetPlatformIdentity =
-            parsePlatformIdentity(targetPlatformRecord.canonicalText)
-        val reviewedTargetPlatform = ReviewedPlantPlatformFingerprints.all.singleOrNull {
-            it.phase == InventoryPhase.TARGET &&
-                it.matchesPlatformIdentity(targetPlatformIdentity)
-        } ?: error(
-            "Target graph platform identity has no reviewed plant fingerprint: " +
-                targetPlatformRecord.sha256
-        )
-        val sourceClosureScan =
-            receipt("sourceClosureScanPath", "sourceClosureScanSha256")
-        val targetClosureScan =
-            receipt("targetClosureScanPath", "targetClosureScanSha256")
-        val targetPlan = receipt("targetPlanPath", "targetPlanSha256")
-        val runtimeIdentityReceipt =
-            receipt("runtimeIdentityPath", "runtimeIdentitySha256")
         val platformAuxiliaryPaths = mapOf(
             "source" to mapOf(
                 "merged" to receipt(
@@ -2356,16 +2367,55 @@ internal object LegacyPlantCoverageV2Verifier {
                 )
             )
         )
-        require(
-            values.getValue("sourcePlatformMergedSha256") ==
-                reviewedSourcePlatform.mergedArtifactSha256 &&
-                values.getValue("sourcePlatformSourcesSha256") ==
-                reviewedSourcePlatform.sourcesArtifactSha256 &&
-                values.getValue("targetPlatformMergedSha256") ==
-                reviewedTargetPlatform.mergedArtifactSha256 &&
-                values.getValue("targetPlatformSourcesSha256") ==
-                reviewedTargetPlatform.sourcesArtifactSha256
+        val sourcePlatformRecord = requireNotNull(graphPlatformIdentity(sourceGraph)) {
+            "Source graph is missing an exact platform resolution identity"
+        }
+        val sourcePlatformIdentity =
+            parsePlatformIdentity(sourcePlatformRecord.canonicalText)
+        val sourceAuxiliaries = platformAuxiliaryPaths.getValue("source")
+        val reviewedSourcePlatform = ReviewedPlantPlatformFingerprints.all.singleOrNull {
+            it.phase == InventoryPhase.SOURCE &&
+                it.matchesPlatformIdentity(sourcePlatformIdentity) &&
+                it.matchesMergedArchive(
+                    sourceAuxiliaries.getValue("merged"),
+                    values.getValue("sourcePlatformMergedSha256")
+                ) &&
+                it.matchesSourcesArchive(
+                    sourceAuxiliaries.getValue("sources"),
+                    values.getValue("sourcePlatformSourcesSha256")
+                )
+        } ?: error(
+            "Source graph platform identity has no reviewed plant fingerprint: " +
+                sourcePlatformRecord.sha256
         )
+        val targetPlatformRecord = requireNotNull(graphPlatformIdentity(targetGraph)) {
+            "Target graph is missing an exact platform resolution identity"
+        }
+        val targetPlatformIdentity =
+            parsePlatformIdentity(targetPlatformRecord.canonicalText)
+        val targetAuxiliaries = platformAuxiliaryPaths.getValue("target")
+        val reviewedTargetPlatform = ReviewedPlantPlatformFingerprints.all.singleOrNull {
+            it.phase == InventoryPhase.TARGET &&
+                it.matchesPlatformIdentity(targetPlatformIdentity) &&
+                it.matchesMergedArchive(
+                    targetAuxiliaries.getValue("merged"),
+                    values.getValue("targetPlatformMergedSha256")
+                ) &&
+                it.matchesSourcesArchive(
+                    targetAuxiliaries.getValue("sources"),
+                    values.getValue("targetPlatformSourcesSha256")
+                )
+        } ?: error(
+            "Target graph platform identity has no reviewed plant fingerprint: " +
+                targetPlatformRecord.sha256
+        )
+        val sourceClosureScan =
+            receipt("sourceClosureScanPath", "sourceClosureScanSha256")
+        val targetClosureScan =
+            receipt("targetClosureScanPath", "targetClosureScanSha256")
+        val targetPlan = receipt("targetPlanPath", "targetPlanSha256")
+        val runtimeIdentityReceipt =
+            receipt("runtimeIdentityPath", "runtimeIdentitySha256")
         val targetPlanRecords = receiptRecords(targetPlan)
         require(
             targetPlanRecords.singleValue("schema") ==
@@ -3021,8 +3071,10 @@ internal object LegacyPlantCoverageV2Verifier {
                 require(
                     matching.displayName ==
                         reviewedSourcePlatform.artifactDisplayName &&
-                        matching.artifactSha256 ==
-                        reviewedSourcePlatform.artifactSha256
+                        reviewedSourcePlatform.matchesArtifactArchive(
+                            artifact,
+                            matching.artifactSha256
+                        )
                 )
                 val facts = scanRecords.filter { it.first == "fact" }
                     .map { decode(it.second) }
@@ -3039,8 +3091,10 @@ internal object LegacyPlantCoverageV2Verifier {
                 require(
                     matching.displayName ==
                         reviewedTargetPlatform.artifactDisplayName &&
-                        matching.artifactSha256 ==
-                        reviewedTargetPlatform.artifactSha256
+                        reviewedTargetPlatform.matchesArtifactArchive(
+                            artifact,
+                            matching.artifactSha256
+                        )
                 )
                 val facts = scanRecords.filter { it.first == "fact" }
                     .map { decode(it.second) }
@@ -3941,3 +3995,55 @@ private fun sha256(bytes: ByteArray): String =
         .joinToString("") { "%02x".format(it) }
 
 private fun sha256(text: String): String = sha256(text.toByteArray(Charsets.UTF_8))
+
+/**
+ * Timestamp-independent archive digest over canonical ZipEntry paths, directory markers,
+ * uncompressed byte lengths, and uncompressed entry SHA-256 digests (`jar-entry-tree-v1`).
+ */
+internal object JarEntryTreeDigest {
+    private val cachedByRawSha256 = ConcurrentHashMap<String, String>()
+
+    fun sha256(path: Path, verifiedRawSha256: String? = null): String =
+        if (verifiedRawSha256 != null) {
+            cachedByRawSha256.computeIfAbsent(verifiedRawSha256) { compute(path) }
+        } else {
+            compute(path)
+        }
+
+    private fun compute(path: Path): String =
+        ZipFile(path.toFile()).use { zip ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update("schema=jar-entry-tree-v1\n".toByteArray(Charsets.UTF_8))
+            val seen = mutableSetOf<String>()
+            val entries = zip.entries().asSequence().toList().sortedBy { it.name }
+            val encoder = Base64.getUrlEncoder().withoutPadding()
+            val buffer = ByteArray(8192)
+            for (entry in entries) {
+                require(seen.add(entry.name)) {
+                    "Duplicate zip entry ${entry.name} in $path"
+                }
+                val encodedName = encoder.encodeToString(
+                    entry.name.toByteArray(Charsets.UTF_8)
+                )
+                val line = if (entry.name.endsWith("/")) {
+                    "dir|$encodedName\n"
+                } else {
+                    val entryDigest = MessageDigest.getInstance("SHA-256")
+                    var total = 0L
+                    zip.getInputStream(entry).use { stream ->
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read <= 0) break
+                            entryDigest.update(buffer, 0, read)
+                            total += read
+                        }
+                    }
+                    val entryHex = entryDigest.digest()
+                        .joinToString("") { "%02x".format(it) }
+                    "file|$encodedName|$total|$entryHex\n"
+                }
+                digest.update(line.toByteArray(Charsets.UTF_8))
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }
+}

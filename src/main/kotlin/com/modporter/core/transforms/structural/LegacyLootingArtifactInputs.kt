@@ -21,7 +21,13 @@ internal data class LegacyLootingArtifactProfile(
     val targetSourcesDisplayName: String,
     val targetSourcesSha256: String,
     val mixinExtrasComponent: String,
-    val mixinExtrasSha256: String
+    val mixinExtrasSha256: String,
+    val sourceNamedEntryTreeSha256: String? = null,
+    val sourceMergedEntryTreeSha256: String? = null,
+    val sourceSourcesEntryTreeSha256: String? = null,
+    val targetNamedEntryTreeSha256: String? = null,
+    val targetMergedEntryTreeSha256: String? = null,
+    val targetSourcesEntryTreeSha256: String? = null
 ) {
     init {
         listOf(
@@ -46,7 +52,46 @@ internal data class LegacyLootingArtifactProfile(
                 "Reviewed artifact profile contains a non-SHA-256 hash: $it"
             }
         }
+        listOfNotNull(
+            sourceNamedEntryTreeSha256,
+            sourceMergedEntryTreeSha256,
+            sourceSourcesEntryTreeSha256,
+            targetNamedEntryTreeSha256,
+            targetMergedEntryTreeSha256,
+            targetSourcesEntryTreeSha256
+        ).forEach {
+            require(it.matches(Regex("[0-9a-f]{64}"))) {
+                "Reviewed artifact profile contains a non-SHA-256 entry-tree hash: $it"
+            }
+        }
     }
+
+    internal fun matchesSourceTuple(
+        named: LegacyMigrationArtifactInventory.Artifact,
+        merged: LegacyMigrationArtifactInventory.Artifact,
+        sources: LegacyMigrationArtifactInventory.Artifact
+    ): Boolean =
+        matchesArchive(named.file, named.sha256, sourceNamedSha256, sourceNamedEntryTreeSha256) &&
+            matchesArchive(merged.file, merged.sha256, sourceMergedSha256, sourceMergedEntryTreeSha256) &&
+            matchesArchive(sources.file, sources.sha256, sourceSourcesSha256, sourceSourcesEntryTreeSha256)
+
+    internal fun matchesTargetTuple(
+        named: LegacyMigrationArtifactInventory.Artifact,
+        merged: LegacyMigrationArtifactInventory.Artifact,
+        sources: LegacyMigrationArtifactInventory.Artifact
+    ): Boolean =
+        matchesArchive(named.file, named.sha256, targetNamedSha256, targetNamedEntryTreeSha256) &&
+            matchesArchive(merged.file, merged.sha256, targetMergedSha256, targetMergedEntryTreeSha256) &&
+            matchesArchive(sources.file, sources.sha256, targetSourcesSha256, targetSourcesEntryTreeSha256)
+
+    internal fun matchesTargetAuxiliaryTuple(
+        mergedFile: Path,
+        mergedSha256: String,
+        sourcesFile: Path,
+        sourcesSha256: String
+    ): Boolean =
+        matchesArchive(mergedFile, mergedSha256, targetMergedSha256, targetMergedEntryTreeSha256) &&
+            matchesArchive(sourcesFile, sourcesSha256, targetSourcesSha256, targetSourcesEntryTreeSha256)
 
     companion object {
         val CREATE_FORGE_47_1_33_TO_NEOFORGE_21_1_230 =
@@ -90,7 +135,13 @@ internal data class LegacyLootingArtifactProfile(
                 mixinExtrasComponent =
                     "io.github.llamalad7:mixinextras-neoforge:0.5.3",
                 mixinExtrasSha256 =
-                    "9822e773bd9f42d36ed53ea3d67486207291747a7bfacc29beeb92040721bc9b"
+                    "9822e773bd9f42d36ed53ea3d67486207291747a7bfacc29beeb92040721bc9b",
+                sourceNamedEntryTreeSha256 =
+                    "9e8bd1f403ef2f2661e4c02058a025a47f82d021aa5289a9c52b47c17904e6b8",
+                sourceMergedEntryTreeSha256 =
+                    "63d889ce66234561e52a89c3e15436d28553072fe8ff256ad8a2488d4b40f2bd",
+                sourceSourcesEntryTreeSha256 =
+                    "63679b2ccb4b3a5ee9193ef1bf83c90a01d8da9f909fb5c2679055e8702f993e"
             )
 
         val CREATE_FORGE_47_1_33_TO_NEOFORGE_21_1_230_DEPENDENCY_PREPASS =
@@ -100,7 +151,13 @@ internal data class LegacyLootingArtifactProfile(
                 targetMergedSha256 =
                     "1e7ce155d3193663d2f2e077358ecff835de4d758689c0bb1bb6525d43b2e34d",
                 targetSourcesSha256 =
-                    "e3189c01eaddc7abe6c6f71931dc62bc7b1b86ec08eafe9803335236e2ba3ede"
+                    "e3189c01eaddc7abe6c6f71931dc62bc7b1b86ec08eafe9803335236e2ba3ede",
+                targetNamedEntryTreeSha256 =
+                    "f114750c5f944da66932d06f23c7fd05e7dc2651fb148beed1461672a6eb7829",
+                targetMergedEntryTreeSha256 =
+                    "dc08d36d49561ed9e91643bd59023482f3b9f86bd070af0501e549f8e9c42d9f",
+                targetSourcesEntryTreeSha256 =
+                    "b6f5528dd54005fd8ef9215c01ba4af13201da49e226ed16b41bf19afcd59e69"
             )
 
         private val REVIEWED = listOf(
@@ -125,6 +182,19 @@ internal data class LegacyLootingArtifactProfile(
             return matches.single()
         }
 
+        fun requireReviewedTargetTuple(
+            named: LegacyMigrationArtifactInventory.Artifact,
+            merged: LegacyMigrationArtifactInventory.Artifact,
+            sources: LegacyMigrationArtifactInventory.Artifact
+        ): LegacyLootingArtifactProfile {
+            val matches = REVIEWED.filter { it.matchesTargetTuple(named, merged, sources) }
+            require(matches.size == 1) {
+                "Legacy looting target artifacts do not match exactly one reviewed tuple: " +
+                    "named=${named.sha256} merged=${merged.sha256} sources=${sources.sha256}"
+            }
+            return matches.single()
+        }
+
         fun requireReviewedTargetAuxiliaryTuple(
             mergedSha256: String,
             sourcesSha256: String
@@ -140,26 +210,45 @@ internal data class LegacyLootingArtifactProfile(
             return matches.single()
         }
 
+        fun requireReviewedTargetAuxiliaryTuple(
+            mergedJar: Path,
+            mergedSha256: String,
+            sourcesJar: Path,
+            sourcesSha256: String
+        ): LegacyLootingArtifactProfile {
+            val matches = REVIEWED.filter {
+                it.matchesTargetAuxiliaryTuple(
+                    mergedJar,
+                    mergedSha256,
+                    sourcesJar,
+                    sourcesSha256
+                )
+            }
+            require(matches.size == 1) {
+                "Legacy looting target auxiliary artifacts do not match exactly one reviewed " +
+                    "tuple: merged=$mergedSha256 sources=$sourcesSha256"
+            }
+            return matches.single()
+        }
+
         fun requireReviewed(inventory: LegacyMigrationArtifactPair): LegacyLootingArtifactProfile {
             val source = inventory.source.platformArtifacts
             val target = inventory.target.platformArtifacts
             val profile = requireReviewedTargetTuple(
-                target.named.sha256,
-                target.merged.sha256,
-                target.sources.sha256
+                target.named,
+                target.merged,
+                target.sources
             )
             require(
                 inventory.source.platformIdentity == profile.sourceIdentity &&
                     inventory.target.platformIdentity == profile.targetIdentity &&
                     source.named.displayName.replace('\\', '/') ==
                     profile.sourceNamedDisplayName &&
-                    source.named.sha256 == profile.sourceNamedSha256 &&
                     source.merged.displayName.replace('\\', '/') ==
                     profile.sourceMergedDisplayName &&
-                    source.merged.sha256 == profile.sourceMergedSha256 &&
                     source.sources.displayName.replace('\\', '/') ==
                     profile.sourceSourcesDisplayName &&
-                    source.sources.sha256 == profile.sourceSourcesSha256 &&
+                    profile.matchesSourceTuple(source.named, source.merged, source.sources) &&
                     target.named.displayName.replace('\\', '/') ==
                     profile.targetNamedDisplayName &&
                     target.merged.displayName.replace('\\', '/') ==
@@ -171,6 +260,18 @@ internal data class LegacyLootingArtifactProfile(
             }
             return profile
         }
+
+        private fun matchesArchive(
+            file: Path,
+            rawSha256: String,
+            expectedSha256: String,
+            expectedEntryTreeSha256: String?
+        ): Boolean =
+            rawSha256 == expectedSha256 ||
+                (
+                    expectedEntryTreeSha256 != null &&
+                        JarEntryTreeDigest.sha256(file, rawSha256) == expectedEntryTreeSha256
+                    )
     }
 }
 
@@ -212,6 +313,7 @@ internal object LegacyLootingArtifactInputs {
             inventory.source.platformArtifacts.named,
             selectedProfile.sourceNamedDisplayName,
             selectedProfile.sourceNamedSha256,
+            selectedProfile.sourceNamedEntryTreeSha256,
             "source named platform",
             LegacyMigrationArtifactInventory.ComponentKind.GENERATED_PLATFORM
         )
@@ -219,6 +321,7 @@ internal object LegacyLootingArtifactInputs {
             inventory.source.platformArtifacts.merged,
             selectedProfile.sourceMergedDisplayName,
             selectedProfile.sourceMergedSha256,
+            selectedProfile.sourceMergedEntryTreeSha256,
             "source merged platform",
             LegacyMigrationArtifactInventory.ComponentKind.PLATFORM_AUXILIARY
         )
@@ -226,6 +329,7 @@ internal object LegacyLootingArtifactInputs {
             inventory.source.platformArtifacts.sources,
             selectedProfile.sourceSourcesDisplayName,
             selectedProfile.sourceSourcesSha256,
+            selectedProfile.sourceSourcesEntryTreeSha256,
             "source platform sources",
             LegacyMigrationArtifactInventory.ComponentKind.PLATFORM_AUXILIARY
         )
@@ -233,6 +337,7 @@ internal object LegacyLootingArtifactInputs {
             inventory.target.platformArtifacts.named,
             selectedProfile.targetNamedDisplayName,
             selectedProfile.targetNamedSha256,
+            selectedProfile.targetNamedEntryTreeSha256,
             "target named platform",
             LegacyMigrationArtifactInventory.ComponentKind.GENERATED_PLATFORM
         )
@@ -240,6 +345,7 @@ internal object LegacyLootingArtifactInputs {
             inventory.target.platformArtifacts.merged,
             selectedProfile.targetMergedDisplayName,
             selectedProfile.targetMergedSha256,
+            selectedProfile.targetMergedEntryTreeSha256,
             "target merged platform",
             LegacyMigrationArtifactInventory.ComponentKind.PLATFORM_AUXILIARY
         )
@@ -247,6 +353,7 @@ internal object LegacyLootingArtifactInputs {
             inventory.target.platformArtifacts.sources,
             selectedProfile.targetSourcesDisplayName,
             selectedProfile.targetSourcesSha256,
+            selectedProfile.targetSourcesEntryTreeSha256,
             "target platform sources",
             LegacyMigrationArtifactInventory.ComponentKind.PLATFORM_AUXILIARY
         )
@@ -298,13 +405,21 @@ internal object LegacyLootingArtifactInputs {
         artifact: LegacyMigrationArtifactInventory.Artifact,
         expectedDisplayName: String,
         expectedSha256: String,
+        expectedEntryTreeSha256: String?,
         label: String,
         expectedKind: LegacyMigrationArtifactInventory.ComponentKind
     ): LegacyMigrationArtifactInventory.Artifact {
         require(artifact.displayName.replace('\\', '/') == expectedDisplayName) {
             "$label has unexpected identity: ${artifact.displayName}"
         }
-        require(artifact.sha256 == expectedSha256) {
+        require(
+            artifact.sha256 == expectedSha256 ||
+                (
+                    expectedEntryTreeSha256 != null &&
+                        JarEntryTreeDigest.sha256(artifact.file, artifact.sha256) ==
+                            expectedEntryTreeSha256
+                    )
+        ) {
             "$label has unexpected bytes: ${artifact.sha256}"
         }
         require(artifact.componentKind == expectedKind) {
