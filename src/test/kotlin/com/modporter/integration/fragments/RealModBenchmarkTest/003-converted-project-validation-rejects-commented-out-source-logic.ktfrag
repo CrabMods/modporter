@@ -1,3 +1,79 @@
+
+    @Test
+    fun `converted project validation rejects commented out source logic`(@TempDir tempDir: Path) {
+        tempDir.resolve("src/main/resources/META-INF").createDirectories()
+        tempDir.resolve("src/main/resources/META-INF/neoforge.mods.toml").writeText("modLoader=\"javafml\"\n")
+        tempDir.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.neoforged.moddev'
+            }
+            """.trimIndent()
+        )
+        val sourceFile = tempDir.resolve("src/main/java/com/example/Ported.java")
+        sourceFile.parent.createDirectories()
+        sourceFile.writeText(
+            """
+            package com.example;
+
+            public class Ported {
+                void tick() {
+                    // [forge2neo] if (Compat.isLoaded()) { // excluded: compat unavailable
+                    runCoreLogic();
+                }
+
+                void runCoreLogic() {}
+            }
+            """.trimIndent()
+        )
+
+        val issues = validateConvertedProject(tempDir, PipelineResult(emptyList(), dryRun = false))
+
+        assertTrue(
+            issues.any { it.contains("Converted source contains bypassed or commented-out logic") },
+            "Expected commented-out source logic to fail converted-project validation; got: $issues"
+        )
+    }
+
+    @Test
+    fun `converted project validation rejects block commented event handlers`(@TempDir tempDir: Path) {
+        tempDir.resolve("src/main/resources/META-INF").createDirectories()
+        tempDir.resolve("src/main/resources/META-INF/neoforge.mods.toml").writeText("modLoader=\"javafml\"\n")
+        tempDir.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.neoforged.moddev'
+            }
+            """.trimIndent()
+        )
+        val sourceFile = tempDir.resolve("src/main/java/com/example/Ported.java")
+        sourceFile.parent.createDirectories()
+        sourceFile.writeText(
+            """
+            package com.example;
+
+            public class Ported {
+                /*
+                @SubscribeEvent
+                public void onBrewingRecipeRegister(RegisterBrewingRecipesEvent event) {
+                    event.getBuilder().addRecipe(recipe);
+                }
+                */
+
+                void runCoreLogic() {}
+            }
+            """.trimIndent()
+        )
+
+        val issues = validateConvertedProject(tempDir, PipelineResult(emptyList(), dryRun = false))
+
+        assertTrue(
+            issues.any { it.contains("Converted source contains bypassed or commented-out logic") },
+            "Expected block-commented source logic to fail converted-project validation; got: $issues"
+        )
+    }
+
+    /** Reuses an owned converted product for fast native debugging; emits no benchmark acceptance. */
     @Test
     @EnabledIfEnvironmentVariable(named = "MODPORTER_CREATE_CLIENT_DIAGNOSTIC", matches = "true")
     fun `prepared Create client scenarios diagnostic`() {
@@ -996,174 +1072,5 @@
         return BenchmarkOwnedProcesses.use(processBuilder) { process ->
             runStartedRuntimeProcess(process, workingDir, logFile, timeoutSeconds, runtimeLogPolicy,
                 inputSourceDir, requiresScopedJavaCleanup)
-        }
-    }
-
-    private fun runStartedRuntimeProcess(
-        process: Process,
-        workingDir: Path,
-        logFile: Path,
-        timeoutSeconds: Long,
-        runtimeLogPolicy: RuntimeLogPolicy,
-        inputSourceDir: Path?,
-        requiresScopedJavaCleanup: Boolean,
-        initialOwnedDescendants: List<OwnedProcessIdentity> = emptyList()
-    ): CheckResult {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
-        var ready = false
-        var stopSent = false
-        var progressReachedAt: Long? = null
-        var progressTimeoutTriggered = false
-        var terminateRequestedAt: Long? = null
-        var runtimeControlError: String? = null
-        var scopedCleanup = emptyList<Long>()
-        var ownedDescendants = initialOwnedDescendants.distinctBy { it.pid to it.startedAt }
-
-        while (System.nanoTime() < deadline) {
-            val now = System.nanoTime()
-            ownedDescendants = captureOwnedDescendants(process, ownedDescendants)
-            if (!ready && runtimeLogPolicy.ready(logFile)) {
-                ready = true
-                if (runtimeLogPolicy.stopCommand != null) {
-                    try {
-                        process.outputStream.bufferedWriter().use { writer ->
-                            writer.write(runtimeLogPolicy.stopCommand)
-                            writer.newLine()
-                            writer.flush()
-                        }
-                        stopSent = true
-                    } catch (ex: Exception) {
-                        runtimeControlError = "Failed to send runtime stop command: ${ex.message}"
-                        ownedDescendants = terminateProcessTree(process, forcibly = false, ownedDescendants)
-                    }
-                } else if (runtimeLogPolicy.terminateAfterReady) {
-                    ownedDescendants = terminateProcessTree(process, forcibly = false, ownedDescendants)
-                    terminateRequestedAt = now
-                }
-            } else if (!ready && progressReachedAt == null && runtimeLogPolicy.progress(logFile)) {
-                progressReachedAt = now
-            }
-
-            if (ready && terminateRequestedAt == null && runtimeLogPolicy.terminateAfterShutdownChecks &&
-                runtimeLogPolicy.shutdown(logFile)
-            ) {
-                if (process.isAlive) {
-                    ownedDescendants = terminateProcessTree(process, forcibly = false, ownedDescendants)
-                }
-                terminateRequestedAt = now
-            }
-
-            val progressAt = progressReachedAt
-            val progressGrace = runtimeLogPolicy.progressGraceSeconds
-            if (!ready && !progressTimeoutTriggered && progressAt != null && progressGrace != null &&
-                now - progressAt > TimeUnit.SECONDS.toNanos(progressGrace)
-            ) {
-                progressTimeoutTriggered = true
-                ownedDescendants = terminateProcessTree(process, forcibly = false, ownedDescendants)
-                terminateRequestedAt = now
-            }
-
-            if (!process.isAlive) {
-                terminateCapturedDescendantsAfterParentExit(process, ownedDescendants)
-                break
-            }
-            val terminateAt = terminateRequestedAt
-            if (terminateAt != null && System.nanoTime() - terminateAt > TimeUnit.SECONDS.toNanos(20)) {
-                ownedDescendants = terminateProcessTree(process, forcibly = true, ownedDescendants)
-                process.waitFor(5, TimeUnit.SECONDS)
-                break
-            }
-            Thread.sleep(500)
-        }
-
-        if (process.isAlive) {
-            ownedDescendants = terminateProcessTree(process, forcibly = true, ownedDescendants)
-            process.waitFor(5, TimeUnit.SECONDS)
-            scopedCleanup = if (requiresScopedJavaCleanup) {
-                terminateScopedJavaProcesses(workingDir)
-            } else {
-                emptyList()
-            }
-            if (process.isAlive || !runtimeLogPolicy.terminateAfterReady || !ready) {
-                settleRuntimeProcess(process, logFile)
-                return CheckResult(
-                    CheckStatus.FAIL,
-                    "Timed out after ${timeoutSeconds}s; ready=$ready; stopSent=$stopSent; " +
-                        "log=$logFile${scopedCleanupNote(scopedCleanup)}; tail=${logTail(logFile)}"
-                )
-            }
-        }
-        terminateCapturedDescendantsAfterParentExit(process, ownedDescendants)
-        settleRuntimeProcess(process, logFile)
-        if (requiresScopedJavaCleanup) {
-            scopedCleanup = (scopedCleanup + terminateScopedJavaProcesses(workingDir)).distinct()
-        }
-
-        if (runtimeControlError != null) {
-            return CheckResult(
-                CheckStatus.FAIL,
-                "$runtimeControlError; log=$logFile${scopedCleanupNote(scopedCleanup)}; tail=${logTail(logFile)}"
-            )
-        }
-
-        val audit = auditRuntimeLog(logFile, runtimeLogPolicy.failOnWarnings, workingDir, inputSourceDir)
-        if (audit.findings.isNotEmpty()) {
-            return CheckResult(
-                CheckStatus.FAIL,
-                "Runtime log gate failed; log=$logFile${scopedCleanupNote(scopedCleanup)}; " +
-                    "findings=${audit.findings.joinToString(" | ")}"
-            )
-        }
-
-        val missingReady = runtimeLogPolicy.missingReadyChecks(logFile)
-        if (missingReady.isNotEmpty()) {
-            val progressNote = if (progressTimeoutTriggered) {
-                " after progress gate '${runtimeLogPolicy.progressLabel}' waited ${runtimeLogPolicy.progressGraceSeconds}s"
-            } else {
-                ""
-            }
-            return CheckResult(
-                CheckStatus.FAIL,
-                "Runtime did not reach required marker(s)$progressNote: ${missingReady.joinToString(", ")}; " +
-                    "log=$logFile${scopedCleanupNote(scopedCleanup)}; tail=${logTail(logFile)}"
-            )
-        }
-
-        val missingShutdown = runtimeLogPolicy.missingShutdownChecks(logFile)
-        if (missingShutdown.isNotEmpty()) {
-            return CheckResult(
-                CheckStatus.FAIL,
-                "Runtime did not reach shutdown marker(s): ${missingShutdown.joinToString(", ")}; " +
-                    "log=$logFile${scopedCleanupNote(scopedCleanup)}; tail=${logTail(logFile)}"
-            )
-        }
-
-        val exitCode = process.exitValue()
-        if (exitCode != 0 && runtimeLogPolicy.requireZeroExit) {
-            return CheckResult(
-                CheckStatus.FAIL,
-                "Exited $exitCode; log=$logFile${scopedCleanupNote(scopedCleanup)}; tail=${logTail(logFile)}"
-            )
-        }
-
-        val allowedIssueNote = if (audit.allowedIssues.isEmpty()) {
-            ""
-        } else {
-            "; allowedRuntimeIssues=${audit.allowedIssues.joinToString(" | ")}"
-        }
-        return CheckResult(
-            CheckStatus.PASS,
-            "Runtime gate passed; log=$logFile${scopedCleanupNote(scopedCleanup)}$allowedIssueNote"
-        )
-    }
-
-    private fun settleRuntimeProcess(process: Process, logFile: Path) {
-        runCatching { process.outputStream.close() }
-        runCatching { process.inputStream.close() }
-        runCatching { process.errorStream.close() }
-        runCatching { process.waitFor(2, TimeUnit.SECONDS) }
-        BenchmarkOwnedProcesses.finish(process)
-        if (!process.isAlive) {
-            awaitRuntimeLogRelease(logFile)
         }
     }

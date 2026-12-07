@@ -1,4 +1,239 @@
 
+    private fun stageClientWorldHarness(
+        projectDir: Path,
+        strictReviewRequest: StrictReviewRuntimeRequest? = null,
+        nativeCapabilityRequest: LegacyCapabilityNativeRuntimeRequest? = null
+    ): List<String> {
+        val issues = mutableListOf<String>()
+        val harnessPackage = benchmarkHarnessPackage(projectDir)
+        val modId = detectBenchmarkModId(projectDir) ?: projectDir.fileName.toString()
+        val sourceDir = projectDir.resolve("src/main/java/${harnessPackage.replace('.', '/')}")
+        sourceDir.createDirectories()
+        sourceDir.resolve(StrictSpawnValidationContract.GENERIC_HARNESS_FILE)
+            .writeText(clientWorldHarnessSource(harnessPackage))
+        if (strictReviewRequest != null) {
+            sourceDir.resolve(StrictSpawnValidationContract.GENERATED_HARNESS_FILE)
+                .writeText(LegacyClientSpawnRuntimeHarnessSource.source(harnessPackage, modId))
+            if (strictReviewRequest.stationMapRequired) {
+                sourceDir.resolve(StrictSpawnValidationContract.STATION_HARNESS_FILE)
+                    .writeText(CreateStationMapRuntimeHarnessSource.source(harnessPackage, modId))
+            }
+        }
+        if (nativeCapabilityRequest != null) {
+            if (nativeCapabilityRequest.harnessPackage != harnessPackage) {
+                issues.add(
+                    "Native capability harness package differs from benchmark package: " +
+                        "${nativeCapabilityRequest.harnessPackage} != $harnessPackage"
+                )
+            } else {
+                val nativeSource = LegacyCapabilityNativeRuntimeHarnessSource.source(
+                    harnessPackage,
+                    nativeCapabilityRequest.compatPackage
+                )
+                val nativeHarness = sourceDir.resolve(
+                    LegacyCapabilityNativeRuntimeHarnessSource.FILE_NAME
+                )
+                nativeHarness.writeText(nativeSource)
+                val stagedHash = sha256File(nativeHarness)
+                if (stagedHash != nativeCapabilityRequest.harnessSourceSha256) {
+                    issues.add(
+                        "Native capability harness source hash changed while staging: " +
+                            "$stagedHash != ${nativeCapabilityRequest.harnessSourceSha256}"
+                    )
+                }
+            }
+        }
+
+        // a Groovy MDK build, or the Kotlin-DSL module of a multi-project build
+        val kotlinDsl = !projectDir.resolve("build.gradle").exists() && projectDir.resolve("build.gradle.kts").exists()
+        val buildFile = projectDir.resolve(if (kotlinDsl) "build.gradle.kts" else "build.gradle")
+        if (!buildFile.exists()) {
+            issues.add("runClientWorld benchmark harness requires generated build.gradle at $buildFile")
+            return issues
+        }
+
+        fun systemProperty(name: String, value: String): String {
+            val normalized = value.replace('\\', '/')
+            return if (kotlinDsl) {
+                val escaped = normalized.replace("\\", "\\\\").replace("\"", "\\\"")
+                "systemProperty(\"$name\", \"$escaped\")"
+            } else {
+                val escaped = normalized.replace("\\", "\\\\").replace("'", "\\'")
+                "systemProperty '$name', '$escaped'"
+            }
+        }
+        val properties = buildList {
+            add(systemProperty("modporter.benchmark.clientWorld", CLIENT_SMOKE_WORLD))
+            add(systemProperty("modporter.benchmark.modId", modId))
+            add(systemProperty("modporter.benchmark.clientBrowse.completed", "false"))
+            if (strictReviewRequest != null) {
+                add(systemProperty("modporter.strictSpawn.enabled", "true"))
+                add(systemProperty("modporter.strictSpawn.profileId", strictReviewRequest.profileId))
+                add(systemProperty("modporter.strictSpawn.sessionId", strictReviewRequest.validationSessionId))
+                add(systemProperty("modporter.strictSpawn.expectedBindings", strictReviewRequest.manifestPath.toString()))
+                add(systemProperty("modporter.strictSpawn.receipt", strictReviewRequest.receiptPath.toString()))
+                add(systemProperty("modporter.strictSpawn.evidenceDir", strictReviewRequest.evidenceDir.toString()))
+                if (strictReviewRequest.stationMapRequired) {
+                    add(systemProperty("modporter.strictStation.enabled", "true"))
+                    add(
+                        systemProperty(
+                            "modporter.strictStation.profileId",
+                            CreateStationMapRuntimeValidation.PROFILE_ID
+                        )
+                    )
+                    add(
+                        systemProperty(
+                            "modporter.strictStation.sessionId",
+                            strictReviewRequest.validationSessionId
+                        )
+                    )
+                    add(
+                        systemProperty(
+                            "modporter.strictStation.expectedBindings",
+                            strictReviewRequest.manifestPath.toString()
+                        )
+                    )
+                    add(
+                        systemProperty(
+                            "modporter.strictStation.receipt",
+                            strictReviewRequest.stationReceiptPath.toString()
+                        )
+                    )
+                    add(
+                        systemProperty(
+                            "modporter.strictStation.evidenceDir",
+                            strictReviewRequest.evidenceDir.toString()
+                        )
+                    )
+                    add(systemProperty("modporter.clientWorldValidation.enabled", "true"))
+                    add(systemProperty("modporter.clientWorldValidation.completed", "false"))
+                    add(
+                        systemProperty(
+                            "modporter.clientWorldValidation.receipt",
+                            strictReviewRequest.coordinatorReceiptPath.toString()
+                        )
+                    )
+                }
+            }
+            if (nativeCapabilityRequest != null) {
+                add(systemProperty("modporter.capabilityProbe.enabled", "true"))
+                add(systemProperty("modporter.capabilityProbe.completed", "false"))
+                add(systemProperty("modporter.capabilityProbe.passed", "false"))
+                add(
+                    systemProperty(
+                        "modporter.capabilityProbe.profileId",
+                        LegacyCapabilityNativeRuntimeHarnessSource.PROFILE_ID
+                    )
+                )
+                add(
+                    systemProperty(
+                        "modporter.capabilityProbe.validationSessionId",
+                        nativeCapabilityRequest.validationSessionId
+                    )
+                )
+                add(
+                    systemProperty(
+                        "modporter.capabilityProbe.evidenceDir",
+                        nativeCapabilityRequest.evidenceDir.toString()
+                    )
+                )
+                add(
+                    systemProperty(
+                        "modporter.capabilityProbe.receipt",
+                        nativeCapabilityRequest.receiptPath.toString()
+                    )
+                )
+                add(
+                    systemProperty(
+                        "modporter.capabilityProbe.trace",
+                        nativeCapabilityRequest.tracePath.toString()
+                    )
+                )
+                add(
+                    systemProperty(
+                        "modporter.capabilityProbe.mixinConfigResource",
+                        nativeCapabilityRequest.mixinConfigResource
+                    )
+                )
+                add(
+                    systemProperty(
+                        "modporter.capabilityProbe.mixinConfigSha256",
+                        nativeCapabilityRequest.mixinConfigSha256
+                    )
+                )
+            }
+        }
+        val previous = buildFile.readText()
+        val propertyNames = properties.map { property ->
+            Regex("""systemProperty(?:\s+['"]|\(['"])([^'"]+)['"]""")
+                .find(property)?.groupValues?.get(1) ?: error("Unknown benchmark property: $property")
+        }.toSet()
+        val ownedProperty = Regex("""(?m)^[ \t]*systemProperty(?:\s+['"]|\(['"])([^'"]+)['"][^\r\n]*(?:\r?\n|$)""")
+        val content = previous.replace(ownedProperty) { match ->
+            if (match.groupValues[1] in propertyNames) "" else match.value
+        }
+        val clientWorldRun = if (kotlinDsl) {
+            Regex("""(?m)^(\s*register\(\s*"clientWorld"\s*\)\s*\{\s*\r?\n\s*client\(\)\s*\r?\n)""")
+        } else {
+            Regex("""(?m)^(\s*clientWorld\s*\{\s*\r?\n\s*client\(\)\s*\r?\n)""")
+        }
+        val propertyBlock = properties.joinToString("\r\n") { "            $it" }
+        val patched = content.replace(clientWorldRun, "\$1$propertyBlock\r\n")
+        if (patched == content) {
+            issues.add("Could not inject runClientWorld benchmark system property into $buildFile")
+        } else {
+            buildFile.writeText(patched)
+        }
+        return issues
+    }
+
+    private fun benchmarkHarnessPackage(projectDir: Path): String {
+        val rawId = detectBenchmarkModId(projectDir) ?: projectDir.fileName.toString()
+        return "com.modporter.generated.${sanitizeJavaPackageSegment(rawId)}.benchmark"
+    }
+
+    private fun sanitizeJavaPackageSegment(value: String): String {
+        val sanitized = value.lowercase()
+            .replace(Regex("""[^a-z0-9_]"""), "_")
+            .trim('_')
+            .ifBlank { "mod" }
+        return if (sanitized.first().isDigit()) "m$sanitized" else sanitized
+    }
+
+    private fun validateSmokeWorld(world: Path): List<String> {
+        val issues = mutableListOf<String>()
+        if (!world.exists() || !world.isDirectory()) {
+            issues.add("Client smoke world does not exist at $world")
+            return issues
+        }
+        if (!world.resolve("level.dat").exists()) {
+            issues.add("Client smoke world is missing level.dat at $world")
+        }
+        if (!world.resolve("region").exists()) {
+            issues.add("Client smoke world is missing region data at $world")
+        }
+        return issues
+    }
+
+    private fun prepareDedicatedServerRuntime(projectDir: Path) {
+        val runDir = projectDir.resolve("run")
+        runDir.createDirectories()
+        runDir.resolve("eula.txt").writeText("eula=true\n")
+        val serverProperties = runDir.resolve("server.properties")
+        if (!serverProperties.exists()) {
+            serverProperties.writeText(
+                """
+                online-mode=true
+                server-ip=127.0.0.1
+                server-port=0
+                level-name=world
+                enable-status=false
+                motd=ModPorter benchmark
+                """.trimIndent() + "\n"
+            )
+        }
+    }
+
     private fun copyDirectoryForRuntimeWorld(source: Path, output: Path) {
         val excludedFiles = setOf("session.lock")
         val stream = Files.walk(source)
@@ -333,6 +568,9 @@
         }
         sourceInheritedTextureMipEvidence(lines[index], evidenceCache)?.let {
             return "source-inherited texture mip warning ($it)"
+        }
+        sourceInheritedMalformedLootEntryEvidence(lines[index], evidenceCache)?.let {
+            return "source-inherited malformed loot-table entry ($it)"
         }
         sourceInheritedSlowDeferredWorkEvidence(lines[index], evidenceCache)?.let {
             return "source-inherited slow deferred work warning ($it)"
@@ -931,248 +1169,4 @@
         val sourceSize = resourceTextureSize(sourceDir, namespace, texturePath) ?: return null
         if (projectSize != expectedSize || sourceSize != expectedSize) return null
         return "input and converted resources contain texture '$namespace:$texturePath' with inherited size ${expectedSize.width}x${expectedSize.height}"
-    }
-
-    private fun sourceInheritedSlowDeferredWorkEvidence(
-        line: String,
-        evidenceCache: RuntimeLogEvidenceCache
-    ): String? {
-        val match = Regex("""Mod '([a-z0-9_.-]+)' took ([0-9.]+) s to run a deferred task""")
-            .find(line)
-            ?: return null
-        val modId = match.groupValues[1]
-        val seconds = match.groupValues[2]
-        val project = evidenceCache.projectDir ?: return null
-        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
-        val targetMod = evidenceCache.targetMod ?: return null
-        if (modId != targetMod) return null
-
-        val convertedFingerprints = commonSetupDeferredWorkFingerprints(project)
-        val sourceFingerprints = commonSetupDeferredWorkFingerprints(sourceDir)
-        for (converted in convertedFingerprints) {
-            for (source in sourceFingerprints) {
-                if (converted.calls.size >= 3 && converted.calls == source.calls) {
-                    val renderedCalls = converted.calls.sorted().take(6).joinToString(", ")
-                    return "input and converted sources retain identical common setup enqueueWork call fingerprint(s) " +
-                        "[$renderedCalls] for mod '$modId' (${seconds}s)"
-                }
-            }
-        }
-        return null
-    }
-
-    private fun commonSetupDeferredWorkFingerprints(projectDir: Path): List<DeferredWorkFingerprint> {
-        if (!projectDir.exists()) return emptyList()
-        return javaAndKotlinSourceFiles(projectDir).flatMap { file ->
-            val active = activeCode(file.readText())
-            if (!active.contains("FMLCommonSetupEvent") || !active.contains("enqueueWork")) {
-                emptyList()
-            } else {
-                extractEnqueueWorkBodies(active).mapNotNull { body ->
-                    val calls = deferredWorkCallFingerprints(body)
-                    if (calls.isEmpty()) null else DeferredWorkFingerprint(calls)
-                }
-            }
-        }
-    }
-
-    private fun extractEnqueueWorkBodies(source: String): List<String> {
-        val bodies = mutableListOf<String>()
-        var searchIndex = 0
-        while (true) {
-            val callIndex = source.indexOf("enqueueWork", searchIndex)
-            if (callIndex < 0) break
-            val openParen = source.indexOf('(', callIndex)
-            if (openParen < 0) break
-            val closeParen = matchingDelimiterIndex(source, openParen, '(', ')')
-            if (closeParen == null) {
-                searchIndex = openParen + 1
-            } else {
-                bodies.add(source.substring(openParen + 1, closeParen))
-                searchIndex = closeParen + 1
-            }
-        }
-        return bodies
-    }
-
-    private fun matchingDelimiterIndex(source: String, openIndex: Int, open: Char, close: Char): Int? {
-        var depth = 0
-        var inString: Char? = null
-        var escaped = false
-        for (index in openIndex until source.length) {
-            val char = source[index]
-            if (inString != null) {
-                if (escaped) {
-                    escaped = false
-                } else if (char == '\\') {
-                    escaped = true
-                } else if (char == inString) {
-                    inString = null
-                }
-                continue
-            }
-            if (char == '"' || char == '\'') {
-                inString = char
-                continue
-            }
-            if (char == open) depth++
-            if (char == close) {
-                depth--
-                if (depth == 0) return index
-            }
-        }
-        return null
-    }
-
-    private fun deferredWorkCallFingerprints(body: String): Set<String> {
-        val methodCallPattern = Regex("""\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+)\s*\(""")
-        val methodReferencePattern = Regex("""\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::([A-Za-z_][A-Za-z0-9_]*)""")
-        return statementFragments(body)
-            .mapNotNull { statement ->
-                methodCallPattern.find(statement)?.groupValues?.get(1)
-                    ?: methodReferencePattern.find(statement)?.let { match ->
-                        val receiver = match.groupValues[1]
-                        val method = match.groupValues[2]
-                        if (receiver.isBlank()) method else "$receiver.$method"
-                    }
-            }
-            .map { it.removePrefix("this.") }
-            .filterNot { it == "event.enqueueWork" }
-            .toSet()
-    }
-
-    private fun statementFragments(source: String): List<String> {
-        val fragments = mutableListOf<String>()
-        var start = 0
-        var parenDepth = 0
-        var bracketDepth = 0
-        var inString: Char? = null
-        var escaped = false
-        for (index in source.indices) {
-            val char = source[index]
-            if (inString != null) {
-                if (escaped) {
-                    escaped = false
-                } else if (char == '\\') {
-                    escaped = true
-                } else if (char == inString) {
-                    inString = null
-                }
-                continue
-            }
-            if (char == '"' || char == '\'') {
-                inString = char
-                continue
-            }
-            when (char) {
-                '(' -> parenDepth++
-                ')' -> if (parenDepth > 0) parenDepth--
-                '[' -> bracketDepth++
-                ']' -> if (bracketDepth > 0) bracketDepth--
-                ';' -> if (parenDepth == 0 && bracketDepth == 0) {
-                    val fragment = source.substring(start, index).trim()
-                    if (fragment.isNotBlank()) fragments += fragment
-                    start = index + 1
-                }
-            }
-        }
-        val tail = source.substring(start).trim()
-        if (tail.isNotBlank()) fragments += tail
-        return fragments
-    }
-
-    private data class DeferredWorkFingerprint(
-        val calls: Set<String>
-    )
-
-    private fun sourceInheritedGameTestServerLagEvidence(
-        lines: List<String>,
-        index: Int,
-        evidenceCache: RuntimeLogEvidenceCache
-    ): String? {
-        val line = lines[index]
-        if (!line.contains("[minecraft/MinecraftServer]: Can't keep up!")) return null
-        if (lines.none { Regex("""GameTestServer.*All \d+ required tests passed""").containsMatchIn(it) }) {
-            return null
-        }
-        val project = evidenceCache.projectDir ?: return null
-        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
-
-        val commonTemplates = runtimeLogTemplates(project).intersect(runtimeLogTemplates(sourceDir))
-        if (commonTemplates.isEmpty()) return null
-        val windowStart = (index - 64).coerceAtLeast(0)
-        val windowEnd = (index + 16).coerceAtMost(lines.size)
-        val evidenceWindow = lines.subList(windowStart, windowEnd)
-        val matched = commonTemplates
-            .filter { template -> runtimeTemplateMatchesAnyLine(template, evidenceWindow) }
-            .distinct()
-            .sorted()
-        if (matched.size < 3) return null
-        return "GameTest passed and input/converted sources share ${matched.size} runtime log template(s) around the lag: " +
-            matched.take(4).joinToString(", ")
-    }
-
-    /**
-     * NeoForge's deferred-work duration notice reports how long a mod's queued task took on the wall
-     * clock. For a mod other than the converted target it says nothing about the converted mod's
-     * logic, so the audit records it as an allowed issue when that mod is evidenced as an external
-     * dependency. The target mod's own notice stays under the source-fingerprint rule above.
-     */
-    private fun externalModSlowDeferredWorkNotice(
-        lines: List<String>,
-        index: Int,
-        evidenceCache: RuntimeLogEvidenceCache
-    ): String? {
-        val match = neoForgeDeferredWorkDurationNotice.matchEntire(lines[index].trimEnd()) ?: return null
-        val modId = match.groupValues[1]
-        val targetMod = evidenceCache.targetMod ?: return null
-        if (modId == targetMod) return null
-        val evidence = externalDependencyNamespaceEvidence(modId, lines, evidenceCache) ?: return null
-        return "NeoForge deferred work duration notice for external mod '$modId' " +
-            "(${match.groupValues[2]}; $evidence)"
-    }
-
-    private val neoForgeDeferredWorkDurationNotice = Regex(
-        """^\[[^\]]+] \[[^\]]+/WARN] \[ne\.ne\.fm\.DeferredWorkQueue/LOADING]: """ +
-            """Mod '([a-z0-9_.-]+)' took ([0-9.]+ \S+) to run a deferred task\.$"""
-    )
-
-    /**
-     * Vanilla's server overload notice reports how far the tick loop fell behind wall-clock time.
-     * That measures how the host scheduled the server, not what the converted mod's logic did, so
-     * the audit records it as an allowed issue rather than a finding. Only the exact vanilla line
-     * from MinecraftServer on the server thread qualifies; the same wording from another logger,
-     * level or thread remains a finding.
-     */
-    private fun hostSchedulingServerLagNotice(line: String): String? {
-        val match = vanillaServerOverloadNotice.matchEntire(line.trimEnd()) ?: return null
-        return "vanilla server overload notice: tick loop ${match.groupValues[1]} ms / " +
-            "${match.groupValues[2]} ticks behind wall-clock time"
-    }
-
-    private val vanillaServerOverloadNotice = Regex(
-        """^\[[^\]]+] \[Server thread/WARN] \[minecraft/MinecraftServer]: """ +
-            """Can't keep up! Is the server overloaded\? Running (\d+)ms or (\d+) ticks behind$"""
-    )
-
-    private fun runtimeLogTemplates(projectDir: Path): Set<String> {
-        if (!projectDir.exists()) return emptySet()
-        val loggerCallPattern = Regex("""\b(?:LOGGER|logger|LogManager\.getLogger\([^)]*\))\.(?:info|warn)\s*\(\s*"((?:\\"|[^"])*)"""")
-        return javaAndKotlinSourceFiles(projectDir)
-            .asSequence()
-            .flatMap { file ->
-                val active = activeCode(file.readText())
-                loggerCallPattern.findAll(active).map { match ->
-                    match.groupValues[1]
-                        .replace("\\\"", "\"")
-                        .trim()
-                }
-            }
-            .filter { it.length >= 16 && it.contains("{}") }
-            .toSet()
-    }
-
-    private fun runtimeTemplateMatchesAnyLine(template: String, lines: List<String>): Boolean {
-        val regex = Regex(template.split("{}").joinToString(""".+?""") { Regex.escape(it) })
-        return lines.any { line -> regex.containsMatchIn(line) }
     }

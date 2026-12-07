@@ -1,4 +1,294 @@
 
+    private fun sourceInheritedMalformedLootEntryEvidence(
+        line: String,
+        evidenceCache: RuntimeLogEvidenceCache
+    ): String? {
+        val match = Regex(
+            """\[minecraft/LootDataType]: Couldn't parse element ResourceKey\[minecraft:root / minecraft:loot_table]:([a-z0-9_.-]+):([a-z0-9_./-]+) - No key name in MapLike\[(\{.+\})]"""
+        ).find(line) ?: return null
+        val namespace = match.groupValues[1]
+        val lootPath = match.groupValues[2]
+        val entryJson = match.groupValues[3]
+        val project = evidenceCache.projectDir ?: return null
+        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
+        val targetMod = evidenceCache.targetMod ?: return null
+        if (namespace != targetMod) return null
+
+        val relative = "data/$namespace/loot_table/$lootPath.json"
+        val converted = resourceJsonObject(project, relative) ?: return null
+        val input = resourceJsonObject(sourceDir, "data/$namespace/loot_tables/$lootPath.json")
+            ?: resourceJsonObject(sourceDir, relative)
+            ?: return null
+        val loggedEntry = runCatching { Json.parseToJsonElement(entryJson).jsonObject }.getOrNull() ?: return null
+        if (loggedEntry["type"]?.jsonPrimitive?.contentOrNull !in setOf("minecraft:item", "item")) return null
+        if ("name" in loggedEntry) return null
+
+        val convertedEntries = collectLootEntryObjects(converted)
+        val inputEntries = collectLootEntryObjects(input)
+        if (loggedEntry !in convertedEntries || loggedEntry !in inputEntries) return null
+        return "input and converted loot table '$relative' both contain malformed item entry without 'name'"
+    }
+
+    private fun collectLootEntryObjects(lootTable: JsonObject): Set<JsonObject> {
+        val entries = linkedSetOf<JsonObject>()
+        fun visitEntry(entry: JsonObject) {
+            entries += entry
+            (entry["children"] as? JsonArray)?.forEach { child ->
+                (child as? JsonObject)?.let(::visitEntry)
+            }
+        }
+        (lootTable["pools"] as? JsonArray)?.forEach { pool ->
+            ((pool as? JsonObject)?.get("entries") as? JsonArray)?.forEach { entry ->
+                (entry as? JsonObject)?.let(::visitEntry)
+            }
+        }
+        return entries
+    }
+
+    private fun sourceInheritedSlowDeferredWorkEvidence(
+        line: String,
+        evidenceCache: RuntimeLogEvidenceCache
+    ): String? {
+        val match = Regex("""Mod '([a-z0-9_.-]+)' took ([0-9.]+) s to run a deferred task""")
+            .find(line)
+            ?: return null
+        val modId = match.groupValues[1]
+        val seconds = match.groupValues[2]
+        val project = evidenceCache.projectDir ?: return null
+        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
+        val targetMod = evidenceCache.targetMod ?: return null
+        if (modId != targetMod) return null
+
+        val convertedFingerprints = commonSetupDeferredWorkFingerprints(project)
+        val sourceFingerprints = commonSetupDeferredWorkFingerprints(sourceDir)
+        for (converted in convertedFingerprints) {
+            for (source in sourceFingerprints) {
+                if (converted.calls.size >= 3 && converted.calls == source.calls) {
+                    val renderedCalls = converted.calls.sorted().take(6).joinToString(", ")
+                    return "input and converted sources retain identical common setup enqueueWork call fingerprint(s) " +
+                        "[$renderedCalls] for mod '$modId' (${seconds}s)"
+                }
+            }
+        }
+        return null
+    }
+
+    private fun commonSetupDeferredWorkFingerprints(projectDir: Path): List<DeferredWorkFingerprint> {
+        if (!projectDir.exists()) return emptyList()
+        return javaAndKotlinSourceFiles(projectDir).flatMap { file ->
+            val active = activeCode(file.readText())
+            if (!active.contains("FMLCommonSetupEvent") || !active.contains("enqueueWork")) {
+                emptyList()
+            } else {
+                extractEnqueueWorkBodies(active).mapNotNull { body ->
+                    val calls = deferredWorkCallFingerprints(body)
+                    if (calls.isEmpty()) null else DeferredWorkFingerprint(calls)
+                }
+            }
+        }
+    }
+
+    private fun extractEnqueueWorkBodies(source: String): List<String> {
+        val bodies = mutableListOf<String>()
+        var searchIndex = 0
+        while (true) {
+            val callIndex = source.indexOf("enqueueWork", searchIndex)
+            if (callIndex < 0) break
+            val openParen = source.indexOf('(', callIndex)
+            if (openParen < 0) break
+            val closeParen = matchingDelimiterIndex(source, openParen, '(', ')')
+            if (closeParen == null) {
+                searchIndex = openParen + 1
+            } else {
+                bodies.add(source.substring(openParen + 1, closeParen))
+                searchIndex = closeParen + 1
+            }
+        }
+        return bodies
+    }
+
+    private fun matchingDelimiterIndex(source: String, openIndex: Int, open: Char, close: Char): Int? {
+        var depth = 0
+        var inString: Char? = null
+        var escaped = false
+        for (index in openIndex until source.length) {
+            val char = source[index]
+            if (inString != null) {
+                if (escaped) {
+                    escaped = false
+                } else if (char == '\\') {
+                    escaped = true
+                } else if (char == inString) {
+                    inString = null
+                }
+                continue
+            }
+            if (char == '"' || char == '\'') {
+                inString = char
+                continue
+            }
+            if (char == open) depth++
+            if (char == close) {
+                depth--
+                if (depth == 0) return index
+            }
+        }
+        return null
+    }
+
+    private fun deferredWorkCallFingerprints(body: String): Set<String> {
+        val methodCallPattern = Regex("""\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+)\s*\(""")
+        val methodReferencePattern = Regex("""\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::([A-Za-z_][A-Za-z0-9_]*)""")
+        return statementFragments(body)
+            .mapNotNull { statement ->
+                methodCallPattern.find(statement)?.groupValues?.get(1)
+                    ?: methodReferencePattern.find(statement)?.let { match ->
+                        val receiver = match.groupValues[1]
+                        val method = match.groupValues[2]
+                        if (receiver.isBlank()) method else "$receiver.$method"
+                    }
+            }
+            .map { it.removePrefix("this.") }
+            .filterNot { it == "event.enqueueWork" }
+            .toSet()
+    }
+
+    private fun statementFragments(source: String): List<String> {
+        val fragments = mutableListOf<String>()
+        var start = 0
+        var parenDepth = 0
+        var bracketDepth = 0
+        var inString: Char? = null
+        var escaped = false
+        for (index in source.indices) {
+            val char = source[index]
+            if (inString != null) {
+                if (escaped) {
+                    escaped = false
+                } else if (char == '\\') {
+                    escaped = true
+                } else if (char == inString) {
+                    inString = null
+                }
+                continue
+            }
+            if (char == '"' || char == '\'') {
+                inString = char
+                continue
+            }
+            when (char) {
+                '(' -> parenDepth++
+                ')' -> if (parenDepth > 0) parenDepth--
+                '[' -> bracketDepth++
+                ']' -> if (bracketDepth > 0) bracketDepth--
+                ';' -> if (parenDepth == 0 && bracketDepth == 0) {
+                    val fragment = source.substring(start, index).trim()
+                    if (fragment.isNotBlank()) fragments += fragment
+                    start = index + 1
+                }
+            }
+        }
+        val tail = source.substring(start).trim()
+        if (tail.isNotBlank()) fragments += tail
+        return fragments
+    }
+
+    private data class DeferredWorkFingerprint(
+        val calls: Set<String>
+    )
+
+    private fun sourceInheritedGameTestServerLagEvidence(
+        lines: List<String>,
+        index: Int,
+        evidenceCache: RuntimeLogEvidenceCache
+    ): String? {
+        val line = lines[index]
+        if (!line.contains("[minecraft/MinecraftServer]: Can't keep up!")) return null
+        if (lines.none { Regex("""GameTestServer.*All \d+ required tests passed""").containsMatchIn(it) }) {
+            return null
+        }
+        val project = evidenceCache.projectDir ?: return null
+        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
+
+        val commonTemplates = runtimeLogTemplates(project).intersect(runtimeLogTemplates(sourceDir))
+        if (commonTemplates.isEmpty()) return null
+        val windowStart = (index - 64).coerceAtLeast(0)
+        val windowEnd = (index + 16).coerceAtMost(lines.size)
+        val evidenceWindow = lines.subList(windowStart, windowEnd)
+        val matched = commonTemplates
+            .filter { template -> runtimeTemplateMatchesAnyLine(template, evidenceWindow) }
+            .distinct()
+            .sorted()
+        if (matched.size < 3) return null
+        return "GameTest passed and input/converted sources share ${matched.size} runtime log template(s) around the lag: " +
+            matched.take(4).joinToString(", ")
+    }
+
+    /**
+     * NeoForge's deferred-work duration notice reports how long a mod's queued task took on the wall
+     * clock. For a mod other than the converted target it says nothing about the converted mod's
+     * logic, so the audit records it as an allowed issue when that mod is evidenced as an external
+     * dependency. The target mod's own notice stays under the source-fingerprint rule above.
+     */
+    private fun externalModSlowDeferredWorkNotice(
+        lines: List<String>,
+        index: Int,
+        evidenceCache: RuntimeLogEvidenceCache
+    ): String? {
+        val match = neoForgeDeferredWorkDurationNotice.matchEntire(lines[index].trimEnd()) ?: return null
+        val modId = match.groupValues[1]
+        val targetMod = evidenceCache.targetMod ?: return null
+        if (modId == targetMod) return null
+        val evidence = externalDependencyNamespaceEvidence(modId, lines, evidenceCache) ?: return null
+        return "NeoForge deferred work duration notice for external mod '$modId' " +
+            "(${match.groupValues[2]}; $evidence)"
+    }
+
+    private val neoForgeDeferredWorkDurationNotice = Regex(
+        """^\[[^\]]+] \[[^\]]+/WARN] \[ne\.ne\.fm\.DeferredWorkQueue/LOADING]: """ +
+            """Mod '([a-z0-9_.-]+)' took ([0-9.]+ \S+) to run a deferred task\.$"""
+    )
+
+    /**
+     * Vanilla's server overload notice reports how far the tick loop fell behind wall-clock time.
+     * That measures how the host scheduled the server, not what the converted mod's logic did, so
+     * the audit records it as an allowed issue rather than a finding. Only the exact vanilla line
+     * from MinecraftServer on the server thread qualifies; the same wording from another logger,
+     * level or thread remains a finding.
+     */
+    private fun hostSchedulingServerLagNotice(line: String): String? {
+        val match = vanillaServerOverloadNotice.matchEntire(line.trimEnd()) ?: return null
+        return "vanilla server overload notice: tick loop ${match.groupValues[1]} ms / " +
+            "${match.groupValues[2]} ticks behind wall-clock time"
+    }
+
+    private val vanillaServerOverloadNotice = Regex(
+        """^\[[^\]]+] \[Server thread/WARN] \[minecraft/MinecraftServer]: """ +
+            """Can't keep up! Is the server overloaded\? Running (\d+)ms or (\d+) ticks behind$"""
+    )
+
+    private fun runtimeLogTemplates(projectDir: Path): Set<String> {
+        if (!projectDir.exists()) return emptySet()
+        val loggerCallPattern = Regex("""\b(?:LOGGER|logger|LogManager\.getLogger\([^)]*\))\.(?:info|warn)\s*\(\s*"((?:\\"|[^"])*)"""")
+        return javaAndKotlinSourceFiles(projectDir)
+            .asSequence()
+            .flatMap { file ->
+                val active = activeCode(file.readText())
+                loggerCallPattern.findAll(active).map { match ->
+                    match.groupValues[1]
+                        .replace("\\\"", "\"")
+                        .trim()
+                }
+            }
+            .filter { it.length >= 16 && it.contains("{}") }
+            .toSet()
+    }
+
+    private fun runtimeTemplateMatchesAnyLine(template: String, lines: List<String>): Boolean {
+        val regex = Regex(template.split("{}").joinToString(""".+?""") { Regex.escape(it) })
+        return lines.any { line -> regex.containsMatchIn(line) }
+    }
+
     private fun externalDependencyCreativeTabDuplicateEvidence(
         lines: List<String>,
         index: Int,
@@ -884,316 +1174,3 @@
             commit = match.groupValues[3].lowercase()
         )
     }
-
-    private fun BenchmarkOutcome.toTelemetryMap(): Map<String, Any?> {
-        val result = pipelineResult
-        val passRows = result?.passResults.orEmpty().map { pass ->
-            linkedMapOf(
-                "passName" to pass.passName,
-                "changes" to pass.changeCount,
-                "high" to pass.highConfidence,
-                "medium" to pass.mediumConfidence,
-                "low" to pass.lowConfidence,
-                "skipped" to pass.skipped.size,
-                "errors" to pass.errors.size
-            )
-        }
-        return linkedMapOf(
-            "id" to case.id,
-            "displayName" to case.displayName,
-            "provider" to case.provider,
-            "required" to case.required,
-            "source" to source,
-            "status" to status.name,
-            "outputDir" to outputDir,
-            "totalChanges" to (result?.totalChanges ?: 0),
-            "high" to (result?.passResults?.sumOf { it.highConfidence } ?: 0),
-            "medium" to (result?.passResults?.sumOf { it.mediumConfidence } ?: 0),
-            "low" to (result?.passResults?.sumOf { it.lowConfidence } ?: 0),
-            "skippedTransforms" to (result?.totalSkipped ?: 0),
-            "errors" to (result?.totalErrors ?: 0),
-            "reviewSignalCount" to reviewSignalCount(),
-            "rawReviewSignalCount" to rawReviewSignalCount(),
-            "validatedReviewSignalCount" to validatedReviewSignalCount(),
-            "unresolvedReviewSignalCount" to unresolvedReviewSignalCount(),
-            "manualInterventionRequired" to
-                (unresolvedReviewSignalCount() + (result?.totalSkipped ?: 0) + (result?.totalErrors ?: 0) > 0),
-            "strictReviewValidation" to strictReviewValidation.toTelemetryMap(),
-            "nativeCapabilityValidation" to nativeCapabilityValidation.toTelemetryMap(),
-            "allowedRuntimeIssueClasses" to allowedRuntimeIssueClasses(),
-            "passes" to passRows,
-            "checks" to linkedMapOf(
-                "compileJava" to compile.toTelemetryMap(),
-                "dataGeneration" to dataGeneration.toTelemetryMap(),
-                "runServer" to runServer.toTelemetryMap(),
-                "runGameTestServer" to runGameTestServer.toTelemetryMap(),
-                "runClient" to runClient.toTelemetryMap(),
-                "runClientWorld" to runClientWorld.toTelemetryMap()
-            ),
-            "note" to note
-        )
-    }
-
-    private fun BenchmarkOutcome.reviewSignalCount(): Int {
-        val result = pipelineResult ?: return 0
-        return result.passResults.sumOf { it.mediumConfidence + it.lowConfidence + it.skipped.size + it.errors.size }
-    }
-
-    private fun BenchmarkOutcome.rawReviewSignalCount(): Int {
-        val result = pipelineResult ?: return 0
-        return result.passResults.sumOf { it.mediumConfidence + it.lowConfidence }
-    }
-
-    private fun BenchmarkOutcome.validatedReviewSignalCount(): Int =
-        strictReviewValidation.validatedCount
-
-    private fun BenchmarkOutcome.unresolvedReviewSignalCount(): Int =
-        if (strictReviewValidation.state == "NOT_EVALUATED") {
-            rawReviewSignalCount()
-        } else {
-            strictReviewValidation.unresolvedCount
-        }
-
-    private fun BenchmarkOutcome.allowedRuntimeIssueClasses(): List<String> {
-        val classes = linkedSetOf<String>()
-        if (note.contains("external dependency")) classes.add("external dependency")
-        if (note.contains("source-inherited")) classes.add("source-inherited")
-        if (note.contains("external Mojang")) classes.add("external service")
-        return classes.toList()
-    }
-
-    private fun CheckResult.toTelemetryMap(): Map<String, Any?> =
-        linkedMapOf(
-            "status" to status.name,
-            "note" to note,
-            "allowedRuntimeIssueClasses" to allowedRuntimeIssueClasses(note)
-        )
-
-    private fun DataGenerationOutcome.toTelemetryMap(): Map<String, Any?> =
-        check.toTelemetryMap() + linkedMapOf(
-            "receiptPath" to receipt?.path?.toString(),
-            "receiptSha256" to receipt?.sha256
-        )
-
-    private fun allowedRuntimeIssueClasses(note: String): List<String> {
-        val classes = linkedSetOf<String>()
-        if (note.contains("external dependency")) classes.add("external dependency")
-        if (note.contains("source-inherited")) classes.add("source-inherited")
-        if (note.contains("external Mojang")) classes.add("external service")
-        return classes.toList()
-    }
-
-    private fun jsonValue(value: Any?, indent: String = ""): String =
-        when (value) {
-            null -> "null"
-            is String -> jsonString(value)
-            is Number, is Boolean -> value.toString()
-            is Map<*, *> -> {
-                if (value.isEmpty()) {
-                    "{}"
-                } else {
-                    val nextIndent = "$indent  "
-                    value.entries.joinToString(
-                        prefix = "{\n",
-                        postfix = "\n$indent}",
-                        separator = ",\n"
-                    ) { entry ->
-                        "$nextIndent${jsonString(entry.key.toString())}: ${jsonValue(entry.value, nextIndent)}"
-                    }
-                }
-            }
-            is Iterable<*> -> {
-                val list = value.toList()
-                if (list.isEmpty()) {
-                    "[]"
-                } else {
-                    val nextIndent = "$indent  "
-                    list.joinToString(
-                        prefix = "[\n",
-                        postfix = "\n$indent]",
-                        separator = ",\n"
-                    ) { item -> "$nextIndent${jsonValue(item, nextIndent)}" }
-                }
-            }
-            else -> jsonString(value.toString())
-        }
-
-    private fun jsonString(value: String): String =
-        buildString {
-            append('"')
-            for (char in value) {
-                when (char) {
-                    '\\' -> append("\\\\")
-                    '"' -> append("\\\"")
-                    '\b' -> append("\\b")
-                    '\u000C' -> append("\\f")
-                    '\n' -> append("\\n")
-                    '\r' -> append("\\r")
-                    '\t' -> append("\\t")
-                    else -> {
-                        if (char.code < 0x20) {
-                            append("\\u")
-                            append(char.code.toString(16).padStart(4, '0'))
-                        } else {
-                            append(char)
-                        }
-                    }
-                }
-            }
-            append('"')
-        }
-
-    data class BenchmarkCase(
-        val id: String,
-        val displayName: String,
-        val provider: String,
-        val location: String,
-        val ref: String,
-        val subdir: String,
-        val required: Boolean,
-        val dependencies: List<String> = emptyList()
-    )
-
-    data class BenchmarkOptions(
-        val strictRuntime: Boolean,
-        val strict: Boolean,
-        val handsOff: Boolean,
-        val compile: Boolean,
-        val runServer: Boolean,
-        val runGameTestServer: Boolean,
-        val runClient: Boolean,
-        val runClientWorld: Boolean,
-        val logClean: Boolean,
-        val keepWork: Boolean,
-        val updateReadme: Boolean,
-        val caseIds: List<String>?,
-        val timeoutSeconds: Long,
-        val progressGraceSeconds: Long,
-        val runId: String? = null
-    ) {
-        companion object {
-            fun fromEnvironment(): BenchmarkOptions {
-                val strictRuntime = envFlag("MODPORTER_BENCHMARK_STRICT_RUNTIME")
-                val runServer = strictRuntime || envFlag("MODPORTER_BENCHMARK_RUNSERVER")
-                val runGameTestServer = strictRuntime || envFlag("MODPORTER_BENCHMARK_RUNGAMETESTSERVER")
-                val runClient = strictRuntime || envFlag("MODPORTER_BENCHMARK_RUNCLIENT")
-                val runClientWorld = strictRuntime || envFlag("MODPORTER_BENCHMARK_RUNCLIENTWORLD")
-                val runtimeRequested = runServer || runGameTestServer || runClient || runClientWorld
-                return BenchmarkOptions(
-                    strictRuntime = strictRuntime,
-                    strict = strictRuntime || envFlag("MODPORTER_BENCHMARK_STRICT"),
-                    handsOff = strictRuntime || envFlag("MODPORTER_BENCHMARK_HANDS_OFF"),
-                    compile = runtimeRequested || envFlag("MODPORTER_BENCHMARK_COMPILE"),
-                    runServer = runServer,
-                    runGameTestServer = runGameTestServer,
-                    runClient = runClient,
-                    runClientWorld = runClientWorld,
-                    logClean = strictRuntime || envFlag("MODPORTER_BENCHMARK_LOG_CLEAN"),
-                    keepWork = envFlag("MODPORTER_BENCHMARK_KEEP_WORK"),
-                    updateReadme = envFlag("MODPORTER_BENCHMARK_UPDATE_README"),
-                    caseIds = System.getenv("MODPORTER_BENCHMARK_CASES")
-                        ?.split(',')
-                        ?.map { it.trim() }
-                        ?.filter { it.isNotEmpty() }
-                        ?.takeIf { it.isNotEmpty() },
-                    timeoutSeconds = System.getenv("MODPORTER_BENCHMARK_TIMEOUT_SECONDS")?.toLongOrNull() ?: 180L,
-                    progressGraceSeconds = System.getenv("MODPORTER_BENCHMARK_PROGRESS_GRACE_SECONDS")
-                        ?.toLongOrNull()
-                        ?: 75L,
-                    runId = System.getenv("MODPORTER_BENCHMARK_RUN_ID")
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                )
-            }
-
-            private fun envFlag(name: String): Boolean =
-                System.getenv(name)?.equals("true", ignoreCase = true) == true
-        }
-
-        fun reportFileName(): String = buildString {
-            append("summary")
-            if (strict) append("-strict")
-            if (strictRuntime) append("-strict-runtime")
-            if (handsOff) append("-hands-off")
-            if (compile) append("-compile")
-            if (runServer) append("-runserver")
-            if (runGameTestServer) append("-rungametestserver")
-            if (runClient) append("-runclient")
-            if (runClientWorld) append("-runclientworld")
-            if (logClean) append("-log-clean")
-            append(".md")
-        }
-
-        fun telemetryFileName(): String = reportFileName().removeSuffix(".md") + ".json"
-
-        fun outputRootLabel(): String =
-            runId?.let { "build/real-mod-benchmark/runs/$it" } ?: "build/real-mod-benchmark"
-    }
-
-    private fun strictBenchmarkOptions(): BenchmarkOptions =
-        BenchmarkOptions(
-            strictRuntime = true,
-            strict = true,
-            handsOff = true,
-            compile = true,
-            runServer = true,
-            runGameTestServer = true,
-            runClient = true,
-            runClientWorld = true,
-            logClean = true,
-            keepWork = false,
-            updateReadme = false,
-            caseIds = null,
-            timeoutSeconds = 180L,
-            progressGraceSeconds = 75L
-        )
-
-    data class PreparedSource(
-        val path: Path?,
-        val sourceLabel: String,
-        val status: Status?,
-        val note: String
-    )
-
-    private data class OwnedProcessIdentity(
-        val pid: Long,
-        val startedAt: java.time.Instant
-    )
-
-    data class ResolvedGitSource(
-        val url: String,
-        val ref: String,
-        val commit: String
-    )
-
-    data class ClientSmokeWorldFixture(
-        val path: Path?,
-        val result: CheckResult
-    )
-
-    data class BenchmarkOutcome(
-        val case: BenchmarkCase,
-        val source: String,
-        val outputDir: String?,
-        val status: Status,
-        val note: String,
-        val pipelineResult: PipelineResult? = null,
-        val compile: CheckResult = CheckResult.notRun("not requested"),
-        val dataGeneration: DataGenerationOutcome =
-            DataGenerationOutcome.notRun("not requested"),
-        val runServer: CheckResult = CheckResult.notRun("not requested"),
-        val runGameTestServer: CheckResult = CheckResult.notRun("not requested"),
-        val runClient: CheckResult = CheckResult.notRun("not requested"),
-        val runClientWorld: CheckResult = CheckResult.notRun("not requested"),
-        val strictReviewValidation: StrictReviewValidationSummary =
-            StrictReviewValidationSummary(
-                rawMediumCount = 0,
-                rawLowCount = 0,
-                pendingCount = 0,
-                validatedCount = 0,
-                unresolvedCount = 0,
-                state = "NOT_EVALUATED"
-            ),
-        val nativeCapabilityValidation: LegacyCapabilityNativeValidation =
-            LegacyCapabilityNativeValidation.notEvaluated()
-    )

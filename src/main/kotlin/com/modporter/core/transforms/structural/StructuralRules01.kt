@@ -4368,12 +4368,107 @@ internal fun StructuralRefactorPass.detectModId(projectDir: Path): String? {
     val candidates = linkedSetOf<String>()
     try {
         val javaFiles = Files.walk(srcDir).filter { it.toString().endsWith(".java") }.toList()
+        val texts = ArrayList<String>(javaFiles.size)
         for (file in javaFiles) {
             val text = file.readText()
+            texts += text
             candidates.addAll(detectModIdsFromText(text))
         }
+        candidates.addAll(detectCrossFileModIds(texts))
     } catch (_: Exception) {}
     return candidates.singleOrNull()
+}
+
+internal fun StructuralRefactorPass.detectCrossFileModIds(sources: Collection<String>): Set<String> {
+    if (sources.size < 2) return emptySet()
+    data class ModIdSourceEntry(
+        val source: String,
+        val packageName: String,
+        val code: String,
+        val executableCode: String,
+        val typeBlocks: Lazy<List<JavaTypeBlock>>
+    )
+    fun fqnOf(pkg: String, refName: String): String = if (pkg.isNotBlank()) "$pkg.$refName" else refName
+
+    val entries = sources.map { source ->
+        val code = maskJavaComments(source)
+        val executableCode = maskJavaCommentsAndLiterals(source)
+        ModIdSourceEntry(
+            source = source,
+            packageName = packageNameOf(source),
+            code = code,
+            executableCode = executableCode,
+            typeBlocks = lazy { javaTypeBlocks(source, executableCode) }
+        )
+    }
+    val blocksByFqn = linkedMapOf<String, MutableList<Pair<ModIdSourceEntry, JavaTypeBlock>>>()
+    for (entry in entries) {
+        for (block in entry.typeBlocks.value) {
+            blocksByFqn.getOrPut(fqnOf(entry.packageName, block.referenceName)) { mutableListOf() }
+                .add(entry to block)
+        }
+    }
+    val modArgRegex = Regex("""@Mod\s*\(\s*(?:value\s*=\s*)?([A-Za-z_${'$'}][\w${'$'}]*(?:\.[A-Za-z_${'$'}][\w${'$'}]*)*)\s*\)""")
+    val wildcardTypeImportRegex = Regex("""(?m)^[ \t]*import\s+(?!static\b)([A-Za-z_${'$'}][\w${'$'}]*(?:\.[A-Za-z_${'$'}][\w${'$'}]*)*)\.\*\s*;\s*$""")
+    val wildcardStaticImportRegex = Regex("""(?m)^[ \t]*import\s+static\s+([A-Za-z_${'$'}][\w${'$'}]*(?:\.[A-Za-z_${'$'}][\w${'$'}]*)*)\.\*\s*;\s*$""")
+    val candidates = linkedSetOf<String>()
+
+    for (entry in entries) {
+        if (!entry.executableCode.contains("@Mod")) continue
+        for (match in modArgRegex.findAll(entry.code)) {
+            if (!entry.executableCode.substring(match.range.first, match.range.last + 1).contains("@Mod")) continue
+            val modArgument = match.groupValues[1]
+            val constName = modArgument.substringAfterLast('.')
+            val ownerExpression = modArgument.substringBeforeLast('.', missingDelimiterValue = "")
+            val candidateOwnerFqns = if (ownerExpression.isBlank()) {
+                val explicitStaticRegex = Regex(
+                    """(?m)^[ \t]*import\s+static\s+([A-Za-z_${'$'}][\w${'$'}]*(?:\.[A-Za-z_${'$'}][\w${'$'}]*)*)\.${Regex.escape(constName)}\s*;\s*$"""
+                )
+                val explicit = explicitStaticRegex.findAll(entry.executableCode).map { it.groupValues[1] }.toList()
+                explicit.ifEmpty {
+                    wildcardStaticImportRegex.findAll(entry.executableCode).map { it.groupValues[1] }.toList()
+                }
+            } else {
+                val first = ownerExpression.substringBefore('.')
+                val suffix = ownerExpression.removePrefix(first)
+                val single = singleTypeImportFqn(entry.source, first)
+                when {
+                    single != null -> listOf("$single$suffix")
+                    '.' in ownerExpression && first.firstOrNull()?.isLowerCase() == true -> listOf(ownerExpression)
+                    else -> {
+                        val samePkg = fqnOf(entry.packageName, ownerExpression)
+                        if (samePkg in blocksByFqn) {
+                            listOf(samePkg)
+                        } else {
+                            wildcardTypeImportRegex.findAll(entry.executableCode)
+                                .map { "${it.groupValues[1]}.$ownerExpression" }
+                                .toList()
+                        }
+                    }
+                }
+            }
+            for (ownerFqn in candidateOwnerFqns) {
+                val targets = blocksByFqn[ownerFqn].orEmpty()
+                for ((targetEntry, block) in targets) {
+                    if (targetEntry === entry) continue
+                    val accessible = if (targetEntry.packageName == entry.packageName) {
+                        block.isAccessibleFromSamePackage
+                    } else {
+                        block.isAccessibleOutsidePackage
+                    }
+                    if (!accessible) continue
+                    javaStaticFinalStringConstant(
+                        targetEntry.code,
+                        targetEntry.executableCode,
+                        block,
+                        constName,
+                        targetEntry.typeBlocks.value
+                    )?.let { candidates += it }
+                }
+            }
+        }
+    }
+    return candidates
 }
 
 /**

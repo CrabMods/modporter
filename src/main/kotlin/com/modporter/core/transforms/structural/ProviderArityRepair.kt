@@ -71,7 +71,8 @@ internal object ProviderArityRepair {
     private class Project(
         val methods: Map<String, Map<String, List<Shape>>>, // type -> method name -> shapes
         val constructors: Map<String, List<Shape>>,
-        val supertypes: Map<String, List<String>>
+        val supertypes: Map<String, List<String>>,
+        val capabilityFields: Map<String, String> = emptyMap()
     )
 
     private data class ProviderRootCandidate(
@@ -358,7 +359,7 @@ internal object ProviderArityRepair {
         for ((file, source) in sources) {
             val masked = JavaSourceText.maskCommentsAndLiterals(source)
             val values = SourceValueTypes(pass, source)
-            val bindings = StructuredSourceBindings(pass, source)
+            val bindings = StructuredSourceBindings(pass, source, project)
             val call = Regex("""(?<![\w$])((?:$ID\s*\.\s*)*)${Regex.escape(candidate.method.name)}\s*\(""")
             for (match in call.findAll(masked)) {
                 val open = match.range.last
@@ -422,7 +423,7 @@ internal object ProviderArityRepair {
     ): Boolean = sources.any { source ->
         val masked = JavaSourceText.maskCommentsAndLiterals(source)
         val values = SourceValueTypes(pass, source)
-        val bindings = StructuredSourceBindings(pass, source)
+        val bindings = StructuredSourceBindings(pass, source, project)
         Regex("""(?<![\w$])((?:$ID\s*\.\s*)*$ID)\s*::\s*${Regex.escape(candidate.method.name)}\b""")
             .findAll(masked)
             .any { reference ->
@@ -496,7 +497,8 @@ internal object ProviderArityRepair {
      */
     private class StructuredSourceBindings(
         private val pass: StructuralRefactorPass,
-        private val source: String
+        private val source: String,
+        private val project: Project? = null
     ) {
         private data class Binding(
             val node: Node,
@@ -654,6 +656,17 @@ internal object ProviderArityRepair {
                 }
             }
 
+            if (call.nameAsString in setOf("ifPresent", "ifPresentOrElse", "map", "flatMap", "filter") &&
+                call.arguments.firstOrNull() === argument &&
+                lambda.parameters.singleOrNull()?.nameAsString == name
+            ) {
+                val scope = call.scope.orElse(null)
+                if (scope != null) {
+                    val enclosing = enclosingTypes(JavaSourceText.maskCommentsAndLiterals(source), offset).firstOrNull()
+                    optionalElementType(scope, enclosing, offset)?.let { return it }
+                }
+            }
+
             if (call.nameAsString !in setOf(
                     "filter",
                     "map",
@@ -672,6 +685,88 @@ internal object ProviderArityRepair {
             if (values.nameAsString != "values" || values.arguments.isNotEmpty()) return null
             val declared = values.scope.orElse(null)?.toString() ?: return null
             return canonicalProjectType(declared)
+        }
+
+        fun optionalElementTypeForCall(openParenOffset: Int): String? {
+            val call = unit?.findAll(MethodCallExpr::class.java).orEmpty()
+                .filter { it.nameAsString == "ifPresent" && it.arguments.size == 1 }
+                .firstOrNull { methodCall ->
+                    val argStart = start(methodCall.arguments[0])
+                    val callStart = start(methodCall)
+                    val callEnd = end(methodCall)
+                    openParenOffset in callStart..argStart && openParenOffset <= callEnd
+                }
+                ?: return null
+            val scope = call.scope.orElse(null) ?: return null
+            val enclosing = enclosingTypes(JavaSourceText.maskCommentsAndLiterals(source), openParenOffset).firstOrNull()
+            return optionalElementType(scope, enclosing, openParenOffset)
+        }
+
+        private fun optionalElementType(scopeExpr: Expression, enclosingOwner: String?, offset: Int): String? {
+            var current = unwrap(scopeExpr)
+            if (current is MethodCallExpr && current.nameAsString == "resolve" && current.arguments.isEmpty()) {
+                current = unwrap(current.scope.orElse(null) ?: return null)
+            }
+            if (current is MethodCallExpr &&
+                current.nameAsString in setOf("ofNullable", "of") &&
+                current.arguments.size == 1
+            ) {
+                val qualifierSimple = current.scope.orElse(null)?.toString()?.substringAfterLast('.')
+                if (qualifierSimple == "Optional" || qualifierSimple == "LazyOptional") {
+                    val inner = unwrap(current.arguments[0])
+                    if (inner is MethodCallExpr &&
+                        inner.nameAsString == "getCapability" &&
+                        inner.arguments.size in 1..2
+                    ) {
+                        val capArg = unwrap(inner.arguments[0]).toString()
+                        resolveStaticCapabilityField(capArg, enclosingOwner)?.let { return it }
+                    }
+                    return SourceValueTypes(pass, source).typeOf(inner.toString(), offset)
+                        ?.let(::canonicalProjectType)
+                }
+            }
+            val scopeType = SourceValueTypes(pass, source).typeOf(current.toString(), offset) ?: return null
+            val open = scopeType.indexOf('<')
+            val close = scopeType.lastIndexOf('>')
+            if (open > 0 && close > open) {
+                val baseSimple = canonicalTypeName(source, scopeType.substring(0, open)).substringAfterLast('.')
+                if (baseSimple == "Optional" || baseSimple == "LazyOptional") {
+                    val innerType = scopeType.substring(open + 1, close).trim()
+                        .removePrefix("? extends ")
+                        .takeUnless { it.startsWith("? super ") || it == "?" }
+                        ?: return null
+                    return canonicalProjectType(innerType)
+                }
+            }
+            return null
+        }
+
+        private fun resolveStaticCapabilityField(capArg: String, enclosingOwner: String?): String? {
+            val fields = project?.capabilityFields ?: return null
+            val clean = capArg.replace(Regex("""\s+"""), "")
+            if ('.' in clean) {
+                fields[clean]?.let { return it }
+                val ownerPart = clean.substringBeforeLast('.')
+                val fieldPart = clean.substringAfterLast('.')
+                val canonicalOwner = canonicalTypeName(source, ownerPart)
+                return fields["$canonicalOwner.$fieldPart"] ?: fields["${ownerPart.substringAfterLast('.')}.$fieldPart"]
+            }
+            Regex("""(?m)^\s*import\s+static\s+([\w.]+)\.${Regex.escape(clean)}\s*;""")
+                .findAll(source)
+                .mapNotNull { fields["${it.groupValues[1]}.$clean"] }
+                .firstOrNull()
+                ?.let { return it }
+            Regex("""(?m)^\s*import\s+static\s+([\w.]+)\.\*\s*;""")
+                .findAll(source)
+                .mapNotNull { fields["${it.groupValues[1]}.$clean"] }
+                .firstOrNull()
+                ?.let { return it }
+            if (enclosingOwner != null) {
+                val canonicalOwner = canonicalTypeName(source, enclosingOwner)
+                fields["$canonicalOwner.$clean"]?.let { return it }
+                fields["$enclosingOwner.$clean"]?.let { return it }
+            }
+            return null
         }
 
         fun guardedPatternTypeAt(name: String, offset: Int): String? {
@@ -961,6 +1056,7 @@ internal object ProviderArityRepair {
         live: String? = null
     ): String {
         var result = repairCompoundListMethodReferences(pass, source, project, index)
+        result = repairOptionalConsumerMethodReferences(pass, result, project, index, live)
         var cursor = 0
         var valueSource: String? = null
         var valueTypes: SourceValueTypes? = null
@@ -976,7 +1072,7 @@ internal object ProviderArityRepair {
         fun bindings(): StructuredSourceBindings {
             if (bindingSource !== result) {
                 bindingSource = result
-                sourceBindings = StructuredSourceBindings(pass, result)
+                sourceBindings = StructuredSourceBindings(pass, result, project)
             }
             return sourceBindings!!
         }
@@ -1404,6 +1500,128 @@ internal object ProviderArityRepair {
         return result
     }
 
+    private fun repairOptionalConsumerMethodReferences(
+        pass: StructuralRefactorPass,
+        source: String,
+        project: Project,
+        index: JavaInheritanceIndex,
+        live: String? = null
+    ): String {
+        if (!source.contains(".ifPresent(") || !source.contains("::")) return source
+        val masked = JavaSourceText.maskCommentsAndLiterals(source)
+        val values = SourceValueTypes(pass, source)
+        val bindings = StructuredSourceBindings(pass, source, project)
+        val replacements = mutableListOf<Pair<IntRange, String>>()
+        val ifPresentCall = Regex("""\.\s*ifPresent\s*\(""")
+        for (match in ifPresentCall.findAll(masked)) {
+            val open = match.range.last
+            val close = JavaSourceText.matchingParen(masked, open)
+            if (close < 0) continue
+            val innerText = source.substring(open + 1, close)
+            val arguments = if (masked.substring(open + 1, close).isBlank()) emptyList() else JavaSourceText.splitTopLevelArgs(innerText)
+            if (arguments.size != 1) continue
+            val callback = arguments[0].trim()
+            val reference = Regex("""^($ID(?:\s*\.\s*$ID)*)\s*::\s*($ID)$""").matchEntire(callback) ?: continue
+            val targetRaw = reference.groupValues[1].trim()
+            val cleanTarget = targetRaw.replace(Regex("""\s+"""), "")
+            val methodName = reference.groupValues[2]
+            if (methodName == "new") continue
+            val callbackOffset = open + 1 + innerText.indexOf(callback)
+            val receiverTypes = when {
+                cleanTarget == "this" -> (enclosingTypes(masked, callbackOffset).firstOrNull { type ->
+                    hierarchy(type, project).any { project.methods[it]?.containsKey(methodName) == true }
+                } ?: enclosingTypes(masked, callbackOffset).firstOrNull())?.let { hierarchy(it, project) }
+                cleanTarget == "super" -> enclosingTypes(masked, callbackOffset).firstOrNull()?.let { hierarchy(it, project) - it }
+                Regex("""^$ID$""").matches(cleanTarget) -> {
+                    val declaredType = values.typeOf(cleanTarget, callbackOffset)
+                        ?: receiverType(masked, cleanTarget, callbackOffset)
+                        ?: bindings.lambdaParameterType(cleanTarget, callbackOffset)
+                        ?: bindings.guardedPatternTypeAt(cleanTarget, callbackOffset)
+                    val projectType = if (declaredType == null) {
+                        pass.projectValueFacts.types
+                            .filter { it.substringAfterLast('.') == cleanTarget }
+                            .singleOrNull()
+                    } else {
+                        null
+                    }
+                    val type = declaredType
+                        ?: projectType
+                        ?: canonicalTypeName(source, cleanTarget).takeIf { canonical ->
+                            TargetMembers.hasClass(canonical) ||
+                                canonical in pass.projectValueFacts.types
+                        }
+                    type?.let { resolvedHierarchy(pass, source, it, callbackOffset, project) }
+                }
+                else -> values.typeOf(cleanTarget, callbackOffset)?.let {
+                    resolvedHierarchy(pass, source, it, callbackOffset, project)
+                }
+            } ?: continue
+            val elementType = bindings.optionalElementTypeForCall(open)
+            val argumentTypes = elementType?.let(::listOf)
+            val providerIndex = methodProviderIndex(methodName, 1, receiverTypes, project, argumentTypes) ?: continue
+            if (providerIndex !in 0..1) continue
+            val registryAccess = with(pass) {
+                aliasedLocalLevelRegistryAccessAt(bindings, callbackOffset)
+                    ?: registryAccessExpressionAt(source, callbackOffset, index)
+                    ?: minecraftServerRegistryAccessAt(source, callbackOffset)
+                    ?: entityEventParameterRegistryAccessAt(this, source, callbackOffset)
+            } ?: live ?: continue
+            val provider = with(pass) { holderLookupProviderArgumentExpression(registryAccess) }
+            val relativeStart = innerText.indexOf(callback)
+            if (relativeStart < 0) continue
+            val absoluteStart = open + 1 + relativeStart
+            val invocation = mutableListOf("modporterValue").apply { add(providerIndex, provider) }
+            val replacement = "modporterValue -> $cleanTarget.$methodName(${invocation.joinToString(", ")})"
+            replacements += absoluteStart..(absoluteStart + callback.length - 1) to replacement
+        }
+        if (replacements.isEmpty()) return source
+        var result = source
+        for ((range, replacement) in replacements.sortedByDescending { it.first.first }) {
+            result = result.replaceRange(range, replacement)
+        }
+        return result
+    }
+
+    private fun aliasedLocalLevelRegistryAccessAt(bindings: StructuredSourceBindings, offset: Int): String? =
+        bindings.aliasedLocalLevelRegistryAccessAt(offset)
+
+    private fun entityEventParameterRegistryAccessAt(
+        pass: StructuralRefactorPass,
+        source: String,
+        offset: Int
+    ): String? {
+        val parameters = with(pass) { currentMethodParametersBeforeOffset(source, offset) }
+        val accesses = parameters.mapNotNull { parameter ->
+            val cleaned = parameter.trim().replace(Regex("""\s+"""), " ")
+                .replace(Regex("""^(?:final\s+)?(?:@[\w$.]+(?:\([^)]*\))?\s*)*"""), "")
+            val parts = cleaned.split(' ')
+            if (parts.size < 2) return@mapNotNull null
+            val paramName = parts.last()
+            val rawType = parts.dropLast(1).joinToString(" ").substringBefore('<').trim()
+            val canonical = canonicalTypeName(source, rawType)
+            val binaryCandidate = run {
+                val lastPkg = canonical.lastIndexOf('.')
+                val secondLast = if (lastPkg > 0) canonical.lastIndexOf('.', lastPkg - 1) else -1
+                if (TargetMembers.hasClass(canonical)) {
+                    canonical
+                } else if (secondLast > 0) {
+                    val nested = canonical.substring(0, lastPkg) + "$" + canonical.substring(lastPkg + 1)
+                    if (TargetMembers.hasClass(nested)) nested else canonical
+                } else {
+                    canonical
+                }
+            }
+            if (TargetMembers.hasClass(binaryCandidate) &&
+                TargetMembers.inheritsFrom(binaryCandidate, "net.neoforged.neoforge.event.entity.EntityEvent")
+            ) {
+                "$paramName.getEntity().registryAccess()"
+            } else {
+                null
+            }
+        }.distinct()
+        return accesses.singleOrNull()
+    }
+
     private fun String?.isCompoundTag(): Boolean =
         this?.trim()?.substringBefore('<')?.removeSuffix("[]")?.substringAfterLast('.') == "CompoundTag"
 
@@ -1503,9 +1721,13 @@ internal object ProviderArityRepair {
         val methods = HashMap<String, HashMap<String, MutableList<Shape>>>()
         val constructors = HashMap<String, MutableList<Shape>>()
         val supertypes = HashMap<String, List<String>>()
+        val capabilityFields = HashMap<String, String>()
         val declaration = Regex("""(?m)^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|protected|private|static|final|abstract|synchronized|default|native)\s+)*(?:<[^>{};]+>\s+)?(?:([A-Za-z_$][\w$.]*(?:\s*<[^;{}()]*>)?(?:\s*\[\s*\])*)\s+)?($ID)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?:throws\s+[^{;]+)?[{;]""")
+        val capabilityFieldPattern = Regex("""(?m)^[ \t]*(?:(?:public|protected|private|static|final|transient)\s+)*(?:(?:[\w$.]+\.)?(?:EntityCapability|BlockCapability|ItemCapability|Capability))\s*<\s*([A-Za-z_$][\w$.]*(?:\s*<[^;{}()]*>)?)(?:\s*,\s*[^;>]+)?\s*>\s+($ID)\s*=""")
         for (source in sources) {
             val masked = JavaSourceText.maskCommentsAndLiterals(source)
+            val packageName = Regex("""(?m)^\s*package\s+([\w.]+)\s*;""")
+                .find(masked)?.groupValues?.get(1).orEmpty()
             val types = Regex("""\b(?:class|interface|enum|record)\s+($ID)\s*(?:<[^{]*?>)?([^{;]*)\{""").findAll(masked).mapNotNull { match ->
                 val close = JavaSourceText.matchingBrace(masked, match.range.last)
                 if (close < 0) return@mapNotNull null
@@ -1517,6 +1739,18 @@ internal object ProviderArityRepair {
                     .toList()
                 Triple(match.groupValues[1], match.range.last, close)
             }.toList()
+            for (match in capabilityFieldPattern.findAll(masked)) {
+                val valueType = canonicalTypeName(source, match.groupValues[1])
+                val fieldName = match.groupValues[2]
+                val owner = types.filter { (_, open, close) -> match.range.first in open..close }
+                    .minByOrNull { (_, open, close) -> close - open }
+                    ?.first
+                    ?: continue
+                capabilityFields["$owner.$fieldName"] = valueType
+                if (packageName.isNotBlank()) {
+                    capabilityFields["$packageName.$owner.$fieldName"] = valueType
+                }
+            }
             for (match in declaration.findAll(masked)) {
                 val name = match.groupValues[2]
                 if (name in javaKeywords) continue
@@ -1540,7 +1774,7 @@ internal object ProviderArityRepair {
                 }
             }
         }
-        return Project(methods, constructors, supertypes)
+        return Project(methods, constructors, supertypes, capabilityFields)
     }
 
     private val javaKeywords = setOf("if", "for", "while", "switch", "catch", "return", "new", "else", "synchronized", "throw", "case", "do", "try", "super", "this", "assert")

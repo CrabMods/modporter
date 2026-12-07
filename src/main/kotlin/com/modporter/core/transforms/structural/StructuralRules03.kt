@@ -123,6 +123,7 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(projectDir: Pat
         savedDataHolderLookupMethods +
         existingHolderLookupNbtMethods
     val entityCapabilityTypes = collectEntityCapabilityValueTypes(javaFiles)
+    val cancellingLivingTickHandlers = collectCancellingLivingTickHandlerNames(javaFiles)
     val cachedRenderBoundsFamilies = javaFiles.mapNotNull { legacyCachedRenderBoundsType(it.readText()) }.distinct()
     require(cachedRenderBoundsFamilies.size <= 1) {
         "More than one cached BlockEntity render-bounds family requires an explicit renderer bridge"
@@ -151,7 +152,7 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(projectDir: Pat
                 }
             }
 
-            val tickMigrated = migrateLegacyTickEventSource(text)
+            val tickMigrated = migrateLegacyTickEventSource(text, cancellingLivingTickHandlers)
             if (tickMigrated != text) {
                 changes.add(Change(
                     file = javaFile,
@@ -5313,14 +5314,44 @@ internal fun StructuralRefactorPass.migrateRecordCodecBuilderWitnessSource(sourc
     return result
 }
 
-internal fun StructuralRefactorPass.migrateLegacyTickEventSource(source: String): String {
+private val livingTickHandlerPattern = Regex(
+    """\b((?:(?:public|protected|private|static|final|synchronized)\s+)*void\s+([A-Za-z_$][\w$]*)\s*\(\s*)((?:net\.(?:minecraftforge|neoforged\.neoforge)\.event\.entity\.living\.)?)(?:LivingEvent\.)?LivingTickEvent(\s+([A-Za-z_$][\w$]*)\s*\))"""
+)
+
+internal fun StructuralRefactorPass.collectCancellingLivingTickHandlerNames(javaFiles: List<Path>): Set<String> {
+    val names = linkedSetOf<String>()
+    val preEventPattern = Regex(
+        """\b(?:(?:public|protected|private|static|final|synchronized)\s+)*void\s+([A-Za-z_$][\w$]*)\s*\(\s*(?:net\.neoforged\.neoforge\.event\.tick\.)?EntityTickEvent\.Pre\s+[A-Za-z_$][\w$]*\s*\)"""
+    )
+    for (file in javaFiles) {
+        val source = runCatching { file.readText() }.getOrDefault("")
+        if (!source.contains("LivingTickEvent") && !source.contains("EntityTickEvent.Pre")) continue
+        val masked = maskJavaCommentsAndLiterals(source)
+        for (match in livingTickHandlerPattern.findAll(masked)) {
+            val openBrace = masked.indexOf('{', match.range.last + 1)
+            val closeBrace = if (openBrace >= 0) findMatchingBrace(masked, openBrace) else -1
+            if (openBrace < 0 || closeBrace < 0) continue
+            val bodyText = masked.substring(match.range.first, closeBrace + 1)
+            val eventName = match.groupValues[5]
+            if (Regex("""\b${Regex.escape(eventName)}\.(?:isCanceled\(\)|setCanceled\()""").containsMatchIn(bodyText)) {
+                names += match.groupValues[2]
+            }
+        }
+        for (match in preEventPattern.findAll(masked)) {
+            names += match.groupValues[1]
+        }
+    }
+    return names
+}
+
+internal fun StructuralRefactorPass.migrateLegacyTickEventSource(
+    source: String,
+    cancellingHandlers: Set<String> = emptySet()
+): String {
     var result = migrateUnsplitTickEventHandlers(source)
     var needsEntityTickImport = false
     var needsPlayerTickImport = false
 
-    val livingTickHandlerPattern = Regex(
-        """\b((?:(?:public|protected|private|static|final|synchronized)\s+)*void\s+([A-Za-z_$][\w$]*)\s*\(\s*)((?:net\.(?:minecraftforge|neoforged\.neoforge)\.event\.entity\.living\.)?)(?:LivingEvent\.)?LivingTickEvent(\s+([A-Za-z_$][\w$]*)\s*\))"""
-    )
     val migratedEntityTickHandlers = linkedSetOf<String>()
     var cursor = 0
     while (true) {
@@ -5363,6 +5394,25 @@ internal fun StructuralRefactorPass.migrateLegacyTickEventSource(source: String)
         val replacement = "${match.groupValues[1]}$qualifier$replacementType${match.groupValues[4]}"
         result = result.substring(0, match.range.first) + replacement + result.substring(match.range.last + 1)
         cursor = match.range.first + replacement.length
+    }
+
+    val livingTickNewPattern = Regex(
+        """\bnew\s+((?:net\.(?:minecraftforge|neoforged\.neoforge)\.event\.entity\.living\.)?)(?:LivingEvent\.)?LivingTickEvent\s*\("""
+    )
+    val maskedAfterHandlers = maskJavaCommentsAndLiterals(result)
+    val newEdits = livingTickNewPattern.findAll(maskedAfterHandlers).map { match ->
+        val prefix = maskedAfterHandlers.substring(0, match.range.first)
+        val enclosingCall = Regex("""([A-Za-z_$][\w$]*)\s*\(\s*$""").find(prefix)?.groupValues?.get(1)
+        val eventSubType = if (enclosingCall in cancellingHandlers) "EntityTickEvent.Pre" else "EntityTickEvent.Post"
+        val qualified = match.groupValues[1].isNotEmpty()
+        if (!qualified) {
+            needsEntityTickImport = true
+        }
+        val qualifier = if (qualified) "net.neoforged.neoforge.event.tick." else ""
+        match.range to "new $qualifier$eventSubType("
+    }.toList()
+    if (newEdits.isNotEmpty()) {
+        result = applyStringEdits(result, newEdits)
     }
 
     if (needsPlayerTickImport) {

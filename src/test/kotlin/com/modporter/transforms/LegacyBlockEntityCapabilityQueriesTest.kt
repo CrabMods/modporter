@@ -829,6 +829,117 @@ class LegacyBlockEntityCapabilityQueriesTest {
         assertFalse(helper.resolveSibling("LegacyCapabilityProvider.java").exists())
     }
 
+    @Test
+    fun `var local from GameTestHelper level and instanceof pattern proxy forwarding migrate`() {
+        val compatDir = directory.resolve("src/main/java/com/modporter/generated/example/compat")
+        compatDir.createDirectories()
+        compatDir.resolve("Capability.java").writeText(
+            "package com.modporter.generated.example.compat;\npublic class Capability<T> {}\n"
+        )
+        compatDir.resolve("LazyOptional.java").writeText(
+            """
+            package com.modporter.generated.example.compat;
+            import java.util.function.Supplier;
+            public class LazyOptional<T> {
+                public static <T> LazyOptional<T> empty() { return new LazyOptional<>(); }
+                public static <T> LazyOptional<T> of(Supplier<T> s) { return new LazyOptional<>(); }
+                public <X> LazyOptional<X> cast() { return empty(); }
+                public boolean isPresent() { return false; }
+            }
+            """.trimIndent()
+        )
+        compatDir.resolve("LegacyCapabilities.java").writeText(
+            """
+            package com.modporter.generated.example.compat;
+            public final class LegacyCapabilities {
+                public static final Capability<Object> ITEM_HANDLER = new Capability<>();
+                public static final Capability<Object> FLUID_HANDLER = new Capability<>();
+                public static final Capability<Object> ENERGY = new Capability<>();
+            }
+            """.trimIndent()
+        )
+        compatDir.resolve("LegacyCapabilityProvider.java").writeText(
+            """
+            package com.modporter.generated.example.compat;
+            import net.minecraft.core.Direction;
+            public interface LegacyCapabilityProvider {
+                <T> LazyOptional<T> getCapability(Capability<T> cap, Direction side);
+            }
+            """.trimIndent()
+        )
+
+        java(
+            "NativeMachineBE",
+            """
+            package example;
+
+            import net.minecraft.world.level.block.entity.BlockEntity;
+
+            class NativeMachineBE extends BlockEntity {
+            }
+            """
+        )
+        val proxy = java(
+            "ProxyMachineBE",
+            """
+            package example;
+
+            import com.modporter.generated.example.compat.Capability;
+            import com.modporter.generated.example.compat.LazyOptional;
+            import com.modporter.generated.example.compat.LegacyCapabilityProvider;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.Direction;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.neoforged.neoforge.capabilities.Capabilities;
+
+            class ProxyMachineBE extends BlockEntity implements LegacyCapabilityProvider {
+                public <T> LazyOptional<T> getCapability(Capability<T> cap, Direction side) {
+                    BlockPos center = BlockPos.ZERO;
+                    if (level != null && level.getBlockEntity(center) instanceof NativeMachineBE be) {
+                        if (cap == Capabilities.ItemHandler.BLOCK) {
+                            return be.getCapability(cap, side);
+                        }
+                        return be.getCapability(cap);
+                    }
+                    return LazyOptional.empty();
+                }
+            }
+            """
+        )
+        val gameTest = java(
+            "BucketGameTest",
+            """
+            package example;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.gametest.framework.GameTestHelper;
+            import net.neoforged.neoforge.capabilities.Capabilities;
+
+            class BucketGameTest {
+                void check(GameTestHelper helper, BlockPos pos) {
+                    var level = helper.getLevel();
+                    var blockEntity = level.getBlockEntity(pos);
+                    if (blockEntity.getCapability(Capabilities.FluidHandler.BLOCK).isPresent()) {
+                        level.hashCode();
+                    }
+                }
+            }
+            """
+        )
+
+        val result = migrate()
+
+        assertTrue(result.gates.isEmpty(), result.gates.joinToString("\n"))
+        val proxyText = proxy.readText()
+        assertTrue(proxyText.contains("LegacyBlockEntityCapabilityQueries.get(be, cap, side)"), proxyText)
+        assertTrue(proxyText.contains("LegacyBlockEntityCapabilityQueries.get(be, cap, null)"), proxyText)
+        val testText = gameTest.readText()
+        assertTrue(
+            testText.contains("LegacyBlockEntityCapabilityQueries.get(blockEntity, LegacyCapabilities.FLUID_HANDLER, null).isPresent()"),
+            testText
+        )
+    }
+
     private fun writeBlockEntityGraph() {
         java(
             "BlockEntityGraph",

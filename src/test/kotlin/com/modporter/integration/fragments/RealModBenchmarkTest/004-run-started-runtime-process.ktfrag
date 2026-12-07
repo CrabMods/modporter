@@ -1,4 +1,173 @@
 
+    private fun runStartedRuntimeProcess(
+        process: Process,
+        workingDir: Path,
+        logFile: Path,
+        timeoutSeconds: Long,
+        runtimeLogPolicy: RuntimeLogPolicy,
+        inputSourceDir: Path?,
+        requiresScopedJavaCleanup: Boolean,
+        initialOwnedDescendants: List<OwnedProcessIdentity> = emptyList()
+    ): CheckResult {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        var ready = false
+        var stopSent = false
+        var progressReachedAt: Long? = null
+        var progressTimeoutTriggered = false
+        var terminateRequestedAt: Long? = null
+        var runtimeControlError: String? = null
+        var scopedCleanup = emptyList<Long>()
+        var ownedDescendants = initialOwnedDescendants.distinctBy { it.pid to it.startedAt }
+
+        while (System.nanoTime() < deadline) {
+            val now = System.nanoTime()
+            ownedDescendants = captureOwnedDescendants(process, ownedDescendants)
+            if (!ready && runtimeLogPolicy.ready(logFile)) {
+                ready = true
+                if (runtimeLogPolicy.stopCommand != null) {
+                    try {
+                        process.outputStream.bufferedWriter().use { writer ->
+                            writer.write(runtimeLogPolicy.stopCommand)
+                            writer.newLine()
+                            writer.flush()
+                        }
+                        stopSent = true
+                    } catch (ex: Exception) {
+                        runtimeControlError = "Failed to send runtime stop command: ${ex.message}"
+                        ownedDescendants = terminateProcessTree(process, forcibly = false, ownedDescendants)
+                    }
+                } else if (runtimeLogPolicy.terminateAfterReady) {
+                    ownedDescendants = terminateProcessTree(process, forcibly = false, ownedDescendants)
+                    terminateRequestedAt = now
+                }
+            } else if (!ready && progressReachedAt == null && runtimeLogPolicy.progress(logFile)) {
+                progressReachedAt = now
+            }
+
+            if (ready && terminateRequestedAt == null && runtimeLogPolicy.terminateAfterShutdownChecks &&
+                runtimeLogPolicy.shutdown(logFile)
+            ) {
+                if (process.isAlive) {
+                    ownedDescendants = terminateProcessTree(process, forcibly = false, ownedDescendants)
+                }
+                terminateRequestedAt = now
+            }
+
+            val progressAt = progressReachedAt
+            val progressGrace = runtimeLogPolicy.progressGraceSeconds
+            if (!ready && !progressTimeoutTriggered && progressAt != null && progressGrace != null &&
+                now - progressAt > TimeUnit.SECONDS.toNanos(progressGrace)
+            ) {
+                progressTimeoutTriggered = true
+                ownedDescendants = terminateProcessTree(process, forcibly = false, ownedDescendants)
+                terminateRequestedAt = now
+            }
+
+            if (!process.isAlive) {
+                terminateCapturedDescendantsAfterParentExit(process, ownedDescendants)
+                break
+            }
+            val terminateAt = terminateRequestedAt
+            if (terminateAt != null && System.nanoTime() - terminateAt > TimeUnit.SECONDS.toNanos(20)) {
+                ownedDescendants = terminateProcessTree(process, forcibly = true, ownedDescendants)
+                process.waitFor(5, TimeUnit.SECONDS)
+                break
+            }
+            Thread.sleep(500)
+        }
+
+        if (process.isAlive) {
+            ownedDescendants = terminateProcessTree(process, forcibly = true, ownedDescendants)
+            process.waitFor(5, TimeUnit.SECONDS)
+            scopedCleanup = if (requiresScopedJavaCleanup) {
+                terminateScopedJavaProcesses(workingDir)
+            } else {
+                emptyList()
+            }
+            if (process.isAlive || !runtimeLogPolicy.terminateAfterReady || !ready) {
+                settleRuntimeProcess(process, logFile)
+                return CheckResult(
+                    CheckStatus.FAIL,
+                    "Timed out after ${timeoutSeconds}s; ready=$ready; stopSent=$stopSent; " +
+                        "log=$logFile${scopedCleanupNote(scopedCleanup)}; tail=${logTail(logFile)}"
+                )
+            }
+        }
+        terminateCapturedDescendantsAfterParentExit(process, ownedDescendants)
+        settleRuntimeProcess(process, logFile)
+        if (requiresScopedJavaCleanup) {
+            scopedCleanup = (scopedCleanup + terminateScopedJavaProcesses(workingDir)).distinct()
+        }
+
+        if (runtimeControlError != null) {
+            return CheckResult(
+                CheckStatus.FAIL,
+                "$runtimeControlError; log=$logFile${scopedCleanupNote(scopedCleanup)}; tail=${logTail(logFile)}"
+            )
+        }
+
+        val audit = auditRuntimeLog(logFile, runtimeLogPolicy.failOnWarnings, workingDir, inputSourceDir)
+        if (audit.findings.isNotEmpty()) {
+            return CheckResult(
+                CheckStatus.FAIL,
+                "Runtime log gate failed; log=$logFile${scopedCleanupNote(scopedCleanup)}; " +
+                    "findings=${audit.findings.joinToString(" | ")}"
+            )
+        }
+
+        val missingReady = runtimeLogPolicy.missingReadyChecks(logFile)
+        if (missingReady.isNotEmpty()) {
+            val progressNote = if (progressTimeoutTriggered) {
+                " after progress gate '${runtimeLogPolicy.progressLabel}' waited ${runtimeLogPolicy.progressGraceSeconds}s"
+            } else {
+                ""
+            }
+            return CheckResult(
+                CheckStatus.FAIL,
+                "Runtime did not reach required marker(s)$progressNote: ${missingReady.joinToString(", ")}; " +
+                    "log=$logFile${scopedCleanupNote(scopedCleanup)}; tail=${logTail(logFile)}"
+            )
+        }
+
+        val missingShutdown = runtimeLogPolicy.missingShutdownChecks(logFile)
+        if (missingShutdown.isNotEmpty()) {
+            return CheckResult(
+                CheckStatus.FAIL,
+                "Runtime did not reach shutdown marker(s): ${missingShutdown.joinToString(", ")}; " +
+                    "log=$logFile${scopedCleanupNote(scopedCleanup)}; tail=${logTail(logFile)}"
+            )
+        }
+
+        val exitCode = process.exitValue()
+        if (exitCode != 0 && runtimeLogPolicy.requireZeroExit) {
+            return CheckResult(
+                CheckStatus.FAIL,
+                "Exited $exitCode; log=$logFile${scopedCleanupNote(scopedCleanup)}; tail=${logTail(logFile)}"
+            )
+        }
+
+        val allowedIssueNote = if (audit.allowedIssues.isEmpty()) {
+            ""
+        } else {
+            "; allowedRuntimeIssues=${audit.allowedIssues.joinToString(" | ")}"
+        }
+        return CheckResult(
+            CheckStatus.PASS,
+            "Runtime gate passed; log=$logFile${scopedCleanupNote(scopedCleanup)}$allowedIssueNote"
+        )
+    }
+
+    private fun settleRuntimeProcess(process: Process, logFile: Path) {
+        runCatching { process.outputStream.close() }
+        runCatching { process.inputStream.close() }
+        runCatching { process.errorStream.close() }
+        runCatching { process.waitFor(2, TimeUnit.SECONDS) }
+        BenchmarkOwnedProcesses.finish(process)
+        if (!process.isAlive) {
+            awaitRuntimeLogRelease(logFile)
+        }
+    }
+
     private fun awaitRuntimeLogRelease(logFile: Path) {
         if (!logFile.exists()) return
 
@@ -959,239 +1128,4 @@
         }
 
         return null
-    }
-
-    private fun stageClientWorldHarness(
-        projectDir: Path,
-        strictReviewRequest: StrictReviewRuntimeRequest? = null,
-        nativeCapabilityRequest: LegacyCapabilityNativeRuntimeRequest? = null
-    ): List<String> {
-        val issues = mutableListOf<String>()
-        val harnessPackage = benchmarkHarnessPackage(projectDir)
-        val modId = detectBenchmarkModId(projectDir) ?: projectDir.fileName.toString()
-        val sourceDir = projectDir.resolve("src/main/java/${harnessPackage.replace('.', '/')}")
-        sourceDir.createDirectories()
-        sourceDir.resolve(StrictSpawnValidationContract.GENERIC_HARNESS_FILE)
-            .writeText(clientWorldHarnessSource(harnessPackage))
-        if (strictReviewRequest != null) {
-            sourceDir.resolve(StrictSpawnValidationContract.GENERATED_HARNESS_FILE)
-                .writeText(LegacyClientSpawnRuntimeHarnessSource.source(harnessPackage, modId))
-            if (strictReviewRequest.stationMapRequired) {
-                sourceDir.resolve(StrictSpawnValidationContract.STATION_HARNESS_FILE)
-                    .writeText(CreateStationMapRuntimeHarnessSource.source(harnessPackage, modId))
-            }
-        }
-        if (nativeCapabilityRequest != null) {
-            if (nativeCapabilityRequest.harnessPackage != harnessPackage) {
-                issues.add(
-                    "Native capability harness package differs from benchmark package: " +
-                        "${nativeCapabilityRequest.harnessPackage} != $harnessPackage"
-                )
-            } else {
-                val nativeSource = LegacyCapabilityNativeRuntimeHarnessSource.source(
-                    harnessPackage,
-                    nativeCapabilityRequest.compatPackage
-                )
-                val nativeHarness = sourceDir.resolve(
-                    LegacyCapabilityNativeRuntimeHarnessSource.FILE_NAME
-                )
-                nativeHarness.writeText(nativeSource)
-                val stagedHash = sha256File(nativeHarness)
-                if (stagedHash != nativeCapabilityRequest.harnessSourceSha256) {
-                    issues.add(
-                        "Native capability harness source hash changed while staging: " +
-                            "$stagedHash != ${nativeCapabilityRequest.harnessSourceSha256}"
-                    )
-                }
-            }
-        }
-
-        // a Groovy MDK build, or the Kotlin-DSL module of a multi-project build
-        val kotlinDsl = !projectDir.resolve("build.gradle").exists() && projectDir.resolve("build.gradle.kts").exists()
-        val buildFile = projectDir.resolve(if (kotlinDsl) "build.gradle.kts" else "build.gradle")
-        if (!buildFile.exists()) {
-            issues.add("runClientWorld benchmark harness requires generated build.gradle at $buildFile")
-            return issues
-        }
-
-        fun systemProperty(name: String, value: String): String {
-            val normalized = value.replace('\\', '/')
-            return if (kotlinDsl) {
-                val escaped = normalized.replace("\\", "\\\\").replace("\"", "\\\"")
-                "systemProperty(\"$name\", \"$escaped\")"
-            } else {
-                val escaped = normalized.replace("\\", "\\\\").replace("'", "\\'")
-                "systemProperty '$name', '$escaped'"
-            }
-        }
-        val properties = buildList {
-            add(systemProperty("modporter.benchmark.clientWorld", CLIENT_SMOKE_WORLD))
-            add(systemProperty("modporter.benchmark.modId", modId))
-            add(systemProperty("modporter.benchmark.clientBrowse.completed", "false"))
-            if (strictReviewRequest != null) {
-                add(systemProperty("modporter.strictSpawn.enabled", "true"))
-                add(systemProperty("modporter.strictSpawn.profileId", strictReviewRequest.profileId))
-                add(systemProperty("modporter.strictSpawn.sessionId", strictReviewRequest.validationSessionId))
-                add(systemProperty("modporter.strictSpawn.expectedBindings", strictReviewRequest.manifestPath.toString()))
-                add(systemProperty("modporter.strictSpawn.receipt", strictReviewRequest.receiptPath.toString()))
-                add(systemProperty("modporter.strictSpawn.evidenceDir", strictReviewRequest.evidenceDir.toString()))
-                if (strictReviewRequest.stationMapRequired) {
-                    add(systemProperty("modporter.strictStation.enabled", "true"))
-                    add(
-                        systemProperty(
-                            "modporter.strictStation.profileId",
-                            CreateStationMapRuntimeValidation.PROFILE_ID
-                        )
-                    )
-                    add(
-                        systemProperty(
-                            "modporter.strictStation.sessionId",
-                            strictReviewRequest.validationSessionId
-                        )
-                    )
-                    add(
-                        systemProperty(
-                            "modporter.strictStation.expectedBindings",
-                            strictReviewRequest.manifestPath.toString()
-                        )
-                    )
-                    add(
-                        systemProperty(
-                            "modporter.strictStation.receipt",
-                            strictReviewRequest.stationReceiptPath.toString()
-                        )
-                    )
-                    add(
-                        systemProperty(
-                            "modporter.strictStation.evidenceDir",
-                            strictReviewRequest.evidenceDir.toString()
-                        )
-                    )
-                    add(systemProperty("modporter.clientWorldValidation.enabled", "true"))
-                    add(systemProperty("modporter.clientWorldValidation.completed", "false"))
-                    add(
-                        systemProperty(
-                            "modporter.clientWorldValidation.receipt",
-                            strictReviewRequest.coordinatorReceiptPath.toString()
-                        )
-                    )
-                }
-            }
-            if (nativeCapabilityRequest != null) {
-                add(systemProperty("modporter.capabilityProbe.enabled", "true"))
-                add(systemProperty("modporter.capabilityProbe.completed", "false"))
-                add(systemProperty("modporter.capabilityProbe.passed", "false"))
-                add(
-                    systemProperty(
-                        "modporter.capabilityProbe.profileId",
-                        LegacyCapabilityNativeRuntimeHarnessSource.PROFILE_ID
-                    )
-                )
-                add(
-                    systemProperty(
-                        "modporter.capabilityProbe.validationSessionId",
-                        nativeCapabilityRequest.validationSessionId
-                    )
-                )
-                add(
-                    systemProperty(
-                        "modporter.capabilityProbe.evidenceDir",
-                        nativeCapabilityRequest.evidenceDir.toString()
-                    )
-                )
-                add(
-                    systemProperty(
-                        "modporter.capabilityProbe.receipt",
-                        nativeCapabilityRequest.receiptPath.toString()
-                    )
-                )
-                add(
-                    systemProperty(
-                        "modporter.capabilityProbe.trace",
-                        nativeCapabilityRequest.tracePath.toString()
-                    )
-                )
-                add(
-                    systemProperty(
-                        "modporter.capabilityProbe.mixinConfigResource",
-                        nativeCapabilityRequest.mixinConfigResource
-                    )
-                )
-                add(
-                    systemProperty(
-                        "modporter.capabilityProbe.mixinConfigSha256",
-                        nativeCapabilityRequest.mixinConfigSha256
-                    )
-                )
-            }
-        }
-        val previous = buildFile.readText()
-        val propertyNames = properties.map { property ->
-            Regex("""systemProperty(?:\s+['"]|\(['"])([^'"]+)['"]""")
-                .find(property)?.groupValues?.get(1) ?: error("Unknown benchmark property: $property")
-        }.toSet()
-        val ownedProperty = Regex("""(?m)^[ \t]*systemProperty(?:\s+['"]|\(['"])([^'"]+)['"][^\r\n]*(?:\r?\n|$)""")
-        val content = previous.replace(ownedProperty) { match ->
-            if (match.groupValues[1] in propertyNames) "" else match.value
-        }
-        val clientWorldRun = if (kotlinDsl) {
-            Regex("""(?m)^(\s*register\(\s*"clientWorld"\s*\)\s*\{\s*\r?\n\s*client\(\)\s*\r?\n)""")
-        } else {
-            Regex("""(?m)^(\s*clientWorld\s*\{\s*\r?\n\s*client\(\)\s*\r?\n)""")
-        }
-        val propertyBlock = properties.joinToString("\r\n") { "            $it" }
-        val patched = content.replace(clientWorldRun, "\$1$propertyBlock\r\n")
-        if (patched == content) {
-            issues.add("Could not inject runClientWorld benchmark system property into $buildFile")
-        } else {
-            buildFile.writeText(patched)
-        }
-        return issues
-    }
-
-    private fun benchmarkHarnessPackage(projectDir: Path): String {
-        val rawId = detectBenchmarkModId(projectDir) ?: projectDir.fileName.toString()
-        return "com.modporter.generated.${sanitizeJavaPackageSegment(rawId)}.benchmark"
-    }
-
-    private fun sanitizeJavaPackageSegment(value: String): String {
-        val sanitized = value.lowercase()
-            .replace(Regex("""[^a-z0-9_]"""), "_")
-            .trim('_')
-            .ifBlank { "mod" }
-        return if (sanitized.first().isDigit()) "m$sanitized" else sanitized
-    }
-
-    private fun validateSmokeWorld(world: Path): List<String> {
-        val issues = mutableListOf<String>()
-        if (!world.exists() || !world.isDirectory()) {
-            issues.add("Client smoke world does not exist at $world")
-            return issues
-        }
-        if (!world.resolve("level.dat").exists()) {
-            issues.add("Client smoke world is missing level.dat at $world")
-        }
-        if (!world.resolve("region").exists()) {
-            issues.add("Client smoke world is missing region data at $world")
-        }
-        return issues
-    }
-
-    private fun prepareDedicatedServerRuntime(projectDir: Path) {
-        val runDir = projectDir.resolve("run")
-        runDir.createDirectories()
-        runDir.resolve("eula.txt").writeText("eula=true\n")
-        val serverProperties = runDir.resolve("server.properties")
-        if (!serverProperties.exists()) {
-            serverProperties.writeText(
-                """
-                online-mode=true
-                server-ip=127.0.0.1
-                server-port=0
-                level-name=world
-                enable-status=false
-                motd=ModPorter benchmark
-                """.trimIndent() + "\n"
-            )
-        }
     }

@@ -45,9 +45,12 @@ internal object LegacyBlockEntityCapabilities {
         "ShulkerBoxBlockEntity", "SkullBlockEntity", "SignBlockEntity", "HangingSignBlockEntity", "TheEndGatewayBlockEntity",
         "BrushableBlockEntity"
     )
-    private val legacyMethod = Regex("""(?m)^([ \t]*)((?:@Override\s*)?)(public\s+<T>\s+LazyOptional<T>\s+getCapability\s*\(\s*(?:@\w+\s+)*Capability<T>\s+($ID)\s*,\s*(?:@\w+\s+)*Direction\s+($ID)\s*\)\s*\{)""")
-    private val superQuery = Regex("""\bsuper\.getCapability\(\s*$ID\s*,\s*$ID\s*\)""")
-    private val superQueryReturn = Regex("""\breturn\s+super\.getCapability\(\s*$ID\s*,\s*$ID\s*\)\s*;""")
+    private const val ANN = """(?:@(?:[\w$]+\.)*[\w$]+(?:\s*\([^)]*\))?\s*)*"""
+    private const val NON_OVERRIDE_ANN = """(?:@(?!Override\b)(?:[\w$]+\.)*[\w$]+(?:\s*\([^)]*\))?\s*)*"""
+    private val legacyMethod = Regex("""(?m)^([ \t]*)(${NON_OVERRIDE_ANN})((?:@Override\s*)?)(${ANN}public\s+${ANN}<T>\s+${ANN}LazyOptional<T>\s+getCapability\s*\(\s*${ANN}Capability<T>\s+($ID)\s*,\s*${ANN}Direction\s+($ID)\s*\)\s*\{)""")
+    private val legacyOneArgMethod = Regex("""(?m)^([ \t]*)(${NON_OVERRIDE_ANN})((?:@Override\s*)?)(${ANN}public\s+${ANN}<T>\s+${ANN}LazyOptional<T>\s+getCapability\s*\(\s*${ANN}Capability<T>\s+($ID)\s*\)\s*\{)""")
+    private val superQuery = Regex("""\bsuper\.getCapability\(\s*$ID(?:\s*,\s*$ID)?\s*\)""")
+    private val superQueryReturn = Regex("""\breturn\s+super\.getCapability\(\s*$ID(?:\s*,\s*$ID)?\s*\)\s*;""")
     private val capabilityParameterMethod = Regex(
         """(?m)^[ \t]*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\s+)*(?:<[^>]+>\s+)?[\w.<>\[\]?, ]+?\s+($ID)\s*\(([^()]*\bCapability<[^()]*)\)\s*(?:throws[^{]+)?\{"""
     )
@@ -99,7 +102,8 @@ internal object LegacyBlockEntityCapabilities {
                 continue
             }
             if (root == owner) {
-                migrated = legacyMethod.replace(migrated) { match -> "${match.groupValues[1]}${match.groupValues[3]}" }
+                migrated = legacyMethod.replace(migrated) { match -> "${match.groupValues[1]}${match.groupValues[2]}${match.groupValues[4]}" }
+                migrated = legacyOneArgMethod.replace(migrated) { match -> "${match.groupValues[1]}${match.groupValues[2]}${match.groupValues[4]}" }
                 migrated = replaceCode(migrated, superQueryReturn) { "return LazyOptional.empty();" }
                 migrated = implementProvider(migrated, owner)
                 if (!implementsProvider(migrated, owner)) {

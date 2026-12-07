@@ -18,11 +18,14 @@ import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
@@ -60,6 +63,18 @@ internal object LegacyBlockEntityCapabilityQueries {
     const val RULE_ID = "struct-legacy-block-entity-capability-queries"
 
     private const val BLOCK_ENTITY = "net.minecraft.world.level.block.entity.BlockEntity"
+    private const val LEVEL = "net.minecraft.world.level.Level"
+    private const val GAME_TEST_HELPER = "net.minecraft.gametest.framework.GameTestHelper"
+    private val LEVEL_GETTER_TYPES = setOf(
+        "net.minecraft.world.level.BlockGetter",
+        "net.minecraft.world.level.LevelReader",
+        "net.minecraft.world.level.LevelAccessor",
+        LEVEL,
+        "net.minecraft.server.level.ServerLevel",
+        "net.minecraft.world.level.ServerLevelAccessor",
+        "net.minecraft.world.level.WorldGenLevel",
+        "net.minecraft.client.multiplayer.ClientLevel"
+    )
     private const val DIRECTION = "net.minecraft.core.Direction"
     private const val NATIVE_CAPABILITIES = "net.neoforged.neoforge.capabilities.Capabilities"
     private const val PONDER_WORLD =
@@ -203,6 +218,7 @@ internal object LegacyBlockEntityCapabilityQueries {
         fun known(type: String): Boolean =
             type in declarations || type in setOf(
                 BLOCK_ENTITY,
+                GAME_TEST_HELPER,
                 DIRECTION,
                 NATIVE_CAPABILITIES,
                 PONDER_WORLD,
@@ -212,7 +228,7 @@ internal object LegacyBlockEntityCapabilityQueries {
                 "$compatPackage.LegacyCapabilities",
                 "$compatPackage.LegacyCapabilityProvider",
                 "$compatPackage.LazyOptional"
-            )
+            ) || type in LEVEL_GETTER_TYPES
 
         fun lexical(name: String, packageName: String, owner: String?): String? {
             if (owner == null) return null
@@ -342,6 +358,8 @@ internal object LegacyBlockEntityCapabilityQueries {
         private val parsed: Parsed,
         private val index: Index
     ) {
+        private val resolvingLocals = mutableSetOf<VariableDeclarator>()
+
         fun typeOf(expression: Expression): JType? = when (expression) {
             is NameExpr -> binding(expression.nameAsString, expression)?.type
             is ThisExpr -> thisType(expression)
@@ -358,8 +376,18 @@ internal object LegacyBlockEntityCapabilityQueries {
             }
             is MethodCallExpr -> {
                 val receiver = expression.scope.orElse(null)?.let(::typeOf) ?: thisType(expression)
-                receiver?.let { index.methodReturn(it, expression.nameAsString, expression.arguments.size) }
+                receiver?.let {
+                    index.methodReturn(it, expression.nameAsString, expression.arguments.size)
+                        ?: platformMethodReturn(it, expression.nameAsString, expression.arguments.size)
+                }
             }
+            else -> null
+        }
+
+        private fun platformMethodReturn(receiver: JType, name: String, arity: Int): JType? = when {
+            name == "getLevel" && arity == 0 &&
+                (receiver.raw == GAME_TEST_HELPER || index.inherits(receiver, BLOCK_ENTITY)) -> JType(LEVEL)
+            name == "getBlockEntity" && arity == 1 && receiver.raw in LEVEL_GETTER_TYPES -> JType(BLOCK_ENTITY)
             else -> null
         }
 
@@ -443,6 +471,7 @@ internal object LegacyBlockEntityCapabilityQueries {
                     )
                 }
                 local(name, use, method.body.orElse(null))?.let { return it }
+                patternBinding(name, use)?.let { return it }
             }
             use.findAncestor(ConstructorDeclaration::class.java).orElse(null)?.let { constructor ->
                 constructor.parameters.firstOrNull { it.nameAsString == name }?.let {
@@ -452,12 +481,65 @@ internal object LegacyBlockEntityCapabilityQueries {
                     )
                 }
                 local(name, use, constructor.body)?.let { return it }
+                patternBinding(name, use)?.let { return it }
             }
             return thisType(use)?.let { owner ->
                 index.fieldDeclaration(owner, name)?.let { field ->
                     Binding(index.field(owner, name), field = field)
                 }
             }
+        }
+
+        private fun patternBinding(name: String, use: Node): Binding? {
+            var child: Node = use
+            var parent = use.parentNode.orElse(null)
+            while (parent != null &&
+                parent !is MethodDeclaration &&
+                parent !is ConstructorDeclaration &&
+                parent !is ClassOrInterfaceDeclaration
+            ) {
+                if (parent is BinaryExpr &&
+                    parent.operator == BinaryExpr.Operator.AND &&
+                    parent.right === child
+                ) {
+                    positivePatternTypes(parent.left, name).lastOrNull()?.let { pattern ->
+                        return Binding(parsed.resolveValueType(pattern.type, pattern, index))
+                    }
+                }
+                if (parent is IfStmt && parent.thenStmt === child) {
+                    positivePatternTypes(parent.condition, name).lastOrNull()?.let { pattern ->
+                        return Binding(parsed.resolveValueType(pattern.type, pattern, index))
+                    }
+                }
+                if (parent is BlockStmt) {
+                    val useStart = parsed.start(child)
+                    for (statement in parent.statements) {
+                        if (parsed.start(statement) >= useStart) break
+                        val guard = statement as? IfStmt ?: continue
+                        if (guard.elseStmt.isPresent || !definitelyExits(guard.thenStmt)) continue
+                        val negated = unwrapEnclosed(guard.condition) as? UnaryExpr ?: continue
+                        if (negated.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) continue
+                        positivePatternTypes(negated.expression, name).lastOrNull()?.let { pattern ->
+                            return Binding(parsed.resolveValueType(pattern.type, pattern, index))
+                        }
+                    }
+                }
+                child = parent
+                parent = parent.parentNode.orElse(null)
+            }
+            return null
+        }
+
+        private fun positivePatternTypes(condition: Expression, name: String): List<TypePatternExpr> {
+            val unwrapped = unwrapEnclosed(condition)
+            if (unwrapped is InstanceOfExpr) {
+                val pattern = unwrapped.pattern.orElse(null) as? TypePatternExpr ?: return emptyList()
+                return if (pattern.nameAsString == name) listOf(pattern) else emptyList()
+            }
+            if (unwrapped is BinaryExpr && unwrapped.operator == BinaryExpr.Operator.AND) {
+                return positivePatternTypes(unwrapped.left, name) + positivePatternTypes(unwrapped.right, name)
+            }
+            return emptyList()
         }
 
         private fun local(name: String, use: Node, body: BlockStmt?): Binding? {
@@ -471,10 +553,20 @@ internal object LegacyBlockEntityCapabilityQueries {
                 }
                 .maxByOrNull(parsed::start)
                 ?: return null
-            return Binding(
-                parsed.resolveValueType(variable.type, variable, index),
-                variable = variable
-            )
+            val type = if (variable.type.isVarType) {
+                if (resolvingLocals.add(variable)) {
+                    try {
+                        variable.initializer.orElse(null)?.let(::typeOf)
+                    } finally {
+                        resolvingLocals.remove(variable)
+                    }
+                } else {
+                    null
+                }
+            } else {
+                parsed.resolveValueType(variable.type, variable, index)
+            }
+            return Binding(type, variable = variable)
         }
     }
 
@@ -735,6 +827,9 @@ internal object LegacyBlockEntityCapabilityQueries {
             val receiverType = values.typeOf(receiverExpression) ?: continue
             if (!index.inherits(receiverType, BLOCK_ENTITY)) continue
             if (index.declaresLegacyQuery(receiverType)) continue
+            if (handledByDirectLevelLookupPass(call, receiverExpression, receiverType, parsed, index, compatPackage)) {
+                continue
+            }
 
             val keyProof = capabilityKeys(
                 call.arguments[0],
@@ -815,6 +910,21 @@ internal object LegacyBlockEntityCapabilityQueries {
         values: ValueTypes,
         compatPackage: String
     ): Boolean {
+        if (nonReturnConsumerClosureProven(call, parsed, index, values, compatPackage)) return true
+        val root = transparentValue(call)
+        if (root.parentNode.orElse(null) is ReturnStmt) {
+            return providerReturnClosureProven(call, parsed, index, values, compatPackage)
+        }
+        return false
+    }
+
+    private fun nonReturnConsumerClosureProven(
+        call: MethodCallExpr,
+        parsed: Parsed,
+        index: Index,
+        values: ValueTypes,
+        compatPackage: String
+    ): Boolean {
         if (safeOptionalRead(call)) return true
         val root = transparentValue(call)
         if (root.parentNode.orElse(null) is ExpressionStmt) return true
@@ -831,6 +941,106 @@ internal object LegacyBlockEntityCapabilityQueries {
         }
 
         return optionalMapConsumerProven(call, parsed, index)
+    }
+
+    private fun handledByDirectLevelLookupPass(
+        call: MethodCallExpr,
+        receiverExpression: Expression,
+        receiverType: JType,
+        parsed: Parsed,
+        index: Index,
+        compatPackage: String
+    ): Boolean {
+        if (receiverType.raw != BLOCK_ENTITY || call.arguments.size != 1) return false
+        val provider = "$compatPackage.LegacyCapabilityProvider"
+        if (index.declarations.keys.any { index.inherits(JType(it), provider) }) return false
+        val getter = receiverExpression as? MethodCallExpr ?: return false
+        if (getter.nameAsString != "getBlockEntity" || getter.arguments.size != 1) return false
+        val chain = getter.scope.orElse(null)?.let(parsed::text)?.trim() ?: return false
+        if (!Regex("""(?:[A-Za-z_${'$'}][\w${'$'}]*(?:\(\))?\.)*[A-Za-z_${'$'}][\w${'$'}]*(?:\(\))?""").matches(chain)) {
+            return false
+        }
+        if (!parsed.text(call.arguments[0]).contains("Capabilities.")) return false
+        val parent = call.parentNode.orElse(null)
+        return when (parent) {
+            is VariableDeclarator -> parent.initializer.orElse(null) === call
+            is AssignExpr -> parent.value === call && parent.target is NameExpr
+            else -> false
+        }
+    }
+
+    private fun providerReturnClosureProven(
+        call: MethodCallExpr,
+        parsed: Parsed,
+        index: Index,
+        values: ValueTypes,
+        compatPackage: String
+    ): Boolean {
+        val returnStmt = transparentValue(call).parentNode.orElse(null) as? ReturnStmt ?: return false
+        if (returnStmt.expression.orElse(null) !== transparentValue(call)) return false
+        val method = returnStmt.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        if (!isProviderGetCapabilityMethod(method, parsed, index, values, compatPackage)) return false
+
+        for (unit in index.sourceUnits) {
+            if (unit.file.fileName.toString() in setOf(
+                    "LegacyBlockEntityCapabilities.java",
+                    "LegacyBlockEntityCapabilityQueries.java"
+                )
+            ) {
+                continue
+            }
+            val callerValues = ValueTypes(unit, index)
+            for (callerCall in unit.unit.findAll(MethodCallExpr::class.java)) {
+                if (callerCall.nameAsString != "getCapability" || callerCall.arguments.size !in 1..2) continue
+                val invalidationOuter = (callerCall.parentNode.orElse(null) as? MethodCallExpr)?.let {
+                    it.scope.orElse(null) === callerCall &&
+                        it.nameAsString == "invalidate" &&
+                        it.arguments.isEmpty()
+                } == true
+                if (invalidationOuter) continue
+                if (nonReturnConsumerClosureProven(callerCall, unit, index, callerValues, compatPackage)) {
+                    continue
+                }
+                val callerReceiver = callerCall.scope.orElse(null)?.let(callerValues::typeOf)
+                    ?: if (callerCall.scope.isPresent) null else callerValues.thisType(callerCall)
+                if (callerReceiver == null) {
+                    val firstArg = callerCall.arguments[0]
+                    val argType = callerValues.typeOf(firstArg)?.raw
+                    val capabilityArg = argType == "$compatPackage.Capability" ||
+                        directKey(firstArg, unit, index, callerValues, compatPackage) != null
+                    if (capabilityArg) return false
+                    continue
+                }
+                if (!index.inherits(callerReceiver, BLOCK_ENTITY)) continue
+                val callerReturn = transparentValue(callerCall).parentNode.orElse(null) as? ReturnStmt
+                    ?: return false
+                if (callerReturn.expression.orElse(null) !== transparentValue(callerCall)) return false
+                val callerMethod = callerReturn.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    ?: return false
+                if (!isProviderGetCapabilityMethod(callerMethod, unit, index, callerValues, compatPackage)) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun isProviderGetCapabilityMethod(
+        method: MethodDeclaration,
+        parsed: Parsed,
+        index: Index,
+        values: ValueTypes,
+        compatPackage: String
+    ): Boolean {
+        if (method.nameAsString != "getCapability" || method.parameters.size !in 1..2) return false
+        val firstParam = method.parameters.first()
+        val firstType = parsed.resolveValueType(firstParam.type, firstParam, index)
+        if (firstType?.raw != "$compatPackage.Capability") return false
+        if (parsed.resolveValueType(method.type, method.type, index)?.raw != "$compatPackage.LazyOptional") {
+            return false
+        }
+        val ownerType = values.thisType(method) ?: return false
+        return index.inherits(ownerType, "$compatPackage.LegacyCapabilityProvider")
     }
 
     private fun transparentValue(expression: Expression): Expression {
@@ -1170,8 +1380,12 @@ internal object LegacyBlockEntityCapabilityQueries {
             return null
         }
         binding.parameter?.let { parameter ->
-            return guardedParameterKey(parameter, call, parsed, index, values, compatPackage)
-                ?.let(::setOf)
+            guardedParameterKey(parameter, call, parsed, index, values, compatPackage)
+                ?.let { return setOf(it) }
+            if (forwardingCapabilityParameterProven(parameter, call, parsed, index, values, compatPackage)) {
+                return Key.entries.toSet()
+            }
+            return null
         }
         return null
     }
@@ -1248,7 +1462,72 @@ internal object LegacyBlockEntityCapabilityQueries {
             }
             if (!reassigned) return key
         }
+        var child: Node = call
+        var current = call.parentNode.orElse(null)
+        while (current != null &&
+            current !is MethodDeclaration &&
+            current !is ConstructorDeclaration &&
+            current !is ClassOrInterfaceDeclaration
+        ) {
+            if (current is IfStmt && current.thenStmt === child) {
+                for (conjunct in positiveAndConjuncts(current.condition)) {
+                    val comparison = unwrapEnclosed(conjunct) as? BinaryExpr ?: continue
+                    if (comparison.operator != BinaryExpr.Operator.EQUALS) continue
+                    val keyExpression = when {
+                        comparison.left is NameExpr &&
+                            comparison.left.asNameExpr().nameAsString == name -> comparison.right
+                        comparison.right is NameExpr &&
+                            comparison.right.asNameExpr().nameAsString == name -> comparison.left
+                        else -> null
+                    } ?: continue
+                    val key = directKey(keyExpression, parsed, index, values, compatPackage) ?: continue
+                    val conditionEnd = parsed.endExclusive(current.condition)
+                    val reassigned = body.findAll(AssignExpr::class.java).any {
+                        parsed.start(it) in conditionEnd until callStart &&
+                            it.target is NameExpr &&
+                            it.target.asNameExpr().nameAsString == name
+                    }
+                    if (!reassigned) return key
+                }
+            }
+            child = current
+            current = current.parentNode.orElse(null)
+        }
         return null
+    }
+
+    private fun positiveAndConjuncts(expression: Expression): List<Expression> {
+        val unwrapped = unwrapEnclosed(expression)
+        return if (unwrapped is BinaryExpr && unwrapped.operator == BinaryExpr.Operator.AND) {
+            positiveAndConjuncts(unwrapped.left) + positiveAndConjuncts(unwrapped.right)
+        } else {
+            listOf(unwrapped)
+        }
+    }
+
+    private fun forwardingCapabilityParameterProven(
+        parameter: Parameter,
+        call: MethodCallExpr,
+        parsed: Parsed,
+        index: Index,
+        values: ValueTypes,
+        compatPackage: String
+    ): Boolean {
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        if (method.parameters.firstOrNull() !== parameter) return false
+        if (!isProviderGetCapabilityMethod(method, parsed, index, values, compatPackage)) return false
+        val body = method.body.orElse(null) ?: return false
+        val callStart = parsed.start(call)
+        val reassigned = body.findAll(AssignExpr::class.java).any {
+            parsed.start(it) < callStart &&
+                it.target is NameExpr &&
+                it.target.asNameExpr().nameAsString == parameter.nameAsString
+        }
+        if (reassigned) return false
+        val receiverExpression = call.scope.orElse(null) ?: return false
+        val receiverType = values.typeOf(receiverExpression) ?: return false
+        if (receiverType.raw !in index.declarations) return false
+        return index.descendantsOf(receiverType.raw).none { index.declaresLegacyQuery(JType(it.canonical)) }
     }
 
     private fun definitelyExits(statement: Statement): Boolean = when (statement) {
@@ -1592,13 +1871,14 @@ internal object LegacyBlockEntityCapabilityQueries {
     }
 
     private fun lexicalTypeParameter(name: String, use: Node): TypeParameter? {
-        use.findAncestor(MethodDeclaration::class.java).orElse(null)
+        ((use as? MethodDeclaration) ?: use.findAncestor(MethodDeclaration::class.java).orElse(null))
             ?.typeParameters?.firstOrNull { it.nameAsString == name }
             ?.let { return it }
-        use.findAncestor(ConstructorDeclaration::class.java).orElse(null)
+        ((use as? ConstructorDeclaration) ?: use.findAncestor(ConstructorDeclaration::class.java).orElse(null))
             ?.typeParameters?.firstOrNull { it.nameAsString == name }
             ?.let { return it }
-        var current = use.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+        var current = (use as? ClassOrInterfaceDeclaration)
+            ?: use.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
         while (current != null) {
             current.typeParameters.firstOrNull { it.nameAsString == name }?.let { return it }
             current = current.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)

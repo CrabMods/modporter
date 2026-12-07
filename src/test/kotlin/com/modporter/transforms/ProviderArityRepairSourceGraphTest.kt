@@ -947,4 +947,83 @@ class ProviderArityRepairSourceGraphTest {
         assertTrue(referenced.readText().contains("this::canApply"), referenced.readText())
         assertTrue(nullable.readText().contains("return canApply(stack);"), nullable.readText())
     }
+
+    @Test
+    fun `optional ifPresent consumer method references widen with entity event registry access while one-arg targets stay unchanged`() {
+        val provider = java(
+            "SampleDataProvider",
+            """
+            package example;
+
+            import net.minecraft.core.Direction;
+            import net.neoforged.neoforge.capabilities.EntityCapability;
+
+            public class SampleDataProvider {
+                public static final EntityCapability<SampleData, Direction> SAMPLE_DATA = null;
+            }
+            """
+        )
+        java(
+            "SampleData",
+            """
+            package example;
+
+            import net.minecraft.core.HolderLookup;
+
+            public class SampleData {
+                public void copyToNewStore(SampleData other, HolderLookup.Provider registries) {}
+            }
+            """
+        )
+        java(
+            "PlainData",
+            """
+            package example;
+
+            import net.minecraft.core.Direction;
+            import net.neoforged.neoforge.capabilities.EntityCapability;
+
+            public class PlainData {
+                public static final EntityCapability<PlainData, Direction> PLAIN_DATA = null;
+                public void copyToNewStore(PlainData other) {}
+            }
+            """
+        )
+        val events = java(
+            "SampleCapEvents",
+            """
+            package example;
+
+            import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+            import static example.SampleDataProvider.SAMPLE_DATA;
+            import static example.PlainData.PLAIN_DATA;
+
+            class LazyOptional<T> {
+                static <T> LazyOptional<T> ofNullable(T value) { return new LazyOptional<>(); }
+                void ifPresent(java.util.function.Consumer<T> consumer) {}
+            }
+
+            class SampleCapEvents {
+                void onClone(PlayerEvent.Clone event) {
+                    LazyOptional.ofNullable(event.getOriginal().getCapability(SAMPLE_DATA, null)).ifPresent(oldData -> {
+                        LazyOptional.ofNullable(event.getEntity().getCapability(SAMPLE_DATA, null)).ifPresent(oldData::copyToNewStore);
+                    });
+                    LazyOptional.ofNullable(event.getOriginal().getCapability(PLAIN_DATA, null)).ifPresent(oldPlain -> {
+                        LazyOptional.ofNullable(event.getEntity().getCapability(PLAIN_DATA, null)).ifPresent(oldPlain::copyToNewStore);
+                    });
+                }
+            }
+            """
+        )
+
+        check(provider.toFile().exists())
+        migrate()
+
+        val result = events.readText()
+        assertTrue(
+            result.contains("modporterValue -> oldData.copyToNewStore(modporterValue, event.getEntity().registryAccess())"),
+            result
+        )
+        assertTrue(result.contains("oldPlain::copyToNewStore"), result)
+    }
 }

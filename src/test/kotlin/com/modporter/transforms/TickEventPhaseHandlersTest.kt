@@ -301,4 +301,31 @@ class TickEventPhaseHandlersTest {
             }
         }
     }
+
+    @Test
+    fun `new LivingTickEvent constructor calls migrate to EntityTickEvent Pre or Post`() {
+        val pass = StructuralRefactorPass()
+        val source = """
+            import net.minecraft.world.entity.LivingEntity;
+            import net.neoforged.neoforge.event.entity.living.LivingEvent;
+
+            class TickHandlers {
+                static void onNormalTick(LivingEvent.LivingTickEvent event) {}
+                static void onCancellableTick(LivingEvent.LivingTickEvent event) {
+                    event.setCanceled(true);
+                }
+                static void dispatch(LivingEntity entity) {
+                    onNormalTick(new LivingEvent.LivingTickEvent(entity));
+                    onCancellableTick(new LivingEvent.LivingTickEvent(entity));
+                }
+            }
+        """.trimIndent()
+
+        val result = pass.migrateLegacyTickEventSource(source, cancellingHandlers = setOf("onCancellableTick"))
+
+        assertTrue(result.contains("onNormalTick(new EntityTickEvent.Post(entity));"), result)
+        assertTrue(result.contains("onCancellableTick(new EntityTickEvent.Pre(entity));"), result)
+        assertTrue(result.contains("import net.neoforged.neoforge.event.tick.EntityTickEvent;"), result)
+        assertFalse(result.contains("LivingTickEvent"), result)
+    }
 }

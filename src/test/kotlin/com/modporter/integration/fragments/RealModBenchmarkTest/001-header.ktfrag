@@ -966,6 +966,102 @@ class RealModBenchmarkTest {
     }
 
     @Test
+    fun `runtime log audit allowlists source inherited malformed loot entry without name`(@TempDir tempDir: Path) {
+        val projectDir = tempDir.resolve("work/example")
+        val sourceDir = tempDir.resolve("sources/example")
+        val malformed = """
+            {
+              "type": "minecraft:block",
+              "pools": [
+                {
+                  "rolls": 1.0,
+                  "entries": [
+                    {
+                      "type": "minecraft:item",
+                      "conditions": [{"condition": "minecraft:random_chance", "chance": 0.02}],
+                      "example": "minecraft:carrot"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent() + "\n"
+        projectDir.resolve("src/main/resources/data/example/loot_table/blocks").createDirectories()
+        projectDir.resolve("src/main/resources/data/example/loot_table/blocks/crop.json").writeText(malformed)
+        sourceDir.resolve("src/main/resources/data/example/loot_tables/blocks").createDirectories()
+        sourceDir.resolve("src/main/resources/data/example/loot_tables/blocks/crop.json").writeText(malformed)
+        writeMissingModelEvidence(projectDir, includeModelFile = true)
+        writeMissingModelEvidence(sourceDir, includeModelFile = true)
+
+        val logFile = tempDir.resolve("malformed-loot-inherited.log")
+        logFile.writeText(
+            """
+            [20:17:44] [Worker-Main-3/ERROR] [minecraft/LootDataType]: Couldn't parse element ResourceKey[minecraft:root / minecraft:loot_table]:example:blocks/crop - No key name in MapLike[{"type":"minecraft:item","conditions":[{"chance":0.02,"condition":"minecraft:random_chance"}],"example":"minecraft:carrot"}]
+            """.trimIndent() + "\n"
+        )
+
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
+
+        assertTrue(audit.findings.isEmpty(), "Expected source-inherited malformed loot entry to be allowlisted: ${audit.findings}")
+        assertTrue(
+            audit.allowedIssues.any {
+                it.contains("source-inherited malformed loot-table entry") &&
+                    it.contains("data/example/loot_table/blocks/crop.json")
+            },
+            audit.allowedIssues.toString()
+        )
+    }
+
+    @Test
+    fun `runtime log audit rejects malformed loot entry when input entry had valid name`(@TempDir tempDir: Path) {
+        val projectDir = tempDir.resolve("work/example")
+        val sourceDir = tempDir.resolve("sources/example")
+        val convertedMalformed = """
+            {
+              "type": "minecraft:block",
+              "pools": [
+                {
+                  "rolls": 1.0,
+                  "entries": [
+                    {"type": "minecraft:item", "example": "minecraft:carrot"}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent() + "\n"
+        val validInput = """
+            {
+              "type": "minecraft:block",
+              "pools": [
+                {
+                  "rolls": 1.0,
+                  "entries": [
+                    {"type": "minecraft:item", "name": "minecraft:carrot"}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent() + "\n"
+        projectDir.resolve("src/main/resources/data/example/loot_table/blocks").createDirectories()
+        projectDir.resolve("src/main/resources/data/example/loot_table/blocks/crop.json").writeText(convertedMalformed)
+        sourceDir.resolve("src/main/resources/data/example/loot_tables/blocks").createDirectories()
+        sourceDir.resolve("src/main/resources/data/example/loot_tables/blocks/crop.json").writeText(validInput)
+        writeMissingModelEvidence(projectDir, includeModelFile = true)
+        writeMissingModelEvidence(sourceDir, includeModelFile = true)
+
+        val logFile = tempDir.resolve("malformed-loot-regression.log")
+        logFile.writeText(
+            """
+            [20:17:44] [Worker-Main-3/ERROR] [minecraft/LootDataType]: Couldn't parse element ResourceKey[minecraft:root / minecraft:loot_table]:example:blocks/crop - No key name in MapLike[{"type":"minecraft:item","example":"minecraft:carrot"}]
+            """.trimIndent() + "\n"
+        )
+
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
+
+        assertTrue(audit.findings.any { it.contains("Couldn't parse element") }, audit.findings.toString())
+    }
+
+    @Test
     fun `runtime log audit allows external dependency missing model with active dependency evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         projectDir.createDirectories()
@@ -1092,107 +1188,5 @@ class RealModBenchmarkTest {
         assertTrue(
             audit.allowedIssues.any { it.contains("inherited size 17x17") },
             "Expected texture-size evidence in allowed issues, got: ${audit.allowedIssues}"
-        )
-    }
-
-    @Test
-    fun `runtime log audit allowlists source inherited slow deferred work`(@TempDir tempDir: Path) {
-        val projectDir = tempDir.resolve("work/example")
-        val sourceDir = tempDir.resolve("sources/example")
-        writeSourceInheritedDeferredWorkEvidence(
-            sourceDir,
-            forgePackage = "net.minecraftforge",
-            resourceLocationCall = "new ResourceLocation(\"example\", \"overworld\")"
-        )
-        writeSourceInheritedDeferredWorkEvidence(
-            projectDir,
-            forgePackage = "net.neoforged",
-            resourceLocationCall = "ResourceLocation.fromNamespaceAndPath(\"example\", \"overworld\")"
-        )
-        val logFile = tempDir.resolve("deferred-work-inherited.log")
-        logFile.writeText("""
-            [06:14:12] [Render thread/WARN] [ne.ne.fm.DeferredWorkQueue/LOADING]: Mod 'example' took 1.082 s to run a deferred task.
-        """.trimIndent() + "\n")
-
-        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
-
-        assertTrue(audit.findings.isEmpty(), "Expected source-inherited slow deferred work warning to be allowlisted: $audit")
-        assertTrue(
-            audit.allowedIssues.any { it.contains("source-inherited slow deferred work warning") },
-            "Expected deferred-work evidence in allowed issues, got: ${audit.allowedIssues}"
-        )
-    }
-
-    @Test
-    fun `runtime log audit keeps slow deferred work warning without source evidence`(@TempDir tempDir: Path) {
-        val projectDir = tempDir.resolve("work/example")
-        writeSourceInheritedDeferredWorkEvidence(
-            projectDir,
-            forgePackage = "net.neoforged",
-            resourceLocationCall = "ResourceLocation.fromNamespaceAndPath(\"example\", \"overworld\")"
-        )
-        val logFile = tempDir.resolve("deferred-work-no-source.log")
-        logFile.writeText("""
-            [06:14:12] [Render thread/WARN] [ne.ne.fm.DeferredWorkQueue/LOADING]: Mod 'example' took 1.082 s to run a deferred task.
-        """.trimIndent() + "\n")
-
-        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
-
-        assertTrue(
-            audit.findings.any { it.contains("took 1.082 s to run a deferred task") },
-            "Slow deferred work warnings require input source evidence"
-        )
-    }
-
-    @Test
-    fun `runtime log audit keeps slow deferred work warning when setup fingerprints diverge`(@TempDir tempDir: Path) {
-        val projectDir = tempDir.resolve("work/example")
-        val sourceDir = tempDir.resolve("sources/example")
-        writeSourceInheritedDeferredWorkEvidence(
-            sourceDir,
-            forgePackage = "net.minecraftforge",
-            resourceLocationCall = "new ResourceLocation(\"example\", \"overworld\")",
-            extraDeferredCall = "DifferentRegistry.register();"
-        )
-        writeSourceInheritedDeferredWorkEvidence(
-            projectDir,
-            forgePackage = "net.neoforged",
-            resourceLocationCall = "ResourceLocation.fromNamespaceAndPath(\"example\", \"overworld\")"
-        )
-        val logFile = tempDir.resolve("deferred-work-diverged.log")
-        logFile.writeText("""
-            [06:14:12] [Render thread/WARN] [ne.ne.fm.DeferredWorkQueue/LOADING]: Mod 'example' took 1.082 s to run a deferred task.
-        """.trimIndent() + "\n")
-
-        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
-
-        assertTrue(
-            audit.findings.any { it.contains("took 1.082 s to run a deferred task") },
-            "Slow deferred work warnings require identical input and converted enqueueWork call fingerprints"
-        )
-    }
-
-    @Test
-    fun `runtime log audit records slow deferred work of an external mod as a host load-time notice`(@TempDir tempDir: Path) {
-        val projectDir = tempDir.resolve("work/example")
-        writeSourceInheritedServerLagEvidence(projectDir)
-        val logFile = tempDir.resolve("external-deferred-work.log")
-        logFile.writeText(
-            listOf(
-                "\t\tExample 1.0.0 (example)",
-                "\t\tJourneymap 1.21.1-6.0.0-beta.54 (journeymap)",
-                "[06:14:12] [Render thread/WARN] [ne.ne.fm.DeferredWorkQueue/LOADING]: Mod 'journeymap' took 4.712 s to run a deferred task."
-            ).joinToString("\n") + "\n"
-        )
-
-        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
-
-        assertTrue(audit.findings.isEmpty(), "An external mod's load time is not the converted mod's logic: $audit")
-        assertTrue(
-            audit.allowedIssues.any {
-                it.contains("host load-time notice") && it.contains("'journeymap'") &&
-                    it.contains("4.712 s") && it.contains("loaded runtime mod")
-            },
-            "The notice must stay visible in the allowed issues, got: ${audit.allowedIssues}"
         )
     }

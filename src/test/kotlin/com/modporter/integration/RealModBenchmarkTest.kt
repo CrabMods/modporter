@@ -966,6 +966,102 @@ class RealModBenchmarkTest {
     }
 
     @Test
+    fun `runtime log audit allowlists source inherited malformed loot entry without name`(@TempDir tempDir: Path) {
+        val projectDir = tempDir.resolve("work/example")
+        val sourceDir = tempDir.resolve("sources/example")
+        val malformed = """
+            {
+              "type": "minecraft:block",
+              "pools": [
+                {
+                  "rolls": 1.0,
+                  "entries": [
+                    {
+                      "type": "minecraft:item",
+                      "conditions": [{"condition": "minecraft:random_chance", "chance": 0.02}],
+                      "example": "minecraft:carrot"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent() + "\n"
+        projectDir.resolve("src/main/resources/data/example/loot_table/blocks").createDirectories()
+        projectDir.resolve("src/main/resources/data/example/loot_table/blocks/crop.json").writeText(malformed)
+        sourceDir.resolve("src/main/resources/data/example/loot_tables/blocks").createDirectories()
+        sourceDir.resolve("src/main/resources/data/example/loot_tables/blocks/crop.json").writeText(malformed)
+        writeMissingModelEvidence(projectDir, includeModelFile = true)
+        writeMissingModelEvidence(sourceDir, includeModelFile = true)
+
+        val logFile = tempDir.resolve("malformed-loot-inherited.log")
+        logFile.writeText(
+            """
+            [20:17:44] [Worker-Main-3/ERROR] [minecraft/LootDataType]: Couldn't parse element ResourceKey[minecraft:root / minecraft:loot_table]:example:blocks/crop - No key name in MapLike[{"type":"minecraft:item","conditions":[{"chance":0.02,"condition":"minecraft:random_chance"}],"example":"minecraft:carrot"}]
+            """.trimIndent() + "\n"
+        )
+
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
+
+        assertTrue(audit.findings.isEmpty(), "Expected source-inherited malformed loot entry to be allowlisted: ${audit.findings}")
+        assertTrue(
+            audit.allowedIssues.any {
+                it.contains("source-inherited malformed loot-table entry") &&
+                    it.contains("data/example/loot_table/blocks/crop.json")
+            },
+            audit.allowedIssues.toString()
+        )
+    }
+
+    @Test
+    fun `runtime log audit rejects malformed loot entry when input entry had valid name`(@TempDir tempDir: Path) {
+        val projectDir = tempDir.resolve("work/example")
+        val sourceDir = tempDir.resolve("sources/example")
+        val convertedMalformed = """
+            {
+              "type": "minecraft:block",
+              "pools": [
+                {
+                  "rolls": 1.0,
+                  "entries": [
+                    {"type": "minecraft:item", "example": "minecraft:carrot"}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent() + "\n"
+        val validInput = """
+            {
+              "type": "minecraft:block",
+              "pools": [
+                {
+                  "rolls": 1.0,
+                  "entries": [
+                    {"type": "minecraft:item", "name": "minecraft:carrot"}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent() + "\n"
+        projectDir.resolve("src/main/resources/data/example/loot_table/blocks").createDirectories()
+        projectDir.resolve("src/main/resources/data/example/loot_table/blocks/crop.json").writeText(convertedMalformed)
+        sourceDir.resolve("src/main/resources/data/example/loot_tables/blocks").createDirectories()
+        sourceDir.resolve("src/main/resources/data/example/loot_tables/blocks/crop.json").writeText(validInput)
+        writeMissingModelEvidence(projectDir, includeModelFile = true)
+        writeMissingModelEvidence(sourceDir, includeModelFile = true)
+
+        val logFile = tempDir.resolve("malformed-loot-regression.log")
+        logFile.writeText(
+            """
+            [20:17:44] [Worker-Main-3/ERROR] [minecraft/LootDataType]: Couldn't parse element ResourceKey[minecraft:root / minecraft:loot_table]:example:blocks/crop - No key name in MapLike[{"type":"minecraft:item","example":"minecraft:carrot"}]
+            """.trimIndent() + "\n"
+        )
+
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
+
+        assertTrue(audit.findings.any { it.contains("Couldn't parse element") }, audit.findings.toString())
+    }
+
+    @Test
     fun `runtime log audit allows external dependency missing model with active dependency evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         projectDir.createDirectories()
@@ -5041,6 +5137,9 @@ class RealModBenchmarkTest {
         sourceInheritedTextureMipEvidence(lines[index], evidenceCache)?.let {
             return "source-inherited texture mip warning ($it)"
         }
+        sourceInheritedMalformedLootEntryEvidence(lines[index], evidenceCache)?.let {
+            return "source-inherited malformed loot-table entry ($it)"
+        }
         sourceInheritedSlowDeferredWorkEvidence(lines[index], evidenceCache)?.let {
             return "source-inherited slow deferred work warning ($it)"
         }
@@ -5638,6 +5737,52 @@ class RealModBenchmarkTest {
         val sourceSize = resourceTextureSize(sourceDir, namespace, texturePath) ?: return null
         if (projectSize != expectedSize || sourceSize != expectedSize) return null
         return "input and converted resources contain texture '$namespace:$texturePath' with inherited size ${expectedSize.width}x${expectedSize.height}"
+    }
+
+    private fun sourceInheritedMalformedLootEntryEvidence(
+        line: String,
+        evidenceCache: RuntimeLogEvidenceCache
+    ): String? {
+        val match = Regex(
+            """\[minecraft/LootDataType]: Couldn't parse element ResourceKey\[minecraft:root / minecraft:loot_table]:([a-z0-9_.-]+):([a-z0-9_./-]+) - No key name in MapLike\[(\{.+\})]"""
+        ).find(line) ?: return null
+        val namespace = match.groupValues[1]
+        val lootPath = match.groupValues[2]
+        val entryJson = match.groupValues[3]
+        val project = evidenceCache.projectDir ?: return null
+        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
+        val targetMod = evidenceCache.targetMod ?: return null
+        if (namespace != targetMod) return null
+
+        val relative = "data/$namespace/loot_table/$lootPath.json"
+        val converted = resourceJsonObject(project, relative) ?: return null
+        val input = resourceJsonObject(sourceDir, "data/$namespace/loot_tables/$lootPath.json")
+            ?: resourceJsonObject(sourceDir, relative)
+            ?: return null
+        val loggedEntry = runCatching { Json.parseToJsonElement(entryJson).jsonObject }.getOrNull() ?: return null
+        if (loggedEntry["type"]?.jsonPrimitive?.contentOrNull !in setOf("minecraft:item", "item")) return null
+        if ("name" in loggedEntry) return null
+
+        val convertedEntries = collectLootEntryObjects(converted)
+        val inputEntries = collectLootEntryObjects(input)
+        if (loggedEntry !in convertedEntries || loggedEntry !in inputEntries) return null
+        return "input and converted loot table '$relative' both contain malformed item entry without 'name'"
+    }
+
+    private fun collectLootEntryObjects(lootTable: JsonObject): Set<JsonObject> {
+        val entries = linkedSetOf<JsonObject>()
+        fun visitEntry(entry: JsonObject) {
+            entries += entry
+            (entry["children"] as? JsonArray)?.forEach { child ->
+                (child as? JsonObject)?.let(::visitEntry)
+            }
+        }
+        (lootTable["pools"] as? JsonArray)?.forEach { pool ->
+            ((pool as? JsonObject)?.get("entries") as? JsonArray)?.forEach { entry ->
+                (entry as? JsonObject)?.let(::visitEntry)
+            }
+        }
+        return entries
     }
 
     private fun sourceInheritedSlowDeferredWorkEvidence(

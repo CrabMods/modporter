@@ -4225,14 +4225,47 @@ internal fun StructuralRefactorPass.removeLegacyCapabilityCacheState(
     ownerClassName: String? = null
 ): String {
     if (fields.isEmpty()) return source
-    var result = source
-    result = removeLegacyCapabilityCacheOnlyMethods(result, fields)
-    result = removeLegacyCapabilityCacheBlocks(result, fields)
-    result = removeLegacyCapabilityCacheLines(result, fields)
+    var result = removeLegacyCapabilityCacheOnlyMethods(source, fields)
     for (field in fields) {
-        result = removeLazyOptionalFieldDeclaration(result, field, ownerClassName)
+        var trial = removeLegacyCapabilityCacheBlocks(result, setOf(field))
+        trial = removeLegacyCapabilityCacheLines(trial, setOf(field))
+        trial = removeLazyOptionalFieldDeclaration(trial, field, ownerClassName)
+        if (!isLegacyCapabilityFieldStillReferenced(trial, field, ownerClassName)) {
+            result = trial
+        }
     }
     return result
+}
+
+private fun StructuralRefactorPass.isLegacyCapabilityFieldStillReferenced(
+    source: String,
+    field: String,
+    ownerClassName: String?
+): Boolean {
+    val masked = maskJavaCommentsAndLiterals(source)
+    val ownerPrefix = ownerClassName?.let { "(?:${Regex.escape(it)}\\.)?" } ?: ""
+    val refPattern = Regex("""(?<![\w$.])(?:${ownerPrefix}this\.)?${Regex.escape(field)}\b""")
+    if (ownerClassName == null) {
+        return refPattern.containsMatchIn(masked)
+    }
+    val blocks = javaTypeBlocks(source, masked)
+    val owner = blocks.firstOrNull { it.name == ownerClassName }
+        ?: return refPattern.containsMatchIn(masked)
+    val ownerBodyOffset = owner.bodyStart + 1
+    if (ownerBodyOffset >= owner.end) return false
+    val chars = masked.substring(ownerBodyOffset, owner.end).toCharArray()
+    for (nested in blocks) {
+        if (nested !== owner && nested.start > owner.bodyStart && nested.end < owner.end) {
+            val from = (nested.start - ownerBodyOffset).coerceIn(0, chars.size)
+            val to = (nested.end + 1 - ownerBodyOffset).coerceIn(from, chars.size)
+            for (index in from until to) {
+                if (chars[index] != '\r' && chars[index] != '\n') {
+                    chars[index] = ' '
+                }
+            }
+        }
+    }
+    return refPattern.containsMatchIn(String(chars))
 }
 
 internal fun StructuralRefactorPass.removeLegacyCapabilityCacheLines(source: String, fields: Set<String>): String {

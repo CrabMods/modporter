@@ -476,7 +476,7 @@ class StructuralRefactorPass : Pass {
         // Block entities that still answer getCapability(Capability, Direction) keep it as the
         // mod's own API; generated providers forward NeoForge's queries into it.
         try {
-            val capabilityModId = detectModId(projectDir)
+            val capabilityModId = detectModId(projectDir) ?: projectMetadataModId(projectDir)
             if (capabilityModId != null) {
                 val legacy = LegacyBlockEntityCapabilities.migrate(projectDir, capabilityModId, { detectRequiredGeneratedCompatPackage(projectDir, "legacy block entity capabilities") }, dryRun)
                 changes.addAll(legacy.changes)
@@ -497,7 +497,7 @@ class StructuralRefactorPass : Pass {
         }
 
         try {
-            val forcedChunkModId = detectModId(projectDir)
+            val forcedChunkModId = detectModId(projectDir) ?: projectMetadataModId(projectDir)
             if (forcedChunkModId != null) {
                 val forcedChunks = LegacyForcedChunkTickets.migrate(projectDir, forcedChunkModId,
                     { detectRequiredGeneratedCompatPackage(projectDir, "legacy forced chunk tickets") }, dryRun)
