@@ -28,6 +28,9 @@ class Neo2612InventoryLists {
                 Neo2612Resolution.field(field, types)
             } catch (failure: RuntimeException) {
                 if (isPackagePrefix(field, types)) continue
+                val owner = runCatching { Neo2612Resolution.unwrapReferenceDecl(field.scope, types) }.getOrNull()
+                if (owner != null && owner.qualifiedName != "net.minecraft.world.entity.player.Inventory" &&
+                    runCatching { owner.allAncestors.none { it.qualifiedName == "net.minecraft.world.entity.player.Inventory" } }.getOrDefault(true)) continue
                 throw failure
             }
             if (!binding.isField || binding.asField().declaringType().qualifiedName != "net.minecraft.world.entity.player.Inventory") continue

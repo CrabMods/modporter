@@ -534,8 +534,15 @@ class Neo2612GuiContractsTest {
         refuses("outofplane", "Screens.java", screens.replace("Axis.ZP.rotationDegrees(-20.0F)", "Axis.XP.rotationDegrees(90.0F)"), "not an Axis.ZP/ZN rotation")
         refuses("last", "Screens.java", screens.replace("graphics.drawCenteredString(", "graphics.pose().last(); graphics.drawCenteredString("),
             "reads the GUI pose's 3D matrices")
-        refuses("scaleitem", "Screens.java", screens.replace("graphics.drawCenteredString(font, \"x\", 0, -8, 0xFFFF00);", "graphics.renderItem(null, 0, 0);"),
-            "scales GUI depth by `size`", "draws under the depth factor")
+        refuses("scaleitem", "Screens.java", screens.replace("graphics.drawCenteredString(font, \"x\", 0, -8, 0xFFFF00);",
+            "graphics.renderItem(null, 0, 0); graphics.drawCenteredString(font, \"x\", 0, -8, 0xFFFF00);"),
+            "scales GUI depth by `size`", "mixes items with flat GUI draws")
+        refuses("scaleitem_zero", "Screens.java", screens.replace("graphics.pose().scale(size, size, size);", "graphics.pose().scale(2.0F, 2.0F, 0.0F);")
+            .replace("graphics.drawCenteredString(font, \"x\", 0, -8, 0xFFFF00);", "graphics.renderItem(null, 0, 0);"),
+            "scales GUI depth by 0.0", "draws under the depth factor")
+        refuses("scaleitem_nonuniform", "Screens.java", screens.replace("graphics.pose().scale(size, size, size);", "graphics.pose().scale(2.0F, 2.0F, 0.5F);")
+            .replace("graphics.drawCenteredString(font, \"x\", 0, -8, 0xFFFF00);", "graphics.renderItem(null, 0, 0);"),
+            "scales GUI depth by `0.5F`", "draws under the depth factor")
         refuses("unpopped", "Screens.java", screens.replaceFirst("graphics.pose().popPose();", ""), "is not popped later in the same block")
         refuses("runtime", "Screens.java", screens.replace("scale(size, size, size)", "scale(size, size, size * 2)"),
             "neither 1, a positive constant nor the uniform")
@@ -571,5 +578,28 @@ class Neo2612GuiContractsTest {
         assertFalse(out.contains("modelView"), out)
         assertFalse(out.contains("graphics.pose()"), out)
         assertTrue(out.contains("renderEntity();"), out)
+    }
+
+    @Test fun `uniform depth scale over item-only draws emits 2D scale and GuiGraphicsExtractor note`() {
+        val scaledItem = """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.world.item.ItemStack;
+            public class ScaledItem {
+                void draw(GuiGraphics graphics, ItemStack stack, float scale) {
+                    graphics.pose().pushPose();
+                    graphics.pose().scale(scale, scale, scale);
+                    graphics.renderItem(stack, 4, 8);
+                    graphics.pose().popPose();
+                }
+            }
+        """.trimIndent()
+        val root = project("scaled-item", mapOf("ScaledItem.java" to scaledItem))
+        val result = pass(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = root.resolve("src/main/java/example/ScaledItem.java").readText()
+        assertTrue(out.contains("graphics.pose().scale(scale, scale);") && out.contains("graphics.item(stack, 4, 8);"), out)
+        assertTrue(result.notes.any { it.section == "GUI pose" && "GuiGraphicsExtractor#item" in it.text && "GuiItemRenderState" in it.text },
+            result.notes.joinToString())
     }
 }

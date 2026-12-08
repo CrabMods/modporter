@@ -190,13 +190,24 @@ internal class Neo2612ServerApis(
                 }
                 "hasPermissions" -> if (params == listOf("int") && owner.qualifiedName == ENTITY) {
                     val level = constant(call.getArgument(0))
-                    require(level != null && level in 1..4 && receiverIs(call, PLAYER, types)) {
+                    require(receiverIs(call, PLAYER, types)) {
                         "1.21.1 Entity#hasPermissions(int) compared getPermissionLevel() (Entity.java:3106-3110: 0, ServerPlayer.java:1669 the profile's op " +
                             "level, LocalPlayer.java:405 the level from entity events 24..28); 26.1.2 asks Player#permissions() (Player.java:1924 NO_PERMISSIONS, " +
-                            "ServerPlayer.java:2004, LocalPlayer.java:422/505-523), which non-player entities lack: only a Player receiver with a constant " +
-                            "level 1..4 has an exact Permissions.COMMANDS_* check: $call"
+                            "ServerPlayer.java:2004, LocalPlayer.java:422/505-523), which non-player entities lack; only a Player receiver has a 26.1.2 " +
+                            "permissions() check: $call"
                     }
-                    actions += call to { permissionCheck(call, level!!) }
+                    if (level != null && level in 1..4) {
+                        actions += call to { permissionCheck(call, level) }
+                    } else {
+                        use()
+                        actions += call to {
+                            val player = call.scope.orElse(null)?.clone() ?: ThisExpr()
+                            val required = call.getArgument(0).clone()
+                            call.setScope(StaticJavaParser.parseExpression(helper()))
+                            call.setArgument(0, player)
+                            call.addArgument(required)
+                        }
+                    }
                 }
                 "getSharedSpawnPos" -> if (params.isEmpty() && isA(owner, LEVEL) && platform(owner.qualifiedName)) {
                     note(project, unit, call, SPAWN, "reads 26.1.2 Level#getRespawnData().pos() (ServerLevel.java:1512: the server's effective respawn " +

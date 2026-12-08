@@ -570,4 +570,36 @@ class Neo2612ServerApisTest {
         assertTrue(text.contains("return p.properties();"), text)
         assertTrue(text.contains("FoliageColor.FOLIAGE_DEFAULT + FoliageColor.FOLIAGE_EVERGREEN"), text)
     }
+
+    @Test fun `dynamic Player#hasPermissions delegates to LegacyServerApis while non-player Entity refuses`() {
+        val (source, api) = fixture()
+        val calls = put(source, "src/main/java/example/DynPerms.java", """
+            package example;
+            import net.minecraft.server.level.ServerPlayer;
+            import net.minecraft.world.entity.player.Player;
+            class DynPerms extends Player {
+                boolean check(Player other, ServerPlayer sp, int level) {
+                    return other.hasPermissions(level) && sp.hasPermissions(5) && this.hasPermissions(level);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = calls.readText()
+        assertTrue(out.contains("$helper.hasPermissions(other, level)") &&
+            out.contains("$helper.hasPermissions(sp, 5)") &&
+            out.contains("$helper.hasPermissions(this, level)"), out)
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/server/LegacyServerApis.java").readText()
+        assertTrue(generated.contains("public static boolean hasPermissions(Player player, int level)"), generated)
+
+        val (badSource, badApi) = fixture(temp.resolve("bad-dyn-perms").createDirectories())
+        put(badSource, "src/main/java/example/BadDynPerms.java", """
+            package example;
+            class BadDynPerms {
+                boolean check(net.minecraft.world.entity.Entity e, int level) { return e.hasPermissions(level); }
+            }
+        """.trimIndent())
+        val badResult = pass(badSource, badApi)
+        assertTrue(badResult.errors.any { "which non-player entities lack" in it }, badResult.errors.joinToString())
+    }
 }

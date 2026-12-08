@@ -111,6 +111,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             "net.minecraft.client.model.SkeletonModel" to "LegacySkeletonModel",
             "net.minecraft.client.model.HumanoidArmorModel" to "LegacyHumanoidArmorModel",
             "net.minecraft.client.model.SpiderModel" to "LegacySpiderModel",
+            "net.minecraft.client.model.IronGolemModel" to "LegacyIronGolemModel",
             "net.minecraft.client.model.PlayerModel" to "LegacyPlayerModel",
             "net.minecraft.client.model.BoatModel" to "LegacyBoatModel",
             "net.minecraft.client.model.ChestBoatModel" to "LegacyChestBoatModel",
@@ -237,6 +238,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             "SHEEP" to ("LegacySheepModel" to "@C@.createBodyLayer()"),
             "SHEEP_FUR" to ("LegacySheepFurModel" to "@C@.createFurLayer()"),
             "SPIDER" to ("LegacySpiderModel" to "@C@.createSpiderBodyLayer()"), "CAVE_SPIDER" to ("LegacySpiderModel" to "@C@.createSpiderBodyLayer()"),
+            "IRON_GOLEM" to ("LegacyIronGolemModel" to "@C@.createBodyLayer()"),
             "ZOMBIE" to HUMANOID_LAYER, "HUSK" to HUMANOID_LAYER, "GIANT" to HUMANOID_LAYER,
             // 1.21.1 LayerDefinitions L237/L241: the 64x64 player layers (26.1.2 nests the overlay parts and has no ears or cloak).
             "PLAYER" to ("LegacyPlayerModel" to "$LAYER_DEFINITION.create(@C@.createMesh($DEFORMATION.NONE, false), 64, 64)"),

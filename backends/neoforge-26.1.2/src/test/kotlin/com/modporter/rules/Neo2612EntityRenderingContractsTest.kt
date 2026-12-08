@@ -2719,4 +2719,51 @@ class Neo2612EntityRenderingContractsTest {
         """))
         assertTrue(load.contains("No public 1.21.1 CuriosRendererRegistry member for project code"), load)
     }
+
+    @Test fun `IronGolemModel subclass and IRON_GOLEM vanilla layer emit LegacyIronGolemModel`() {
+        val (root, apiRoot) = fixture("iron-golem-model", mapOf(
+            "StatueModel.java" to """
+                package example;
+                import net.minecraft.client.model.IronGolemModel;
+                import net.minecraft.client.model.geom.ModelPart;
+                import net.minecraft.world.entity.animal.IronGolem;
+                public class StatueModel<T extends IronGolem> extends IronGolemModel<T> {
+                    public StatueModel(ModelPart root) { super(root); }
+                }
+            """,
+            "StatueRenderer.java" to """
+                package example;
+                import net.minecraft.client.model.geom.ModelLayers;
+                import net.minecraft.client.renderer.entity.EntityRendererProvider;
+                import net.minecraft.client.renderer.entity.MobRenderer;
+                import net.minecraft.resources.ResourceLocation;
+                import net.minecraft.world.entity.animal.IronGolem;
+                public class StatueRenderer extends MobRenderer<IronGolem, StatueModel<IronGolem>> {
+                    public StatueRenderer(EntityRendererProvider.Context context) {
+                        super(context, new StatueModel<>(context.bakeLayer(ModelLayers.IRON_GOLEM)), 0.7F);
+                    }
+                    @Override public ResourceLocation getTextureLocation(IronGolem entity) { return null; }
+                }
+            """
+        ))
+        put(apiRoot, "net/minecraft/world/entity/animal/IronGolem.java",
+            "package net.minecraft.world.entity.animal; public class IronGolem extends net.minecraft.world.entity.Mob { public int getAttackAnimationTick() { return 0; } public int getOfferFlowerTick() { return 0; } }")
+        put(apiRoot, "net/minecraft/client/model/HierarchicalModel.java",
+            "package net.minecraft.client.model; import net.minecraft.client.model.geom.ModelPart; " +
+                "public abstract class HierarchicalModel<E extends net.minecraft.world.entity.Entity> extends EntityModel<E> { public abstract ModelPart root(); }")
+        put(apiRoot, "net/minecraft/client/model/IronGolemModel.java",
+            "package net.minecraft.client.model; import net.minecraft.client.model.geom.ModelPart; import net.minecraft.world.entity.animal.IronGolem; " +
+                "public class IronGolemModel<T extends IronGolem> extends HierarchicalModel<T> { public IronGolemModel(ModelPart root) {} @Override public ModelPart root() { return null; } @Override public void setupAnim(T e, float a, float b, float c, float d, float f) {} }")
+        put(apiRoot, "net/minecraft/client/model/geom/ModelLayers.java",
+            "package net.minecraft.client.model.geom; public class ModelLayers { public static final ModelLayerLocation IRON_GOLEM = null; }")
+        val result = run(root, apiRoot)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val modelOut = root.resolve("src/main/java/example/StatueModel.java").readText()
+        assertTrue(modelOut.contains("LegacyIronGolemModel<T>"), modelOut)
+        val rendererOut = root.resolve("src/main/java/example/StatueRenderer.java").readText()
+        assertTrue(rendererOut.contains("LegacyIronGolemModel.createBodyLayer().bakeRoot()"), rendererOut)
+        val legacy = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity/LegacyIronGolemModel.java").readText()
+        assertTrue(legacy.contains("net.minecraft.world.entity.animal.golem.IronGolem") && legacy.contains("LayerDefinition.create(mesh, 128, 128)"), legacy)
+        assertTrue(result.notes.any { it.section == "Vanilla entity model layers" && "ModelLayers.IRON_GOLEM" in it.text }, result.notes.joinToString())
+    }
 }

@@ -1119,6 +1119,13 @@
       "outsideMixins": true
     },
     {
+      "from": "net.minecraft.client.model.IronGolemModel",
+      "to": "com.modporter.generated.@MODID@.v2612.client.entity.LegacyIronGolemModel",
+      "targetSource": "/rules/neoforge1211to2612/LegacyIronGolemModel.java.template",
+      "targetSourceSha256": "ee930641857c8ea1cce97f6e6ec3632e5278ca80de5dbda0aa97f373ebce9658",
+      "outsideMixins": true
+    },
+    {
       "from": "net.minecraft.client.renderer.entity.SpiderRenderer",
       "to": "com.modporter.generated.@MODID@.v2612.client.entity.LegacySpiderRenderer",
       "targetSource": "/rules/neoforge1211to2612/LegacySpiderRenderer.java.template",

@@ -18,7 +18,7 @@ internal class Neo2612BlockPropertyCopies {
     private fun typeScope(scope:Expression,types:TypeSolver):Boolean {
         if(scope !is NameExpr && scope !is FieldAccessExpr && scope !is TypeExpr)return false
         val context=JavaParserFactory.getContext(scope,types);val text=scope.toString()
-        return !context.solveSymbol(text.substringBefore('.')).isSolved && context.solveType(text).isSolved
+        return !context.solveSymbol(text.substringBefore('.')).isSolved && Neo2612Resolution.solveStaticType(context, text) != null
     }
     fun plan(project:Path,unit:CompilationUnit,types:TypeSolver):List<Pair<Node,()->Unit>> {
         val actions=mutableListOf<Pair<Node,()->Unit>>()

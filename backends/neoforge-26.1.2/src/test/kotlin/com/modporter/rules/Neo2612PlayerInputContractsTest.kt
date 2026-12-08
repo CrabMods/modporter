@@ -261,4 +261,18 @@ class Neo2612PlayerInputContractsTest {
         assertTrue(output.contains("other.interact(player, hand, net.minecraft.world.phys.Vec3.ZERO);"), output)
         assertTrue(output.contains("other.interact(player, hand, Vec3.ZERO);"), output)
     }
+
+    @Test fun `non-inventory armor and offhand fields are left untouched`() {
+        val (source, api) = fixture()
+        val gear = put(source, "src/main/java/example/Gear.java", """
+            package example;
+            class Gear {
+                Object armor = new Object();
+                Object read(Gear other) { return other.armor; }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(gear.readText().contains("return other.armor;"), gear.readText())
+    }
 }

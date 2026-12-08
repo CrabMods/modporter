@@ -80,8 +80,10 @@ class Neo2612BlockPropertyCopiesTest {
             }
         """)
         val propertyApi=put(api,"net/minecraft/world/level/block/state/BlockBehaviour.java",properties(false))
+        put(api,"net/minecraft/world/level/block/Block.java","package net.minecraft.world.level.block; public class Block extends net.minecraft.world.level.block.state.BlockBehaviour {}")
         val file=put(source,"src/main/java/example/Copies.java","""
             package example;
+            import net.minecraft.world.level.block.Block;
             import net.minecraft.world.level.block.state.BlockBehaviour;
             import net.minecraft.world.level.block.state.BlockBehaviour.Properties;
             import net.minecraft.world.level.block.Blocks;
@@ -94,6 +96,8 @@ class Neo2612BlockPropertyCopiesTest {
                 public static void verify() {
                     order="";
                     if(qualifier().ofFullCopy(selected()).color!=MapColor.PLANT || !order.equals("qb"))throw new AssertionError("qualifier/argument order/default");
+                    if(Block.Properties.ofFullCopy(Blocks.WHEAT).color!=MapColor.PLANT)throw new AssertionError("inherited static member type");
+                    if(net.minecraft.world.level.block.Block.Properties.ofFullCopy(Blocks.OTHER).color!=MapColor.OTHER)throw new AssertionError("qualified inherited static member type");
                     if(Properties.ofFullCopy(Blocks.WHEAT).mapColor(MapColor.COLOR_YELLOW).color!=MapColor.COLOR_YELLOW)throw new AssertionError("explicit override");
                     if(!Properties.ofFullCopy(Blocks.WALL_VARIANT).effectiveDrops().equals("default") || !Properties.ofFullCopy(Blocks.WALL_VARIANT).effectiveDescriptionId().equals("default"))throw new AssertionError("wallVariant leak");
                     if(!Properties.ofFullCopy(Blocks.NO_LOOT).effectiveDrops().equals("fixed:empty") || !Properties.ofFullCopy(Blocks.NO_LOOT).effectiveDescriptionId().equals("default"))throw new AssertionError("noLootTable copy");
@@ -112,6 +116,8 @@ class Neo2612BlockPropertyCopiesTest {
         val result=Neo2612ApiTypesPass(context,{config},{solver}).apply(source);assertTrue(result.errors.isEmpty(),result.errors.joinToString())
         val text=file.readText();StaticJavaParser.parse(text)
         assertTrue(text.contains("LegacyBlockPropertyCopies.ofFullCopy(qualifier(), selected())"),text)
+        assertTrue(text.contains("LegacyBlockPropertyCopies.ofFullCopy(Blocks.WHEAT)"),text)
+        assertTrue(text.contains("LegacyBlockPropertyCopies.ofFullCopy(Blocks.OTHER)"),text)
         assertTrue(text.contains("LegacyBlockPropertyCopies::ofLegacyCopy"),text)
         assertTrue(text.contains("Other.ofFullCopy(Blocks.WHEAT)"),text)
         propertyApi.writeText(properties(true).trimIndent());verify(source,api,"after")

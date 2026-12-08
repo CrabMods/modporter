@@ -625,6 +625,16 @@ internal class Neo2612GuiPose(
         return parameters in FLAT_SIGNATURES.getValue(call.nameAsString)
     }
 
+    private fun itemDraw(call: MethodCallExpr): Boolean {
+        if (call.nameAsString !in ITEM_DRAWS) return false
+        val parameters = runCatching {
+            val resolved = Neo2612Resolution.method(call, types)
+            if (resolved.declaringType().qualifiedName != GUI_GRAPHICS) return false
+            (0 until resolved.numberOfParams).joinToString(",") { resolved.getParam(it).type.describe().substringAfterLast('.') }
+        }.getOrNull() ?: return false
+        return parameters in ITEM_DRAWS.getValue(call.nameAsString)
+    }
+
     private fun usesAsGui(body: Node, name: String): Boolean = body.findAll(NameExpr::class.java).any { use ->
         use.nameAsString == name && (use.parentNode.orElse(null) as? MethodCallExpr)?.let { call ->
             call.scope.orElse(null) === use && (call.nameAsString == "pose" || call.nameAsString in FLAT_DRAWS)
@@ -1076,7 +1086,7 @@ internal class Neo2612GuiPose(
                 when {
                     z == 1.0 -> planar(operation) to null
                     z == 0.0 -> {
-                        val refusal = depthScaleScope(operation, allowText = false, explicitReceiver = explicitReceiver)
+                        val (refusal, _) = depthScaleScope(operation, allowText = false, allowItem = false, explicitReceiver = explicitReceiver)
                         if (refusal != null) null to "$where scales GUI depth by 0.0, which is neither 1, a positive constant nor the uniform x/y factor: $refusal"
                         else {
                             notes += ReportNote("GUI pose", "`$file:${line(operation)}` `$operation`: 2D scale over non-text flat GUI draws (no text shadow order to reverse)")
@@ -1084,15 +1094,27 @@ internal class Neo2612GuiPose(
                         }
                     }
                     z != null && z > 0.0 || uniform -> {
-                        val refusal = depthScaleScope(operation, allowText = true, explicitReceiver = explicitReceiver)
+                        val uniformConstant = z != null && z > 0.0 && numeric(operation.getArgument(0)) == z && numeric(operation.getArgument(1)) == z
+                        val (refusal, sawItem) = depthScaleScope(
+                            operation,
+                            allowText = true,
+                            allowItem = uniform || uniformConstant,
+                            explicitReceiver = explicitReceiver
+                        )
                         if (refusal != null) null to "$where scales GUI depth by `$depth`: $refusal"
                         else {
-                            notes += ReportNote("GUI pose", "`$file:${line(operation)}` `$operation`: 2D scale. Until the pose is popped only flat GUI quads " +
-                                "and glyphs are drawn, whose only depth is the 0.03 text-shadow offset (1.21.1 Font.java:36, :194-198, :216-221); " +
-                                if (uniform) "for a positive factor their order is unchanged. Platform: a non-positive run-time factor `$depth` would have " +
-                                    "put 1.21.1 text behind its own shadow; vanilla 26.1.2 moved its own uniform GUI scale to the 2D matrix the same way " +
-                                    "(SplashRenderer 1.21.1:30, 26.1.2:37)"
-                                else "the positive factor $z keeps their order")
+                            notes += if (sawItem) {
+                                ReportNote("GUI pose", "`$file:${line(operation)}` `$operation`: 2D scale. Until the pose is popped only items are drawn through the GUI " +
+                                    "graphics, whose 26.1.2 `GuiGraphicsExtractor#item` passes `new Matrix3x2f(this.pose)` to `GuiItemRenderState` (GuiGraphicsExtractor.java:850)" +
+                                    if (uniform) ". Platform: uniform scale `$depth` applies identically to the 2D item quad" else "")
+                            } else {
+                                ReportNote("GUI pose", "`$file:${line(operation)}` `$operation`: 2D scale. Until the pose is popped only flat GUI quads " +
+                                    "and glyphs are drawn, whose only depth is the 0.03 text-shadow offset (1.21.1 Font.java:36, :194-198, :216-221); " +
+                                    if (uniform) "for a positive factor their order is unchanged. Platform: a non-positive run-time factor `$depth` would have " +
+                                        "put 1.21.1 text behind its own shadow; vanilla 26.1.2 moved its own uniform GUI scale to the 2D matrix the same way " +
+                                        "(SplashRenderer 1.21.1:30, 26.1.2:37)"
+                                    else "the positive factor $z keeps their order")
+                            }
                             planar(operation) to null
                         }
                     }
@@ -1264,12 +1286,14 @@ internal class Neo2612GuiPose(
     private fun depthScaleScope(
         operation: MethodCallExpr,
         allowText: Boolean = true,
+        allowItem: Boolean = false,
         explicitReceiver: Pair<String, Set<String>>? = null
-    ): String? {
-        val statement = operation.parentNode.orElse(null) as? ExpressionStmt ?: return "its result is used as a value"
-        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return "it is not a statement of a block"
+    ): Pair<String?, Boolean> {
+        fun fail(reason: String) = reason to false
+        val statement = operation.parentNode.orElse(null) as? ExpressionStmt ?: return fail("its result is used as a value")
+        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return fail("it is not a statement of a block")
         val (graphics, aliases) = explicitReceiver ?: poseReceivers(operation)
-            ?: return "its receiver is neither a GUI graphics' pose nor a local holding it"
+            ?: return fail("its receiver is neither a GUI graphics' pose nor a local holding it")
         fun poseOperation(node: Statement): String? {
             val call = (node as? ExpressionStmt)?.expression as? MethodCallExpr ?: return null
             val scope = call.scope.orElse(null)
@@ -1286,7 +1310,7 @@ internal class Neo2612GuiPose(
             when (poseOperation(next)) {
                 "pushPose" -> depth++
                 "popPose" -> if (depth == 0) { end = i; break } else depth--
-                else -> if (count(next, "pushPose") != count(next, "popPose")) return "`$next` at line ${line(next)} pushes and pops the pose unevenly"
+                else -> if (count(next, "pushPose") != count(next, "popPose")) return fail("`$next` at line ${line(next)} pushes and pops the pose unevenly")
             }
         }
         val checkBlock: BlockStmt
@@ -1299,7 +1323,7 @@ internal class Neo2612GuiPose(
             val outerBlock = enclosingIf?.parentNode?.orElse(null) as? BlockStmt
             val outerIdx = outerBlock?.statements?.indexOfFirst { it === enclosingIf } ?: -1
             if (outerBlock == null || outerIdx < 0) {
-                return "the pose is not popped later in the same block, so the depth factor outlives the proof"
+                return fail("the pose is not popped later in the same block, so the depth factor outlives the proof")
             }
             var outerEnd = -1
             for (i in outerIdx + 1 until outerBlock.statements.size) {
@@ -1307,31 +1331,36 @@ internal class Neo2612GuiPose(
                 when (poseOperation(next)) {
                     "pushPose" -> depth++
                     "popPose" -> if (depth == 0) { outerEnd = i; break } else depth--
-                    else -> if (count(next, "pushPose") != count(next, "popPose")) return "`$next` at line ${line(next)} pushes and pops the pose unevenly"
+                    else -> if (count(next, "pushPose") != count(next, "popPose")) return fail("`$next` at line ${line(next)} pushes and pops the pose unevenly")
                 }
             }
-            if (outerEnd < 0) return "the pose is not popped later in the same block, so the depth factor outlives the proof"
+            if (outerEnd < 0) return fail("the pose is not popped later in the same block, so the depth factor outlives the proof")
             checkBlock = outerBlock
             scope = block.statements.subList(index + 1, block.statements.size).toList() +
                 outerBlock.statements.subList(outerIdx + 1, outerEnd).toList()
         }
         val exit = exits(scope, checkBlock).firstOrNull()
-        if (exit != null) return "the scope may be left early (`$exit`) with the depth factor in place"
+        if (exit != null) return fail("the scope may be left early (`$exit`) with the depth factor in place")
+        var sawFlat = false
+        var sawItem = false
         for (next in scope) for (use in next.findAll(NameExpr::class.java).filter { it.nameAsString == graphics }) {
-            if (deferred(use, next)) return "`${use.parentNode.orElse(use)}` at line ${line(use)} defers a GUI draw into a lambda or class"
+            if (deferred(use, next)) return fail("`${use.parentNode.orElse(use)}` at line ${line(use)} defers a GUI draw into a lambda or class")
             val parent = use.parentNode.orElse(null)
             when {
                 parent is MethodCallExpr && parent.scope.orElse(null) === use && parent.nameAsString == "pose" && parent.arguments.isEmpty() -> Unit
-                parent is MethodCallExpr && parent.scope.orElse(null) === use && (parent.nameAsString in QUERIES || flatDraw(parent, allowText)) -> Unit
+                parent is MethodCallExpr && parent.scope.orElse(null) === use && parent.nameAsString in QUERIES -> Unit
+                parent is MethodCallExpr && parent.scope.orElse(null) === use && flatDraw(parent, allowText) -> sawFlat = true
+                allowItem && parent is MethodCallExpr && parent.scope.orElse(null) === use && itemDraw(parent) -> sawItem = true
                 !allowText && parent is MethodCallExpr && parent.scope.orElse(null) === use &&
                     parent.nameAsString == "setColor" && parent.arguments.size == 4 && parent.arguments.all(::isOneConst) -> Unit
                 parent is MethodCallExpr && parent.scope.orElse(null) === use ->
-                    return "`$parent` at line ${line(parent)} draws under the depth factor with depth of its own (items, explicit render types, z or blitOffset arguments)"
-                parent is MethodCallExpr -> helperRefusal(parent, parent.arguments.indexOfFirst { it === use }, 0, mutableSetOf())?.let { return "$it (line ${line(parent)})" }
-                else -> return "`$parent` at line ${line(use)} uses the GUI graphics beyond flat draws"
+                    return fail("`$parent` at line ${line(parent)} draws under the depth factor with depth of its own (items, explicit render types, z or blitOffset arguments)")
+                parent is MethodCallExpr -> helperRefusal(parent, parent.arguments.indexOfFirst { it === use }, 0, mutableSetOf())?.let { return fail("$it (line ${line(parent)})") }
+                else -> return fail("`$parent` at line ${line(use)} uses the GUI graphics beyond flat draws")
             }
         }
-        return null
+        if (sawFlat && sawItem) return fail("mixes items with flat GUI draws under the depth factor")
+        return null to sawItem
     }
 
     /**
