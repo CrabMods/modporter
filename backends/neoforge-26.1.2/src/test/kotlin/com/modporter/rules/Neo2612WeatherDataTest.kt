@@ -98,6 +98,49 @@ class Neo2612WeatherDataTest {
         assertTrue(fixture.mixins.registered(fixture.root).isEmpty())
     }
 
+    @Test fun `intersection bounded generic helper inside enum lambda resolves level weather cleanly`() {
+        val fixture = fixture(
+            "enum-intersection-weather",
+            mapOf("example/GolemRules.java" to """
+                package example;
+                import java.util.function.Predicate;
+                public enum GolemRules {
+                    THUNDER(e -> e.asMob().level().isThundering());
+                    private final Predicate<IHelper> predicate;
+                    GolemRules(Predicate<IHelper> predicate) { this.predicate = predicate; }
+                }
+            """,
+            "example/IHelper.java" to """
+                package example;
+                public interface IHelper {
+                    <T extends net.minecraft.world.entity.Mob & IHelper> T asMob();
+                }
+            """),
+            apiExtra = mapOf(
+                "net/minecraft/world/level/Level.java" to """
+                    package net.minecraft.world.level;
+                    public class Level {
+                        public net.minecraft.world.level.storage.LevelData getLevelData() { return null; }
+                        public boolean isThundering() { return false; }
+                    }
+                """,
+                "net/minecraft/world/entity/Entity.java" to """
+                    package net.minecraft.world.entity;
+                    public class Entity {
+                        public net.minecraft.world.level.Level level() { return null; }
+                    }
+                """,
+                "net/minecraft/world/entity/Mob.java" to """
+                    package net.minecraft.world.entity;
+                    public class Mob extends Entity {}
+                """
+            )
+        )
+        assertTrue(fixture.rule.plan(fixture.units.first()).isEmpty())
+        assertTrue(fixture.rule.generated().isEmpty())
+        assertTrue(fixture.mixins.registered(fixture.root).isEmpty())
+    }
+
     @Test fun `sunflower calls keep receiver nodes and left to right argument order`() {
         val fixture = fixture("sunflower", mapOf("example/SunflowerPot.java" to """
             package example;

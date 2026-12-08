@@ -4,6 +4,9 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.ConstructorDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.InitializerDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.expr.*
@@ -712,6 +715,11 @@ class Neo2612Datagen {
         methodsByName = null
         callbackLookupCache.clear()
         callbackLookupFullCache.clear()
+        promotableFields.clear()
+        promotableByDeclSite.clear()
+        activePromotedFields.clear()
+        keptPromotedFields.clear()
+        fieldSeeds.clear()
         val deferred = Neo2612DeferredAdvancements(project, units, types).also { it.analyze() }
         deferrals = deferred
         // Advancement icons built as ItemStacks become ItemStackTemplates from the source where their flow is proven.
@@ -745,6 +753,7 @@ class Neo2612Datagen {
         if (deferred.any) advancementRecorder = true
         // A library's tag-ingredient carriers defer their tag to the readers that bring a data run's lookup.
         if (ClientContracts.isLibrary(project)) carriers = Neo2612LookupCarriers(units, types).also { it.analyze() }
+        preparePromotableFields(project, units, types)
         fun markOne(method: MethodDeclaration, fullContext: Boolean): Boolean {
             if (fullContext) datagenStacks?.requireMethod(method)
             if (provider(method) || providedLookup(method) != null) return false
@@ -770,7 +779,9 @@ class Neo2612Datagen {
             if (call.nameAsString !in setOf("of", "shaped", "shapeless", "smelting", "generic", "fromValues", "smithingTrim")) continue
             if (!mayBelongTo(call, lookupOwners)) continue
             if (builders.tagLookup(call) != null) continue
-            val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+            val promoField = if (method == null) enclosingPromotedField(call) else null
+            if (method == null && promoField == null) continue
             val owner = try { declaringOwner(call) } catch (failure: RuntimeException) {
                 // A static receiver named by a type that resolves nowhere cannot be a lookup owner, which all resolve.
                 if (unresolvedStaticScope(call)) continue else throw failure
@@ -786,6 +797,18 @@ class Neo2612Datagen {
                     Neo2612Resolution.type(call.getArgument(0), sourceTypes).describe().startsWith("net.minecraft.tags.TagKey<")
             val fullContext = (owner == "net.minecraft.data.recipes.SimpleCookingRecipeBuilder" || owner == smithingTrimBuilder) && requires
             if (!requires || callbackLookup(call, fullContext) != null || deferred.covers(call) || carriers?.covers(call) == true) continue
+            if (method == null) {
+                if (fullContext || call.nameAsString == "fromValues" || (owner == "net.minecraft.world.item.crafting.Ingredient" && inWorldSite(call, deferred))) continue
+                val pf = promoField!!
+                fieldSeeds += call to pf.key
+                activePromotedFields += pf.key
+                for (read in pf.reads) {
+                    if (callbackLookup(read) != null) continue
+                    val enclosing = read.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+                    mark(enclosing, false)
+                }
+                continue
+            }
             if (call.nameAsString == "fromValues" && jeiRuntime(method, units) == null) continue
             if (owner == "net.minecraft.world.item.crafting.Ingredient" && inWorldSite(call, deferred)) continue
             if (owner == "net.minecraft.world.item.crafting.Ingredient" && jeiRuntime(method, units) == null) {
@@ -850,6 +873,16 @@ class Neo2612Datagen {
                 // Initializers outside a recipe provider are no data-run context; the data-run proof below reports them.
                 if (parent == null) {
                     if (target.qualifiedSignature in needsRegistries && datagenStacks?.requireConstructor(call) == true) changed = true
+                    if (target.qualifiedSignature !in needsRegistries) {
+                        enclosingPromotedField(call)?.let { pf ->
+                            if (activePromotedFields.add(pf.key)) changed = true
+                            for (read in pf.reads) {
+                                if (callbackLookup(read) != null) continue
+                                val enclosing = read.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+                                if (mark(enclosing, false)) changed = true
+                            }
+                        }
+                    }
                     continue
                 }
                 if (jeiRuntime(parent, units) == null) {
@@ -964,6 +997,20 @@ class Neo2612Datagen {
 
     /** Lookup-requiring factory calls outside provider callbacks, with the method holding them. */
     private val seeds = mutableListOf<Pair<Expression, MethodDeclaration>>()
+    private class PromotedField(
+        val key: String,
+        val ownerQname: String,
+        val declSiteKey: String,
+        val helperName: String,
+        val paramName: String,
+        val reads: List<Expression>,
+        val readSiteKeys: Set<String>
+    )
+    private val promotableFields = linkedMapOf<String, PromotedField>()
+    private val promotableByDeclSite = linkedMapOf<String, PromotedField>()
+    private val activePromotedFields = linkedSetOf<String>()
+    private val keptPromotedFields = linkedSetOf<String>()
+    private val fieldSeeds = mutableListOf<Pair<Expression, String>>()
     private var datagenStacks: Neo2612DatagenStacks? = null
     private var bootstrapStackSites = emptyMap<String, String>()
     private var bootstrapStacksUsed = false
@@ -1222,7 +1269,8 @@ class Neo2612Datagen {
         fun dataRun(node: Expression): Boolean {
             if (datagenStacks?.constructorContext(node) != null) return true
             if (runCatching { callbackLookup(node) }.getOrNull() != null) return true
-            val parent = node.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return initializerLookup(node) != null
+            val parent = node.findAncestor(MethodDeclaration::class.java).orElse(null)
+                ?: return initializerLookup(node) != null || (enclosingPromotedField(node)?.key in keptPromotedFields)
             if (runCatching { provider(parent) || providedLookup(parent) != null }.getOrDefault(false)) return true
             return runCatching { parent.resolve().qualifiedSignature }.getOrNull() in kept
         }
@@ -1287,6 +1335,14 @@ class Neo2612Datagen {
                     val sites = references.getValue(signature)
                     if (sites.isNotEmpty() && sites.all { accepted(it) }) { kept += families.getValue(signature); grown = true }
                 }
+                for (fieldKey in activePromotedFields) {
+                    if (fieldKey in keptPromotedFields) continue
+                    val pf = promotableFields.getValue(fieldKey)
+                    if (pf.reads.all { accepted(it) }) {
+                        keptPromotedFields += fieldKey
+                        grown = true
+                    }
+                }
             } while (grown)
             for (signature in needsLookup.keys) {
                 if (signature in kept) continue
@@ -1330,6 +1386,12 @@ class Neo2612Datagen {
                 } ?: "nothing in the project calls it"
             softErrors += "Item lookup needed outside the data run at ${siteKey(call)} in $signature: the data run does not reach this method " +
                 "($reach), so it takes no data-run lookup and keeps its signature; it needs a runtime transport: $call"
+        }
+        for ((call, fieldKey) in fieldSeeds) {
+            if (fieldKey in keptPromotedFields) continue
+            skippedSites += siteKey(call)
+            softErrors += "Item lookup needed outside the data run at ${siteKey(call)} in static field $fieldKey: " +
+                "at least one read runs outside the data run, so the static field cannot be promoted into the data run; it needs a runtime transport: $call"
         }
         for (signature in kept) {
             val method = candidateDeclarations[signature] ?: continue
@@ -1959,7 +2021,8 @@ class Neo2612Datagen {
             val parent = call.findAncestor(MethodDeclaration::class.java).orElse(null)
             val initializer = if (parent == null) initializerLookup(call) else null
             val constructorContext = datagenStacks?.constructorContext(call)
-            fun lookupFor(): String? = runtimeSites[siteKey(call)] ?: constructorContext?.let { "$it.lookupOrThrow(net.minecraft.core.registries.Registries.ITEM)" } ?: callbackLookup(call) ?: parent?.let { lookup(it) } ?: initializer
+            val keptFieldParam = if (parent == null) keptFieldParam(call) else null
+            fun lookupFor(): String? = runtimeSites[siteKey(call)] ?: constructorContext?.let { "$it.lookupOrThrow(net.minecraft.core.registries.Registries.ITEM)" } ?: callbackLookup(call) ?: parent?.let { lookup(it) } ?: initializer ?: keptFieldParam
             if (crossing) {
                 // A library-boundary read passes the caller's data-run lookup first (the one-parameter accessor overload, or the
                 // member's new first parameter); without one it fails closed.
@@ -1972,7 +2035,7 @@ class Neo2612Datagen {
                 actions += { call.arguments.addFirst(StaticJavaParser.parseExpression(registry)) }
                 continue
             }
-            if (parent == null && initializer == null && constructorContext == null && !call.findAncestor(LambdaExpr::class.java).isPresent) continue
+            if (parent == null && initializer == null && constructorContext == null && keptFieldParam == null && !call.findAncestor(LambdaExpr::class.java).isPresent) continue
             val resolved = methodOf(call)
             // Only platform factories may fall back to their static owner; source helpers need their exact signature.
             val owner = resolved?.declaringType()?.qualifiedName ?: declaringOwner(call).also { fallback ->
@@ -2018,6 +2081,7 @@ class Neo2612Datagen {
             }
         }
         planReferenceLambdas(unit, actions)
+        planPromotedFieldRewrites(unit, actions)
         planRecipeIds(project, unit, actions)
         val defaultsHelper = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyDatagenDefaults"
         actions += datagenStacks?.plan(unit, defaultsHelper, ::registryContext).orEmpty()
@@ -2530,5 +2594,191 @@ class Neo2612Datagen {
             }
         }
         bootstrapStackSites = result
+    }
+
+    private fun preparePromotableFields(project: Path, units: List<CompilationUnit>, types: TypeSolver) {
+        val library = ClientContracts.isLibrary(project)
+        data class Candidate(
+            val key: String,
+            val owner: ClassOrInterfaceDeclaration,
+            val ownerQname: String,
+            val declaration: com.github.javaparser.ast.body.FieldDeclaration,
+            val variable: com.github.javaparser.ast.body.VariableDeclarator,
+            val initializer: Expression
+        )
+        val candidates = linkedMapOf<String, Candidate>()
+        for (unit in units) for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.isInterface || cls.isLocalClassDeclaration) continue
+            val ownerQname = cls.fullyQualifiedName.orElse(null) ?: continue
+            for (field in cls.fields) {
+                if (!field.isStatic || field.variables.size != 1) continue
+                if (library && (field.isPublic || field.isProtected)) continue
+                val variable = field.getVariable(0)
+                val initializer = variable.initializer.orElse(null) ?: continue
+                if (runCatching { variable.type.resolve() }.isFailure) continue
+                val key = "$ownerQname.${variable.nameAsString}"
+                candidates[key] = Candidate(key, cls, ownerQname, field, variable, initializer)
+            }
+        }
+        if (candidates.isEmpty()) return
+        val candidateNames = candidates.values.map { it.variable.nameAsString }.toSet()
+        val reads = linkedMapOf<String, MutableList<Expression>>()
+        val invalid = HashSet<String>()
+        fun inspectRef(expr: Expression, name: String) {
+            if (name !in candidateNames) return
+            val resolved = runCatching {
+                when (expr) {
+                    is NameExpr -> expr.resolve()
+                    is FieldAccessExpr -> Neo2612Resolution.field(expr, types)
+                    else -> null
+                }
+            }.getOrNull() ?: return
+            if (!resolved.isField) return
+            val fieldDecl = resolved.asField()
+            val key = "${fieldDecl.declaringType().qualifiedName}.${fieldDecl.name}"
+            val candidate = candidates[key] ?: return
+            if (expr === candidate.initializer || candidate.initializer.isAncestorOf(expr)) {
+                invalid += key
+                return
+            }
+            val parent = expr.parentNode.orElse(null)
+            val mutated = (parent is AssignExpr && parent.target === expr) ||
+                (parent is UnaryExpr && parent.expression === expr && parent.operator in listOf(
+                    UnaryExpr.Operator.PREFIX_INCREMENT,
+                    UnaryExpr.Operator.PREFIX_DECREMENT,
+                    UnaryExpr.Operator.POSTFIX_INCREMENT,
+                    UnaryExpr.Operator.POSTFIX_DECREMENT
+                ))
+            if (mutated || expr.findAncestor(MethodDeclaration::class.java).isEmpty) {
+                invalid += key
+                return
+            }
+            reads.getOrPut(key) { mutableListOf() } += expr
+        }
+        for (unit in units) {
+            for (nameExpr in unit.findAll(NameExpr::class.java)) {
+                val parent = nameExpr.parentNode.orElse(null)
+                if (parent is FieldAccessExpr && parent.scope !== nameExpr) continue
+                inspectRef(nameExpr, nameExpr.nameAsString)
+            }
+            for (fieldAccess in unit.findAll(FieldAccessExpr::class.java)) {
+                inspectRef(fieldAccess, fieldAccess.nameAsString)
+            }
+        }
+        for ((key, candidate) in candidates) {
+            if (key in invalid) continue
+            val fieldReads = reads[key].orEmpty()
+            if (fieldReads.isEmpty()) continue
+            val existingMethodNames = runCatching { candidate.owner.resolve().allMethods.map { it.name }.toSet() }
+                .getOrDefault(candidate.owner.methods.map { it.nameAsString }.toSet())
+            var helperName = "modporterField_${candidate.variable.nameAsString}"
+            var helperIdx = 0
+            while (helperName in existingMethodNames) helperName = "modporterField_${candidate.variable.nameAsString}${++helperIdx}"
+            val usedNames = candidate.initializer.findAll(SimpleName::class.java).map { it.identifier }.toSet()
+            var paramName = "modporterItems"
+            var paramIdx = 0
+            while (paramName in usedNames) paramName = "modporterItems${++paramIdx}"
+            val declKey = siteKey(candidate.declaration)
+            val promo = PromotedField(
+                key = key,
+                ownerQname = candidate.ownerQname,
+                declSiteKey = declKey,
+                helperName = helperName,
+                paramName = paramName,
+                reads = fieldReads,
+                readSiteKeys = fieldReads.map { siteKey(it) }.toSet()
+            )
+            promotableFields[key] = promo
+            promotableByDeclSite[declKey] = promo
+        }
+    }
+
+    private fun enclosingPromotedField(node: com.github.javaparser.ast.Node): PromotedField? {
+        var child: com.github.javaparser.ast.Node = node
+        var current = node.parentNode.orElse(null)
+        while (current != null) {
+            when (current) {
+                is MethodDeclaration, is ConstructorDeclaration, is InitializerDeclaration -> return null
+                is ObjectCreationExpr -> if (current.anonymousClassBody.orElse(null)?.any { it === child } == true) return null
+                is FieldDeclaration -> {
+                    if (!current.isStatic || current.variables.size != 1) return null
+                    val init = current.getVariable(0).initializer.orElse(null) ?: return null
+                    if (node !== init && !init.isAncestorOf(node)) return null
+                    return promotableByDeclSite[siteKey(current)]
+                }
+            }
+            child = current
+            current = current.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun keptFieldParam(node: com.github.javaparser.ast.Node): String? =
+        enclosingPromotedField(node)?.takeIf { it.key in keptPromotedFields }?.paramName
+
+    private fun planPromotedFieldRewrites(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        if (keptPromotedFields.isEmpty()) return
+        val keptByRead = mutableMapOf<String, PromotedField>()
+        val keptByDecl = mutableMapOf<String, PromotedField>()
+        for (key in keptPromotedFields) {
+            val pf = promotableFields.getValue(key)
+            pf.readSiteKeys.forEach { keptByRead[it] = pf }
+            keptByDecl[pf.declSiteKey] = pf
+        }
+        fun enclosingHasOwner(node: com.github.javaparser.ast.Node, ownerQname: String): Boolean {
+            var cur: com.github.javaparser.ast.Node? = node
+            while (cur != null) {
+                if (cur is com.github.javaparser.ast.body.TypeDeclaration<*> && cur.fullyQualifiedName.orElse(null) == ownerQname) return true
+                cur = cur.parentNode.orElse(null)
+            }
+            return false
+        }
+        val rewriteReads = mutableListOf<Pair<Expression, PromotedField>>()
+        for (nameExpr in unit.findAll(NameExpr::class.java)) {
+            val parent = nameExpr.parentNode.orElse(null)
+            if (parent is FieldAccessExpr && parent.scope !== nameExpr) continue
+            keptByRead[siteKey(nameExpr)]?.let { rewriteReads += nameExpr to it }
+        }
+        for (fieldAccess in unit.findAll(FieldAccessExpr::class.java)) {
+            keptByRead[siteKey(fieldAccess)]?.let { rewriteReads += fieldAccess to it }
+        }
+        for ((expr, pf) in rewriteReads) {
+            val parent = expr.findAncestor(MethodDeclaration::class.java).orElse(null)
+            val registry = callbackLookup(expr) ?: parent?.let { lookup(it) } ?: initializerLookup(expr)
+                ?: throw IllegalArgumentException("Promoted datagen field read has no lookup in its context: $expr")
+            actions += {
+                val scope: Expression? = when {
+                    expr is FieldAccessExpr -> expr.scope.clone()
+                    enclosingHasOwner(expr, pf.ownerQname) -> null
+                    else -> StaticJavaParser.parseExpression(pf.ownerQname)
+                }
+                val replacement = MethodCallExpr(scope, pf.helperName).addArgument(StaticJavaParser.parseExpression(registry))
+                check(expr.replace(replacement))
+            }
+        }
+        for (field in unit.findAll(FieldDeclaration::class.java)) {
+            val pf = keptByDecl[siteKey(field)] ?: continue
+            actions += {
+                val variable = field.getVariable(0)
+                val initializer = variable.initializer.orElseThrow()
+                val method = MethodDeclaration()
+                field.modifiers.filter { it.keyword != com.github.javaparser.ast.Modifier.Keyword.FINAL }
+                    .forEach { method.addModifier(it.keyword) }
+                method.setType(variable.type.clone())
+                method.setName(pf.helperName)
+                method.addParameter(
+                    StaticJavaParser.parseType("net.minecraft.core.HolderGetter<net.minecraft.world.item.Item>"),
+                    pf.paramName
+                )
+                val placeholder = NullLiteralExpr()
+                method.setBody(com.github.javaparser.ast.stmt.BlockStmt(com.github.javaparser.ast.NodeList.nodeList<com.github.javaparser.ast.stmt.Statement>(
+                    com.github.javaparser.ast.stmt.ReturnStmt(placeholder)
+                )))
+                field.comment.ifPresent { method.setComment(it.clone()) }
+                field.annotations.forEach { method.addAnnotation(it.clone()) }
+                check(placeholder.replace(initializer))
+                check(field.replace(method))
+            }
+        }
     }
 }

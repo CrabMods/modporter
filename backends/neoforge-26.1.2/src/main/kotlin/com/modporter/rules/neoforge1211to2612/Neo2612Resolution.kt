@@ -77,10 +77,19 @@ internal object Neo2612Resolution {
                 val method = lambdaChainCandidates(expression, receiver, types).singleOrNull() ?: return null
                 val result = receiver.asReferenceType().useThisTypeParametersOnTheGivenType(method.returnType)
                 val bound = inferMethodTypeVariables(method, receiver, expression, result, types) ?: result
-                bound.takeIf { it.isReferenceType }
+                if (bound.isReferenceType) bound else methodTypeVariableUpperBound(bound)
             }
             else -> null
         }
+    }
+
+    private fun methodTypeVariableUpperBound(type: ResolvedType): ResolvedType? {
+        if (!type.isTypeVariable) return null
+        val first = type.asTypeParameter().bounds.firstOrNull { it.isExtends }?.type ?: return null
+        if (!first.isReferenceType || leaksInference(first)) return null
+        val reference = first.asReferenceType()
+        if (reference.qualifiedName == "java.lang.Object") return null
+        return reference.typeDeclaration.orElse(null)?.let { ReferenceTypeImpl(it) }
     }
 
     /**

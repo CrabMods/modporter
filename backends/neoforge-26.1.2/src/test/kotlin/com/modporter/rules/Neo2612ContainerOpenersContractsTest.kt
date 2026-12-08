@@ -247,4 +247,43 @@ class Neo2612ContainerOpenersContractsTest {
         assertTrue(planner.generated().isEmpty())
     }
 
+    @Test fun `effectively final non-final field initializer counter migrates while reassigned non-final refuses`() {
+        val effectivelyFinalSource = """
+            package example;
+            public class CabinetEntity {
+                private net.minecraft.world.level.block.entity.ContainerOpenersCounter counter =
+                    new net.minecraft.world.level.block.entity.ContainerOpenersCounter() {
+                        protected void onOpen(net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos,
+                                net.minecraft.world.level.block.state.BlockState state) {}
+                        protected void onClose(net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos,
+                                net.minecraft.world.level.block.state.BlockState state) {}
+                        protected void openerCountChanged(net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos,
+                                net.minecraft.world.level.block.state.BlockState state, int before, int after) {}
+                        protected boolean isOwnContainer(net.minecraft.world.entity.player.Player player) { return true; }
+                    };
+                void start(net.minecraft.world.entity.player.Player player, net.minecraft.world.level.Level level,
+                        net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state) {
+                    this.counter.incrementOpeners(player, level, pos, state);
+                }
+            }
+        """
+        val fixture = blockMigrationFixture(temp, "effectively-final", mapOf("example/CabinetEntity.java" to effectivelyFinalSource))
+        val unit = fixture.units.single()
+        val planner = Neo2612ContainerOpenersContracts(fixture.root, fixture.units, fixture.solver)
+        fixture.units.forEach { planner.plan(it).forEach { action -> action() } }
+        applyReprints(unit, planner.reprints(unit))
+        val printed = fixture.printed().single()
+        assertContains(printed, "com.modporter.generated.example.v2612.container.LegacyContainerOpenersCounter() {")
+        assertContains(printed, "com.modporter.generated.example.v2612.container.LegacyContainerOpenersCounter.incrementOpeners(this.counter, player, level, pos, state)")
+
+        val reassignedSource = effectivelyFinalSource.replace(
+            "this.counter.incrementOpeners(player, level, pos, state);",
+            "this.counter = null; this.counter.incrementOpeners(player, level, pos, state);"
+        )
+        val bad = blockMigrationFixture(temp, "reassigned", mapOf("example/CabinetEntity.java" to reassignedSource))
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612ContainerOpenersContracts(bad.root, bad.units, bad.solver)
+        }
+    }
+
 }

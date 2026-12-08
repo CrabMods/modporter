@@ -916,6 +916,50 @@ class Neo2612DependencyPolicyTest {
         assertTrue(run(unrecorded, module("com.example:unknown-mod:1.0", unknown)).errors.any { it.contains("No NeoForge 26.1.2 decision is recorded for com.example:unknown-mod") })
     }
 
+    @Test fun `local variable coordinate bindings drop unavailable integrations and pin shared coordinates idempotently`() {
+        val dropped = project(
+            "local-drop",
+            """
+                |    def ctDep = "com.blamejared.crafttweaker:CraftTweaker-neoforge-${'$'}{ct_mc}:${'$'}{ct_ver}"
+                |    compileOnly ctDep
+                |    runtimeOnly ctDep
+            """.trimMargin(),
+            properties = "minecraft_version=1.21.1\nneo_version=21.1.228\nct_mc=1.21\nct_ver=21.0.3\n"
+        )
+        val tweaker = jar("ct-local", "crafttweaker", "com.blamejared.crafttweaker.api.CraftTweakerAPI")
+        val dropResult = run(dropped, module("com.blamejared.crafttweaker:CraftTweaker-neoforge-1.21:21.0.3", tweaker))
+        assertTrue(dropResult.errors.isEmpty(), dropResult.errors.joinToString())
+        val droppedBuild = dropped.resolve("build.gradle").readText()
+        assertFalse(droppedBuild.contains("ctDep"), droppedBuild)
+        assertFalse(droppedBuild.contains("CraftTweaker"), droppedBuild)
+        assertEquals(droppedBuild, repeatDependencies(dropped))
+
+        val pinned = project(
+            "local-pin",
+            """
+                |    def jeiMain = "mezz.jei:jei-${'$'}{jei_mc}-neoforge:${'$'}{jei_ver}"
+                |    compileOnly jeiMain
+                |    runtimeOnly jeiMain
+                |    val jeiApi = "mezz.jei:jei-${'$'}{jei_mc}-common-api:${'$'}{jei_ver}"
+                |    compileOnly(jeiApi)
+                |    final String literalDep = "com.github.glitchfiend:TerraBlender-neoforge:4.1.0.8"
+                |    implementation literalDep
+            """.trimMargin(),
+            properties = "minecraft_version=1.21.1\nneo_version=21.1.228\njei_mc=1.21\njei_ver=19.0.0\n"
+        )
+        val pinResult = run(pinned)
+        assertTrue(pinResult.errors.isEmpty(), pinResult.errors.joinToString())
+        val pinnedBuild = pinned.resolve("build.gradle").readText()
+        val pinnedProps = pinned.resolve("gradle.properties").readText()
+        assertFalse(pinnedBuild.contains("jeiMain"), pinnedBuild)
+        assertTrue(pinnedBuild.contains("compileOnly \"mezz.jei:jei-\${jei_mc}-neoforge:\${jei_ver}\""), pinnedBuild)
+        assertTrue(pinnedBuild.contains("runtimeOnly(\"mezz.jei:jei-\${jei_mc}-neoforge:\${jei_ver}\") { exclude(group: \"net.mezzdev.config\", module: \"mezz_config-26.1.2-neoforge\") }"), pinnedBuild)
+        assertTrue(pinnedBuild.contains("val jeiApi = \"mezz.jei:jei-\${jei_mc}-common-api:\${jei_ver}\""), pinnedBuild)
+        assertTrue(pinnedBuild.contains("final String literalDep = \"com.github.glitchfiend:TerraBlender-neoforge:26.1.2-26.1.2.0.3\""), pinnedBuild)
+        assertTrue(pinnedProps.contains("jei_mc=26.1.2") && pinnedProps.contains("jei_ver=29.53.0.115"), pinnedProps)
+        assertEquals(pinnedBuild, repeatDependencies(pinned))
+    }
+
     @Test fun `Gradle version ordering and ranges`() {
         assertTrue(GradleVersions.inRange("1.0.7-mc26.1-16", "[1.0,2.0)"))
         assertTrue(GradleVersions.inRange("26.1.2-1.3.5-neoforge", "[1.21.1-1.1.25-neoforge,)"))

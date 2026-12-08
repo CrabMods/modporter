@@ -39,7 +39,8 @@ internal class Neo2612ContainerOpenersContracts(
             val owner = field.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
             if (!owned(field, owner)) continue
 
-            val assignments = owner.findAll(AssignExpr::class.java).filter { owned(it, owner) && fieldReference(it.target, field, owner) }
+            val allAssignments = owner.findAll(AssignExpr::class.java).filter { fieldReference(it.target, field, owner) }
+            val assignments = allAssignments.filter { owned(it, owner) }
             val initializer = field.initializer.orElse(null)
             val creations = buildList {
                 if (initializer is ObjectCreationExpr) add(initializer)
@@ -55,11 +56,12 @@ internal class Neo2612ContainerOpenersContracts(
             }
             if (sourceCreations.isEmpty()) continue
 
-            require(declaration.isPrivate && declaration.isFinal && declaration.variables.size == 1) {
+            require(declaration.isPrivate && declaration.variables.size == 1 &&
+                (declaration.isFinal || (initializer is ObjectCreationExpr && allAssignments.isEmpty()))) {
                 "Legacy ContainerOpenersCounter must be one private final field: ${field.nameAsString}"
             }
-            val fromFieldInit = initializer is ObjectCreationExpr && assignments.isEmpty()
-            val fromCtorAssign = initializer == null && assignments.size == 1
+            val fromFieldInit = initializer is ObjectCreationExpr && allAssignments.isEmpty()
+            val fromCtorAssign = initializer == null && assignments.size == 1 && allAssignments.size == 1
             require((fromFieldInit || fromCtorAssign) && sourceCreations.size == 1 && creations.size == 1) {
                 "Legacy ContainerOpenersCounter needs one constructor or field-initializer allocation and no reassignment: ${field.nameAsString}"
             }

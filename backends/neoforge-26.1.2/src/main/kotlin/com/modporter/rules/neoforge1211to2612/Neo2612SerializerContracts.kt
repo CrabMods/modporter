@@ -174,17 +174,21 @@ class Neo2612SerializerContracts(private val project: Path, units: List<Compilat
             require(stored != null) { "Custom serializer construction needs a directly registered source factory: $site" }
             val variable = stored.variable
             val holder = variable.type as? ClassOrInterfaceType
-            require(holder != null && holder.resolve().asReferenceType().qualifiedName == "net.neoforged.neoforge.registries.DeferredHolder" && holder.typeArguments.orElseThrow().size == 2) {
+            val holderQualified = holder?.let { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() }
+            val holderArguments = holder?.typeArguments?.orElse(null)
+            val deferredHolder = holderQualified == "net.neoforged.neoforge.registries.DeferredHolder" && holderArguments?.size == 2
+            val supplierHolder = holderQualified == "java.util.function.Supplier" && holderArguments?.size == 1
+            require(deferredHolder || supplierHolder) {
                 "Custom serializer holder needs an explicit source result type: $variable"
             }
             val holderType = requireNotNull(holder)
-            val resultType = holderType.typeArguments.orElseThrow()[1] as? ClassOrInterfaceType
+            val resultType = (if (deferredHolder) holderArguments!![1] else holderArguments!![0]) as? ClassOrInterfaceType
             // The holder may name the constructed class or any hierarchy class it extends (a source or legacy base), or
             // the SDK type itself, which the native record already is.
             val resolvedResult = resultType?.resolve()?.asReferenceType()
             val sdkResult = resolvedResult?.qualifiedName == sdk
             require(resolvedResult != null && (sdkResult || resolvedResult.qualifiedName in chain(member)) &&
-                holderType.typeArguments.orElseThrow()[0].resolve().asReferenceType().qualifiedName == sdk) {
+                (!deferredHolder || holderArguments!![0].resolve().asReferenceType().qualifiedName == sdk)) {
                 "Custom serializer holder does not preserve the source registry bound: $variable"
             }
             // A parameter's declared supplier type fixes the holder's result type; only the SDK type needs no change there.
@@ -209,7 +213,7 @@ class Neo2612SerializerContracts(private val project: Path, units: List<Compilat
                 val recipe = (listOf(resolvedResult) + resolvedResult.allAncestors).first { it.qualifiedName == sdk }.typeParametersValues().single().describe()
                 val native = StaticJavaParser.parseClassOrInterfaceType(sdk)
                 native.setTypeArguments(StaticJavaParser.parseType(recipe))
-                projected.typeArguments.orElseThrow()[1] = native
+                projected.typeArguments.orElseThrow()[if (deferredHolder) 1 else 0] = native
             }
             val constructedGeneric = member.type.typeParameters.isNonEmpty
             // A constructor reference has no type arguments of its own: only a holder naming the class supplies them.

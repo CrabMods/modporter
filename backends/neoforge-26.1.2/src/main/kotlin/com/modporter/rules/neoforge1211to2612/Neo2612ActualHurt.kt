@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -41,15 +42,18 @@ internal class Neo2612ActualHurt(
     private val types: TypeSolver,
     private val mixins: Neo2612GeneratedMixins
 ) {
+    private data class FullBody(
+        val containerExpression: MethodCallExpr,
+        val captureBlock: BlockStmt,
+        val captureAfter: Statement
+    )
     private data class Plan(
         val method: MethodDeclaration,
         val owner: ClassOrInterfaceDeclaration,
         val levelName: String,
         val invulnerabilityCalls: List<MethodCallExpr>,
         val forwardedCalls: MutableList<MethodCallExpr> = mutableListOf(),
-        val containerExpression: MethodCallExpr,
-        val captureBlock: BlockStmt,
-        val captureAfter: Statement
+        val fullBody: FullBody? = null
     )
 
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
@@ -94,16 +98,12 @@ internal class Neo2612ActualHurt(
                 method.typeParameters.isEmpty() && method.thrownExceptions.isEmpty() && !method.receiverParameter.isPresent) {
                 "Legacy actuallyHurt supports a concrete non-generic void override without a receiver or throws clause: ${method.declarationAsString}"
             }
-            require(ownerId != null) { "Legacy actuallyHurt overrides need an owning mod id" }
             val targetHooks = resolvedOwner.allMethods.filter {
                 it.name == "actuallyHurt" && parameters(it.declaration) == listOf(SERVER_LEVEL, DAMAGE_SOURCE, "float")
             }
             require(targetHooks.isEmpty()) {
                 "${resolvedOwner.qualifiedName} already declares/inherits actuallyHurt(ServerLevel,DamageSource,float): " +
                     targetHooks.joinToString { it.declaration.qualifiedSignature }
-            }
-            require(resolvedOwner.allMethods.none { it.name == bridge }) {
-                "${resolvedOwner.qualifiedName} already uses generated legacy-damage bridge $bridge"
             }
 
             val ownedCalls = method.findAll(MethodCallExpr::class.java).filter { owned(it, method) }
@@ -117,16 +117,37 @@ internal class Neo2612ActualHurt(
                 parameters(target) == listOf(DAMAGE_SOURCE) && target.returnType.describe() == "boolean" &&
                     isA(target.declaringType(), LIVING_ENTITY)
             }
-            require(invulnerability.isNotEmpty()) {
-                "Legacy actuallyHurt has no source-bound LivingEntity#isInvulnerableTo(DamageSource) guard: ${method.declarationAsString}"
-            }
-
             val pre = ownedCalls.filter { call ->
                 call.nameAsString == "onLivingDamagePre" && exact(call, COMMON_HOOKS, listOf(LIVING_ENTITY, DAMAGE_CONTAINER), "float")
             }
             val post = ownedCalls.filter { call ->
                 call.nameAsString == "onLivingDamagePost" && exact(call, COMMON_HOOKS, listOf(LIVING_ENTITY, DAMAGE_CONTAINER), "void")
             }
+            val superDelegates = ownedCalls.filter { call ->
+                call.nameAsString == "actuallyHurt" && call.arguments.size == 2 && call.scope.orElse(null) is SuperExpr &&
+                    runCatching { Neo2612Resolution.method(call, types) }.getOrNull()?.let { target ->
+                        legacySignature(target) && isA(target.declaringType(), LIVING_ENTITY)
+                    } == true
+            }
+            val usesDamageContainers = method.findAll(FieldAccessExpr::class.java).any { access ->
+                owned(access, method) && access.nameAsString == "damageContainers"
+            } || method.findAll(NameExpr::class.java).any { name ->
+                owned(name, method) && name.nameAsString == "damageContainers" &&
+                    name.parentNode.orElse(null).let { it !is FieldAccessExpr || it.scope === name }
+            }
+            if (superDelegates.isNotEmpty() && pre.isEmpty() && post.isEmpty() && !usesDamageContainers) {
+                plans += Plan(method, declaration, freshLevelName(method), invulnerability, fullBody = null)
+                continue
+            }
+
+            require(ownerId != null) { "Legacy actuallyHurt overrides need an owning mod id" }
+            require(resolvedOwner.allMethods.none { it.name == bridge }) {
+                "${resolvedOwner.qualifiedName} already uses generated legacy-damage bridge $bridge"
+            }
+            require(invulnerability.isNotEmpty()) {
+                "Legacy actuallyHurt has no source-bound LivingEntity#isInvulnerableTo(DamageSource) guard: ${method.declarationAsString}"
+            }
+
             require(pre.size == 1 && post.size == 1) {
                 "Legacy actuallyHurt needs exactly one source Pre and one source Post hook: ${method.declarationAsString}"
             }
@@ -160,10 +181,10 @@ internal class Neo2612ActualHurt(
                 "Legacy damage final container write must follow its source Pre hook: ${method.declarationAsString}"
             }
             plans += Plan(method, declaration, freshLevelName(method), invulnerability,
-                containerExpression = preContainer, captureBlock = postBlock, captureAfter = finalWrite)
+                fullBody = FullBody(preContainer, postBlock, finalWrite))
         }
 
-        if (plans.isNotEmpty()) {
+        if (plans.any { it.fullBody != null }) {
             require(!ClientContracts.isLibrary(project)) { "Library actuallyHurt overrides need an exported single-owner runtime contract" }
         }
 
@@ -199,22 +220,27 @@ internal class Neo2612ActualHurt(
 
         for (plan in plans) {
             val unit = plan.method.findCompilationUnit().orElseThrow()
-            used = true
+            val fullBody = plan.fullBody
+            if (fullBody != null) used = true
             add(unit) {
                 plan.method.parameters.add(0, Parameter(StaticJavaParser.parseType(SERVER_LEVEL), plan.levelName))
                 plan.invulnerabilityCalls.forEach { it.arguments.add(0, NameExpr(plan.levelName)) }
                 plan.forwardedCalls.forEach { it.arguments.add(0, NameExpr(plan.levelName)) }
-                plan.method.body.orElseThrow().statements.addFirst(ExpressionStmt(
-                    MethodCallExpr(ThisExpr(), bridge).addArgument(plan.containerExpression.clone())
-                ))
-                plan.captureBlock.statements.addAfter(
-                    ExpressionStmt(MethodCallExpr(plan.containerExpression.clone(), "captureInflictedDamage")),
-                    plan.captureAfter
-                )
+                if (fullBody != null) {
+                    plan.method.body.orElseThrow().statements.addFirst(ExpressionStmt(
+                        MethodCallExpr(ThisExpr(), bridge).addArgument(fullBody.containerExpression.clone())
+                    ))
+                    fullBody.captureBlock.statements.addAfter(
+                        ExpressionStmt(MethodCallExpr(fullBody.containerExpression.clone(), "captureInflictedDamage")),
+                        fullBody.captureAfter
+                    )
+                }
             }
-            headers.getOrPut(unit) { mutableListOf() } += plan.owner
-            late.getOrPut(unit) { mutableListOf() } += {
-                plan.owner.addImplementedType(StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyActualHurt"))
+            if (fullBody != null) {
+                headers.getOrPut(unit) { mutableListOf() } += plan.owner
+                late.getOrPut(unit) { mutableListOf() } += {
+                    plan.owner.addImplementedType(StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyActualHurt"))
+                }
             }
         }
 

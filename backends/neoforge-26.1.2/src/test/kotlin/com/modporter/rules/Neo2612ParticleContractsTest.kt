@@ -96,7 +96,7 @@ class Neo2612ParticleContractsTest {
             "net/minecraft/core/particles/ParticleType.java" to "package net.minecraft.core.particles; public class ParticleType<T extends ParticleOptions> {}",
             "net/minecraft/core/particles/SimpleParticleType.java" to "package net.minecraft.core.particles; public class SimpleParticleType extends ParticleType<SimpleParticleType> implements ParticleOptions {}",
             "net/minecraft/client/particle/SpriteSet.java" to "package net.minecraft.client.particle; public interface SpriteSet { net.minecraft.client.renderer.texture.TextureAtlasSprite get(net.minecraft.util.RandomSource random); }",
-            "net/minecraft/client/particle/ParticleRenderType.java" to "package net.minecraft.client.particle; public interface ParticleRenderType { ParticleRenderType PARTICLE_SHEET_OPAQUE = null; ParticleRenderType PARTICLE_SHEET_TRANSLUCENT = null; ParticleRenderType TERRAIN_SHEET = null; ParticleRenderType PARTICLE_SHEET_LIT = null; }",
+            "net/minecraft/client/particle/ParticleRenderType.java" to "package net.minecraft.client.particle; public interface ParticleRenderType { ParticleRenderType PARTICLE_SHEET_OPAQUE = null; ParticleRenderType PARTICLE_SHEET_TRANSLUCENT = null; ParticleRenderType TERRAIN_SHEET = null; ParticleRenderType PARTICLE_SHEET_LIT = null; ParticleRenderType NO_RENDER = null; }",
             "net/minecraft/client/particle/Particle.java" to particleBase.replace("PARTICLE_METHOD", "public abstract ParticleRenderType getRenderType();"),
             "net/minecraft/client/particle/TextureSheetParticle.java" to """
                 package net.minecraft.client.particle;
@@ -241,7 +241,7 @@ class Neo2612ParticleContractsTest {
     @Test fun `dynamic rendering target entry collisions escaped render states and namespace collisions refuse atomically`() {
         val variants = listOf(
             leaf.replace("return ParticleRenderType.PARTICLE_SHEET_OPAQUE;", "if (creations > 0) return ParticleRenderType.PARTICLE_SHEET_OPAQUE; return ParticleRenderType.PARTICLE_SHEET_TRANSLUCENT;"),
-            leaf.replace("PARTICLE_SHEET_OPAQUE;", "PARTICLE_SHEET_LIT;"),
+            leaf.replace("PARTICLE_SHEET_OPAQUE;", "NO_RENDER;"),
             leaf.replace("final SpriteSet sprites;", "public Particle createParticle(SimpleParticleType t, ClientLevel l, double x,double y,double z,double xs,double ys,double zs,net.minecraft.util.RandomSource random) { return null; } final SpriteSet sprites;"),
             leaf.replace("public static int creations;", "public static int creations; int net;"),
             leaf.replace("public static int creations;", "public static int creations; ParticleRenderType escaped;"))
@@ -344,7 +344,7 @@ class Neo2612ParticleContractsTest {
     @Test fun `terrain sheet particles follow their sprite atlas on the translucent particle pipeline`() {
         val (root, api) = fixture("terrain", leaf.replace("PARTICLE_SHEET_OPAQUE;", "TERRAIN_SHEET;")
             .replace("@Override public void tick()", "public int getLightColor(float partial) { return 240; }\n    @Override public void tick()"))
-        put(api, "net/minecraft/client/particle/ParticleRenderType.java", "package net.minecraft.client.particle; public interface ParticleRenderType { ParticleRenderType PARTICLE_SHEET_OPAQUE = null; ParticleRenderType PARTICLE_SHEET_TRANSLUCENT = null; ParticleRenderType TERRAIN_SHEET = null; ParticleRenderType PARTICLE_SHEET_LIT = null; }")
+        put(api, "net/minecraft/client/particle/ParticleRenderType.java", "package net.minecraft.client.particle; public interface ParticleRenderType { ParticleRenderType PARTICLE_SHEET_OPAQUE = null; ParticleRenderType PARTICLE_SHEET_TRANSLUCENT = null; ParticleRenderType TERRAIN_SHEET = null; ParticleRenderType PARTICLE_SHEET_LIT = null; ParticleRenderType NO_RENDER = null; }")
         val result = run(root, api)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val output = root.resolve("src/main/java/example/Leaf.java").readText()
@@ -354,6 +354,14 @@ class Neo2612ParticleContractsTest {
         val base = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/particle/LegacyTextureSheetParticle.java").readText()
         assertTrue(base.contains("new SingleQuadParticle.Layer(true, this.sprite.atlasLocation(), net.minecraft.client.renderer.RenderPipelines.TRANSLUCENT_PARTICLE)"), base)
         assertFalse(base.contains("@SPRITE_ATLAS_LAYER@"), base)
+    }
+
+    @Test fun `PARTICLE_SHEET_LIT maps to SingleQuadParticle Layer OPAQUE`() {
+        val (root, api) = fixture("lit", leaf.replace("PARTICLE_SHEET_OPAQUE;", "PARTICLE_SHEET_LIT;"))
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/Leaf.java").readText()
+        assertTrue(output.contains("SingleQuadParticle.Layer.OPAQUE"), output)
     }
 
     @Test fun `a render override that prepares state before the inherited quad becomes the same extraction`() {

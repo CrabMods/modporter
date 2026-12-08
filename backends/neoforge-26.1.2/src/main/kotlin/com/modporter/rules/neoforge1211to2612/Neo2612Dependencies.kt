@@ -191,7 +191,13 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         val simple: Boolean,
         /** The statement occupies whole lines that can be removed. */
         val removable: Boolean,
-        val addSyntax: Boolean = false)
+        val addSyntax: Boolean = false,
+        /** Token span passed as the dependency argument (either the literal itself or a bound local variable name). */
+        val argumentRange: IntRange = literal.start until literal.end,
+        /** Whole-statement span of `def/val varName = "..."` inside the dependencies block when bound via a local variable. */
+        val bindingRange: IntRange? = null)
+
+    private class LocalBinding(val block: IntRange, val name: String, val nameRange: IntRange, val literal: Literal, val range: IntRange)
 
     private val configurationName = Regex("""compileOnly|runtimeOnly|implementation|api|compileOnlyApi|localRuntime|annotationProcessor|modImplementation|modCompileOnly|modRuntimeOnly|modApi|modLocalRuntime|jarJar|platform|enforcedPlatform|[a-z][A-Za-z0-9]*(?:CompileOnly|RuntimeOnly|Implementation|Api|CompileOnlyApi|LocalRuntime|AnnotationProcessor)""")
     private val wrappers = setOf("platform", "enforcedPlatform")
@@ -242,9 +248,8 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         val names = propertyNames(source, kotlinDsl)
         val out = mutableListOf<Declaration>()
         val stringLiterals = literals(source)
-        for (literal in stringLiterals) {
-            if (blocks.none { literal.start in it }) continue
-            var i = literal.start - 1
+        fun parseCall(argStart: Int, argEnd: Int, literal: Literal, bindingRange: IntRange?): Declaration? {
+            var i = argStart - 1
             fun skipSpace(newlines: Boolean) { while (i >= 0 && (code[i] == ' ' || code[i] == '\t' || (newlines && (code[i] == '\n' || code[i] == '\r')))) i-- }
             fun identifier(): Pair<String, Int>? {
                 val end = i + 1
@@ -272,22 +277,22 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                     break
                 }
                 if (i >= 0 && code[i] == '(') { i--; skipSpace(newlines = true); calls += identifier() ?: break; continue }
-                if (calls.isEmpty() && i + 1 < literal.start && (code[i + 1] == ' ' || code[i + 1] == '\t')) {
+                if (calls.isEmpty() && i + 1 < argStart && (code[i + 1] == ' ' || code[i + 1] == '\t')) {
                     identifier()?.let { calls += it; commandSyntax = true }
                 }
                 break
             }
-            if (calls.isEmpty() || calls.any { !configurationName.matches(it.first) }) continue
+            if (calls.isEmpty() || calls.any { !configurationName.matches(it.first) }) return null
             val (outer, start) = calls.last()
             var before = start - 1
             while (before >= 0 && (code[before] == ' ' || code[before] == '\t')) before--
-            if (before >= 0 && code[before] !in "\n\r{;") continue
+            if (before >= 0 && code[before] !in "\n\r{;") return null
             var end: Int
-            if (commandSyntax) end = literal.end
+            if (commandSyntax) end = argEnd
             else {
                 var p = start + if (addSyntax) 3 else outer.length
                 while (p < code.length && code[p].isWhitespace()) p++
-                if (p >= code.length || code[p] != '(') continue
+                if (p >= code.length || code[p] != '(') return null
                 end = matching(code, p, '(', ')') + 1
             }
             var q = end
@@ -297,11 +302,80 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
             val lineEnds = q >= code.length || code[q] == '\n' || code[q] == '\r'
             val content = source.substring(literal.contentStart, literal.contentEnd)
             val parts = parts(content, literal.quote == '"', names)
-            val innerClosure = !commandSyntax && code.substring(literal.end, end).trim().trimEnd(')').trim().isNotEmpty()
-            out += Declaration(start, end, literal, calls.reversed().map { it.first }, parts,
-                simple = calls.size == 1 && !innerClosure && lineEnds, removable = lineEnds, addSyntax = addSyntax)
+            val innerClosure = !commandSyntax && code.substring(argEnd, end).trim().trimEnd(')').trim().isNotEmpty()
+            return Declaration(start, end, literal, calls.reversed().map { it.first }, parts,
+                simple = calls.size == 1 && !innerClosure && lineEnds, removable = lineEnds, addSyntax = addSyntax,
+                argumentRange = argStart until argEnd, bindingRange = bindingRange)
         }
-        return out
+
+        val candidates = mutableListOf<LocalBinding>()
+        for (literal in stringLiterals) {
+            val block = blocks.firstOrNull { literal.start in it } ?: continue
+            val direct = parseCall(literal.start, literal.end, literal, bindingRange = null)
+            if (direct != null) {
+                out += direct
+                continue
+            }
+            var i = literal.start - 1
+            fun skipHorizBack() { while (i >= block.first && (code[i] == ' ' || code[i] == '\t')) i-- }
+            fun identBack(): Pair<String, Int>? {
+                val end = i + 1
+                while (i >= block.first && (code[i].isLetterOrDigit() || code[i] == '_')) i--
+                return if (i + 1 < end && (code[i + 1].isLetter() || code[i + 1] == '_')) code.substring(i + 1, end) to i + 1 else null
+            }
+            skipHorizBack()
+            if (i < block.first || code[i] != '=' || (i > 0 && code[i - 1] == '=')) continue
+            i--
+            skipHorizBack()
+            val varEnd = i + 1
+            val (varName, varStart) = identBack() ?: continue
+            skipHorizBack()
+            val (kw, kwStart) = identBack() ?: continue
+            if (kw !in setOf("def", "val", "var", "String")) continue
+            var stmtStart = kwStart
+            skipHorizBack()
+            val prevMark = i
+            val optFinal = identBack()
+            if (optFinal != null && optFinal.first == "final") {
+                stmtStart = optFinal.second
+                skipHorizBack()
+            } else {
+                i = prevMark
+            }
+            if (i >= 0 && code[i] !in "\n\r{;") continue
+            var q = literal.end
+            while (q <= block.last && (code[q] == ' ' || code[q] == '\t')) q++
+            var stmtEnd = literal.end
+            if (q <= block.last && code[q] == ';') {
+                stmtEnd = q + 1
+                q++
+                while (q <= block.last && (code[q] == ' ' || code[q] == '\t')) q++
+            }
+            if (q <= block.last && code[q] != '\n' && code[q] != '\r') continue
+            candidates += LocalBinding(block, varName, varStart until varEnd, literal, stmtStart until stmtEnd)
+        }
+
+        for ((_, group) in candidates.groupBy { it.block to it.name }) {
+            val binding = group.singleOrNull() ?: continue
+            val blockCode = code.substring(binding.block.first, binding.block.last + 1)
+            val word = Regex("""(?<![A-Za-z0-9_.])${Regex.escape(binding.name)}(?![A-Za-z0-9_])""")
+            val uses = mutableListOf<IntRange>()
+            var invalid = false
+            for (match in word.findAll(blockCode)) {
+                val start = binding.block.first + match.range.first
+                val endExclusive = binding.block.first + match.range.last + 1
+                val span = start until endExclusive
+                if (span == binding.nameRange) continue
+                if (endExclusive < code.length && code[endExclusive] == '.') { invalid = true; break }
+                if (start <= binding.range.last && endExclusive - 1 >= binding.range.first) { invalid = true; break }
+                uses += span
+            }
+            if (invalid || uses.isEmpty()) continue
+            val parsed = uses.mapNotNull { span -> parseCall(span.first, span.last + 1, binding.literal, binding.range) }
+            if (parsed.size != uses.size) continue
+            out += parsed
+        }
+        return out.sortedBy { it.start }
     }
 
     // ---- Coordinates -------------------------------------------------------------------------
@@ -397,7 +471,7 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
             // Version constraints of the same declaration must keep selecting the pinned version.
             val code = SourceMask.mask(source)
             val visible = SourceMask.mask(source, literals = false)
-            val block = Regex("""\bversion\s*\{""").find(code.substring(0, declaration.end), declaration.literal.end)
+            val block = Regex("""\bversion\s*\{""").find(code.substring(0, declaration.end), declaration.argumentRange.last + 1)
             if (block != null) {
                 val open = block.range.last
                 val close = matching(code, open, '{', '}')
@@ -611,9 +685,13 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                     errors += rewrite.errors.map { "${script.file.fileName}: $module: $it" }
                     rewrite.assignments.forEach { (property, value) -> required.getOrPut(property) { linkedSetOf() } += value }
                     placeholderSites += script to (declaration.literal.start until declaration.literal.end)
-                    placeholderSites += script to (declaration.literal.end until declaration.end)
+                    if (declaration.bindingRange != null) placeholderSites += script to declaration.argumentRange
+                    placeholderSites += script to (declaration.argumentRange.last + 1 until declaration.end)
                 }
-                is Dropped -> placeholderSites += script to (declaration.start until declaration.end)
+                is Dropped -> {
+                    placeholderSites += script to (declaration.start until declaration.end)
+                    declaration.bindingRange?.let { placeholderSites += script to it }
+                }
                 null -> declaration.parts.mapNotNull { it.property }.filter { !it.startsWith("\u0000") && it !in managed }.forEach { property ->
                     properties[property]?.let { required.getOrPut(property) { linkedSetOf() } += it }
                 }
@@ -754,29 +832,40 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                 }
             }
         }
-        var result = source
-        for (declaration in declared.asReversed()) {
+        fun settingsFor(declaration: Declaration, pin: Pin): List<String> {
+            val settings = mutableListOf<String>()
+            if (!pin.transitive) settings += "setTransitive(false)"
+            if (declaration.configurations.size == 1 && runtimeOnly(declaration.configurations.single())) {
+                settings += pin.runtimeExclusions.map { (group, name) ->
+                    if (kotlinDsl) "exclude(group = \"$group\", module = \"$name\")" else "exclude(group: \"$group\", module: \"$name\")"
+                }
+            }
+            return settings
+        }
+        fun wholeLineRemoval(startOffset: Int, endExclusive: Int): IntRange {
+            var s = startOffset
+            while (s > 0 && (source[s - 1] == ' ' || source[s - 1] == '\t')) s--
+            var e = endExclusive
+            while (e < source.length && source[e] != '\n') e++
+            return s until minOf(source.length, e + 1)
+        }
+
+        val edits = mutableListOf<Pair<IntRange, String>>()
+        for (declaration in declared) {
+            if (declaration.bindingRange != null) continue
             val module = module(declaration.parts, plan.sourceProperties) ?: continue
             when (val decision = plan.decisions[module]) {
                 is Dropped -> {
                     require(declaration.removable) { "Dependency declaration of $module shares its line with other code" }
-                    var start = declaration.start
-                    while (start > 0 && (source[start - 1] == ' ' || source[start - 1] == '\t')) start--
-                    var end = declaration.end
-                    while (end < source.length && source[end] != '\n') end++
-                    result = result.removeRange(start, minOf(source.length, end + 1))
+                    edits += wholeLineRemoval(declaration.start, declaration.end) to ""
                 }
                 is Pinned -> {
                     val pin = decision.pin
                     val rewrite = rewrite(source, declaration, pin, plan.sourceProperties, plan.finalProperties, plan.managedProperties)
                     require(rewrite.errors.isEmpty()) { rewrite.errors.joinToString() }
-                    val settings = mutableListOf<String>()
-                    if (!pin.transitive) settings += "setTransitive(false)"
-                    if (declaration.configurations.size == 1 && runtimeOnly(declaration.configurations.single())) settings += pin.runtimeExclusions.map { (group, name) ->
-                        if (kotlinDsl) "exclude(group = \"$group\", module = \"$name\")" else "exclude(group: \"$group\", module: \"$name\")"
-                    }
+                    val settings = settingsFor(declaration, pin)
                     if (settings.isEmpty()) {
-                        for ((range, text) in rewrite.edits.sortedByDescending { it.first.first }) result = result.replaceRange(range, text)
+                        edits += rewrite.edits
                     } else {
                         require(declaration.simple && rewrite.edits.all { it.first.first >= declaration.literal.contentStart && it.first.last < declaration.literal.contentEnd }) {
                             "Dependency settings need a complete simple declaration: ${source.substring(declaration.start, declaration.end)}"
@@ -787,12 +876,78 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                         val quote = declaration.literal.quote
                         val call = if (declaration.addSyntax) "add(\"${declaration.configurations.single()}\", $quote$literal$quote)"
                             else "${declaration.configurations.single()}($quote$literal$quote)"
-                        result = result.replaceRange(declaration.start, declaration.end, "$call { ${settings.joinToString("; ")} }")
+                        edits += (declaration.start until declaration.end) to "$call { ${settings.joinToString("; ")} }"
                     }
                     if (rewrite.edits.isNotEmpty() || settings.isNotEmpty()) repositories += pin.repository
                 }
                 null -> Unit
             }
+        }
+        for ((bindingRange, uses) in declared.filter { it.bindingRange != null }.groupBy { it.bindingRange!! }) {
+            val representative = uses.first()
+            val module = module(representative.parts, plan.sourceProperties) ?: continue
+            when (val decision = plan.decisions[module]) {
+                is Dropped -> {
+                    for (use in uses) {
+                        require(use.removable) { "Dependency declaration of $module shares its line with other code" }
+                        edits += wholeLineRemoval(use.start, use.end) to ""
+                    }
+                    edits += wholeLineRemoval(bindingRange.first, bindingRange.last + 1) to ""
+                }
+                is Pinned -> {
+                    val pin = decision.pin
+                    val hasAnySettings = uses.any { settingsFor(it, pin).isNotEmpty() }
+                    if (!hasAnySettings) {
+                        val repRewrite = rewrite(source, representative, pin, plan.sourceProperties, plan.finalProperties, plan.managedProperties)
+                        require(repRewrite.errors.isEmpty()) { repRewrite.errors.joinToString() }
+                        val literalEdits = repRewrite.edits.filter { it.first.first >= representative.literal.contentStart && it.first.last < representative.literal.contentEnd }
+                        edits += literalEdits
+                        var anyChange = literalEdits.isNotEmpty()
+                        for (use in uses) {
+                            val r = rewrite(source, use, pin, plan.sourceProperties, plan.finalProperties, plan.managedProperties)
+                            require(r.errors.isEmpty()) { r.errors.joinToString() }
+                            val outsideEdits = r.edits.filter { it.first.first < representative.literal.contentStart || it.first.last >= representative.literal.contentEnd }
+                            if (outsideEdits.isNotEmpty()) anyChange = true
+                            edits += outsideEdits
+                        }
+                        if (anyChange) repositories += pin.repository
+                    } else {
+                        val repRewrite = rewrite(source, representative, pin, plan.sourceProperties, plan.finalProperties, plan.managedProperties)
+                        require(repRewrite.errors.isEmpty()) { repRewrite.errors.joinToString() }
+                        val literalEdits = repRewrite.edits.filter { it.first.first >= representative.literal.contentStart && it.first.last < representative.literal.contentEnd }
+                        val literal = literalEdits.singleOrNull()?.second ?: source.substring(representative.literal.contentStart, representative.literal.contentEnd)
+                        val quote = representative.literal.quote
+                        edits += wholeLineRemoval(bindingRange.first, bindingRange.last + 1) to ""
+                        for (use in uses) {
+                            val r = rewrite(source, use, pin, plan.sourceProperties, plan.finalProperties, plan.managedProperties)
+                            require(r.errors.isEmpty()) { r.errors.joinToString() }
+                            val outsideEdits = r.edits.filter { it.first.first < representative.literal.contentStart || it.first.last >= representative.literal.contentEnd }
+                            val settings = settingsFor(use, pin)
+                            if (settings.isEmpty()) {
+                                edits += use.argumentRange to "$quote$literal$quote"
+                                edits += outsideEdits
+                            } else {
+                                require(use.simple && outsideEdits.isEmpty()) {
+                                    "Dependency settings need a complete simple declaration: ${source.substring(use.start, use.end)}"
+                                }
+                                val call = if (use.addSyntax) "add(\"${use.configurations.single()}\", $quote$literal$quote)"
+                                    else "${use.configurations.single()}($quote$literal$quote)"
+                                edits += (use.start until use.end) to "$call { ${settings.joinToString("; ")} }"
+                            }
+                        }
+                        repositories += pin.repository
+                    }
+                }
+                null -> Unit
+            }
+        }
+        val sortedEdits = edits.sortedByDescending { it.first.first }
+        for (i in 1 until sortedEdits.size) {
+            require(sortedEdits[i].first.last < sortedEdits[i - 1].first.first) { "Overlapping dependency rewrite edits" }
+        }
+        var result = source
+        for ((range, replacement) in sortedEdits) {
+            result = result.replaceRange(range, replacement)
         }
         if (additions.isNotEmpty()) {
             result += "\ndependencies {\n" + additions.entries.joinToString("\n") { (key, pin) ->

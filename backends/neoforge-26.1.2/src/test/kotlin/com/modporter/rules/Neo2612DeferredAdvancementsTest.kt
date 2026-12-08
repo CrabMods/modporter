@@ -490,4 +490,83 @@ class Neo2612DeferredAdvancementsTest {
         val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen")
         assertTrue(generated.resolve("LegacyAdvancementProvider.java").exists() && generated.resolve("LegacyGeneratedResources.java").exists())
     }
+
+    @Test fun `static datagen ingredient fields promote into helper methods and fail when read at runtime`() {
+        val root = temp.resolve("promo-api").createDirectories()
+        api.forEach { (path, text) -> put(root, path, text) }
+        put(root, "net/minecraft/core/HolderGetter.java", "package net.minecraft.core; public interface HolderGetter<T> { HolderSet.Named<T> getOrThrow(net.minecraft.tags.TagKey<T> key); }")
+        put(root, "net/minecraft/core/HolderSet.java", "package net.minecraft.core; public interface HolderSet<T> { class Named<T> {} }")
+        put(root, "net/minecraft/world/item/crafting/Ingredient.java", """
+            package net.minecraft.world.item.crafting;
+            public class Ingredient {
+                public static Ingredient of(net.minecraft.tags.TagKey<net.minecraft.world.item.Item> tag) { return new Ingredient(); }
+            }
+        """)
+        put(root, "net/minecraft/data/recipes/RecipeOutput.java", "package net.minecraft.data.recipes; public interface RecipeOutput {}")
+        put(root, "net/minecraft/data/recipes/RecipeProvider.java", """
+            package net.minecraft.data.recipes;
+            import java.util.concurrent.CompletableFuture;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.data.CachedOutput;
+            import net.minecraft.data.DataProvider;
+            import net.minecraft.data.PackOutput;
+            public abstract class RecipeProvider implements DataProvider {
+                protected RecipeProvider(PackOutput output, CompletableFuture<HolderLookup.Provider> registries) {}
+                protected abstract void buildRecipes(RecipeOutput output);
+                @Override public CompletableFuture<?> run(CachedOutput output) { return null; }
+                @Override public String getName() { return "Recipes"; }
+            }
+        """)
+        fun setupProject(name: String, extraRuntimeUse: String): Path {
+            val proj = temp.resolve(name).createDirectories()
+            put(proj, "gradle.properties", "mod_id=example\n")
+            put(proj, "src/main/java/example/ToolRecipes.java", """
+                package example;
+                import net.minecraft.core.registries.Registries;
+                import net.minecraft.data.recipes.RecipeOutput;
+                import net.minecraft.resources.ResourceLocation;
+                import net.minecraft.tags.TagKey;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.item.crafting.Ingredient;
+                public class ToolRecipes {
+                    public static final TagKey<Item> TAG = TagKey.create(Registries.ITEM, ResourceLocation.fromNamespaceAndPath("example", "tools"));
+                    public static Ingredient TOOLS = matchesTool(TAG);
+                    public static Ingredient DIRECT = Ingredient.of(TAG);
+                    public static void register(RecipeOutput output) { emit(output); }
+                    private static void emit(RecipeOutput output) { consume(TOOLS); consume(DIRECT); }
+                    private static Ingredient matchesTool(TagKey<Item> tag) { return Ingredient.of(tag); }
+                    private static void consume(Ingredient ing) {}
+                    $extraRuntimeUse
+                }
+            """)
+            put(proj, "src/main/java/example/Recipes.java", """
+                package example;
+                import java.util.concurrent.CompletableFuture;
+                import net.minecraft.core.HolderLookup;
+                import net.minecraft.data.PackOutput;
+                import net.minecraft.data.recipes.RecipeOutput;
+                import net.minecraft.data.recipes.RecipeProvider;
+                public class Recipes extends RecipeProvider {
+                    public Recipes(PackOutput output, CompletableFuture<HolderLookup.Provider> registries) { super(output, registries); }
+                    @Override protected void buildRecipes(RecipeOutput output) { ToolRecipes.register(output); }
+                }
+            """)
+            return proj
+        }
+
+        val okProj = setupProject("promo-ok", "")
+        val okRes = run(okProj, root)
+        assertTrue(okRes.errors.isEmpty(), okRes.errors.joinToString())
+        val toolText = okProj.resolve("src/main/java/example/ToolRecipes.java").readText()
+        assertFalse(toolText.contains("Ingredient TOOLS ="), toolText)
+        assertFalse(toolText.contains("Ingredient DIRECT ="), toolText)
+        assertTrue(toolText.contains("modporterField_TOOLS(net.minecraft.core.HolderGetter<net.minecraft.world.item.Item> modporterItems)"), toolText)
+        assertTrue(toolText.contains("modporterField_DIRECT(net.minecraft.core.HolderGetter<net.minecraft.world.item.Item> modporterItems)"), toolText)
+        assertTrue(toolText.contains("consume(modporterField_TOOLS(modporterItems))"), toolText)
+        assertTrue(toolText.contains("consume(modporterField_DIRECT(modporterItems))"), toolText)
+
+        val badProj = setupProject("promo-bad", "@Override public String toString() { return TOOLS.toString() + DIRECT.toString(); }")
+        val badRes = run(badProj, root)
+        assertTrue(badRes.errors.any { it.contains("needs a runtime transport") }, badRes.errors.joinToString())
+    }
 }

@@ -141,6 +141,50 @@ class Neo2612ActualHurtTest {
         assertFalse(mixin.source.contains("@PREFIX@"))
     }
 
+    @Test fun `super delegating actuallyHurt overrides forward ServerLevel without generating legacy mixin`() {
+        val project = fixture(
+            "delegating",
+            sources = mapOf("example/DelegatingMob.java" to """
+                package example;
+                import net.minecraft.world.damagesource.DamageSource;
+                import net.minecraft.world.entity.LivingEntity;
+                public class DelegatingMob extends LivingEntity {
+                    @Override protected void actuallyHurt(DamageSource source, float amount) {
+                        if (this.isInvulnerableTo(source)) {
+                            return;
+                        }
+                        super.actuallyHurt(source, amount);
+                    }
+                }
+            """.trimIndent(),
+            "example/SimpleDelegatingMob.java" to """
+                package example;
+                import net.minecraft.world.damagesource.DamageSource;
+                import net.minecraft.world.entity.LivingEntity;
+                public class SimpleDelegatingMob extends LivingEntity {
+                    @Override protected void actuallyHurt(DamageSource source, float amount) {
+                        super.actuallyHurt(source, amount * 0.5F);
+                    }
+                }
+            """.trimIndent())
+        )
+        val result = apply(project)
+        assertTrue(result.planner.generated().isEmpty())
+        assertTrue(result.mixins.registered(project.root).isEmpty())
+        assertTrue(result.planner.notes().isEmpty())
+
+        val printed = result.printed.getValue("example/DelegatingMob.java")
+        assertContains(printed, "protected void actuallyHurt(net.minecraft.server.level.ServerLevel serverLevel, DamageSource source, float amount)")
+        assertContains(printed, "this.isInvulnerableTo(serverLevel, source)")
+        assertContains(printed, "super.actuallyHurt(serverLevel, source, amount)")
+        assertFalse(printed.contains("LegacyActualHurt"))
+
+        val simplePrinted = result.printed.getValue("example/SimpleDelegatingMob.java")
+        assertContains(simplePrinted, "protected void actuallyHurt(net.minecraft.server.level.ServerLevel serverLevel, DamageSource source, float amount)")
+        assertContains(simplePrinted, "super.actuallyHurt(serverLevel, source, amount * 0.5F)")
+        assertFalse(simplePrinted.contains("LegacyActualHurt"))
+    }
+
     @Test fun `unproved container aliases and legacy calls outside migrated overrides refuse before edits`() {
         val alias = fixture("alias", sources = mapOf("example/AliasMob.java" to aliasMob()))
         val aliasBefore = LexicalPreservingPrinter.print(alias.units.single())

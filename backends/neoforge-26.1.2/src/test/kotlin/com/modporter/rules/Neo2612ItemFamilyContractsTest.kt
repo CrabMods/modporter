@@ -534,4 +534,175 @@ class Neo2612ItemFamilyContractsTest {
         val other = Json.parseToJsonElement("""{"type":"example:other","input":{"tag":"c:ingots"}}""").jsonObject
         assertFailsWith<IllegalArgumentException> { Neo2612RecipeData.migrate(other, "other.json", fields) }
     }
+
+    @Test fun `food helper calls, wrapper overloads, component patch writes, and effect maps migrate cleanly`() {
+        val (source, api) = fixture("food-helpers-and-maps")
+        put(api, "net/minecraft/core/component/DataComponents.java",
+            "package net.minecraft.core.component; public final class DataComponents { public static final Object FOOD = null; }")
+        put(api, "net/minecraft/core/component/DataComponentPatch.java",
+            "package net.minecraft.core.component; public final class DataComponentPatch { public static class Builder { public <T> Builder set(Object component, T value) { return this; } } }")
+        put(api, "net/neoforged/neoforge/event/ModifyDefaultComponentsEvent.java", """
+            package net.neoforged.neoforge.event;
+            public class ModifyDefaultComponentsEvent {
+                public void modify(net.minecraft.world.level.ItemLike item,
+                        java.util.function.Consumer<net.minecraft.core.component.DataComponentPatch.Builder> patch) {}
+            }
+        """)
+        put(api, "net/minecraft/world/food/FoodProperties.java", """
+            package net.minecraft.world.food;
+            public record FoodProperties(int nutrition, float saturation, boolean canAlwaysEat, float eatSeconds,
+                    java.util.Optional<net.minecraft.world.item.ItemStack> usingConvertsTo, java.util.List<PossibleEffect> effects) {
+                public static class PossibleEffect {
+                    public net.minecraft.world.effect.MobEffectInstance effect() { return null; }
+                    public float probability() { return 0F; }
+                }
+                public static class Builder {
+                    public Builder nutrition(int value) { return this; }
+                    public Builder saturationModifier(float value) { return this; }
+                    public Builder alwaysEdible() { return this; }
+                    public Builder fast() { return this; }
+                    public Builder effect(java.util.function.Supplier<net.minecraft.world.effect.MobEffectInstance> effect, float probability) { return this; }
+                    public Builder usingConvertsTo(net.minecraft.world.level.ItemLike item) { return this; }
+                    public FoodProperties build() { return null; }
+                }
+            }
+        """)
+        val foodValues = put(source, "src/main/java/example/FoodValues.java", """
+            package example;
+            import java.util.Map;
+            import net.minecraft.world.effect.*;
+            import net.minecraft.world.food.FoodProperties;
+            import net.minecraft.world.item.*;
+            public class FoodValues {
+                public static MobEffectInstance nourish(int duration) { return new MobEffectInstance(MobEffects.HASTE, duration, 0); }
+                public static final FoodProperties STEW = (new FoodProperties.Builder()).nutrition(6)
+                    .effect(() -> nourish(200), 1.0F).usingConvertsTo(Items.IRON_INGOT).build();
+                public static final Map<Item, FoodProperties> SOUP_EFFECTS = Map.of(
+                    Items.IRON_INGOT, (new FoodProperties.Builder()).nutrition(4)
+                        .effect(() -> new MobEffectInstance(MobEffects.HASTE, 100, 0), 1.0F).build()
+                );
+            }
+        """)
+        val itemsFile = put(source, "src/main/java/example/ModItems.java", """
+            package example;
+            import net.minecraft.world.food.FoodProperties;
+            import net.minecraft.world.item.Item;
+            public class ModItems {
+                public static Item.Properties foodItem(FoodProperties food) { return new Item.Properties().food(food); }
+                static Item.Properties stew() { return foodItem(FoodValues.STEW); }
+            }
+        """)
+        val eventsFile = put(source, "src/main/java/example/FoodEvents.java", """
+            package example;
+            import java.util.*;
+            import net.minecraft.core.component.DataComponents;
+            import net.minecraft.world.effect.MobEffectInstance;
+            import net.minecraft.world.food.FoodProperties;
+            import net.minecraft.world.item.*;
+            import net.neoforged.neoforge.event.ModifyDefaultComponentsEvent;
+            public class FoodEvents {
+                static void modifyComponents(ModifyDefaultComponentsEvent event) {
+                    event.modify(Items.IRON_INGOT, builder -> builder.set(DataComponents.FOOD, FoodValues.STEW));
+                }
+                static void inspectEffects(Item item, List<MobEffectInstance> out) {
+                    FoodProperties food = FoodValues.SOUP_EFFECTS.get(item);
+                    if (food != null) {
+                        for (FoodProperties.PossibleEffect entry : food.effects()) {
+                            out.add(entry.effect());
+                        }
+                    }
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val foodValuesText = foodValues.readText().replace(Regex("\\s+"), " ")
+        assertTrue(foodValuesText.contains("STEW_MODPORTER_CONSUMABLE = net.minecraft.world.item.component.Consumables.defaultFood()" +
+            ".onConsume(new net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect(example.FoodValues.nourish(200), 1.0F)).build()"),
+            foodValuesText)
+        assertTrue(foodValuesText.contains("Map<Item, com.modporter.generated.example.v2612.items.LegacyFoodProperties> SOUP_EFFECTS"), foodValuesText)
+        assertTrue(foodValuesText.contains("new com.modporter.generated.example.v2612.items.LegacyFoodProperties.Builder()"), foodValuesText)
+        val itemsText = itemsFile.readText().replace(Regex("\\s+"), " ")
+        assertTrue(itemsText.contains("foodItem(FoodProperties food, net.minecraft.world.item.component.Consumable modporterConsumable) { " +
+            "return new Item.Properties().food(food, modporterConsumable); }"), itemsText)
+        assertTrue(itemsText.contains("return foodItem(FoodValues.STEW, example.FoodValues.STEW_MODPORTER_CONSUMABLE)" +
+            ".usingConvertsTo(net.minecraft.world.item.Items.IRON_INGOT);"), itemsText)
+        val eventsText = eventsFile.readText().replace(Regex("\\s+"), " ")
+        assertTrue(eventsText.contains("builder.set(DataComponents.FOOD, FoodValues.STEW)" +
+            ".set(net.minecraft.core.component.DataComponents.CONSUMABLE, example.FoodValues.STEW_MODPORTER_CONSUMABLE)" +
+            ".set(net.minecraft.core.component.DataComponents.USE_REMAINDER, new net.minecraft.world.item.component.UseRemainder(" +
+            "new net.minecraft.world.item.ItemStackTemplate(net.minecraft.world.item.Items.IRON_INGOT)))"), eventsText)
+        assertTrue(eventsText.contains("com.modporter.generated.example.v2612.items.LegacyFoodProperties food = FoodValues.SOUP_EFFECTS.get(item);"),
+            eventsText)
+        assertTrue(eventsText.contains("for (com.modporter.generated.example.v2612.items.LegacyFoodProperties.PossibleEffect entry : food.effects())"),
+            eventsText)
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyFoodProperties.java").isRegularFile())
+    }
+
+    @Test fun `deferred-backed supplier block fields satisfy block item description idempotence while lambda suppliers refuse`() {
+        val (source, api) = fixture("supplier-block-item")
+        put(api, "net/minecraft/world/level/block/state/BlockBehaviour.java", """
+            package net.minecraft.world.level.block.state;
+            public class BlockBehaviour {
+                public static class Properties { public static Properties of() { return new Properties(); } }
+            }
+        """)
+        put(api, "net/minecraft/world/level/block/Block.java", """
+            package net.minecraft.world.level.block;
+            public class Block extends net.minecraft.world.level.block.state.BlockBehaviour implements net.minecraft.world.level.ItemLike {
+                public Block(Properties properties) {}
+            }
+        """)
+        put(api, "net/minecraft/world/level/block/Blocks.java",
+            "package net.minecraft.world.level.block; public class Blocks { public static final Block STONE = null; }")
+        val itemsFile = put(source, "src/main/java/example/ModBlocksAndItems.java", """
+            package example;
+            import java.util.function.Supplier;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockBehaviour;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class ModBlocksAndItems {
+                public static final DeferredRegister<Block> BLOCKS = DeferredRegister.create(Registries.BLOCK, "example");
+                public static final Supplier<Block> STOVE = BLOCKS.register("stove", () -> new Block(BlockBehaviour.Properties.of()));
+                public static final Supplier<Block> ALIAS = STOVE;
+                public static BlockItem stoveItem() { return new BlockItem(STOVE.get(), new Item.Properties()); }
+                public static BlockItem aliasItem() { return new BlockItem(ALIAS.get(), new Item.Properties()); }
+            }
+        """)
+        val ok = apply(source, api)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString())
+        val text = itemsFile.readText().replace(Regex("\\s+"), " ")
+        assertTrue(text.contains("new BlockItem(STOVE.get(), new Item.Properties().overrideDescription(STOVE.get().getDescriptionId()))"), text)
+        assertTrue(text.contains("new BlockItem(ALIAS.get(), new Item.Properties().overrideDescription(ALIAS.get().getDescriptionId()))"), text)
+
+        val (bad, badApi) = fixture("lambda-supplier-refused")
+        put(badApi, "net/minecraft/world/level/block/state/BlockBehaviour.java", """
+            package net.minecraft.world.level.block.state;
+            public class BlockBehaviour {
+                public static class Properties { public static Properties of() { return new Properties(); } }
+            }
+        """)
+        put(badApi, "net/minecraft/world/level/block/Block.java", """
+            package net.minecraft.world.level.block;
+            public class Block extends net.minecraft.world.level.block.state.BlockBehaviour implements net.minecraft.world.level.ItemLike {
+                public Block(Properties properties) {}
+            }
+        """)
+        put(badApi, "net/minecraft/world/level/block/Blocks.java",
+            "package net.minecraft.world.level.block; public class Blocks { public static final Block STONE = null; }")
+        put(bad, "src/main/java/example/BadBlockItem.java", """
+            package example;
+            import java.util.function.Supplier;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.block.*;
+            public class BadBlockItem {
+                public static final Supplier<Block> LAZY = () -> Blocks.STONE;
+                public static BlockItem bad() { return new BlockItem(LAZY.get(), new Item.Properties()); }
+            }
+        """)
+        val refused = apply(bad, badApi)
+        assertTrue(refused.errors.any { "BlockItem description would evaluate its block operand twice" in it }, refused.errors.joinToString())
+    }
 }

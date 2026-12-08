@@ -670,6 +670,40 @@ class Neo2612SerializerContractsTest {
         assertEquals(expected, actual)
     }
 
+    @Test fun `supplier serializer holders support both sdk wildcard and custom serializer types`() {
+        val (root, api) = fixture("supplier-holder")
+        put(root, "src/main/java/example/Registry.java", """
+            package example;
+            import java.util.function.Supplier;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            import example.codec.SourceSerializer;
+            import example.recipe.ExampleRecipe;
+            public class Registry {
+                static final DeferredRegister<RecipeSerializer<?>> REG = new DeferredRegister<>();
+                public static final Supplier<RecipeSerializer<?>> WILD = REG.register("wild", () -> new SourceSerializer<ExampleRecipe>(ExampleRecipe.class));
+                public static final Supplier<SourceSerializer<ExampleRecipe>> TYPED = REG.register("typed", () -> new SourceSerializer<ExampleRecipe>(ExampleRecipe.class));
+                public static RecipeSerializer<?> value() { return WILD.get(); }
+            }
+        """)
+        put(root, "src/main/java/example/client/Caller.java", """
+            package example.client;
+            import example.Registry;
+            public class Caller { public static String dump(Object data) { return Registry.TYPED.get().toJson(data); } }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val registrySource = root.resolve("src/main/java/example/Registry.java").readText()
+        assertTrue(registrySource.contains("Supplier<RecipeSerializer<?>> WILD = REG.register(\"wild\", () -> new SourceSerializer<ExampleRecipe>(ExampleRecipe.class).modporterNativeSerializer());"), registrySource)
+        assertTrue(registrySource.contains("Supplier<net.minecraft.world.item.crafting.RecipeSerializer<example.recipe.ExampleRecipe>> TYPED = REG.register(\"typed\", () -> new SourceSerializer<ExampleRecipe>(ExampleRecipe.class).modporterNativeSerializer());"), registrySource)
+        put(api, "net/minecraft/world/item/crafting/RecipeSerializer.java", """
+            package net.minecraft.world.item.crafting;
+            public record RecipeSerializer<T extends Recipe<?>>(com.mojang.serialization.MapCodec<T> codec,
+                net.minecraft.network.codec.StreamCodec<net.minecraft.network.RegistryFriendlyByteBuf,T> streamCodec) {}
+        """)
+        javac(javaFiles(root.resolve("src/main/java"), api), temp.resolve("supplier-holder-ported"))
+    }
+
     @Test fun `a supplier with another use or an escaping holder refuses atomically`() {
         val cases = listOf(
             enumRegistration("enum-copy", register = "serializerObject = Registers.REG.register(name, supplier); Supplier<RecipeSerializer<?>> copy = supplier;")
