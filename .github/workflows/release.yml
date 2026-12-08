@@ -155,7 +155,7 @@ jobs:
           $jarName = "modporter-$($Matches.version)-all.jar"
           $downloadBase = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:MODPORTER_RELEASE_TAG"
           New-Item -ItemType Directory -Path dist | Out-Null
-          $curl = Get-Command curl -CommandType Application -ErrorAction Stop
+          $curl = Get-Command curl -CommandType Application -ErrorAction Stop | Select-Object -First 1
           foreach ($name in @($jarName, "SHA256SUMS")) {
             & $curl.Source --fail --silent --show-error --location --retry 2 --max-time 300 `
               --output (Join-Path dist $name) "$downloadBase/$name"
