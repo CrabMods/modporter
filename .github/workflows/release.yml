@@ -4,22 +4,108 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      release-tag:
+        description: Existing release tag to build and verify
+        type: string
+        required: true
 
 permissions:
   contents: read
+env:
+  MODPORTER_RELEASE_TAG: ${{ inputs.release-tag || github.ref_name }}
 
 jobs:
   build:
     name: Build and test release
     uses: ./.github/workflows/ci.yml
+    with:
+      source-ref: refs/tags/${{ inputs.release-tag || github.ref_name }}
+      fail-fast: true
+      use-central-mirror: true
+
+  inputs:
+    name: Prepare verified public archives
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact: ${{ steps.lookup.outputs.name }}
+      run-id: ${{ steps.prepare.outputs.run-id }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Find an existing bundle with the same input digests
+        id: lookup
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name=$(python -B -c 'from scripts.standalone_release_inputs import artifact_name; print(artifact_name())')
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts" --method GET -f name="$name" \
+            --jq '[.artifacts[] | select(.expired == false)] | max_by(.created_at) | select(. != null) | [.workflow_run.id, .id] | @tsv'); then
+            if [[ -n "$previous" ]]; then
+              read -r run_id artifact_id <<< "$previous"
+              echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+              echo "artifact-id=$artifact_id" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Restore public archives from a previous run
+        id: restore
+        if: steps.lookup.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.lookup.outputs.artifact-id }}
+          run-id: ${{ steps.lookup.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/modporter-inputs
+
+      - name: Verify restored bytes and download any missing archives
+        id: prepare
+        shell: bash
+        env:
+          RESTORED_RUN_ID: ${{ steps.lookup.outputs.run-id }}
+          RESTORE_OUTCOME: ${{ steps.restore.outcome }}
+        run: |
+          directory="$RUNNER_TEMP/modporter-inputs"
+          if [[ "$RESTORE_OUTCOME" == success ]] && python -B scripts/standalone_release_inputs.py "$directory" --verify-only; then
+            echo "run-id=$RESTORED_RUN_ID" >> "$GITHUB_OUTPUT"
+          else
+            python -B scripts/standalone_release_inputs.py "$directory"
+            echo "run-id=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+            echo "upload=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Share verified archives with both runners and future releases
+        if: steps.prepare.outputs.upload == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.lookup.outputs.name }}
+          path: ${{ runner.temp }}/modporter-inputs/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
 
   standalone:
     name: Cold standalone verification (${{ matrix.id }})
-    needs: build
+    needs: [build, inputs]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - id: ubuntu
@@ -50,17 +136,28 @@ jobs:
           name: modporter-package-ubuntu
           path: dist
 
+      - name: Download the verified immutable inputs
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.inputs.outputs.artifact }}
+          run-id: ${{ needs.inputs.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/modporter-inputs
+
       - name: Verify SDK resolution and both routes from the JAR alone
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $jars = @(Get-ChildItem "dist/modporter-*-all.jar" -File)
           if ($jars.Count -ne 1) { throw "Expected one candidate JAR" }
+          $gateArguments = @()
+          if ('${{ matrix.id }}' -eq 'ubuntu') { $gateArguments += '--public-central-mirror' }
           python -B scripts/standalone_release_gate.py `
             --jar $jars[0].FullName --checksums dist/SHA256SUMS `
+            --inputs-dir (Join-Path $env:RUNNER_TEMP "modporter-inputs") `
             --work-dir (Join-Path $env:RUNNER_TEMP "modporter-cold") `
             --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/${{ matrix.id }}.json") `
-            --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64
+            --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64 @gateArguments
 
       - name: Upload standalone verification receipt
         uses: actions/upload-artifact@v7
@@ -90,6 +187,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.release-tag || github.ref_name }}
 
       - name: Download verified Ubuntu package
         uses: actions/download-artifact@v8
@@ -109,7 +208,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if ($env:GITHUB_REF_NAME -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
+          if ($env:MODPORTER_RELEASE_TAG -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
             throw "Release tag must have the form vMAJOR.MINOR.PATCH"
           }
           $version = $Matches.version
@@ -185,10 +284,10 @@ jobs:
           RELEASE_NOTES: ${{ steps.release.outputs.notes_path }}
         run: |
           $ErrorActionPreference = "Stop"
-          gh release create $env:GITHUB_REF_NAME `
+          gh release create $env:MODPORTER_RELEASE_TAG `
             $env:RELEASE_JAR `
             $env:RELEASE_CHECKSUMS `
             --verify-tag `
             --prerelease `
-            --title "ModPorter $env:GITHUB_REF_NAME Developer Preview" `
+            --title "ModPorter $env:MODPORTER_RELEASE_TAG Developer Preview" `
             --notes-file $env:RELEASE_NOTES

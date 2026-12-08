@@ -1,17 +1,21 @@
 """Fail-closed smoke for the exact JAR shipped by the release workflow."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import urllib.request
 import zipfile
+from standalone_release_inputs import (
+    FIXTURE_ARCHIVE,
+    FIXTURE_REVISION,
+    fetch_archive,
+    sha256,
+    stage_gradle_archives,
+    verify_archive,
+)
 
-FIXTURE_REPO = "Theta-Dev/ConstructionWand"
-FIXTURE_REVISION = "bc64f11a7d799e921995821878a031bcfde4e22a"
 ROUTES = (
     ("forge@1.20.1", "neoforge@1.21.1", "port-1211", "21"),
     ("neoforge@1.21.1", "neoforge@26.1.2", "port-2612", "25"),
@@ -21,11 +25,6 @@ ROUTES = (
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
-
-
-def sha256(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def java(home, major):
@@ -44,11 +43,8 @@ def run(command, *, cwd, env, log, timeout=2100):
                        stdout=output, stderr=subprocess.STDOUT, check=True, timeout=timeout)
 
 
-def download_fixture(work):
-    archive = work / "source.zip"
-    url = f"https://codeload.github.com/{FIXTURE_REPO}/zip/{FIXTURE_REVISION}"
-    with urllib.request.urlopen(url, timeout=60) as source, archive.open("xb") as target:
-        shutil.copyfileobj(source, target)
+def extract_fixture(work, archive):
+    verify_archive(archive, FIXTURE_ARCHIVE)
     with zipfile.ZipFile(archive) as container:
         for member in container.infolist():
             target = (work / member.filename).resolve()
@@ -77,6 +73,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar",type=Path,required=True)
     parser.add_argument("--checksums",type=Path,required=True)
+    parser.add_argument("--inputs-dir", type=Path, help="Verified public archives to reuse")
+    parser.add_argument("--public-central-mirror", action="store_true",
+                        help="Use the public Maven Central mirror in the fresh Gradle home")
     parser.add_argument("--work-dir",type=Path,required=True)
     parser.add_argument("--receipt",type=Path,required=True)
     parser.add_argument("--java-17",type=Path,required=True)
@@ -97,6 +96,16 @@ def main():
     homes={"17":args.java_17.resolve(),"21":args.java_21.resolve(),"25":args.java_25.resolve()}
     hosts={major:java(home,major) for major,home in homes.items()}
     env=cold_environment(work,homes)
+    if args.inputs_dir is None:
+        fixture_archive = work / FIXTURE_ARCHIVE
+        fetch_archive(work, FIXTURE_ARCHIVE)
+    else:
+        fixture_archive = args.inputs_dir / FIXTURE_ARCHIVE
+        stage_gradle_archives(args.inputs_dir, Path(env["GRADLE_USER_HOME"]))
+    if args.public_central_mirror:
+        init = Path(env["GRADLE_USER_HOME"]) / "init.d" / "public-central-mirror.gradle"
+        init.parent.mkdir(parents=True)
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "gradle/ci-central-mirror.init.gradle", init)
     isolated_java_home=work/"java-user"
     isolated_java_home.mkdir()
     user_option=f"-Duser.home={isolated_java_home}"
@@ -112,7 +121,7 @@ def main():
             "Packaged resolver produced the wrong Forge SDK coordinate")
     require(not graph["unresolved"], "Packaged resolver graph has unresolved dependencies")
 
-    source=download_fixture(work)
+    source=extract_fixture(work, fixture_archive)
     results=[]
     for start,end,name,major in ROUTES:
         out=work/name
@@ -139,6 +148,7 @@ def main():
     with args.receipt.open("x",encoding="utf-8") as file:
         json.dump({"schema":"modporter-standalone-release-v1","verified":True,
                    "candidateSha256":original_sha,"fixtureRevision":FIXTURE_REVISION,
+                   "publicCentralMirror":args.public_central_mirror,
                    "legacyForgeSdk":graph["platformIdentity"]["resolvedLoaderCoordinate"],
                    "routes":results},file,indent=2)
     print("Standalone cold release gate passed for",original_sha,flush=True)

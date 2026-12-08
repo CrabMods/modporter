@@ -6,6 +6,19 @@ on:
       - main
   workflow_dispatch:
   workflow_call:
+    inputs:
+      source-ref:
+        description: Exact source ref to package
+        type: string
+        default: ""
+      fail-fast:
+        description: Stop other build jobs after a failure
+        type: boolean
+        default: false
+      use-central-mirror:
+        description: Use the public Maven Central mirror on release build runners
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,7 +29,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
-      fail-fast: false
+      fail-fast: ${{ inputs.fail-fast == true }}
       matrix:
         include:
           - id: ubuntu
@@ -26,6 +39,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source-ref }}
+          persist-credentials: false
 
       - name: Set up Java toolchains
         uses: actions/setup-java@v6
@@ -64,8 +80,23 @@ jobs:
       - name: Test public build and publication tools
         run: python -B -m unittest discover -s scripts/tests -p "test_*.py"
 
+      - name: Load the public Maven Central mirror configuration
+        if: inputs.use-central-mirror
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $init = Join-Path $env:RUNNER_TEMP "public-central-mirror.init.gradle"
+          $mirrorScript = gh api "repos/$env:GITHUB_REPOSITORY/contents/gradle/ci-central-mirror.init.gradle?ref=$env:GITHUB_SHA" `
+            -H "Accept: application/vnd.github.raw+json"
+          if ($LASTEXITCODE -ne 0 -or !$mirrorScript) { throw "Could not load the release CI mirror configuration" }
+          $mirrorScript | Set-Content -LiteralPath $init -Encoding utf8
+
       - name: Run canonical build and package fat JAR
         shell: pwsh
+        env:
+          USE_CENTRAL_MIRROR: ${{ inputs.use-central-mirror }}
         run: |
           $ErrorActionPreference = "Stop"
           $toolchainPaths = @(
@@ -75,7 +106,12 @@ jobs:
           $toolchainOption = "-Dorg.gradle.java.installations.paths=$toolchainPaths"
           $env:GRADLE_OPTS = "$($env:GRADLE_OPTS) $toolchainOption".Trim()
           $env:MODPORTER_BENCHMARK_JAVA21_HOME = $env:JAVA_HOME_21_X64
-          ./mod-build.ps1 build shadowJar --no-daemon --console=plain `
+          $gradleArguments = @()
+          if ($env:USE_CENTRAL_MIRROR -eq "true") {
+            $init = Join-Path $env:RUNNER_TEMP "public-central-mirror.init.gradle"
+            $gradleArguments += @("--init-script", $init)
+          }
+          ./mod-build.ps1 build shadowJar --no-daemon --console=plain @gradleArguments `
             '-Dorg.gradle.jvmargs=-Xmx4g' `
             '-Pkotlin.compiler.execution.strategy=in-process'
 
@@ -100,6 +136,7 @@ jobs:
             build/libs/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
       - name: Upload test reports
         if: ${{ always() }}
