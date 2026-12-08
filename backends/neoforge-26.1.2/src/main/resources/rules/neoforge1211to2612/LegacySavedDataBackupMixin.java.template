@@ -27,7 +27,7 @@ public abstract class LegacySavedDataBackupMixin {
     private void modporter$writePreviousData(CompoundTag snapshot, Path file, Operation<Void> original,
                                              @Local(argsOnly = true) SavedDataType<?> type) throws IOException {
         String name = @HELPER@.legacyCleanupPrefix(type.id());
-        if (!BACKUP_IDS.contains(name)) {
+        if (name == null || !BACKUP_IDS.contains(name)) {
             original.call(snapshot, file);
             return;
         }

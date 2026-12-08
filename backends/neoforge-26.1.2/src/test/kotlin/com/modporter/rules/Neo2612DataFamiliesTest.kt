@@ -762,4 +762,30 @@ class Neo2612DataFamiliesTest {
         val result = pass(source, api)
         assertTrue(result.errors.any { "wrote the base entity keys" in it }, result.errors.joinToString())
     }
+
+    @Test fun `saved data backup mixin guards null cleanup prefix before immutable set lookup`() {
+        val (source, api) = fixture()
+        put(source, "src/main/java/example/BackupData.java", """
+            package example;
+            import java.io.File;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.saveddata.SavedData;
+            public class BackupData extends SavedData {
+                @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) { return tag; }
+                public void save(File file, HolderLookup.Provider registries) { saveWithDatOld(file, registries); }
+                private void saveWithDatOld(File file, HolderLookup.Provider registries) {}
+                public static BackupData load(CompoundTag tag, HolderLookup.Provider registries) { return new BackupData(); }
+                public static BackupData open(net.minecraft.server.level.ServerLevel level) {
+                    return level.getDataStorage().computeIfAbsent(new SavedData.Factory<>(BackupData::new, BackupData::load), "backupData");
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val backupMixin = source.resolve("src/main/java/com/modporter/generated/example/v2612/mixin/LegacySavedDataBackupMixin.java").readText()
+        assertTrue(backupMixin.contains("private static final Set<String> BACKUP_IDS = Set.of(\"backupData\");"), backupMixin)
+        assertTrue(backupMixin.contains("if (name == null || !BACKUP_IDS.contains(name)) {"), backupMixin)
+    }
 }
