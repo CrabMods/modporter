@@ -259,14 +259,15 @@ internal object LegacyPlantMetadataTransportFailureClassifier {
 }
 
 internal class ManagedLegacyPlantGradleResolver(
-    private val repositoryRoot: Path,
-    private val initScript: Path,
+    private val repositoryRoot: Path?,
+    private val initScript: Path?,
     private val runtimeJarSha256: String,
     private val commandExecutor: LegacyPlantManagedCommandExecutor =
         ProductionLegacyPlantManagedCommandExecutor
 ) : LegacyPlantGradleResolver {
     init {
         require(runtimeJarSha256.matches(Regex("[0-9a-f]{64}")))
+        require((repositoryRoot == null) == (initScript == null))
     }
 
     override fun resolve(stagedProject: Path, phase: InventoryPhase): ResolvedGraph {
@@ -276,7 +277,10 @@ internal class ManagedLegacyPlantGradleResolver(
         output.parent.createDirectories()
         require(!output.exists())
         val phaseValue = phase.name.lowercase()
-        val commandPrefix = listOf(
+        val packaged = if (repositoryRoot == null) PackagedLegacyPlantGradle.prepare(stagedProject.parent) else null
+        val resolverRoot = packaged?.root ?: requireNotNull(repositoryRoot)
+        val resolverInit = packaged?.initScript ?: requireNotNull(initScript)
+        val commandPrefix = packaged?.command ?: listOf(
             "powershell.exe",
             "-NoLogo",
             "-NoProfile",
@@ -286,7 +290,7 @@ internal class ManagedLegacyPlantGradleResolver(
             "-ExecutionPolicy",
             "Bypass",
             "-File",
-            repositoryRoot.resolve("mod-build.ps1").toString(),
+            resolverRoot.resolve("mod-build.ps1").toString(),
             "gradle"
         )
         val taskArguments = listOf(
@@ -294,9 +298,9 @@ internal class ManagedLegacyPlantGradleResolver(
             "-p",
             stagedProject.toAbsolutePath().normalize().toString(),
             "-I",
-            initScript.toAbsolutePath().normalize().toString()
+            resolverInit.toAbsolutePath().normalize().toString()
         )
-        val environment = mapOf(
+        val environment = (packaged?.environment ?: emptyMap()) + mapOf(
             "MODPORTER_PLANT_INVENTORY_OUTPUT" to
                 output.toAbsolutePath().normalize().toString(),
             "MODPORTER_PLANT_INVENTORY_PHASE" to phaseValue,
@@ -305,7 +309,7 @@ internal class ManagedLegacyPlantGradleResolver(
                 if (phase == InventoryPhase.SOURCE) "17" else "21"
         )
         val sourceIdentity = LegacyPlantBuildInputSnapshot.capture(stagedProject)
-        fun newLog(kind: String): Path = repositoryRoot.resolve("logs").resolve(
+        fun newLog(kind: String): Path = resolverRoot.resolve("logs").resolve(
             "legacy-plant-resolve-$phaseValue-$kind-${UUID.randomUUID()}.log"
         ).also { it.parent.createDirectories() }
         fun invoke(offline: Boolean, log: Path): Int? =
@@ -313,7 +317,7 @@ internal class ManagedLegacyPlantGradleResolver(
                 LegacyPlantManagedCommand(
                     command = commandPrefix + taskArguments +
                         (if (offline) listOf("--offline") else emptyList()),
-                    workingDirectory = repositoryRoot,
+                    workingDirectory = resolverRoot,
                     environment = environment,
                     log = log
                 )

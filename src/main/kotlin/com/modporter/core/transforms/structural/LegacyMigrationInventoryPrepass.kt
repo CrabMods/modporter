@@ -278,9 +278,8 @@ private class ProductionLegacyMigrationInventoryDriver(
         get() = LegacyMigrationRuntimeIdentity(runtime.sourceSha256, runtime.jarSha256)
 
     override fun produceAndVerify(owner: Path, leaf: Path): PassResult {
-        val repositoryRoot = productionRepositoryRoot()
-        val initScript =
-            repositoryRoot.resolve("src/main/resources/legacy-plant-resolve.init.gradle")
+        val repositoryRoot = explicitRepositoryRoot()
+        val initScript = repositoryRoot?.resolve("src/main/resources/legacy-plant-resolve.init.gradle")
         val resolver = ManagedLegacyPlantGradleResolver(
             repositoryRoot = repositoryRoot,
             initScript = initScript,
@@ -340,16 +339,20 @@ private class ProductionLegacyMigrationInventoryDriver(
         LegacyMigrationArtifactInventoryHandoff.release(owner)
     }
 
-    private fun productionRepositoryRoot(): Path {
+    private fun explicitRepositoryRoot(): Path? {
         val explicit = System.getProperty("modporter.repositoryRoot")
             ?.takeIf(String::isNotBlank)
             ?: System.getenv("MODPORTER_REPOSITORY_ROOT")?.takeIf(String::isNotBlank)
-        val root = (explicit?.let { Path.of(it) } ?: Path.of(""))
-            .toAbsolutePath()
-            .normalize()
+        if (explicit == null) {
+            require(System.getenv("MODPORTER_PRIVATE_FRAMEWORK_ROOT").isNullOrBlank()) {
+                "An explicitly selected private framework requires a ModPorter checkout; " +
+                    "set MODPORTER_REPOSITORY_ROOT to enable its managed verification"
+            }
+            return null
+        }
+        val root = Path.of(explicit).toAbsolutePath().normalize()
         require(root.resolve("mod-build.ps1").isRegularFile()) {
-            "The exact ModPorter repository root is required for managed legacy inventory " +
-                "resolution; set -Dmodporter.repositoryRoot or MODPORTER_REPOSITORY_ROOT: $root"
+            "Explicit ModPorter repository root lacks the managed build launcher: $root"
         }
         require(
             root.resolve("src/main/resources/legacy-plant-resolve.init.gradle").isRegularFile()

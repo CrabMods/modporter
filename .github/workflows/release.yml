@@ -13,9 +13,73 @@ jobs:
     name: Build and test release
     uses: ./.github/workflows/ci.yml
 
+  standalone:
+    name: Cold standalone verification (${{ matrix.id }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: ubuntu
+            os: ubuntu-latest
+          - id: windows
+            os: windows-latest
+    steps:
+      - name: Check out verification code
+        uses: actions/checkout@v7
+
+      - name: Set up public Java toolchains
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+            25
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Download the candidate that will be published
+        uses: actions/download-artifact@v8
+        with:
+          name: modporter-package-ubuntu
+          path: dist
+
+      - name: Verify SDK resolution and both routes from the JAR alone
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $jars = @(Get-ChildItem "dist/modporter-*-all.jar" -File)
+          if ($jars.Count -ne 1) { throw "Expected one candidate JAR" }
+          python -B scripts/standalone_release_gate.py `
+            --jar $jars[0].FullName --checksums dist/SHA256SUMS `
+            --work-dir (Join-Path $env:RUNNER_TEMP "modporter-cold") `
+            --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/${{ matrix.id }}.json") `
+            --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64
+
+      - name: Upload standalone verification receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: standalone-release-${{ matrix.id }}
+          path: ${{ runner.temp }}/standalone-evidence/${{ matrix.id }}.json
+          if-no-files-found: error
+
+      - name: Upload cold verification logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: standalone-logs-${{ matrix.id }}
+          path: ${{ runner.temp }}/modporter-cold/*.log
+          if-no-files-found: ignore
+
   release:
     name: Publish developer preview
-    needs: build
+    needs: [build, standalone]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -32,6 +96,13 @@ jobs:
         with:
           name: modporter-package-ubuntu
           path: dist
+
+      - name: Download independent verification receipts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: standalone-release-*
+          path: standalone-receipts
+          merge-multiple: true
 
       - name: Validate release inputs
         id: release
@@ -81,6 +152,24 @@ jobs:
           $expectedLine = "$actualHash  $jarName"
           if ($checksumLine -cne $expectedLine) {
             throw "SHA256SUMS does not match $jarName"
+          }
+
+          foreach ($hostId in @("ubuntu", "windows")) {
+            $receiptPath = Join-Path "standalone-receipts" "$hostId.json"
+            $proof = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+            $routes = @($proof.routes)
+            if (
+              $proof.schema -ne 'modporter-standalone-release-v1' -or
+              $proof.verified -ne $true -or
+              $proof.candidateSha256 -cne $actualHash -or
+              $proof.legacyForgeSdk -ne 'net.minecraftforge:forge:1.20.1-47.1.33' -or
+              $routes.Count -ne 2 -or
+              $routes[0].from -ne 'forge@1.20.1' -or $routes[0].to -ne 'neoforge@1.21.1' -or
+              $routes[1].from -ne 'neoforge@1.21.1' -or $routes[1].to -ne 'neoforge@26.1.2' -or
+              !$routes[0].built.Count -or !$routes[1].built.Count
+            ) {
+              throw "Cold standalone receipt does not verify the published JAR on $hostId"
+            }
           }
 
           "version=$version" >> $env:GITHUB_OUTPUT

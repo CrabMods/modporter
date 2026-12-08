@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.modporter"
-version = "0.5.1"
+version = "0.5.2"
 
 repositories {
     mavenCentral()
@@ -190,6 +190,14 @@ kotlin {
 }
 
 tasks.processResources {
+    val wrapperResourceName = "gradle-wrapper.payload"
+    inputs.property("legacyResolverWrapperResourceName", wrapperResourceName)
+    from("gradle/wrapper") {
+        include("gradle-wrapper.jar", "gradle-wrapper.properties")
+        // Shadow expands entries ending in .jar. Keep the wrapper intact as a resource.
+        rename("gradle-wrapper.jar", wrapperResourceName)
+        into("modporter/legacy-resolver/gradle/wrapper")
+    }
     inputs.property("version", project.version.toString())
     filesMatching("modporter-version.properties") {
         expand("version" to project.version.toString())
