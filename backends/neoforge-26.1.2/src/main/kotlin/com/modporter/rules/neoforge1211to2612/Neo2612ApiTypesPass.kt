@@ -306,7 +306,10 @@ class Neo2612ApiTypesPass(
             val before = file.readText()
             // Secondary source sets (tests, test mods) take the same textual gate as needsSymbols per file:
             // a file naming no migrated API stays untouched and is left to the target compiler.
-            if (root != mainRoot && migrated.none { it.containsMatchIn(SourceMask.mask(before)) }) continue
+            if (root != mainRoot) {
+                val masked = SourceMask.mask(before)
+                if (migrated.none { it.containsMatchIn(masked) }) continue
+            }
             try {
                 val result = parser.parse(before)
                 require(result.isSuccessful) { "Cannot bind source syntax: ${result.problems}" }
@@ -769,13 +772,14 @@ class Neo2612ApiTypesPass(
                     val libraryClaims = library.claims(project, unit)
                     val tagAppenderBase = legacyTagAppenders.sourceBase(unit)
                     val datagenOwner = linkedDatagen.owner(unit)
+                    val maskedBefore by lazy(LazyThreadSafetyMode.NONE) { SourceMask.mask(before) }
                     for (specification in delta.types) {
                         if (specification.outsideMixins && mixinUnit) continue
                         if (!Neo2612LibraryApiSurfaces.isExternalLibraryType(specification.from, projectDeclaredTypes)) continue
                         val simple = specification.from.substringAfterLast('.')
                         val relevant = unit.imports.any { it.nameAsString == specification.from || it.nameAsString == specification.from.substringBeforeLast('.') || it.nameAsString.startsWith(specification.from + ".") ||
                             (it.isAsterisk && !it.isStatic && it.nameAsString == specification.from.substringBeforeLast('.')) } ||
-                            SourceMask.mask(before).contains(specification.from) ||
+                            maskedBefore.contains(specification.from) ||
                             unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple }
                         if (!relevant) continue
                         val rule = modIdTarget(specification, project, datagenOwner)

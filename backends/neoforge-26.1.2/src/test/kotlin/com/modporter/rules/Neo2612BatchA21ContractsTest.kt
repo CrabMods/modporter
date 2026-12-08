@@ -110,4 +110,24 @@ class Neo2612BatchA21ContractsTest {
         val compat = project.resolve("src/main/java/com/modporter/generated/example/v2612/server/LegacyServerCompat.java").readText()
         assertTrue(compat.contains("public static boolean canEntityGrief(Level level, @Nullable Entity entity)"), compat)
     }
+
+    @Test fun `type parameter upper bound with migrated type rewrites cleanly under LexicalPreservingPrinter`() {
+        val project = temp.resolve("proj-type-param-bound").createDirectories()
+        put(project, "gradle.properties", "mod_id=example\n")
+        put(project, "src/main/java/example/WeightedHelper.java", """
+            package example;
+            import java.util.Collection;
+            import net.minecraft.util.random.WeightedEntry;
+            public class WeightedHelper {
+                public static <T extends WeightedEntry> T pick(Collection<T> entries) {
+                    return entries.iterator().next();
+                }
+            }
+        """)
+        runPass(project, mapOf(
+            "net/minecraft/util/random/WeightedEntry.java" to "package net.minecraft.util.random; public interface WeightedEntry { }"
+        ))
+        val out = project.resolve("src/main/java/example/WeightedHelper.java").readText()
+        assertTrue(out.contains("WeightedHelper") && out.contains("Collection<T> entries"), out)
+    }
 }

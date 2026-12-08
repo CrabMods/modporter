@@ -464,4 +464,94 @@ class Neo2612ItemColorContractsTest {
         assertFalse(failed.errors.isEmpty())
         assertTrue(failed.errors.joinToString().contains("minecraft:air"), failed.errors.joinToString())
     }
+
+    @Test fun `item holder list stream toArray resolves non-air and rejects unverified element`() {
+        val helpers = "com.modporter.generated.example.v2612.client.LegacyItemVisuals"
+        val validSources = mapOf(
+            "ModMain.java" to """
+                package example;
+                import net.neoforged.bus.api.IEventBus;
+                public class ModMain {
+                    public ModMain(IEventBus bus) {
+                        ModItems.register(bus);
+                    }
+                }
+            """.trimIndent(),
+            "ModItems.java" to """
+                package example;
+                import com.google.common.collect.ImmutableList;
+                import java.util.ArrayList;
+                import java.util.List;
+                import java.util.function.Supplier;
+                import net.minecraft.world.item.Item;
+                import net.neoforged.bus.api.IEventBus;
+                import net.neoforged.neoforge.registries.DeferredHolder;
+                import net.neoforged.neoforge.registries.DeferredRegister;
+                public class ModItems {
+                    public static final DeferredRegister<Item> ITEMS = new DeferredRegister<>();
+                    private static final List<DeferredHolder<Item, ? extends Item>> VIALS = new ArrayList<>();
+                    public static void register(IEventBus bus) {
+                        ITEMS.register(bus);
+                        VIALS.add(UNKNOWN_VIAL);
+                    }
+                    public static final DeferredHolder<Item, Item> CHARNIA_VIAL = registerVial("charnia");
+                    public static final DeferredHolder<Item, Item> UNKNOWN_VIAL = ITEMS.register("unknown_vial", () -> new Item(new Item.Properties()));
+                    private static DeferredHolder<Item, Item> registerVial(String name) {
+                        DeferredHolder<Item, Item> vial = register(name + "_vial", () -> new Item(new Item.Properties()));
+                        VIALS.add(vial);
+                        return vial;
+                    }
+                    private static DeferredHolder<Item, Item> register(String name, Supplier<Item> supplier) {
+                        return ITEMS.register(name, supplier);
+                    }
+                    public static List<DeferredHolder<Item, ? extends Item>> getVialItems() {
+                        return ImmutableList.copyOf(VIALS);
+                    }
+                }
+            """.trimIndent(),
+            "ItemTints.java" to """
+                package example;
+                import net.minecraft.world.item.Item;
+                import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+                import net.neoforged.neoforge.registries.DeferredHolder;
+                public class ItemTints {
+                    public static void registerItems(RegisterColorHandlersEvent.Item event) {
+                        event.register((stack, layer) -> 0x112233, ModItems.getVialItems().stream().map(DeferredHolder::get).toList().toArray(new Item[0]));
+                    }
+                }
+            """.trimIndent()
+        )
+        val extraApi = mapOf(
+            "com/google/common/collect/ImmutableList.java" to "package com.google.common.collect; public class ImmutableList { public static <T> java.util.List<T> copyOf(java.util.List<T> list) { return list; } }"
+        )
+        val root = project("item-colors-stream-array", true, validSources)
+        val apiDir = api()
+        extraApi.forEach { (k, v) -> put(apiDir, k, v) }
+        val res = run(root)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString())
+        val out = root.resolve("src/main/java/example/ItemTints.java").readText()
+        assertTrue(out.contains("$helpers.registerColor("), out)
+
+        val escapedRoot = project("item-colors-stream-array-bad", true, validSources + ("ModItems.java" to """
+            package example;
+            import com.google.common.collect.ImmutableList;
+            import java.util.ArrayList;
+            import java.util.List;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.Items;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class ModItems {
+                public static final DeferredRegister<Item> ITEMS = new DeferredRegister<>();
+                private static final List<DeferredHolder<Item, ? extends Item>> VIALS = new ArrayList<>();
+                public static void register(IEventBus bus) { ITEMS.register(bus); }
+                public static final DeferredHolder<Item, Item> BAD = ITEMS.register("bad", () -> Items.AIR);
+                static { VIALS.add(BAD); }
+                public static List<DeferredHolder<Item, ? extends Item>> getVialItems() { return ImmutableList.copyOf(VIALS); }
+            }
+        """.trimIndent()))
+        val failed = run(escapedRoot)
+        assertFalse(failed.errors.isEmpty())
+    }
 }

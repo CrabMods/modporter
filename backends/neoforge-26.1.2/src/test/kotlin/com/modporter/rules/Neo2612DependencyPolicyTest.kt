@@ -968,4 +968,101 @@ class Neo2612DependencyPolicyTest {
         assertTrue(GradleVersions.compare("1.0-beta", "1.0") < 0)
         assertTrue(GradleVersions.compare("1.0.1", "1.0") > 0)
     }
+
+    @Test fun `subclass instance guard manager and integration-only helper method are excluded cleanly`() {
+        fun managerProject(name: String, includeKeptCallerToDeadMethod: Boolean): Path {
+            val root = project(
+                name,
+                "    compileOnly \"curse.maven:farmers-delight-398521:8083481\""
+            )
+            put(root, "src/main/java/example/ModManager.java", """
+                package example;
+                import net.neoforged.fml.ModList;
+                public abstract class ModManager {
+                    private boolean installed = false;
+                    private final String modId;
+                    public ModManager(String modId) {
+                        this.modId = modId;
+                    }
+                    public void init() {
+                        var mod = ModList.get().getModFileById(modId);
+                        installed = mod != null;
+                    }
+                    public boolean isInstalled() {
+                        return installed;
+                    }
+                }
+            """.trimIndent())
+            put(root, "src/main/java/example/FdManager.java", """
+                package example;
+                import vectorwing.farmersdelight.common.registry.ModEffects;
+                public class FdManager extends ModManager {
+                    public FdManager() {
+                        super("farmersdelight");
+                    }
+                    public boolean isCameraDecoupled() {
+                        return isInstalled() && ModEffects.NOURISHMENT != null;
+                    }
+                    public Object getPatch(Object player) {
+                        if (isUsing(player)) {
+                            return new FdHandler();
+                        }
+                        return null;
+                    }
+                    ModEffects getEffects(Object player) {
+                        if (!isInstalled()) {
+                            return null;
+                        }
+                        return ModEffects.NOURISHMENT;
+                    }
+                    public boolean isUsing(Object player) {
+                        if (!isInstalled()) return false;
+                        return player != null;
+                    }
+                }
+            """.trimIndent())
+            put(root, "src/main/java/example/FdHandler.java", """
+                package example;
+                import vectorwing.farmersdelight.common.registry.ModEffects;
+                public class FdHandler {
+                    public Object read(FdManager manager, Object player) {
+                        ModEffects fx = manager.getEffects(player);
+                        return fx;
+                    }
+                }
+            """.trimIndent())
+            put(root, "src/main/java/example/Caller.java", if (includeKeptCallerToDeadMethod) """
+                package example;
+                public class Caller {
+                    public static Object call(FdManager manager, Object player) {
+                        return manager.getEffects(player);
+                    }
+                }
+            """.trimIndent() else """
+                package example;
+                public class Caller {
+                    public static final FdManager MANAGER = new FdManager();
+                    public static boolean check(Object player) {
+                        return MANAGER.isCameraDecoupled() || MANAGER.getPatch(player) != null;
+                    }
+                }
+            """.trimIndent())
+            return root
+        }
+
+        val fd = jar("fd-instance", "farmersdelight", "vectorwing.farmersdelight.common.registry.ModEffects")
+        val okRoot = managerProject("instance-guard-ok", false)
+        val result = run(okRoot, module("curse.maven:farmers-delight-398521:8083481", fd))
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(okRoot.resolve("src/main/java/example/FdManager.java").exists())
+        assertFalse(okRoot.resolve("src/main/java/example/FdHandler.java").exists())
+        val mgrOut = okRoot.resolve("src/main/java/example/FdManager.java").readText()
+        assertFalse(mgrOut.contains("ModEffects"), mgrOut)
+        assertFalse(mgrOut.contains("getEffects"), mgrOut)
+        assertFalse(mgrOut.contains("FdHandler"), mgrOut)
+
+        val badRoot = managerProject("instance-guard-bad", true)
+        val failed = run(badRoot, module("curse.maven:farmers-delight-398521:8083481", fd))
+        assertTrue(failed.errors.any { it.contains("unguarded entry into integration method FdManager#getEffects") }, failed.errors.joinToString())
+    }
 }

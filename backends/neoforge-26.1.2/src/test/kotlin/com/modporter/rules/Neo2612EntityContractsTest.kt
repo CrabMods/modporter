@@ -262,6 +262,45 @@ class Neo2612EntityContractsTest {
         assertContains(text, "entity.canBeCollidedWith(vehicle)")
     }
 
+    @Test fun `enclosing canCollideWith override threads its Entity parameter into canBeCollidedWith`() {
+        val source = mapOf("fixture/UnitCollide.java" to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            public class UnitCollide extends Entity {
+                @Override public boolean canBeCollidedWith() { return true; }
+                @Override public boolean canCollideWith(Entity other) {
+                    return canBeCollidedWith();
+                }
+            }
+        """)
+        val api = oldPhysicalApi().toMutableMap()
+        api["net/minecraft/world/entity/Entity.java"] = api.getValue("net/minecraft/world/entity/Entity.java")
+            .replace("public final boolean collide() { return canBeCollidedWith(); }",
+                "public final boolean collide() { return canBeCollidedWith(); }\n                public boolean canCollideWith(Entity other) { return false; }")
+        val candidate = project("unit-collide", api, source)
+        val rule = Neo2612EntityPhysicalContracts(candidate.root, candidate.units, candidate.solver, Neo2612GeneratedMixins())
+        candidate.units.flatMap(rule::plan).forEach { it() }
+        candidate.units.flatMap(rule::lateActions).forEach { it() }
+        val text = print(candidate).values.single()
+        assertContains(text, "public boolean canBeCollidedWith(net.minecraft.world.entity.Entity ")
+        assertContains(text, "return canBeCollidedWith(other);")
+
+        val reassigned = project("unit-collide-reassigned", api, mapOf("fixture/UnitCollide.java" to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            public class UnitCollide extends Entity {
+                @Override public boolean canBeCollidedWith() { return true; }
+                @Override public boolean canCollideWith(Entity other) {
+                    other = this;
+                    return canBeCollidedWith();
+                }
+            }
+        """))
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612EntityPhysicalContracts(reassigned.root, reassigned.units, reassigned.solver, Neo2612GeneratedMixins())
+        }
+    }
+
     @Test fun `non-empty checkInsideBlocks overrides and entity calls rename to applyEffectsFromBlocks`() {
         val source = mapOf("fixture/InsideCaller.java" to """
             package fixture;

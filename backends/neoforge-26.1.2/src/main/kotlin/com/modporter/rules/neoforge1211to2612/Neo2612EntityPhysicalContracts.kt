@@ -277,7 +277,13 @@ internal class Neo2612EntityPhysicalContracts(
                         add(unit) { call.addArgument(NameExpr(otherParam)) }
                         used += "Passed the colliding vehicle `Entity` parameter to proven two-entity `$COLLISION(...)` vehicle-collision helper call sites."
                     } else {
-                        throw IllegalArgumentException("A zero-argument migrated 1.21.1 Entity#$COLLISION call has no proven 26.1.2 other entity: $call")
+                        val enclosingOther = enclosingCanCollideWithOtherEntity(call)
+                        if (enclosingOther != null) {
+                            add(unit) { call.addArgument(NameExpr(enclosingOther)) }
+                            used += "Passed the colliding `Entity` parameter of enclosing `canCollideWith(Entity)` into proven `$COLLISION(...)` call sites."
+                        } else {
+                            throw IllegalArgumentException("A zero-argument migrated 1.21.1 Entity#$COLLISION call has no proven 26.1.2 other entity: $call")
+                        }
                     }
                 }
             }
@@ -329,6 +335,26 @@ internal class Neo2612EntityPhysicalContracts(
                 }
         }
         return if (sameVehicleCheck) otherParam else null
+    }
+
+    /**
+     * An unqualified/`this`/`super` `canBeCollidedWith()` inside a project `@Override boolean canCollideWith(Entity other)`
+     * compares collision against that colliding `other` entity, which 26.1.2 `Entity#canBeCollidedWith(@Nullable Entity)` takes.
+     */
+    private fun enclosingCanCollideWithOtherEntity(call: MethodCallExpr): String? {
+        val scope = call.scope.orElse(null)
+        if (scope != null && scope !is ThisExpr && scope !is SuperExpr) return null
+        val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        if (!owned(call, enclosing) || enclosing.isStatic || enclosing.nameAsString != "canCollideWith" || enclosing.parameters.size != 1) return null
+        val resolved = resolve(enclosing, "canCollideWith declaration")
+        if (resolved.returnType.describe() != "boolean" || !isA(resolved.declaringType(), ENTITY) || parameters(resolved) != listOf(ENTITY)) return null
+        if (inheritedMethods(resolved.declaringType(), "canCollideWith", listOf(ENTITY), "boolean").none {
+                it.declaringType().qualifiedName == ENTITY
+            }) return null
+        val paramName = enclosing.getParameter(0).nameAsString
+        if (enclosing.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).any { it.nameAsString == paramName }) return null
+        if (enclosing.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == paramName }) return null
+        return paramName
     }
 
     private fun planNoPhysicsEmptyChecks() {
