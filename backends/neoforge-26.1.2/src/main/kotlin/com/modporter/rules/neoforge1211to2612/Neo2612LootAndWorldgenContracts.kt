@@ -329,6 +329,13 @@ internal class Neo2612LootAndWorldgenContracts {
                     val replacement = if (name == "getMinValue") "minInclusive" else "maxInclusive"
                     actions += call to { call.setName(replacement) }
                 }
+                "getType" -> {
+                    if (call.arguments.isNotEmpty()) continue
+                    val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+                    val decl = resolved.declaringType()
+                    if (!isSubtype(decl, INT_PROVIDER) && !isSubtype(decl, FLOAT_PROVIDER)) continue
+                    actions += call to { call.setName("codec") }
+                }
             }
         }
     }
@@ -933,6 +940,7 @@ internal class Neo2612LootAndWorldgenContracts {
             "FloatProvider",
             "getMinValue",
             "getMaxValue",
+            "getType",
             "SnowyDirtBlock",
             "SpreadingSnowyDirtBlock",
             "LootContextParam",

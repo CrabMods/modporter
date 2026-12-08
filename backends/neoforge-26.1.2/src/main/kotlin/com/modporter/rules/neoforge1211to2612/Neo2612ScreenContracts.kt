@@ -27,6 +27,40 @@ internal object Neo2612ScreenContracts {
     fun plan(unit: CompilationUnit, inputHandlers: Set<MethodDeclaration> = emptySet()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (method in unit.findAll(MethodDeclaration::class.java)) {
+            if (method.nameAsString == "renderBlurredBackground") {
+                val resolved = runCatching { method.resolve() }.getOrNull() ?: continue
+                val ancestors = resolved.declaringType().allAncestors.map { it.qualifiedName }
+                val parameters = (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() }
+                if ("net.minecraft.client.gui.screens.Screen" in ancestors && parameters == listOf("float") && resolved.returnType.isVoid) {
+                    val paramName = method.getParameter(0).nameAsString
+                    val names = method.findAll(NameExpr::class.java).map { it.nameAsString }.toSet() + paramName
+                    var gfxParam = "modporterGraphics"
+                    var suffix = 0
+                    while (gfxParam in names) gfxParam = "modporterGraphics${++suffix}"
+                    val superCalls = method.findAll(MethodCallExpr::class.java).filter {
+                        it.nameAsString == "renderBlurredBackground" && it.arguments.size == 1 && it.scope.orElse(null) is com.github.javaparser.ast.expr.SuperExpr
+                    }
+                    val needsPartialTick = method.findAll(NameExpr::class.java).any { use ->
+                        use.nameAsString == paramName && superCalls.none { sc -> sc.arguments.any { it === use } }
+                    }
+                    actions += {
+                        method.setName("extractBlurredBackground")
+                        method.setParameters(NodeList(Parameter(StaticJavaParser.parseType("net.minecraft.client.gui.GuiGraphicsExtractor"), gfxParam)))
+                        for (sc in superCalls) {
+                            sc.setName("extractBlurredBackground")
+                            sc.setArguments(NodeList(NameExpr(gfxParam)))
+                        }
+                        if (needsPartialTick && method.body.isPresent) {
+                            method.body.get().statements.addFirst(
+                                StaticJavaParser.parseStatement(
+                                    "float $paramName = net.minecraft.client.Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);"
+                                )
+                            )
+                        }
+                    }
+                }
+                continue
+            }
             if (method.nameAsString !in setOf("render", "renderBackground", "keyPressed")) continue
             if (method in inputHandlers) continue
             val resolved = method.resolve()

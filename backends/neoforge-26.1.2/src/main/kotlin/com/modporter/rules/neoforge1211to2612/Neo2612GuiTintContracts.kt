@@ -6,14 +6,17 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.DoubleLiteralExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
+import com.github.javaparser.ast.expr.LiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
@@ -68,6 +71,21 @@ internal class Neo2612GuiTintContracts(
         private const val MODEL = "net.minecraft.client.model.Model"
         private const val TESSELATOR = "com.mojang.blaze3d.vertex.Tesselator"
         private const val BUFFER_UPLOADER = "com.mojang.blaze3d.vertex.BufferUploader"
+        private val ENTITY_RENDER_SUPER_TYPES = setOf(
+            "net.minecraft.client.renderer.entity.EntityRenderer",
+            "net.minecraft.client.renderer.entity.layers.RenderLayer",
+            "net.minecraft.client.renderer.blockentity.BlockEntityRenderer",
+            "net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer"
+        )
+        private val LEGACY_ENTITY_RENDER_SUFFIXES = setOf(
+            ".LegacyEntityRenderer",
+            ".LegacyLivingEntityRenderer",
+            ".LegacyMobRenderer",
+            ".LegacyHumanoidMobRenderer",
+            ".LegacyRenderLayer",
+            ".LegacyBlockEntityRenderer",
+            ".LegacyItemStackRenderer"
+        )
         private val GUI_SUPER_TYPES = setOf(
             SCREEN,
             "net.minecraft.client.gui.screens.inventory.AbstractContainerScreen",
@@ -145,6 +163,33 @@ internal class Neo2612GuiTintContracts(
         return runCatching { resolved.allAncestors.any { it.qualifiedName in GUI_SUPER_TYPES } }.getOrDefault(false)
     }
 
+    private fun isBufferedEntityRenderClass(decl: ClassOrInterfaceDeclaration): Boolean {
+        val extNames = decl.extendedTypes.map { it.nameAsString } + decl.implementedTypes.map { it.nameAsString }
+        if (extNames.any { n -> LEGACY_ENTITY_RENDER_SUFFIXES.any { s -> n == s.removePrefix(".") || n.endsWith(s) } }) return true
+        val resolved = runCatching { decl.resolve() }.getOrNull() ?: return false
+        if (resolved.qualifiedName in ENTITY_RENDER_SUPER_TYPES) return true
+        return runCatching { resolved.allAncestors.any { it.qualifiedName in ENTITY_RENDER_SUPER_TYPES } }.getOrDefault(false)
+    }
+
+    private fun isBufferedEntityRenderMethod(method: MethodDeclaration): Boolean {
+        if (hasImmediateTesselatorOrUploader(method)) return false
+        var cur: Node? = method.parentNode.orElse(null)
+        while (cur != null) {
+            if (cur is ClassOrInterfaceDeclaration && isBufferedEntityRenderClass(cur)) return true
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    private fun isSimpleTintArg(expr: Expression): Boolean = when (expr) {
+        is LiteralExpr, is NameExpr, is ThisExpr -> true
+        is FieldAccessExpr -> isSimpleTintArg(expr.scope)
+        is EnclosedExpr -> isSimpleTintArg(expr.inner)
+        is UnaryExpr -> isSimpleTintArg(expr.expression)
+        is BinaryExpr -> isSimpleTintArg(expr.left) && isSimpleTintArg(expr.right)
+        else -> false
+    }
+
     private fun isModelRenderToBuffer(method: MethodDeclaration): Boolean {
         if (method.nameAsString != "renderToBuffer" || method.isStatic) return false
         val ownerClass = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
@@ -208,7 +253,8 @@ internal class Neo2612GuiTintContracts(
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             val guiCtx = isGuiMethod(method)
             val modelCtx = !guiCtx && isModelRenderToBuffer(method)
-            if (!guiCtx && !modelCtx) continue
+            val entityCtx = !guiCtx && !modelCtx && isBufferedEntityRenderMethod(method)
+            if (!guiCtx && !modelCtx && !entityCtx) continue
 
             var methodSetsTint = false
             for (call in method.findAll(MethodCallExpr::class.java)) {
@@ -219,6 +265,15 @@ internal class Neo2612GuiTintContracts(
                 if (resolved.isStatic && ownerFqn == RENDER_SYSTEM) {
                     if (call.nameAsString in REDUNDANT_GUI_GL_CALLS && call.arguments.isEmpty() ||
                         isGlBlendFuncRedundant(call)
+                    ) {
+                        strippedHere = true
+                        actions += {
+                            if (stmt.parentNode.isPresent) stmt.remove()
+                        }
+                        continue
+                    }
+                    if (entityCtx && call.nameAsString == "setShaderColor" && call.arguments.size == 4 &&
+                        call.arguments.all(::isSimpleTintArg)
                     ) {
                         strippedHere = true
                         actions += {

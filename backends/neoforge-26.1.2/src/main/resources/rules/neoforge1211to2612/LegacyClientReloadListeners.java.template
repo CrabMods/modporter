@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.minecraft.client.Minecraft;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.PreparableReloadListener;
+import net.minecraft.server.packs.resources.ReloadableResourceManager;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.AddClientReloadListenersEvent;
+
+/**
+ * Bridges 1.21.1 direct client {@link ReloadableResourceManager#registerReloadListener} calls across
+ * 26.1.2 early mod construction ({@code Minecraft.getInstance() == null}) and
+ * {@link AddClientReloadListenersEvent} (`006514a5d6d9362077ab90c9d4ab20eb4b82afe79e08357d3204bddf896c23ae`).
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyClientReloadListeners {
+    private static final List<PreparableReloadListener> PENDING = new ArrayList<>();
+    private static final AtomicInteger NEXT_ID = new AtomicInteger();
+    private static volatile boolean eventFired;
+
+    private LegacyClientReloadListeners() {}
+
+    public static ResourceManager clientResourceManagerOrNull() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc != null ? mc.getResourceManager() : null;
+    }
+
+    public static synchronized void register(ResourceManager manager, PreparableReloadListener listener) {
+        if (listener == null) {
+            throw new NullPointerException("listener");
+        }
+        Minecraft mc = Minecraft.getInstance();
+        ResourceManager clientManager = mc != null ? mc.getResourceManager() : null;
+        if (manager != null && clientManager != null && manager != clientManager) {
+            if (manager instanceof ReloadableResourceManager reloadable) {
+                reloadable.registerReloadListener(listener);
+            }
+            return;
+        }
+        if (!eventFired) {
+            PENDING.add(listener);
+        } else if (clientManager instanceof ReloadableResourceManager reloadable) {
+            reloadable.registerReloadListener(listener);
+        }
+    }
+
+    @SubscribeEvent
+    public static synchronized void onAddClientReloadListeners(AddClientReloadListenersEvent event) {
+        eventFired = true;
+        Identifier previous = null;
+        for (PreparableReloadListener listener : PENDING) {
+            Identifier id = Identifier.fromNamespaceAndPath("@MODID@", "legacy_client_reload_" + NEXT_ID.getAndIncrement());
+            event.addListener(id, listener);
+            if (previous != null) {
+                event.addDependency(previous, id);
+            }
+            previous = id;
+        }
+        PENDING.clear();
+    }
+}

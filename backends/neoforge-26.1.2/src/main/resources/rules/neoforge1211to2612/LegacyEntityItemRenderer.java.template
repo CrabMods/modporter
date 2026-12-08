@@ -69,6 +69,15 @@ public final class LegacyEntityItemRenderer {
         state.submit(poseStack, submission.collector(), light, overlay, submission.outlineColor());
     }
 
+    /** 1.21.1 ItemInHandRenderer#renderItem in a legacy render body (delegates to the entity's item renderer). */
+    public void renderInHand(LivingEntity holder, ItemStack stack, ItemDisplayContext context, boolean leftHand, PoseStack poseStack,
+                             MultiBufferSource buffers, int light) {
+        if (!stack.isEmpty()) {
+            this.renderStatic(holder, stack, context, leftHand, poseStack, buffers, holder.level(), light,
+                net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, holder.getId() + context.ordinal());
+        }
+    }
+
     /**
      * A 1.21.1 ItemInHandRenderer a legacy render body makes to call renderItem: 1.21.1 ItemInHandRenderer.renderItem
      * (ItemInHandRenderer.java:125) drew a non-empty stack with its item renderer's renderStatic(holder, stack, context, leftHand,

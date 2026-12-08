@@ -2049,6 +2049,18 @@
       "to": "com.modporter.generated.@MODID@.v2612.libraries.LegacyNitrogenReiFuelDisplay",
       "targetSource": "/rules/neoforge1211to2612/LegacyNitrogenReiFuelDisplay.java.template",
       "targetSourceSha256": "11d8bd9f008d459e1d4f80ef421c85e6d81c1e3fa2517d7f5bea12d44a219866"
+    },
+    {
+      "from": "net.minecraft.ResourceLocationException",
+      "to": "net.minecraft.IdentifierException",
+      "targetSource": "net/minecraft/IdentifierException.java",
+      "targetSourceSha256": "f0edbfaf7734e9c8cf682406f26bb5929ca830ae9dcb2f249fc125e79693407e"
+    },
+    {
+      "from": "net.minecraft.commands.arguments.ResourceLocationArgument",
+      "to": "net.minecraft.commands.arguments.IdentifierArgument",
+      "targetSource": "net/minecraft/commands/arguments/IdentifierArgument.java",
+      "targetSourceSha256": "eaadb7e8d4f532cb2be49c976c49d032ae5c1d79cb687b1329e4eb06611dcafe"
     }
   ],
   "methods": [
@@ -4209,6 +4221,25 @@
       "targetName": "setTooltipForNextFrame",
       "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
       "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.world.item.ItemStack",
+      "name": "getItemHolder",
+      "parameters": [],
+      "targetName": "typeHolder",
+      "targetSource": "net/minecraft/world/item/ItemStack.java",
+      "targetSourceSha256": "15d4b428b48d6a84f0b14683a23f23c5c0adc2dee4638cd1d857c05e7a38c98c"
+    },
+    {
+      "owner": "net.minecraft.client.gui.screens.Screen",
+      "name": "renderTransparentBackground",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphics"
+      ],
+      "targetName": "extractTransparentBackground",
+      "overrides": true,
+      "targetSource": "net/minecraft/client/gui/screens/Screen.java",
+      "targetSourceSha256": "061a8e1e635c2d2cdf3c0e3efb8f03a45284f15ee44c59eb48f93dd7c0af124d"
     }
   ],
   "fields": [
@@ -4492,6 +4523,42 @@
       "targetSource": "net/minecraft/client/KeyMapping.java",
       "targetSourceSha256": "cde53f52eca243df83a959b5ae909750c253575d5e8f0e6c78e97584c08b58ab",
       "evidence": "26.1.2 KeyMapping.java:310 KeyMapping.Category.DEBUG replaces 1.21.1 String KeyMapping.CATEGORY_DEBUG."
+    },
+    {
+      "owner": "net.minecraft.util.valueproviders.IntProvider",
+      "name": "CODEC",
+      "targetOwner": "net.minecraft.util.valueproviders.IntProviders",
+      "targetName": "CODEC",
+      "targetSource": "net/minecraft/util/valueproviders/IntProviders.java",
+      "targetSourceSha256": "2ff51801963391f97fc3cac9412601f4d812a139f1e037e577a5fb430b40669a",
+      "evidence": "1.21.1 IntProvider.CODEC moved to 26.1.2 IntProviders.CODEC (IntProviders.java:14)."
+    },
+    {
+      "owner": "net.minecraft.util.valueproviders.IntProvider",
+      "name": "NON_NEGATIVE_CODEC",
+      "targetOwner": "net.minecraft.util.valueproviders.IntProviders",
+      "targetName": "NON_NEGATIVE_CODEC",
+      "targetSource": "net/minecraft/util/valueproviders/IntProviders.java",
+      "targetSourceSha256": "2ff51801963391f97fc3cac9412601f4d812a139f1e037e577a5fb430b40669a",
+      "evidence": "1.21.1 IntProvider.NON_NEGATIVE_CODEC moved to 26.1.2 IntProviders.NON_NEGATIVE_CODEC (IntProviders.java:18)."
+    },
+    {
+      "owner": "net.minecraft.util.valueproviders.IntProvider",
+      "name": "POSITIVE_CODEC",
+      "targetOwner": "net.minecraft.util.valueproviders.IntProviders",
+      "targetName": "POSITIVE_CODEC",
+      "targetSource": "net/minecraft/util/valueproviders/IntProviders.java",
+      "targetSourceSha256": "2ff51801963391f97fc3cac9412601f4d812a139f1e037e577a5fb430b40669a",
+      "evidence": "1.21.1 IntProvider.POSITIVE_CODEC moved to 26.1.2 IntProviders.POSITIVE_CODEC (IntProviders.java:19)."
+    },
+    {
+      "owner": "net.minecraft.util.valueproviders.FloatProvider",
+      "name": "CODEC",
+      "targetOwner": "net.minecraft.util.valueproviders.FloatProviders",
+      "targetName": "CODEC",
+      "targetSource": "net/minecraft/util/valueproviders/FloatProviders.java",
+      "targetSourceSha256": "fc9ce11c7bb6279cbf89109d1a09c9ca9317133c354994645d81e4cb297f625b",
+      "evidence": "1.21.1 FloatProvider.CODEC moved to 26.1.2 FloatProviders.CODEC (FloatProviders.java:14)."
     }
   ]
 }

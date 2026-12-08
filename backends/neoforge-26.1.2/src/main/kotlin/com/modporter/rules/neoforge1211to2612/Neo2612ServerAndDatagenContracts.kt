@@ -2833,19 +2833,25 @@ internal class Neo2612ServerAndDatagenContracts {
                         }
                     }
                 }
-                "EFFECT" -> {
+                "EFFECT", "INSTANT_EFFECT" -> {
                     val owner = resolveFieldOwnerFqn(fa)?.first ?: continue
                     if (owner != PARTICLE_TYPES) continue
-                    val parentCall = fa.parentNode.orElse(null) as? MethodCallExpr ?: continue
-                    if (parentCall.arguments.firstOrNull() !== fa) continue
-                    if (parentCall.nameAsString !in setOf("addParticle", "addAlwaysVisibleParticle", "sendParticles")) continue
+                    val parentCall = fa.parentNode.orElse(null) as? MethodCallExpr
+                    val isDirectParticleCall = parentCall != null && parentCall.arguments.firstOrNull() === fa &&
+                        parentCall.nameAsString in setOf("addParticle", "addAlwaysVisibleParticle", "sendParticles")
+                    val expectsParticleOptions = if (isDirectParticleCall) true else {
+                        Neo2612Resolution.expectedExpressionType(fa, types)?.takeIf { it.isReferenceType }
+                            ?.asReferenceType()?.qualifiedName == "net.minecraft.core.particles.ParticleOptions"
+                    }
+                    if (!expectsParticleOptions) continue
+                    val fieldName = fa.nameAsString
                     actions += fa to {
                         fa.replace(
                             MethodCallExpr(
                                 StaticJavaParser.parseExpression("net.minecraft.core.particles.SpellParticleOption"),
                                 "create",
                                 NodeList(
-                                    StaticJavaParser.parseExpression("net.minecraft.core.particles.ParticleTypes.EFFECT"),
+                                    StaticJavaParser.parseExpression("net.minecraft.core.particles.ParticleTypes.$fieldName"),
                                     StaticJavaParser.parseExpression("-1"),
                                     StaticJavaParser.parseExpression("1.0F")
                                 )
@@ -2872,6 +2878,7 @@ internal class Neo2612ServerAndDatagenContracts {
                 "getFrame", "getIcon" -> argCount == 0
                 "isEmpty" -> argCount == 0 && call.scope.isPresent
                 "setPixelRGBA" -> argCount == 3
+                "getPixelRGBA" -> argCount == 2
                 "forEach" -> argCount == 1 && (call.getArgument(0) as? LambdaExpr)?.let {
                     it.parameters.size == 2 && it.parameters.all { p -> p.type is UnknownType }
                 } == true
@@ -2995,6 +3002,19 @@ internal class Neo2612ServerAndDatagenContracts {
                 call.nameAsString == "setPixelRGBA" && call.arguments.size == 3 && owner == NATIVE_IMAGE -> {
                     actions += call to { call.setName("setPixelABGR") }
                 }
+                call.nameAsString == "getPixelRGBA" && call.arguments.size == 2 && owner == NATIVE_IMAGE -> {
+                    actions += call to {
+                        val inner = call.clone() as MethodCallExpr
+                        inner.setName("getPixel")
+                        call.replace(
+                            MethodCallExpr(
+                                StaticJavaParser.parseExpression("net.minecraft.util.ARGB"),
+                                "toABGR",
+                                NodeList(inner)
+                            )
+                        )
+                    }
+                }
                 call.nameAsString == "dropItem" && call.arguments.size == 1 -> {
                     if (owner == HANGING_ENTITY || (owner != null && runCatching { isSubtype(types.solveType(owner), HANGING_ENTITY) }.getOrDefault(false))) {
                         val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null)
@@ -3071,6 +3091,33 @@ internal class Neo2612ServerAndDatagenContracts {
             "getString" to ("getStringOr" to "\"\"")
         )
         for (mref in unit.findAll(MethodReferenceExpr::class.java)) {
+            if (mref.identifier == "of" && mref.scope is TypeExpr) {
+                val scopeFqn = runCatching { (mref.scope as TypeExpr).type.resolve().asReferenceType().qualifiedName }.getOrNull()
+                if (scopeFqn == "net.minecraft.world.item.crafting.Ingredient") {
+                    val expected = Neo2612Resolution.expectedExpressionType(mref, types)
+                        ?.takeIf { it.isReferenceType }?.asReferenceType()
+                    val sam = expected?.let { com.github.javaparser.resolution.logic.FunctionalInterfaceLogic.getFunctionalMethod(it).orElse(null) }
+                    val samParam0 = sam?.paramTypes?.singleOrNull()
+                    val p0 = if (samParam0 != null) {
+                        runCatching { expected.useThisTypeParametersOnTheGivenType(samParam0) }.getOrNull()
+                    } else null
+                    val tagFqn = p0?.let { raw ->
+                        val inner = if (raw.isWildcard && raw.asWildcard().isBounded) raw.asWildcard().boundedType else raw
+                        runCatching { inner.erasure().describe() }.getOrNull()
+                    }
+                    if (tagFqn == "net.minecraft.tags.TagKey") {
+                        val tagParam = uniqueName(usedNames(mref), "modporterTag")
+                        actions += mref to {
+                            mref.replace(
+                                StaticJavaParser.parseExpression(
+                                    "$tagParam -> net.minecraft.world.item.crafting.Ingredient.of(net.minecraft.core.registries.BuiltInRegistries.ITEM.getOrThrow($tagParam))"
+                                )
+                            )
+                        }
+                    }
+                }
+                continue
+            }
             if (mref.identifier == "getItems" && mref.scope is TypeExpr) {
                 val scopeFqn = runCatching { (mref.scope as TypeExpr).type.resolve().asReferenceType().qualifiedName }.getOrNull()
                 if (scopeFqn == "net.minecraft.world.item.crafting.Ingredient") {
@@ -3284,6 +3331,37 @@ internal class Neo2612ServerAndDatagenContracts {
             if (isSubtype(resolved, USER_WHITE_LIST)) {
                 actions += inv to {
                     inv.addArgument(StaticJavaParser.parseExpression("new net.minecraft.server.notifications.EmptyNotificationService()"))
+                }
+            }
+        }
+
+        // DynamicTexture 1.21.1 ctors (int, int, boolean) & (NativeImage) -> labeled 26.1.2 ctors
+        for (oce in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (oce.anonymousClassBody.isPresent || oce.arguments.size !in setOf(1, 3)) continue
+            val createdFqn = runCatching { oce.type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
+            if (createdFqn != DYNAMIC_TEXTURE) continue
+            val argCount = oce.arguments.size
+            val labelExpr = if (argCount == 3) {
+                "\"modporter_dynamic_texture\""
+            } else {
+                "(java.util.function.Supplier<String>) () -> \"modporter_dynamic_texture\""
+            }
+            actions += oce to {
+                oce.arguments.addFirst(StaticJavaParser.parseExpression(labelExpr))
+            }
+        }
+        for (inv in unit.findAll(ExplicitConstructorInvocationStmt::class.java)) {
+            if (inv.isThis || inv.arguments.size !in setOf(1, 3)) continue
+            val cls = inv.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
+            val resolved = runCatching { cls.resolve() }.getOrNull() ?: continue
+            if (isSubtype(resolved, DYNAMIC_TEXTURE)) {
+                val labelExpr = if (inv.arguments.size == 3) {
+                    "\"modporter_dynamic_texture\""
+                } else {
+                    "(java.util.function.Supplier<String>) () -> \"modporter_dynamic_texture\""
+                }
+                actions += inv to {
+                    inv.arguments.addFirst(StaticJavaParser.parseExpression(labelExpr))
                 }
             }
         }
@@ -4795,6 +4873,7 @@ internal class Neo2612ServerAndDatagenContracts {
         private const val DISPLAY_INFO = "net.minecraft.advancements.DisplayInfo"
         private const val ITEM_INSTANCE = "net.minecraft.world.item.ItemInstance"
         private const val NATIVE_IMAGE = "com.mojang.blaze3d.platform.NativeImage"
+        private const val DYNAMIC_TEXTURE = "net.minecraft.client.renderer.texture.DynamicTexture"
         private const val CLIENT_LEVEL = "net.minecraft.client.multiplayer.ClientLevel"
         private const val LEVEL_HEIGHT_ACCESSOR = "net.minecraft.world.level.LevelHeightAccessor"
         private const val TAMABLE_ANIMAL = "net.minecraft.world.entity.TamableAnimal"

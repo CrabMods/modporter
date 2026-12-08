@@ -1931,6 +1931,22 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             }
         }
         val inHandFields = bindInHandFields(unit, unitActions, ::inLegacy, target)
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "renderItem" && it.arguments.size == 7 }) {
+            if (!inLegacy(call)) continue
+            val inHandGetter = call.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (inHandGetter.nameAsString != "getItemInHandRenderer" || inHandGetter.arguments.isNotEmpty()) continue
+            val dispatcher = inHandGetter.scope.orElse(null) ?: continue
+            if (!effectFree(dispatcher)) continue
+            val ownerName = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
+            val getterOwner = runCatching { Neo2612Resolution.method(inHandGetter, types).declaringType().qualifiedName }.getOrNull()
+            if (ownerName != IN_HAND_RENDERER || getterOwner != "net.minecraft.client.renderer.entity.EntityRenderDispatcher") continue
+            renderers = true
+            items = true
+            unitActions += {
+                call.setScope(StaticJavaParser.parseExpression("$target.instance()"))
+                call.setName("renderInHand")
+            }
+        }
         // A 1.21.1 ItemInHandRenderer a legacy body makes in a local only to call renderItem(7) on it: LegacyEntityItemRenderer.InHand.
         for (type in unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == IN_HAND_RENDERER.substringAfterLast('.') }) {
             if (type in inHandFields) continue

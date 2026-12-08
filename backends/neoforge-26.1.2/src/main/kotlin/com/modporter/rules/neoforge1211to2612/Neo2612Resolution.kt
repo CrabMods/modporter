@@ -898,6 +898,9 @@ internal object Neo2612Resolution {
         return nonWildcard(current)
     }
 
+    internal fun expectedExpressionType(expression: Expression, types: TypeSolver): ResolvedType? =
+        expectedExpressionType(expression, types, 0)
+
     private fun expectedExpressionType(expression: Expression, types: TypeSolver, depth: Int = 0): ResolvedType? = runCatching {
         if (depth > 8) return@runCatching null
         val value = generateSequence<Expression>(expression) { expr ->

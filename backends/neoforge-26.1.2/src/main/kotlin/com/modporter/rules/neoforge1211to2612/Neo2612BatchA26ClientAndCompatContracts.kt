@@ -63,10 +63,12 @@ class Neo2612BatchA26ClientAndCompatContracts {
     private var reiHelperUsed = false
     private var curiosHelperUsed = false
     private var jeiHelperUsed = false
+    private var clientReloadHelperUsed = false
 
     private fun pkgPrefix(project: Path) = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612"
     private fun atlasHolderFqn(project: Path) = "${pkgPrefix(project)}.client.LegacyTextureAtlasHolder"
     private fun uiCompatFqn(project: Path) = "${pkgPrefix(project)}.client.LegacyClientUiCompat"
+    private fun clientReloadFqn(project: Path) = "${pkgPrefix(project)}.client.LegacyClientReloadListeners"
     private fun reiCompatFqn(project: Path) = "${pkgPrefix(project)}.compat.LegacyReiCompat"
     private fun curiosCompatFqn(project: Path) = "${pkgPrefix(project)}.compat.LegacyCuriosCompat"
     private fun jeiCompatFqn(project: Path) = "${pkgPrefix(project)}.compat.LegacyJeiCompat"
@@ -109,6 +111,12 @@ class Neo2612BatchA26ClientAndCompatContracts {
             val fqn = jeiCompatFqn(project)
             out[project.resolve("src/main/java/${fqn.replace('.', '/')}.java")] =
                 loadTemplate("LegacyJeiCompat", fqn.substringBeforeLast('.'))
+        }
+        if (clientReloadHelperUsed) {
+            val fqn = clientReloadFqn(project)
+            out[project.resolve("src/main/java/${fqn.replace('.', '/')}.java")] =
+                loadTemplate("LegacyClientReloadListeners", fqn.substringBeforeLast('.'))
+                    .replace("@MODID@", Neo2612Datagen().modId(project))
         }
         return out
     }
@@ -367,11 +375,34 @@ class Neo2612BatchA26ClientAndCompatContracts {
             }
         }
 
-        // 5. Jade IElementHelper import cleanup + unused Vec2 cleanup tracking
+        // 5. Jade IElementHelper / IElement cleanup + unused Vec2 cleanup tracking
         val hasJadeHelper = unit.imports.any { !it.isStatic && it.nameAsString == JADE_ELEMENT_HELPER }
+        val hasJadeIElementImport = unit.imports.any { !it.isStatic && it.nameAsString == JADE_IELEMENT_OLD }
+        var usedJadeElementType = false
+        for (t in unit.findAll(ClassOrInterfaceType::class.java)) {
+            if (t.nameAsString != "IElement") continue
+            val isJadeIElement = resolveTypeFqn(t) == JADE_IELEMENT_OLD ||
+                t.scope.orElse(null)?.asString() == "snownee.jade.api.ui" ||
+                (t.scope.isEmpty && hasJadeIElementImport)
+            if (!isJadeIElement) continue
+            usedJadeElementType = true
+            actions += t to {
+                if (t.scope.isPresent) {
+                    t.setScope(StaticJavaParser.parseClassOrInterfaceType("snownee.jade.api.ui"))
+                }
+                t.setName("Element")
+            }
+        }
+        val hasJadeElementImport = unit.imports.any { !it.isStatic && it.nameAsString == JADE_ELEMENT }
         for (imp in unit.imports.toList()) {
             if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == JADE_ELEMENT_HELPER) {
                 actions += imp to { imp.remove() }
+            } else if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == JADE_IELEMENT_OLD) {
+                if (usedJadeElementType && !hasJadeElementImport) {
+                    actions += imp to { imp.setName(JADE_ELEMENT) }
+                } else {
+                    actions += imp to { imp.remove() }
+                }
             }
         }
 
@@ -638,7 +669,123 @@ class Neo2612BatchA26ClientAndCompatContracts {
         }
         // 7. Batch A27.4B Client UI, Models, JEI/Cumulus Compat, & Client Mixins
         planBatchA27ClientAndMixinContracts(project, unit, types, actions, reprints, trackedFluidCreations)
+        // 8. Client ReloadableResourceManager#registerReloadListener bridge across early mod init & AddClientReloadListenersEvent
+        planDirectClientReloadListeners(project, unit, types, actions)
         return actions
+    }
+
+    private fun unwrapExpr(expr: Expression): Expression {
+        var cur = expr
+        while (true) {
+            cur = when (cur) {
+                is EnclosedExpr -> cur.inner
+                is CastExpr -> cur.expression
+                else -> return cur
+            }
+        }
+    }
+
+    private fun isMinecraftGetResourceManager(expr: Expression, types: TypeSolver): Boolean {
+        val getRm = unwrapExpr(expr) as? MethodCallExpr ?: return false
+        if (getRm.nameAsString != "getResourceManager" || getRm.arguments.isNotEmpty()) return false
+        val getInst = getRm.scope.orElse(null)?.let(::unwrapExpr) as? MethodCallExpr ?: return false
+        if (getInst.nameAsString != "getInstance" || getInst.arguments.isNotEmpty()) return false
+        val owner = runCatching { Neo2612Resolution.method(getInst, types).declaringType().qualifiedName }.getOrNull()
+        if (owner != null) return owner == "net.minecraft.client.Minecraft"
+        val scopeStr = getInst.scope.orElse(null)?.toString() ?: return false
+        return scopeStr == "Minecraft" || scopeStr == "net.minecraft.client.Minecraft"
+    }
+
+    private fun planDirectClientReloadListeners(
+        project: Path,
+        unit: CompilationUnit,
+        types: TypeSolver,
+        actions: MutableList<Pair<Node, () -> Unit>>
+    ) {
+        val helper = clientReloadFqn(project)
+        val handledCalls = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodCallExpr, Boolean>())
+
+        for (block in unit.findAll(BlockStmt::class.java)) {
+            val stmts = block.statements
+            for (i in 0 until stmts.size) {
+                val declExpr = (stmts[i] as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+                val varDecl = declExpr.variables.singleOrNull() ?: continue
+                val init = varDecl.initializer.orElse(null) ?: continue
+                if (!isMinecraftGetResourceManager(init, types)) continue
+                val varName = varDecl.nameAsString
+
+                for (j in (i + 1) until stmts.size) {
+                    val ifStmt = stmts[j] as? IfStmt ?: continue
+                    if (ifStmt.elseStmt.isPresent) continue
+                    val cond = unwrapExpr(ifStmt.condition) as? InstanceOfExpr ?: continue
+                    val tested = unwrapExpr(cond.expression) as? NameExpr ?: continue
+                    if (tested.nameAsString != varName) continue
+                    if (!cond.type.asString().endsWith("ReloadableResourceManager")) continue
+                    val patternVar = (cond.pattern.orElse(null) as? com.github.javaparser.ast.expr.TypePatternExpr)?.nameAsString
+                    val allowedScopes = setOfNotNull(varName, patternVar)
+
+                    val thenStmts = when (val then = ifStmt.thenStmt) {
+                        is BlockStmt -> then.statements.toList()
+                        else -> listOf(then)
+                    }
+                    if (thenStmts.isEmpty()) continue
+                    val regCalls = thenStmts.mapNotNull { st ->
+                        val call = (st as? ExpressionStmt)?.expression as? MethodCallExpr ?: return@mapNotNull null
+                        if (call.nameAsString != "registerReloadListener" || call.arguments.size != 1) return@mapNotNull null
+                        val sc = call.scope.orElse(null)?.let(::unwrapExpr) as? NameExpr ?: return@mapNotNull null
+                        if (sc.nameAsString !in allowedScopes) return@mapNotNull null
+                        call
+                    }
+                    if (regCalls.size != thenStmts.size) continue
+
+                    clientReloadHelperUsed = true
+                    handledCalls.addAll(regCalls)
+                    actions += init to {
+                        init.replace(StaticJavaParser.parseExpression("$helper.clientResourceManagerOrNull()"))
+                    }
+                    actions += ifStmt to {
+                        val parentBlock = ifStmt.parentNode.orElse(null) as? BlockStmt
+                        if (parentBlock != null) {
+                            val idx = parentBlock.statements.indexOf(ifStmt)
+                            if (idx >= 0) {
+                                val replacements = regCalls.map { rc ->
+                                    ExpressionStmt(
+                                        MethodCallExpr(
+                                            StaticJavaParser.parseExpression(helper),
+                                            "register",
+                                            NodeList(NameExpr(varName), rc.getArgument(0).clone())
+                                        )
+                                    )
+                                }
+                                parentBlock.statements.removeAt(idx)
+                                replacements.asReversed().forEach { parentBlock.statements.add(idx, it) }
+                            }
+                        }
+                    }
+                    break
+                }
+            }
+        }
+
+        for (regCall in unit.findAll(MethodCallExpr::class.java)) {
+            if (regCall in handledCalls) continue
+            if (regCall.nameAsString != "registerReloadListener" || regCall.arguments.size != 1) continue
+            val sc = regCall.scope.orElse(null) ?: continue
+            if (!isMinecraftGetResourceManager(sc, types)) continue
+            clientReloadHelperUsed = true
+            actions += regCall to {
+                regCall.replace(
+                    MethodCallExpr(
+                        StaticJavaParser.parseExpression(helper),
+                        "register",
+                        NodeList(
+                            StaticJavaParser.parseExpression("$helper.clientResourceManagerOrNull()"),
+                            regCall.getArgument(0).clone()
+                        )
+                    )
+                )
+            }
+        }
     }
 
     private fun planBatchA27ClientAndMixinContracts(
@@ -1767,6 +1914,7 @@ class Neo2612BatchA26ClientAndCompatContracts {
         private const val REGISTRY_FRIENDLY_BYTE_BUF = "net.minecraft.network.RegistryFriendlyByteBuf"
         private const val JADE_ELEMENT_HELPER = "snownee.jade.api.ui.IElementHelper"
         private const val JADE_UI = "snownee.jade.api.ui.JadeUI"
+        private const val JADE_IELEMENT_OLD = "snownee.jade.api.ui.IElement"
         private const val JADE_ELEMENT = "snownee.jade.api.ui.Element"
         private const val JADE_RESIZEABLE = "snownee.jade.api.ui.ResizeableElement"
         private const val VEC2 = "net.minecraft.world.phys.Vec2"
@@ -1908,7 +2056,9 @@ class Neo2612BatchA26ClientAndCompatContracts {
             "PauseScreen",
             "TippableArrowRenderer",
             "TitleScreen",
-            "GuiEventHandler"
+            "GuiEventHandler",
+            "ReloadableResourceManager",
+            "registerReloadListener"
         )
 
         /**

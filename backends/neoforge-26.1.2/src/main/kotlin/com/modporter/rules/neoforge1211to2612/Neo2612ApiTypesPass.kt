@@ -680,6 +680,8 @@ class Neo2612ApiTypesPass(
         val legacyPackageMotion = Neo2612LegacyPackageMotion(project)
         val legacyDatagenIngredient = Neo2612LegacyDatagenIngredient(project)
         val recipeBook = Neo2612RecipeBookContracts(project, projectUnits)
+        val simpleContainers = Neo2612SimpleContainers(project, mixins, nbt::requireHelper)
+        val entityCompat = Neo2612EntityCompatContracts(project, types(), mixins)
         recipes.onRecipeCompatUsed = general::markRecipeCompatUsed
         for ((file, input) in sourceUnits) {
                 val (before, unit) = input
@@ -1283,6 +1285,7 @@ class Neo2612ApiTypesPass(
                     actions += damageDefaults.plan(unit)
                     actions += entityPhysical.plan(unit)
                     actions += entityQueries.plan(unit)
+                    actions += entityCompat.plan(unit)
                     actions += entityLootQueries.plan(unit)
                     actions += toolDropQueries.plan(unit)
                     actions += brushableBlocks.plan(unit)
@@ -1329,6 +1332,7 @@ class Neo2612ApiTypesPass(
                     actions += tags.plan(project, unit)
                     actions += legacyTagAppenders.plan(unit, tagAppenderBase)
                     actions += nbt.plan(project, unit, types(), projectUnits)
+                    actions += simpleContainers.plan(unit, types())
                     actions += transfers.plan(project, unit)
                     actions += Neo2612Resolution.memoized {
                         fluidStorage.plan(project, unit, types(), reprintExpressions, projectUnits)
@@ -1474,7 +1478,7 @@ class Neo2612ApiTypesPass(
             }
         }
         if (errors.isEmpty()) for (bound in boundUnits) {
-            try { (renderContracts.lateActions(bound.unit) + guiTint.lateActions(bound.unit) + commonSetupStacks.lateActions(bound.unit) + blockTooltips.lateActions(bound.unit) + inventoryTicks.lateActions(bound.unit) + bookEnchanting.lateActions(bound.unit) + actualHurt.lateActions(bound.unit) + clientDamageAmount.lateActions(bound.unit) + entityLootQueries.lateActions(bound.unit) + entityPhysical.lateActions(bound.unit) + entityReferences.lateActions(bound.unit) + ownership.lateActions(bound.unit) + projectileConstructors.lateActions(bound.unit) + itemInterfaces.lateActions(bound.unit) + entityAi.lateActions(bound.unit) + modFilePacks.lateActions(bound.unit) + curioChangeListeners.lateActions(bound.unit) + blockClones.lateActions(bound.unit) + lifecycle.lateActions(bound.unit)).forEach { it() } } catch (failure: Exception) {
+            try { (renderContracts.lateActions(bound.unit) + guiTint.lateActions(bound.unit) + commonSetupStacks.lateActions(bound.unit) + blockTooltips.lateActions(bound.unit) + inventoryTicks.lateActions(bound.unit) + bookEnchanting.lateActions(bound.unit) + actualHurt.lateActions(bound.unit) + clientDamageAmount.lateActions(bound.unit) + entityLootQueries.lateActions(bound.unit) + entityPhysical.lateActions(bound.unit) + entityReferences.lateActions(bound.unit) + ownership.lateActions(bound.unit) + projectileConstructors.lateActions(bound.unit) + itemInterfaces.lateActions(bound.unit) + entityAi.lateActions(bound.unit) + entityCompat.lateActions(bound.unit) + modFilePacks.lateActions(bound.unit) + curioChangeListeners.lateActions(bound.unit) + blockClones.lateActions(bound.unit) + lifecycle.lateActions(bound.unit)).forEach { it() } } catch (failure: Exception) {
                 errors += "Cannot apply late source interfaces in ${bound.file}: ${failure.message}"
             }
         }
@@ -1499,7 +1503,7 @@ class Neo2612ApiTypesPass(
                         sharedVariableTypes, sharedFieldTypes, creationTypeRenames
                     )
                     if (damageOverrides.plan(unit).isNotEmpty() || bound.actions.isNotEmpty() || bound.reprints.isNotEmpty() || fieldsToReprint.isNotEmpty() || constructorIds.actions(unit).isNotEmpty() || itemRecipes.lateActions(unit).isNotEmpty() ||
-                        blockTooltips.lateActions(unit).isNotEmpty() || entityLootQueries.lateActions(unit).isNotEmpty() || entityPhysical.lateActions(unit).isNotEmpty() || entityReferences.lateActions(unit).isNotEmpty() || ownership.lateActions(unit).isNotEmpty() || projectileConstructors.lateActions(unit).isNotEmpty() || itemInterfaces.lateActions(unit).isNotEmpty() || entityAi.lateActions(unit).isNotEmpty() || modFilePacks.lateActions(unit).isNotEmpty() || lifecycle.lateActions(unit).isNotEmpty()) {
+                        blockTooltips.lateActions(unit).isNotEmpty() || entityLootQueries.lateActions(unit).isNotEmpty() || entityPhysical.lateActions(unit).isNotEmpty() || entityReferences.lateActions(unit).isNotEmpty() || ownership.lateActions(unit).isNotEmpty() || projectileConstructors.lateActions(unit).isNotEmpty() || itemInterfaces.lateActions(unit).isNotEmpty() || entityAi.lateActions(unit).isNotEmpty() || entityCompat.lateActions(unit).isNotEmpty() || modFilePacks.lateActions(unit).isNotEmpty() || lifecycle.lateActions(unit).isNotEmpty()) {
                         // The lexical printer can drop a comment next to a rewritten node; restore it before the statement.
                         val rendered = Neo2612PrintedSource.printVerified(unit, targetParser) {
                             entityLootQueries.printed(unit, blockClones.printed(unit, itemRecipes.printed(unit, clientDamageAmount.printed(unit,
@@ -1564,12 +1568,12 @@ class Neo2612ApiTypesPass(
             project,
             legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
                 legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
-                visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
+                visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + simpleContainers.generated() + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
                 legacyMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls, guiTint) + guiTint.generated(project) + commonSetupStacks.generated() + general.generated(project) +
                 serverInternals.generated() + serverCommands.generated(project) + entityDrops.generated() + lootTables.generated() + effectCallbacks.generated() + villagerTradeFiles + tagStrings.generated() + itemCooldowns.generated() + attributeComputations.generated() + bookEnchanting.generated() + actualHurt.generated() + clientDamageAmount.generated() + itemHitTransport.generated() + mixins.javaSources(project) + library.generated(project) + armour.generated() + spawnEggs.generated(project) +
                 clientFluids.generated(project) + viewportEvents.generated(project) + dimensionEffects.generated(project) + replicas.generated() + gui.generated() + dynamicTileRenderer.generated() + legacyAddresses.generated() + legacyMenuSupport.generated() + legacyCachedBuffers.generated() + legacyAnimationClock.generated() + legacyBufferTransforms.generated() + catnipConfigSpec.generated() + catnipGoggleText.generated() + unitCodecs.generated() +
-                legacyFluidRecipes.generated(project) + catnipPlacementHelpers.generated() + catnipSimpleActions.generated() + lightCoords.generated() + legacyTagAppenders.generated() + containerOpeners.generated() + blockCallbacks.generated() + blockClones.generated() + ownership.generated() + renderContracts.generated() + projectileConstructors.generated() + itemInterfaces.generated() + entityQueries.generated() + entityLootQueries.generated() + toolDropQueries.generated() + brushableBlocks.generated() + entityTypeTags.generated() + entityReferences.generated() + notifySounds.generated() + entityAi.generated() + fuseBlockRenderers.generated() + soundConstants.generated() + modFilePacks.generated() + itemBaseDescriptions.generated() + weatherData.generated() + entityMixinContracts.generated() + renderShapeQueries.generated() + recipeBook.generated(),
+                legacyFluidRecipes.generated(project) + catnipPlacementHelpers.generated() + catnipSimpleActions.generated() + lightCoords.generated() + legacyTagAppenders.generated() + containerOpeners.generated() + blockCallbacks.generated() + blockClones.generated() + ownership.generated() + renderContracts.generated() + projectileConstructors.generated() + itemInterfaces.generated() + entityQueries.generated() + entityCompat.generated() + entityLootQueries.generated() + toolDropQueries.generated() + brushableBlocks.generated() + entityTypeTags.generated() + entityReferences.generated() + notifySounds.generated() + entityAi.generated() + fuseBlockRenderers.generated() + soundConstants.generated() + modFilePacks.generated() + itemBaseDescriptions.generated() + weatherData.generated() + entityMixinContracts.generated() + renderShapeQueries.generated() + recipeBook.generated(),
             targetParser, serverCommandFiles, villagerTradeFiles, updates, changes
         )
         }

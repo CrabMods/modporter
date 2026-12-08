@@ -2246,6 +2246,47 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             val name = fuel
             actions += { method.addParameter(Parameter(StaticJavaParser.parseType("net.minecraft.world.level.block.entity.FuelValues"), name)) }
         }
+        // 1.21.1 ItemStack#getBurnTime(RecipeType) (1 arg) -> getBurnTime(recipeType, level.fuelValues()).
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getBurnTime" && it.arguments.size == 1 && it.scope.isPresent }) {
+            if (call in replacedCalls) continue
+            val resolved = runCatching { types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve() }.getOrNull() ?: continue
+            if (resolved.declaringType().qualifiedName !in setOf(ITEM_STACK, STACK_EXTENSION)) continue
+            val levelExpr = resolveInScopeLevel(call)
+                ?: throw IllegalArgumentException("1.21.1 ItemStack#getBurnTime(RecipeType) needs an in-scope Level or Entity to obtain FuelValues: $call")
+            actions += {
+                call.addArgument(StaticJavaParser.parseExpression("$levelExpr.fuelValues()"))
+            }
+        }
+    }
+
+    private fun resolveInScopeLevel(call: MethodCallExpr): String? {
+        fun isLevel(type: com.github.javaparser.ast.type.Type): Boolean {
+            val qn = runCatching { type.resolve().asReferenceType() }.getOrNull() ?: return false
+            return qn.qualifiedName == LEVEL || runCatching { qn.allAncestors.any { it.qualifiedName == LEVEL } }.getOrDefault(false)
+        }
+        fun isEntity(type: com.github.javaparser.ast.type.Type): Boolean {
+            val qn = runCatching { type.resolve().asReferenceType() }.getOrNull() ?: return false
+            return qn.qualifiedName == "net.minecraft.world.entity.Entity" ||
+                runCatching { qn.allAncestors.any { it.qualifiedName == "net.minecraft.world.entity.Entity" } }.getOrDefault(false)
+        }
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+        if (method != null) {
+            method.parameters.firstOrNull { isLevel(it.type) }?.let { return it.nameAsString }
+            val callLine = call.begin.map { it.line }.orElse(Int.MAX_VALUE)
+            val locals = method.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+                .filter { it.begin.map { pos -> pos.line }.orElse(Int.MAX_VALUE) <= callLine }
+            locals.firstOrNull { isLevel(it.type) }?.let { return it.nameAsString }
+            method.parameters.firstOrNull { isEntity(it.type) }?.let { return "${it.nameAsString}.level()" }
+            locals.firstOrNull { isEntity(it.type) }?.let { return "${it.nameAsString}.level()" }
+        }
+        val cls = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+        if (cls != null && method?.isStatic != true) {
+            val resolved = runCatching { cls.resolve() }.getOrNull()
+            if (resolved != null && resolved.allAncestors.any { it.qualifiedName == "net.minecraft.world.entity.Entity" }) {
+                return "this.level()"
+            }
+        }
+        return null
     }
 
     private fun codecStart(scope: Expression?): Boolean {

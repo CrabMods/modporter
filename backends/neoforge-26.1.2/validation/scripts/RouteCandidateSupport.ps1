@@ -171,10 +171,20 @@ function Resolve-RouteRuntimeDependencies {
     }
 }
 
+function Get-SourceSetModsToml([string]$ProjectDirectory, [string]$SourceSet) {
+    $candidates = @(
+        (Join-Path $ProjectDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml"),
+        (Join-Path $ProjectDirectory "src\$SourceSet\templates\META-INF\neoforge.mods.toml")
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    if (@($candidates).Count -eq 0) { return $null }
+    if (@($candidates).Count -gt 1) { throw "Source set $SourceSet declares multiple neoforge.mods.toml files: $($candidates -join ', ')" }
+    return [string]@($candidates)[0]
+}
+
 # The one literal mod id a source set's META-INF/neoforge.mods.toml declares (a library's test mod).
 function Get-SourceSetModId([string]$ProjectDirectory, [string]$SourceSet) {
-    $toml = Join-Path $ProjectDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml"
-    if (-not (Test-Path -LiteralPath $toml -PathType Leaf)) { throw "Source set $SourceSet declares no mod: $toml" }
+    $toml = Get-SourceSetModsToml $ProjectDirectory $SourceSet
+    if ($null -eq $toml) { throw "Source set $SourceSet declares no mod: $(Join-Path $ProjectDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml")" }
     $ids = @([regex]::Split([IO.File]::ReadAllText($toml), '(?m)^\s*\[\[') | Where-Object { $_ -match '^mods\]\]' } |
         ForEach-Object { [regex]::Match($_, '(?m)^\s*modId\s*=\s*"([^"]+)"').Groups[1].Value })
     if ($ids.Count -ne 1 -or $ids[0] -notmatch '^[a-z][a-z0-9_]{1,63}$') { throw "Source set $SourceSet must declare exactly one literal mod: $($ids -join ', ')" }
@@ -182,8 +192,8 @@ function Get-SourceSetModId([string]$ProjectDirectory, [string]$SourceSet) {
 }
 
 function Get-RequiredRuntimeMods([string]$InputDirectory, [string]$ModId, [string]$SourceSet = 'main') {
-    $toml = Join-Path $InputDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml"
-    if (-not (Test-Path -LiteralPath $toml -PathType Leaf)) { throw "1.21.1 input has no neoforge.mods.toml: $toml" }
+    $toml = Get-SourceSetModsToml $InputDirectory $SourceSet
+    if ($null -eq $toml) { throw "1.21.1 input has no neoforge.mods.toml: $(Join-Path $InputDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml")" }
     $required = [Collections.Generic.List[string]]::new()
     $blocks = [regex]::Split([IO.File]::ReadAllText($toml), '(?m)^\s*\[\[')
     foreach ($block in $blocks) {

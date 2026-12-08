@@ -34,6 +34,12 @@ class Neo2612NbtContracts {
 
     fun notes(project: Path): List<com.modporter.core.pipeline.ReportNote> = provenance?.notes(project).orEmpty()
 
+    /** Ensures `LegacyNbt` is generated for [project] and returns its qualified name. */
+    fun requireHelper(project: Path): String {
+        val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
+        return "com.modporter.generated.$mod.v2612.nbt.LegacyNbt".also { helper = it }
+    }
+
     private fun provenance(units: List<CompilationUnit>): Neo2612ItemProvenance {
         if (provenanceUnits !== units) { provenance = Neo2612ItemProvenance(units, libraries); provenanceUnits = units }
         return provenance!!

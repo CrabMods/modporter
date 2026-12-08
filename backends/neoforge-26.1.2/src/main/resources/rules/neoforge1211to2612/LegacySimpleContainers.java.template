@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.WeakHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.item.ItemStack;
+
+/** 1.21.1 {@code SimpleContainer} listener dispatch and NBT list serialization on 26.1.2. */
+public final class LegacySimpleContainers {
+    private static final WeakHashMap<SimpleContainer, CopyOnWriteArrayList<LegacyContainerListener>> LISTENERS = new WeakHashMap<>();
+
+    private LegacySimpleContainers() {}
+
+    public static void addListener(SimpleContainer container, LegacyContainerListener listener) {
+        if (container == null || listener == null) {
+            return;
+        }
+        synchronized (LISTENERS) {
+            LISTENERS.computeIfAbsent(container, ignored -> new CopyOnWriteArrayList<>()).add(listener);
+        }
+    }
+
+    public static void removeListener(SimpleContainer container, LegacyContainerListener listener) {
+        if (container == null || listener == null) {
+            return;
+        }
+        synchronized (LISTENERS) {
+            CopyOnWriteArrayList<LegacyContainerListener> list = LISTENERS.get(container);
+            if (list != null) {
+                list.remove(listener);
+                if (list.isEmpty()) {
+                    LISTENERS.remove(container);
+                }
+            }
+        }
+    }
+
+    public static void notifyChanged(SimpleContainer container) {
+        List<LegacyContainerListener> snapshot;
+        synchronized (LISTENERS) {
+            CopyOnWriteArrayList<LegacyContainerListener> list = LISTENERS.get(container);
+            snapshot = list == null ? List.of() : List.copyOf(list);
+        }
+        for (LegacyContainerListener listener : snapshot) {
+            listener.containerChanged(container);
+        }
+    }
+
+    public static void fromTag(SimpleContainer container, ListTag tag, HolderLookup.Provider levelRegistry) {
+        container.clearContent();
+        for (int i = 0; i < tag.size(); i++) {
+            @LEGACY_NBT@.parseItem(levelRegistry, tag.getCompoundOrEmpty(i)).ifPresent(container::addItem);
+        }
+    }
+
+    public static ListTag createTag(SimpleContainer container, HolderLookup.Provider levelRegistry) {
+        ListTag list = new ListTag();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack stack = container.getItem(i);
+            if (!stack.isEmpty()) {
+                list.add(@LEGACY_NBT@.saveItem(stack, levelRegistry));
+            }
+        }
+        return list;
+    }
+}

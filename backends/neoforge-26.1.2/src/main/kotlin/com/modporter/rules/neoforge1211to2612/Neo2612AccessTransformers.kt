@@ -180,6 +180,36 @@ internal object Neo2612AccessTransformers {
                     }
                 }
             }
+            if (owner == "net.minecraft.client.renderer.rendertype.RenderType\$OutlineProperty") {
+                return plainNames("OutlineProperty") || stringNames("OutlineProperty") || units.any { unit ->
+                    val legacyOutline = unit.imports.any {
+                        it.nameAsString.endsWith(".LegacyRenderStateShard") ||
+                            it.nameAsString.endsWith(".LegacyRenderStateShard.OutlineProperty") ||
+                            it.nameAsString == "net.minecraft.client.renderer.rendertype.RenderSetup.OutlineProperty"
+                    } || unit.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).any { cls ->
+                        cls.extendedTypes.any { ext -> ext.nameAsString == "LegacyRenderStateShard" }
+                    }
+                    unit.imports.any {
+                        it.nameAsString == "net.minecraft.client.renderer.RenderType.OutlineProperty" ||
+                            it.nameAsString == "net.minecraft.client.renderer.rendertype.RenderType.OutlineProperty" ||
+                            (it.isAsterisk && it.nameAsString in setOf(
+                                "net.minecraft.client.renderer.RenderType",
+                                "net.minecraft.client.renderer.rendertype.RenderType"
+                            ))
+                    } || unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { type ->
+                        type.nameAsString == "OutlineProperty" && !(
+                            type.scope.orElse(null)?.nameAsString in setOf("LegacyRenderStateShard", "RenderSetup") ||
+                                (legacyOutline && type.scope.isEmpty)
+                        )
+                    } || unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).any { fa ->
+                        val scopeSimple = (fa.scope as? com.github.javaparser.ast.expr.FieldAccessExpr)?.nameAsString
+                            ?: (fa.scope as? com.github.javaparser.ast.expr.NameExpr)?.nameAsString
+                        fa.nameAsString == "OutlineProperty" && scopeSimple !in setOf("LegacyRenderStateShard", "RenderSetup")
+                    } || unit.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).any { ne ->
+                        ne.nameAsString == "OutlineProperty" && !legacyOutline
+                    }
+                }
+            }
             val name = simple(owner)
             return plainNames(name) || stringNames(name) || units.any { unit ->
                 unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { it.nameAsString == name } ||

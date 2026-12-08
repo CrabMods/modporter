@@ -29,13 +29,22 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
         val actions: List<() -> Unit>
     )
 
-    private enum class Input(val callback: String, val parameters: List<String>, val event: String, val accessors: List<String>) {
+    private enum class Input(
+        val callback: String,
+        val parameters: List<String>,
+        val event: String,
+        val accessors: List<String>,
+        val ownerType: String = LISTENER,
+        val isVoid: Boolean = false
+    ) {
         CLICK("mouseClicked", MOUSE, "MouseButtonEvent", MOUSE_ACCESSORS),
         RELEASE("mouseReleased", MOUSE, "MouseButtonEvent", MOUSE_ACCESSORS),
         DRAG("mouseDragged", MOUSE + listOf("double", "double"), "MouseButtonEvent", MOUSE_ACCESSORS),
         KEY_DOWN("keyPressed", KEY, "KeyEvent", KEY_ACCESSORS),
         KEY_UP("keyReleased", KEY, "KeyEvent", KEY_ACCESSORS),
-        CHARACTER("charTyped", listOf("char", "int"), "CharacterEvent", listOf("codepoint"));
+        CHARACTER("charTyped", listOf("char", "int"), "CharacterEvent", listOf("codepoint")),
+        WIDGET_CLICK("onClick", listOf("double", "double"), "MouseButtonEvent", listOf("x", "y"), ABSTRACT_WIDGET, true),
+        WIDGET_DRAG("onDrag", listOf("double", "double", "double", "double"), "MouseButtonEvent", listOf("x", "y"), ABSTRACT_WIDGET, true);
 
         val eventType get() = "net.minecraft.client.input.$event"
     }
@@ -72,7 +81,7 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
             val input = CALLBACKS[method.nameAsString] ?: continue
             if (method.body.isEmpty || method.parameters.map { it.typeAsString } != input.parameters) continue
             val resolved = runCatching { method.resolve() }.getOrNull() ?: continue
-            if (!belongsToListener(resolved)) continue
+            if (!belongsToListener(resolved, input)) continue
             val names = method.findAll(SimpleName::class.java).mapTo(mutableSetOf()) { it.identifier }
             val event = unusedName(names, "modporterInput")
             val doubleClick = unusedName(names, "modporterDoubleClick")
@@ -86,7 +95,7 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
             val input = CALLBACKS[call.nameAsString] ?: continue
             if (call.arguments.size != input.parameters.size) continue
             val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
-            if (!belongsToListener(resolved) || (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() } != input.parameters) continue
+            if (!belongsToListener(resolved, input) || (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() } != input.parameters) continue
             val handler = handlers[call.findAncestor(MethodDeclaration::class.java).orElse(null)]
             val forwards = handler?.forwards(call.arguments, input) == true
             if (input == Input.CHARACTER) {
@@ -108,10 +117,11 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
                 val old = call.arguments.toList()
                 val event = if (forwards) NameExpr(requireNotNull(handler).eventName) else syntheticEvent(input, old)
                 val replacement = NodeList<Expression>(event)
-                if (input == Input.CLICK) replacement.add(
+                if (input == Input.CLICK || input == Input.WIDGET_CLICK) replacement.add(
                     if (forwards) NameExpr(requireNotNull(handler).doubleClickName) else BooleanLiteralExpr(false)
                 )
                 if (input == Input.DRAG) old.drop(3).forEach { replacement.add(it.clone()) }
+                else if (input == Input.WIDGET_DRAG) old.drop(2).forEach { replacement.add(it.clone()) }
                 call.setArguments(replacement)
             }
         }
@@ -230,8 +240,9 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
             }
         }
         val parameters = NodeList(StaticJavaParser.parseParameter("${input.eventType} ${handler.eventName}"))
-        if (input == Input.CLICK) parameters.add(StaticJavaParser.parseParameter("boolean ${handler.doubleClickName}"))
+        if (input == Input.CLICK || input == Input.WIDGET_CLICK) parameters.add(StaticJavaParser.parseParameter("boolean ${handler.doubleClickName}"))
         if (input == Input.DRAG) handler.parameters.drop(3).forEach { parameters.add(it.clone()) }
+        else if (input == Input.WIDGET_DRAG) handler.parameters.drop(2).forEach { parameters.add(it.clone()) }
         method.setParameters(parameters)
         val body = method.body.orElseThrow()
         if (input == Input.CHARACTER && declareZeroModifier) {
@@ -248,16 +259,20 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
         val arguments = when (input) {
             Input.CLICK, Input.RELEASE, Input.DRAG -> listOf(old[0].clone(), old[1].clone(),
                 newEvent("net.minecraft.client.input.MouseButtonInfo", listOf(old[2].clone(), IntegerLiteralExpr("0"))))
+            Input.WIDGET_CLICK, Input.WIDGET_DRAG -> listOf(old[0].clone(), old[1].clone(),
+                newEvent("net.minecraft.client.input.MouseButtonInfo", listOf(IntegerLiteralExpr("0"), IntegerLiteralExpr("0"))))
             Input.CHARACTER -> listOf(old[0].clone())
             else -> old.map { it.clone() }
         }
         return newEvent(input.eventType, arguments)
     }
 
-    private fun belongsToListener(method: ResolvedMethodDeclaration): Boolean {
-        if (method.isStatic || method.returnType.describe() != "boolean") return false
+    private fun belongsToListener(method: ResolvedMethodDeclaration, input: Input): Boolean {
+        if (method.isStatic) return false
+        val returnMatches = if (input.isVoid) method.returnType.isVoid else method.returnType.describe() == "boolean"
+        if (!returnMatches) return false
         val owner = method.declaringType()
-        return owner.qualifiedName == LISTENER || runCatching { owner.allAncestors.any { it.qualifiedName == LISTENER } }.getOrDefault(false)
+        return owner.qualifiedName == input.ownerType || runCatching { owner.allAncestors.any { it.qualifiedName == input.ownerType } }.getOrDefault(false)
     }
 
     private fun newEvent(type: String, arguments: List<Expression>) =
@@ -271,6 +286,7 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
 
     private companion object {
         const val LISTENER = "net.minecraft.client.gui.components.events.GuiEventListener"
+        const val ABSTRACT_WIDGET = "net.minecraft.client.gui.components.AbstractWidget"
         private val CHAR_OR_CODEPOINT_METHODS = setOf(
             "toString", "isDigit", "isLetter", "isLetterOrDigit", "isWhitespace", "isSpaceChar",
             "isUpperCase", "isLowerCase", "toLowerCase", "toUpperCase", "isAlphabetic", "isIdeographic", "getType"

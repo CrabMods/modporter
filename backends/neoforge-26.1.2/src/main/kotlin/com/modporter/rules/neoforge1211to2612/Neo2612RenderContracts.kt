@@ -332,14 +332,14 @@ internal class Neo2612RenderContracts(
                 }
             }
             for (t in unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)) {
-                if (t.nameAsString == "CompositeState" &&
+                if (t.nameAsString in setOf("CompositeState", "OutlineProperty") &&
                     t.scope.orElse(null)?.let { it.nameAsString == "RenderType" } == true
                 ) {
                     actions += { t.setScope(StaticJavaParser.parseClassOrInterfaceType(renderStateHelper)) }
                 }
             }
             for (fa in unit.findAll(FieldAccessExpr::class.java)) {
-                if (fa.nameAsString == "CompositeState") {
+                if (fa.nameAsString in setOf("CompositeState", "OutlineProperty")) {
                     val sc = fa.scope
                     if ((sc as? NameExpr)?.nameAsString == "RenderType" ||
                         (sc as? FieldAccessExpr)?.nameAsString == "RenderType"
@@ -1934,7 +1934,14 @@ internal class Neo2612RenderContracts(
         val customRenderTypeClasses = unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { cls ->
             cls.extendedTypes.any { ext -> ext.nameAsString == "RenderType" && resolveTypeFqn(ext) == OLD_RENDER_TYPE }
         }
-        val usesRenderStateShard = customRenderTypeClasses.isNotEmpty() ||
+        val usesOutlineProperty = unit.findAll(FieldAccessExpr::class.java).any {
+            it.nameAsString == "OutlineProperty" &&
+                (it.scope as? NameExpr)?.nameAsString == "RenderType"
+        } || unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any {
+            it.nameAsString == "OutlineProperty" &&
+                it.scope.orElse(null)?.nameAsString == "RenderType"
+        }
+        val usesRenderStateShard = usesOutlineProperty || customRenderTypeClasses.isNotEmpty() ||
             unit.imports.any { !it.isStatic && it.nameAsString == renderStateShardFqn } ||
             unit.findAll(MethodCallExpr::class.java).any {
                 it.nameAsString == "create" && it.arguments.size == 7 &&
@@ -2187,9 +2194,16 @@ internal class Neo2612RenderContracts(
                 "fromRGB24" -> if (call.arguments.size == 1 &&
                     (methodOwner(call) == "net.minecraft.world.phys.Vec3" || call.scope.orElse(null)?.toString() == "Vec3")
                 ) {
-                    skyCloudsUsed = true; touchedUnits += unit
+                    touchedUnits += unit
                     actions += {
-                        if (call.parentNode.isPresent) call.setScope(StaticJavaParser.parseExpression(skyCloudsHelper))
+                        if (call.parentNode.isPresent) {
+                            val rgbArg = call.getArgument(0).clone()
+                            call.replace(
+                                StaticJavaParser.parseExpression(
+                                    "new net.minecraft.world.phys.Vec3(net.minecraft.util.ARGB.vector3fFromRGB24($rgbArg))"
+                                )
+                            )
+                        }
                     }
                 }
                 "getStarBrightness" -> if (call.arguments.size == 1 && methodOwner(call) == clientLevelFqn) {
@@ -2244,6 +2258,8 @@ internal class Neo2612RenderContracts(
                     }
                 } else {
                     vboUsed = true; skyCloudsUsed = true; touchedUnits += unit
+                    widenings.record(project, Neo2612AccessWidenings.Entry(
+                        SKY_RENDERER_AT, "1.21.1 LevelRenderer.skyBuffer/darkBuffer draw via SkyRenderer"))
                     actions += {
                         if (call.parentNode.isPresent) {
                             val recvExpr: Expression = if (unwrapped is CastExpr &&
@@ -2294,6 +2310,8 @@ internal class Neo2612RenderContracts(
             }
             if (ifaceTouched) {
                 vboUsed = true; skyCloudsUsed = true; touchedUnits += unit
+                widenings.record(project, Neo2612AccessWidenings.Entry(
+                    SKY_RENDERER_AT, "1.21.1 LevelRenderer.skyBuffer/darkBuffer draw via SkyRenderer"))
                 actions += {
                     // Mixin classifies an interface with no accessor methods as an interface mixin.
                     // All of this interface's hooks now run through the static renderer adapter.

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.Container;
+
+/** 1.21.1 {@code net.minecraft.world.ContainerListener} contract on 26.1.2. */
+public interface LegacyContainerListener {
+    void containerChanged(Container container);
+}

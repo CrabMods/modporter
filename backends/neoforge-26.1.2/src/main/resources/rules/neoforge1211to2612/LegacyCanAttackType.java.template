@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.EntityType;
+
+/** 1.21.1 {@code LivingEntity#canAttackType(EntityType)} dispatch contract on 26.1.2. */
+public interface LegacyCanAttackType {
+    boolean canAttackType(EntityType<?> type);
+}

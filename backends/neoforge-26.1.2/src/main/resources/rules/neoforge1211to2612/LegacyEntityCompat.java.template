@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import java.util.UUID;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.EntityReference;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.NeutralMob;
+import net.minecraft.world.entity.ai.targeting.TargetingConditions;
+import net.minecraft.world.entity.animal.golem.IronGolem;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.monster.Phantom;
+import net.minecraft.world.entity.npc.InventoryCarrier;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.AABB;
+import org.jspecify.annotations.Nullable;
+
+/** 1.21.1 entity/mob/neutral contracts on 26.1.2. */
+public final class LegacyEntityCompat {
+    private LegacyEntityCompat() {}
+
+    public static boolean canAttackType(LivingEntity entity, EntityType<?> type) {
+        if (entity instanceof LegacyCanAttackType legacy) {
+            return legacy.canAttackType(type);
+        }
+        return platformCanAttackType(entity.getClass(), entity, type);
+    }
+
+    public static boolean superCanAttackType(LivingEntity entity, EntityType<?> type) {
+        Class<?> superclass = entity.getClass().getSuperclass();
+        if (superclass != null && LegacyCanAttackType.class.isAssignableFrom(superclass)) {
+            return platformCanAttackType(LivingEntity.class, entity, type);
+        }
+        return platformCanAttackType(superclass, entity, type);
+    }
+
+    private static boolean platformCanAttackType(@Nullable Class<?> startClass, LivingEntity entity, EntityType<?> type) {
+        if (startClass == null) {
+            return true;
+        }
+        if (Phantom.class.isAssignableFrom(startClass)) {
+            return true;
+        }
+        if (IronGolem.class.isAssignableFrom(startClass)) {
+            return (!((IronGolem) entity).isPlayerCreated() || type != EntityType.PLAYER)
+                && type != EntityType.CREEPER
+                && type != EntityType.GHAST;
+        }
+        if (Mob.class.isAssignableFrom(startClass)) {
+            return type != EntityType.GHAST;
+        }
+        return true;
+    }
+
+    public static boolean wantsToPickUp(Mob mob, ItemStack stack) {
+        return mob.level() instanceof ServerLevel sl && mob.wantsToPickUp(sl, stack);
+    }
+
+    public static void pickUpItem(Mob mob, InventoryCarrier carrier, ItemEntity item) {
+        if (mob.level() instanceof ServerLevel sl) {
+            InventoryCarrier.pickUpItem(sl, mob, carrier, item);
+        }
+    }
+
+    public static <T extends LivingEntity> List<T> getNearbyEntities(
+        Level level,
+        Class<T> type,
+        TargetingConditions conditions,
+        @Nullable LivingEntity source,
+        AABB box
+    ) {
+        return level instanceof ServerLevel sl ? sl.getNearbyEntities(type, conditions, source, box) : List.of();
+    }
+
+    public static @Nullable EntityReference<LivingEntity> angerTarget(@Nullable UUID uuid) {
+        return uuid == null ? null : EntityReference.of(uuid);
+    }
+
+    public static void setRemainingPersistentAngerTime(NeutralMob mob, int time) {
+        if (time <= 0) {
+            mob.setPersistentAngerEndTime(-1L);
+        } else {
+            mob.setTimeToRemainAngry(time);
+        }
+    }
+}

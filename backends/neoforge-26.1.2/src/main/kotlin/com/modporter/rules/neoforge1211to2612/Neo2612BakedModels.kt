@@ -653,6 +653,9 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
                         declaringType(bufferCall) in setOf(
                             "net.minecraft.client.renderer.MultiBufferSource", "net.minecraft.client.renderer.MultiBufferSource.BufferSource"
                         )
+                    val singleBlockDraw = bufferCall != null && bufferCall.nameAsString == "renderSingleBlock" &&
+                        bufferCall.arguments.size == 7 && bufferCall.getArgument(6) === call &&
+                        consumerOwner(bufferCall) == DISPATCHER
                     val blockEntityLayer = hasBlockEntityRenderType && call.nameAsString == "cutoutMipped" &&
                         (call.parentNode.orElse(null) as? ReturnStmt)?.findAncestor(MethodDeclaration::class.java)
                             ?.orElse(null)?.let { method ->
@@ -663,7 +666,7 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
                                         } && method.getParameter(1).type.resolve().describe() == "net.minecraft.world.level.block.state.BlockState"
                                     }.getOrDefault(false)
                             } == true
-                    if ((modelUnit || directDraw || blockEntityLayer) && declaringType(call) == LEGACY_RENDER_TYPE) {
+                    if ((modelUnit || directDraw || singleBlockDraw || blockEntityLayer) && declaringType(call) == LEGACY_RENDER_TYPE) {
                         used = true
                         unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyRenderTypes.${call.nameAsString}()")) }
                     }

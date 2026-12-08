@@ -243,6 +243,41 @@ class Neo2612AccessTransformersTest {
         assertEquals(7, kept.errors.size, kept.errors.toString())
     }
 
+    @Test
+    fun `RenderType OutlineProperty AT retires once migrated to LegacyRenderStateShard`() {
+        val entries = "public net.minecraft.client.renderer.RenderType${'$'}OutlineProperty # OutlineProperty"
+        val legacy = Neo2612AccessTransformers.SourceMembers(listOf(legacyJar(mapOf(
+            "net.minecraft.client.renderer.RenderType" to emptyList(),
+            "net.minecraft.client.renderer.RenderType\$OutlineProperty" to emptyList()
+        ))))
+        val migratedRefs = Neo2612AccessTransformers.ProjectReferences(listOf(
+            """
+            package example;
+            import net.minecraft.client.renderer.rendertype.RenderType;
+            class Migrated extends com.modporter.generated.example.v2612.client.LegacyRenderStateShard {
+                Object outline() {
+                    return com.modporter.generated.example.v2612.client.LegacyRenderStateShard.OutlineProperty.IS_OUTLINE;
+                }
+            }
+            """.trimIndent()
+        ))
+        val retired = Neo2612AccessTransformers.migrate(entries, legacy, references = migratedRefs)
+        assertTrue(retired.errors.isEmpty(), retired.errors.toString())
+        assertTrue(retired.text.startsWith("# ModPorter 26.1.2: ") && retired.text.endsWith("nothing is left to widen"), retired.text)
+
+        val unmigratedRefs = Neo2612AccessTransformers.ProjectReferences(listOf(
+            """
+            package example;
+            import net.minecraft.client.renderer.rendertype.RenderType;
+            class Unmigrated {
+                Object outline() { return RenderType.OutlineProperty.IS_OUTLINE; }
+            }
+            """.trimIndent()
+        ))
+        val kept = Neo2612AccessTransformers.migrate(entries, legacy, references = unmigratedRefs)
+        assertEquals(1, kept.errors.size, kept.errors.toString())
+    }
+
     /** A 1.21.1 source classpath JAR of [classes], each with its fields (`name:descriptor`) and methods (`name(descriptor)`). */
     private fun legacyJar(classes: Map<String, List<String>>): java.nio.file.Path {
         val jar = Files.createTempFile("source-classpath", ".jar")
