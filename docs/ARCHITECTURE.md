@@ -153,7 +153,7 @@ verify server readiness, save-after-stop, project GameTests, world loading,
 datagen equivalence against 1.21.1 outputs, and log cleanliness. Known log
 conditions come from an independently stopped SDK baseline without the target
 mod, with exact messages restricted to the verified lane. All 11 benchmark
-targets pass all three native lanes on `0.5.0`.
+targets pass all three native lanes on `0.5.1`.
 
 ## Existing route compatibility
 
@@ -207,7 +207,7 @@ and candidate integrity/configuration handling. The normal JVM/build/TestKit
 checks remain the canonical build gate. The frozen 0.4.0 strict record remains
 historical evidence for its exact tool bytes; architecture tests do not refresh it.
 
-Both routes passed all 11 strict benchmark targets on `0.5.0` (`main`):
+Both routes passed all 11 strict benchmark targets on `0.5.1` (`main`):
 `forge@1.20.1 -> neoforge@1.21.1` (274 required GameTests including 60/60 native
 Create GameTests) and `neoforge@1.21.1 -> neoforge@26.1.2` (3-lane exact-JAR
 `server`, `gametest`, and `client` receipts plus two-hop chaining validated

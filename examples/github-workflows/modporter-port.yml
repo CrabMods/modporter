@@ -44,12 +44,12 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - name: Download and verify ModPorter v0.5.0
+      - name: Download and verify ModPorter v0.5.1
         run: |
           mkdir -p .modporter-ci
-          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.0/modporter-0.5.0-all.jar \
-            -o .modporter-ci/modporter-0.5.0-all.jar
-          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.0/SHA256SUMS \
+          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.1/modporter-0.5.1-all.jar \
+            -o .modporter-ci/modporter-0.5.1-all.jar
+          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.1/SHA256SUMS \
             -o .modporter-ci/SHA256SUMS
           (cd .modporter-ci && sha256sum -c SHA256SUMS)
 
@@ -58,12 +58,12 @@ jobs:
           TARGET_ROUTE: ${{ inputs.target_route }}
           SOURCE_DIR: ${{ inputs.source_subdir }}
         run: |
-          java -jar .modporter-ci/modporter-0.5.0-all.jar inspect --src "$SOURCE_DIR"
+          java -jar .modporter-ci/modporter-0.5.1-all.jar inspect --src "$SOURCE_DIR"
           EXTRA_ARGS=""
           if [ "$TARGET_ROUTE" = "neoforge@26.1.2" ]; then
             EXTRA_ARGS="--experimental"
           fi
-          java -jar .modporter-ci/modporter-0.5.0-all.jar port \
+          java -jar .modporter-ci/modporter-0.5.1-all.jar port \
             --src "$SOURCE_DIR" \
             --out ported-output \
             --from auto \

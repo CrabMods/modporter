@@ -7,15 +7,15 @@ isolated versioned AST rules, Gradle toolchain rewrites, and resource/datagen
 transports convert projects across explicit routes so developers can focus on
 mod-specific behavior and testing.
 
-**[Download v0.5.0](https://github.com/CrabMods/modporter/releases/tag/v0.5.0)** ·
+**[Download v0.5.1](https://github.com/CrabMods/modporter/releases/tag/v0.5.1)** ·
 **[Interactive Showcase](https://crabmods.github.io/modporter/)** ·
-**[0.5.0 Benchmark JSON](docs/strict-0.5.0.json)** ·
+**[0.5.1 Benchmark JSON](docs/strict-0.5.1.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
 **[Report Rule Issue](https://github.com/CrabMods/modporter/issues)**
 
 ## Supported Migration Routes
 
-| Route | Source | Target Stack | CLI Flag | `v0.5.0` Strict Result |
+| Route | Source | Target Stack | CLI Flag | `v0.5.1` Strict Result |
 | --- | --- | --- | --- | --- |
 | **`1.20.1 -> 1.21.1`** | Forge `1.20.1` | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | **11 / 11** passed (`274` GameTests) |
 | **`1.21.1 -> 26.1.2`** | NeoForge `1.21.1` | NeoForge `26.1.2.126`, Java `25`, unobfuscated Minecraft, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11 / 11** passed (`33 / 33` exact-JAR lanes) |
@@ -26,22 +26,22 @@ ConstructionWand.*
 
 ## Quick Start
 
-### 1. Download & Verify `v0.5.0`
+### 1. Download & Verify `v0.5.1`
 
 *(Running the ModPorter CLI requires Java 17+.)*
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.0/modporter-0.5.0-all.jar
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.0/SHA256SUMS
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.1/modporter-0.5.1-all.jar
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.1/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
 ### 2. Migrate `Forge 1.20.1 -> NeoForge 1.21.1` (Java 21)
 
 ```sh
-java -jar modporter-0.5.0-all.jar inspect --src ./my-forge-mod
-java -jar modporter-0.5.0-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
-java -jar modporter-0.5.0-all.jar port \
+java -jar modporter-0.5.1-all.jar inspect --src ./my-forge-mod
+java -jar modporter-0.5.1-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
+java -jar modporter-0.5.1-all.jar port \
   --src ./my-forge-mod \
   --out ./my-neoforge-1.21.1 \
   --from forge@1.20.1 \
@@ -53,7 +53,7 @@ java -jar modporter-0.5.0-all.jar port \
 
 ```sh
 export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
-java -jar modporter-0.5.0-all.jar port \
+java -jar modporter-0.5.1-all.jar port \
   --src ./my-neoforge-1.21.1 \
   --out ./my-neoforge-26.1.2 \
   --from neoforge@1.21.1 \
@@ -81,7 +81,7 @@ npx skills add CrabMods/modporter
   Copy into `.github/workflows/` to run zero-local-install cloud migrations and
   download the converted project artifact.
 
-## `v0.5.0` Strict Benchmark Matrix (11 / 11 Real-World Mods)
+## `v0.5.1` Strict Benchmark Matrix (11 / 11 Real-World Mods)
 
 | Mod | Pinned Source Input | `1.20.1 -> 1.21.1` | `1.21.1 -> 26.1.2` Exact-JAR Lanes | Highlighted Verification |
 | --- | --- | --- | --- | --- |
@@ -98,11 +98,11 @@ npx skills add CrabMods/modporter
 | **WorldEdit (Forge)** | `EngineHub/WorldEdit@b04ab0e2` | Passed (`1/1` GameTest) | Server · GameTest · Client | Multi-module Kotlin DSL + ShadowJar relocation |
 
 What each strict run verifies:
-- **Compile & Datagen**: Build-system, source, and resource migration plus datagen parity against `1.21.1` baselines (`0` errors on `1.21.1` across `38,672` rule transformations).
+- **Compile & Datagen**: Build-system, source, and resource migration plus datagen parity against `1.21.1` baselines (`0` errors on `1.21.1` across `38,900` rule transformations).
 - **Dedicated Server**: Clean server boot, world save, and shutdown gate.
 - **Native GameTests**: All `274` required GameTests on `1.21.1` and `60/60` native Create GameTests plus lane suites on `26.1.2`.
 - **Client & Saved-World Load**: Client boot, saved-world loading, creative-tab inventory browsing, and icon checks.
-- **Zero Unexplained Log Findings**: `0` unexplained warnings or errors across all `33` exact-JAR `26.1.2` receipts (full hashes in [docs/strict-0.5.0.json](docs/strict-0.5.0.json) and [docs/BENCHMARKING.md](docs/BENCHMARKING.md)).
+- **Zero Unexplained Log Findings**: `0` unexplained warnings or errors across all `33` exact-JAR `26.1.2` receipts (full hashes in [docs/strict-0.5.1.json](docs/strict-0.5.1.json) and [docs/BENCHMARKING.md](docs/BENCHMARKING.md)).
 
 Automated gates verify compilation, datagen parity, server/client world loading,
 creative-tab presentation, and clean logs. Detailed gameplay behavior of

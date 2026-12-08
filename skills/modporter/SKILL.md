@@ -18,11 +18,11 @@ For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequential
 
 ## 1. Acquire and Verify the Release JAR
 
-Download `modporter-0.5.0-all.jar` and `SHA256SUMS` from https://github.com/CrabMods/modporter/releases/tag/v0.5.0 and verify the checksum before executing:
+Download `modporter-0.5.1-all.jar` and `SHA256SUMS` from https://github.com/CrabMods/modporter/releases/tag/v0.5.1 and verify the checksum before executing:
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.0/modporter-0.5.0-all.jar
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.0/SHA256SUMS
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.1/modporter-0.5.1-all.jar
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.1/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
@@ -39,23 +39,23 @@ Or build from a local checkout with Java 21: `./mod-build.ps1 shadowJar`.
 1. **Inspect source facts and available routes** (read-only):
 
 ```sh
-java -jar modporter-0.5.0-all.jar inspect --src ./input-mod
-java -jar modporter-0.5.0-all.jar routes
+java -jar modporter-0.5.1-all.jar inspect --src ./input-mod
+java -jar modporter-0.5.1-all.jar routes
 ```
 
 2. **Preview migration plan** (no writes):
 
 ```sh
-java -jar modporter-0.5.0-all.jar plan --src ./input-mod --from auto --to neoforge@1.21.1
+java -jar modporter-0.5.1-all.jar plan --src ./input-mod --from auto --to neoforge@1.21.1
 # or for 26.1.2:
-java -jar modporter-0.5.0-all.jar plan --src ./input-mod --from neoforge@1.21.1 --to neoforge@26.1.2
+java -jar modporter-0.5.1-all.jar plan --src ./input-mod --from neoforge@1.21.1 --to neoforge@26.1.2
 ```
 
 3. **Run migration into a fresh output directory** (never overwrite the original source tree):
 
 ```sh
 # Route A: Forge 1.20.1 -> NeoForge 1.21.1
-java -jar modporter-0.5.0-all.jar port \
+java -jar modporter-0.5.1-all.jar port \
   --src ./input-mod \
   --out ./out-neoforge-1.21.1 \
   --from forge@1.20.1 \
@@ -63,7 +63,7 @@ java -jar modporter-0.5.0-all.jar port \
   --add-tool-credit
 
 # Route B: NeoForge 1.21.1 -> NeoForge 26.1.2
-java -jar modporter-0.5.0-all.jar port \
+java -jar modporter-0.5.1-all.jar port \
   --src ./out-neoforge-1.21.1 \
   --out ./out-neoforge-26.1.2 \
   --from neoforge@1.21.1 \

@@ -1,0 +1,227 @@
+{
+  "schemaVersion": 2,
+  "version": "0.5.1",
+  "recordedOn": "2026-12-08",
+  "sourceCommit": "bd702d6c483d4a50096529be6d76ca4200555cae",
+  "profile": "public",
+  "scope": "Strict source-project and packaged exact-JAR validation across both registered 0.5.1 routes after complete rule generalization and de-specialization; generated mod JARs are verified separately as their own artifacts.",
+  "targets": [
+    "constructionwand",
+    "instantworldmirror",
+    "hotbath",
+    "showercore",
+    "sakura",
+    "twilightforest",
+    "aether",
+    "beyondtheveil",
+    "starmeowcraft",
+    "create",
+    "worldedit"
+  ],
+  "routes": {
+    "forge@1.20.1->neoforge@1.21.1": {
+      "runId": "gen11-all11-2954d0d",
+      "createFreezeRunId": "gen11-cr-2954d0d-2",
+      "totals": {
+        "targets": 11,
+        "passed": 11,
+        "failed": 0,
+        "skipped": 0,
+        "changes": 38900,
+        "high": 38899,
+        "medium": 1,
+        "low": 0,
+        "skippedTransforms": 0,
+        "errors": 0,
+        "reviewSignalCount": 1,
+        "rawReviewSignalCount": 1,
+        "validatedReviewSignalCount": 1,
+        "unresolvedReviewSignalCount": 0
+      },
+      "requiredGameTestsPassed": 274,
+      "gameTests": [
+        {
+          "target": "constructionwand",
+          "requiredPassed": 1,
+          "total": 1
+        },
+        {
+          "target": "instantworldmirror",
+          "requiredPassed": 51,
+          "total": 51
+        },
+        {
+          "target": "hotbath",
+          "requiredPassed": 1,
+          "total": 1
+        },
+        {
+          "target": "showercore",
+          "requiredPassed": 155,
+          "total": 155
+        },
+        {
+          "target": "sakura",
+          "requiredPassed": 1,
+          "total": 1
+        },
+        {
+          "target": "twilightforest",
+          "requiredPassed": 1,
+          "total": 1
+        },
+        {
+          "target": "aether",
+          "requiredPassed": 1,
+          "total": 1
+        },
+        {
+          "target": "beyondtheveil",
+          "requiredPassed": 1,
+          "total": 1
+        },
+        {
+          "target": "starmeowcraft",
+          "requiredPassed": 1,
+          "total": 1
+        },
+        {
+          "target": "create",
+          "requiredPassed": 60,
+          "total": 60
+        },
+        {
+          "target": "worldedit",
+          "requiredPassed": 1,
+          "total": 1
+        }
+      ],
+      "evidence": {
+        "compiledMainSha256": "aedd0060dfeca643ab093d52828db6a39b1c4d9e18bb8def4ee405000be78abd",
+        "compiledMainEntries": 5638,
+        "candidateInventoryJarSha256": "b521d0eacea0f2d8eccd81309a5f4e20cd5552926913e1c596f158780625ce57",
+        "telemetrySha256": "c89ec8a7545c8fb24ce00a103b13aadcc28ac81f3303fb2e8e22c854e0a07b38",
+        "createFreezeSha256": "67fff55186bdd561486a55f44f46001f2224b47274364e35afd5752d6d4fcde8"
+      }
+    },
+    "neoforge@1.21.1->neoforge@26.1.2": {
+      "passed": true,
+      "producerJar": "modporter-0.5.0-all.jar",
+      "producerNote": "Built at audited commit bd702d6c483d4a50096529be6d76ca4200555cae prior to the 0.5.1 version-only bump; identical migration rule bytecode to modporter-0.5.1-all.jar.",
+      "producerSha256": "3f00e62d6a194fb8ff2d283dc0f9478f02c37e30ef41e32243758c91158e4cc9",
+      "producerBindingSha256": "dc795b94b6c9c10df97b5c1f2847fc87e07880a8aac82539a595644ba28e8b35",
+      "targets": 11,
+      "accepted": 11,
+      "failed": 0,
+      "skipped": 0,
+      "lanesPerTarget": [
+        "server",
+        "gametest",
+        "client"
+      ],
+      "totalLaneReceipts": 33,
+      "unknownLogFindings": 0,
+      "datagenEquivalenceCounts": {
+        "sakura": 263,
+        "twilightforest": 892,
+        "aether": 559,
+        "beyondtheveil": 135,
+        "starmeowcraft": 307,
+        "create": 2406
+      },
+      "cases": [
+        {
+          "target": "constructionwand",
+          "run": "cw-gbd702d6",
+          "candidateJar": "constructionwand-26.1.2-2.12.jar",
+          "candidateSha256": "c507a8419f7a4ce5eceb0062f2e41b76e0d89280ee5af089cc91ff6c9060aa38",
+          "acceptanceSha256": "ae4fa119f43953a95ff9c28c7861db63819e5b241d1e7b7adb7791a4880e8851"
+        },
+        {
+          "target": "instantworldmirror",
+          "run": "iw-gbd702d6",
+          "candidateJar": "instantworldmirror-26.1.2-1.4.0-Beta.jar",
+          "candidateSha256": "d0215375743601a4fc924cb80ca6e80853d1d725f900fc1c5aea389a82ca6a8c",
+          "acceptanceSha256": "02d9bacaef7a14cca4538dcd84a0d8a75c855b52b35a7c01fb550e81bac10888"
+        },
+        {
+          "target": "hotbath",
+          "run": "hb-gbd702d6",
+          "candidateJar": "hotbath-26.1.2-4.2.0.jar",
+          "candidateSha256": "de01f2aad263b83cee9cf74b79c6445baf7f3b39fd758d57ca78b1a14a46b00d",
+          "acceptanceSha256": "ea2e433bed6dcb9446cf5414c02fdc96d0129428e3820d66b6e1023d26e52666"
+        },
+        {
+          "target": "showercore",
+          "run": "sc-gbd702d6",
+          "candidateJar": "showercore-26.1.2-1.2.0.jar",
+          "candidateSha256": "2763e59dcf2ff35b0e9a890cef52269faf67b15956c1231214bd7f1df5afce4b",
+          "acceptanceSha256": "32ba78fb5f15aa7cd6520c9b95ee460f38779ba90b4b667ea2a955130c2f5802"
+        },
+        {
+          "target": "sakura",
+          "run": "sk-gbd702d6",
+          "candidateJar": "Sakura-1.0.10-1.20.1.jar",
+          "candidateSha256": "562f2cd6925064ad7cd0f3369202d9334fe81ae289149474cd251785300c3249",
+          "acceptanceSha256": "169ec19a82d594902fd0169f348c6343651cb2ec747510bcf8fb08a7bffedd63",
+          "dataComparisonCount": 263
+        },
+        {
+          "target": "twilightforest",
+          "run": "tf-gbd702d6",
+          "candidateJar": "twilightforest-26.1.2-4.3-universal.jar",
+          "candidateSha256": "0af87a4ffc26f93093e7420089f73fe33b4cbb85bbe0d38d09caa40d6b1accfe",
+          "acceptanceSha256": "7480a76b0522afc2111bd19e9c5ff6e616296efad5d85f581237ae94cfde6e55",
+          "dataComparisonCount": 892
+        },
+        {
+          "target": "aether",
+          "run": "ae-gbd702d6",
+          "candidateJar": "aether-26.1.2-1.5.2-neoforge-no-embeds.jar",
+          "candidateSha256": "7351b9c797abc14e384e9f7a02a29f7bffb19b1617981cb5b39c71f5e2b9f543",
+          "acceptanceSha256": "0887e7b295c80048764a7334ed04e1b3a932fbdc4f60a87517168792ac686b99",
+          "dataComparisonCount": 559
+        },
+        {
+          "target": "beyondtheveil",
+          "run": "bv-gbd702d6",
+          "candidateJar": "beyondtheveil-0.4.0.jar",
+          "candidateSha256": "18dd4ee8285804a984843445fc357f1b7a699af3aaeb0ed6aa2f306fdaba70b3",
+          "acceptanceSha256": "60b698203cc0c1bb571b9d5b0e17fecf3bcf117b27c989f842eea5e8e929994b",
+          "dataComparisonCount": 135
+        },
+        {
+          "target": "starmeowcraft",
+          "run": "sm-gbd702d6",
+          "candidateJar": "smc-1.2.1.jar",
+          "candidateSha256": "feb860bd2efdccacce0a9631ae4c2f195d855f98c1ce991c761a9fe13abf4c9d",
+          "acceptanceSha256": "7588788adedf9cd44f2ccd507f790653f71a642873849a395d8156b969d04dbf",
+          "dataComparisonCount": 307
+        },
+        {
+          "target": "create",
+          "run": "cr-gbd702d6",
+          "candidateJar": "create-1.21.1-6.0.8.jar",
+          "candidateSha256": "78c475148d4a61a8dc603d0e40686331d443d945b024fa31ef1dfa37443d2734",
+          "acceptanceSha256": "2648b07aa114e6eb431de032e64e7a592116ac6def18353686ea5463fb4234d9",
+          "dataComparisonCount": 2406,
+          "nativeGameTestsPassed": 60
+        },
+        {
+          "target": "worldedit",
+          "run": "we-gbd702d6",
+          "candidateJar": "worldedit-forge-mc26.1.2-7.2.16-SNAPSHOT-dist.jar",
+          "candidateSha256": "64bc68e6aefaa3f69a88cb771368edb877dbd8868196c71765634dbc0869a3a2",
+          "acceptanceSha256": "1dc6ee65fa17140474bcc4826f8c88a8c4dedb50f436ef7002d9f329e1118d33"
+        }
+      ],
+      "twoHopChain": {
+        "route": "forge@1.20.1->neoforge@1.21.1->neoforge@26.1.2",
+        "target": "constructionwand",
+        "run": "chain-cw-bd702d6",
+        "passed": true,
+        "chainSourceSha256": "2a7cc8b95c2a919c49f76e62eb923e9ca7078a9e1f3e3ce8e8776bd06e1121f1"
+      }
+    }
+  }
+}
