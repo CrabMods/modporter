@@ -69,6 +69,17 @@ def cold_environment(work, homes):
     return env
 
 
+def configure_java_toolchains(gradle_home, env, homes):
+    toolchains = {f"MODPORTER_GATE_JAVA_{major}_HOME": str(path) for major, path in homes.items()}
+    env.update(toolchains)
+    (gradle_home / "gradle.properties").write_text(
+        f"org.gradle.java.installations.fromEnv={','.join(toolchains)}\n"
+        "org.gradle.java.installations.auto-detect=false\n"
+        "org.gradle.java.installations.auto-download=false\n",
+        encoding="ascii",
+    )
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar",type=Path,required=True)
@@ -96,21 +107,23 @@ def main():
     homes={"17":args.java_17.resolve(),"21":args.java_21.resolve(),"25":args.java_25.resolve()}
     hosts={major:java(home,major) for major,home in homes.items()}
     env=cold_environment(work,homes)
+    gradle_home = Path(env["GRADLE_USER_HOME"])
+    gradle_home.mkdir()
+    configure_java_toolchains(gradle_home, env, homes)
     if args.inputs_dir is None:
         fixture_archive = work / FIXTURE_ARCHIVE
         fetch_archive(work, FIXTURE_ARCHIVE)
     else:
         fixture_archive = args.inputs_dir / FIXTURE_ARCHIVE
-        stage_gradle_archives(args.inputs_dir, Path(env["GRADLE_USER_HOME"]))
+        stage_gradle_archives(args.inputs_dir, gradle_home)
     if args.public_central_mirror:
-        init = Path(env["GRADLE_USER_HOME"]) / "init.d" / "public-central-mirror.gradle"
+        init = gradle_home / "init.d" / "public-central-mirror.gradle"
         init.parent.mkdir(parents=True)
         shutil.copyfile(Path(__file__).resolve().parents[1] / "gradle/ci-central-mirror.init.gradle", init)
     isolated_java_home=work/"java-user"
     isolated_java_home.mkdir()
     user_option=f"-Duser.home={isolated_java_home}"
-    paths = ",".join(str(home) for home in homes.values())
-    env["JAVA_TOOL_OPTIONS"]=f'"{user_option}" "-Dorg.gradle.java.installations.paths={paths}"'
+    env["JAVA_TOOL_OPTIONS"]=f'"{user_option}"'
     probe=Path(__file__).resolve().with_name("StandaloneLegacySdkProbe.java")
     probe_dir=work/"sdk-probe"
     run([hosts["21"], "-classpath", jar, probe, probe_dir], cwd=consumer, env=env, log=work/"legacy-sdk.log")

@@ -10,6 +10,10 @@ on:
         description: Existing release tag to build and verify
         type: string
         required: true
+      verify-published:
+        description: Verify an existing public JAR without rebuilding or publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,6 +23,7 @@ env:
 jobs:
   build:
     name: Build and test release
+    if: inputs.verify-published != true
     uses: ./.github/workflows/ci.yml
     with:
       source-ref: refs/tags/${{ inputs.release-tag || github.ref_name }}
@@ -28,6 +33,7 @@ jobs:
   inputs:
     name: Prepare verified public archives
     needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || inputs.verify-published == true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -99,6 +105,7 @@ jobs:
   standalone:
     name: Cold standalone verification (${{ matrix.id }})
     needs: [build, inputs]
+    if: ${{ !cancelled() && needs.inputs.result == 'success' && (needs.build.result == 'success' || inputs.verify-published == true) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     permissions:
@@ -131,10 +138,29 @@ jobs:
           python-version: "3.12"
 
       - name: Download the candidate that will be published
+        if: inputs.verify-published != true
         uses: actions/download-artifact@v8
         with:
           name: modporter-package-ubuntu
           path: dist
+
+      - name: Download the existing public release
+        if: inputs.verify-published == true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:MODPORTER_RELEASE_TAG -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
+            throw "Release tag must have the form vMAJOR.MINOR.PATCH"
+          }
+          $jarName = "modporter-$($Matches.version)-all.jar"
+          $downloadBase = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:MODPORTER_RELEASE_TAG"
+          New-Item -ItemType Directory -Path dist | Out-Null
+          $curl = Get-Command curl -CommandType Application -ErrorAction Stop
+          foreach ($name in @($jarName, "SHA256SUMS")) {
+            & $curl.Source --fail --silent --show-error --location --retry 2 --max-time 300 `
+              --output (Join-Path dist $name) "$downloadBase/$name"
+            if ($LASTEXITCODE -ne 0) { throw "Public download failed for $name" }
+          }
 
       - name: Download the verified immutable inputs
         uses: actions/download-artifact@v8
@@ -150,14 +176,13 @@ jobs:
           $ErrorActionPreference = "Stop"
           $jars = @(Get-ChildItem "dist/modporter-*-all.jar" -File)
           if ($jars.Count -ne 1) { throw "Expected one candidate JAR" }
-          $gateArguments = @()
-          if ('${{ matrix.id }}' -eq 'ubuntu') { $gateArguments += '--public-central-mirror' }
           python -B scripts/standalone_release_gate.py `
             --jar $jars[0].FullName --checksums dist/SHA256SUMS `
             --inputs-dir (Join-Path $env:RUNNER_TEMP "modporter-inputs") `
             --work-dir (Join-Path $env:RUNNER_TEMP "modporter-cold") `
             --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/${{ matrix.id }}.json") `
-            --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64 @gateArguments
+            --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64 `
+            --public-central-mirror
 
       - name: Upload standalone verification receipt
         uses: actions/upload-artifact@v7
@@ -177,6 +202,7 @@ jobs:
   release:
     name: Publish developer preview
     needs: [build, standalone]
+    if: inputs.verify-published != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
