@@ -209,8 +209,19 @@ internal class Neo2612NotifySounds(
     private fun parameters(method: ResolvedMethodDeclaration): List<String> =
         (0 until method.numberOfParams).map { index -> method.getParam(index).type.erasure().describe() }
 
-    private fun playerOwner(type: ResolvedReferenceTypeDeclaration): Boolean =
-        type.qualifiedName == oldPlayer || type.allAncestors.any { ancestor -> ancestor.qualifiedName == oldPlayer }
+    private fun playerOwner(type: ResolvedReferenceTypeDeclaration): Boolean {
+        if (type.qualifiedName == oldPlayer) return true
+        runCatching { return type.allAncestors.any { ancestor -> ancestor.qualifiedName == oldPlayer } }
+        var current: ResolvedReferenceTypeDeclaration? = type
+        val seen = HashSet<String>()
+        while (current != null && current.isClass && seen.add(current.qualifiedName)) {
+            val node = current
+            val sup = runCatching { node.asClass().superClass.orElse(null)?.typeDeclaration?.orElse(null) }.getOrNull() ?: break
+            if (sup.qualifiedName == oldPlayer) return true
+            current = sup
+        }
+        return false
+    }
 
     private companion object {
         const val NAME = "playNotifySound"

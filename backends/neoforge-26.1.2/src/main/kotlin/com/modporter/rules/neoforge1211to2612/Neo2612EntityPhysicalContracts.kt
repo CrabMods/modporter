@@ -810,7 +810,7 @@ internal class Neo2612EntityPhysicalContracts(
     }
 
     private fun resolve(access: FieldAccessExpr, description: String): ResolvedValueDeclaration = try {
-        access.resolve()
+        Neo2612Resolution.field(access, types)
     } catch (failure: Exception) {
         throw IllegalArgumentException("Cannot resolve $description: $access", failure)
     }

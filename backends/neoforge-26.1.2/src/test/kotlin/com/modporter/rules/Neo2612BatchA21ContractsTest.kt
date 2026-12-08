@@ -130,4 +130,31 @@ class Neo2612BatchA21ContractsTest {
         val out = project.resolve("src/main/java/example/WeightedHelper.java").readText()
         assertTrue(out.contains("WeightedHelper") && out.contains("Collection<T> entries"), out)
     }
+
+    @Test fun `platform class loader solver handles HttpHandler and unresolved interface in Neo2612NotifySounds`() {
+        val project = temp.resolve("proj-http-handler").createDirectories()
+        put(project, "gradle.properties", "mod_id=example\n")
+        put(project, "src/main/java/example/ServerEndpoint.java", """
+            package example;
+            import com.sun.net.httpserver.HttpExchange;
+            import com.sun.net.httpserver.HttpHandler;
+            public class ServerEndpoint implements HttpHandler, missing.external.MissingMarker {
+                @Override public void handle(HttpExchange exchange) {}
+            }
+        """)
+        val stubs = temp.resolve("stubs-http").createDirectories()
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(stubs, config))
+        solver.add(JavaParserTypeSolver(project.resolve("src/main/java"), config))
+        solver.add(ReflectionTypeSolver())
+        solver.add(ClassLoaderTypeSolver(ClassLoader.getPlatformClassLoader()))
+        val context = MigrationEngine.context(
+            MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")),
+            allowExperimental = true
+        )
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }).apply(project)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+    }
 }

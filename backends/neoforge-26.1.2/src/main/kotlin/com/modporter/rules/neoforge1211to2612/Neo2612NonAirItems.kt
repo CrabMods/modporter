@@ -158,7 +158,7 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
             return "`$root` (${where(root)}): holder collection `$listKey` must initialize cleanly to an empty collection"
         }
         val ownerClass = listKey.substringBeforeLast('.')
-        if (ownerClass !in attachedOwners) {
+        if (ownerClass !in attachedOwners && attachedOwners.none { ownerClass.startsWith("$it.") }) {
             return "`$root` (${where(root)}): owner `$ownerClass` of `$listKey` has no bus-attached DeferredRegister"
         }
         val fieldName = listKey.substringAfterLast('.')
@@ -258,12 +258,12 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         val held = unwrap(expr)
         staticField(held)?.first?.let { key ->
             val init = declarator(key)?.initializer?.orElse(null) ?: return "holder field `$key` has no initializer"
-            return freshRegistration(init, HashSet())
+            return freshRegistration(init, HashSet(), requireAttachedItemRegister = true)
         }
         localValue(held)?.let { init ->
-            return freshRegistration(init, HashSet())
+            return freshRegistration(init, HashSet(), requireAttachedItemRegister = true)
         }
-        return freshRegistration(held, HashSet())
+        return freshRegistration(held, HashSet(), requireAttachedItemRegister = true)
     }
 
     private fun itemReason(argument: Expression, type: String): String? {
@@ -462,7 +462,8 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
     private fun freshRegistration(
         initializer: Expression,
         seen: MutableSet<String>,
-        params: Map<String, Expression> = emptyMap()
+        params: Map<String, Expression> = emptyMap(),
+        requireAttachedItemRegister: Boolean = false
     ): String? {
         val call = unwrap(initializer) as? MethodCallExpr ?: return "`$initializer` is not a registration"
         // The solver can leave a registration with a constructor reference unresolved among DeferredRegister's overloads; its
@@ -471,6 +472,9 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         val method = runCatching { call.resolve() }.getOrNull()
         val owner = method?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() } ?: if (register != null) DEFERRED_REGISTER else null
         if (owner != null && owner.startsWith(DEFERRED_REGISTER)) {
+            if (requireAttachedItemRegister && (register == null || register !in attachedRegisters || !itemRegister(register))) {
+                return "`$call` does not register on a bus-attached item DeferredRegister"
+            }
             val supplier = when {
                 call.nameAsString == "register" && call.arguments.size == 2 -> call.getArgument(1)
                 call.nameAsString == "registerItem" && call.arguments.size in 2..3 -> call.getArgument(1)
@@ -499,7 +503,7 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         if (returns.isEmpty()) return "${declaration.nameAsString} returns nothing"
         for (statement in returns) {
             val value = statement.expression.orElse(null) ?: return "${declaration.nameAsString} returns no value"
-            freshRegistration(value, seen, nextParams)?.let { return "${declaration.nameAsString}: $it" }
+            freshRegistration(value, seen, nextParams, requireAttachedItemRegister)?.let { return "${declaration.nameAsString}: $it" }
         }
         return null
     }

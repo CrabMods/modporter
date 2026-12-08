@@ -537,25 +537,49 @@ internal object Neo2612Resolution {
         else -> runCatching { expression.calculateResolvedType() }.getOrNull() ?: staticReceiver(expression, types)
     }
 
-    /** JLS 6.3.2.2 puts a negated type pattern in scope after the guard when its failing branch cannot complete. */
+    /** JLS 6.3.1/6.3.2.2 puts a type pattern in scope in matching positive branches and after negated early-exit guards. */
     private fun guardedPatternType(name: NameExpr, types: TypeSolver): ResolvedType? {
         fun unwrap(expression: Expression): Expression = if (expression is EnclosedExpr) unwrap(expression.inner) else expression
+        fun positivePattern(condition: Expression): TypePatternExpr? = when (val expr = unwrap(condition)) {
+            is InstanceOfExpr -> expr.pattern.orElse(null)?.let { it as? TypePatternExpr }?.takeIf { it.nameAsString == name.nameAsString }
+            is BinaryExpr -> if (expr.operator == BinaryExpr.Operator.AND) {
+                positivePattern(expr.left) ?: positivePattern(expr.right)
+            } else null
+            else -> null
+        }
         var site: Node = name
         for (parent in generateSequence(name.parentNode.orElse(null)) { it.parentNode.orElse(null) }) {
             if (parent is CallableDeclaration<*> || parent is LambdaExpr || parent is TypeDeclaration<*>) break
-            if (parent is BlockStmt) {
-                val index = parent.statements.indexOfFirst { it === site }
-                for (previous in index - 1 downTo 0) {
-                    val guard = parent.statements[previous] as? IfStmt ?: continue
-                    val negation = unwrap(guard.condition) as? UnaryExpr ?: continue
-                    if (negation.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) continue
-                    val check = unwrap(negation.expression) as? InstanceOfExpr ?: continue
-                    val pattern = check.pattern.orElse(null) as? TypePatternExpr ?: continue
-                    if (pattern.nameAsString != name.nameAsString) continue
-                    val then = guard.thenStmt
-                    val exit = if (then is BlockStmt) then.statements.singleOrNull() else then
-                    if (exit is ReturnStmt || exit is ThrowStmt || exit is ContinueStmt || exit is BreakStmt) {
-                        return JavaParserFacade.get(types).convertToUsage(pattern.type)
+            when {
+                parent is IfStmt && (parent.thenStmt === site || parent.thenStmt.isAncestorOf(site)) -> {
+                    positivePattern(parent.condition)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
+                parent is IfStmt && parent.elseStmt.map { it === site || it.isAncestorOf(site) }.orElse(false) -> {
+                    val negation = unwrap(parent.condition) as? UnaryExpr
+                    if (negation != null && negation.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+                        positivePattern(negation.expression)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                    }
+                }
+                parent is BinaryExpr && parent.operator == BinaryExpr.Operator.AND && (parent.right === site || parent.right.isAncestorOf(site)) -> {
+                    positivePattern(parent.left)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
+                parent is ConditionalExpr && (parent.thenExpr === site || parent.thenExpr.isAncestorOf(site)) -> {
+                    positivePattern(parent.condition)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
+                parent is BlockStmt -> {
+                    val index = parent.statements.indexOfFirst { it === site }
+                    for (previous in index - 1 downTo 0) {
+                        val guard = parent.statements[previous] as? IfStmt ?: continue
+                        val negation = unwrap(guard.condition) as? UnaryExpr ?: continue
+                        if (negation.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) continue
+                        val check = unwrap(negation.expression) as? InstanceOfExpr ?: continue
+                        val pattern = check.pattern.orElse(null) as? TypePatternExpr ?: continue
+                        if (pattern.nameAsString != name.nameAsString) continue
+                        val then = guard.thenStmt
+                        val exit = if (then is BlockStmt) then.statements.singleOrNull() else then
+                        if (exit is ReturnStmt || exit is ThrowStmt || exit is ContinueStmt || exit is BreakStmt) {
+                            return JavaParserFacade.get(types).convertToUsage(pattern.type)
+                        }
                     }
                 }
             }

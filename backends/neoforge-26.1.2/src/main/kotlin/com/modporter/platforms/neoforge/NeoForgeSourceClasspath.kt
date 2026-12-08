@@ -175,6 +175,7 @@ class NeoForgeSourceClasspath(
                 }
             }
             types.add(ReflectionTypeSolver())
+            types.add(ClassLoaderTypeSolver(ClassLoader.getPlatformClassLoader()))
             val bound = stage.resolve("inventory-current.json")
             bound.writeText(Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), buildJsonObject {
                 put("schema", "modporter.source-classpath.v1")

@@ -301,6 +301,25 @@ class Neo2612EntityContractsTest {
         }
     }
 
+    @Test fun `pattern variable field access hasImpulse resolves and rewrites to needsSync`() {
+        val candidate = project("pattern-sync", oldPhysicalApi(), mapOf("fixture/PulseUnit.java" to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            public class PulseUnit extends Entity {
+                public void pulse(Object target) {
+                    if (target instanceof PulseUnit sub) {
+                        sub.hasImpulse = true;
+                    }
+                }
+            }
+        """))
+        val rule = Neo2612EntityPhysicalContracts(candidate.root, candidate.units, candidate.solver, Neo2612GeneratedMixins())
+        candidate.units.flatMap(rule::plan).forEach { it() }
+        candidate.units.flatMap(rule::lateActions).forEach { it() }
+        val text = print(candidate).values.single()
+        assertContains(text, "sub.needsSync = true;")
+    }
+
     @Test fun `non-empty checkInsideBlocks overrides and entity calls rename to applyEffectsFromBlocks`() {
         val source = mapOf("fixture/InsideCaller.java" to """
             package fixture;
