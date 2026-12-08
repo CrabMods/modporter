@@ -947,18 +947,87 @@ def module_java_files(root, module, source_set='main'):
     return sorted(p.relative_to(root).as_posix() for p in java_root.rglob('*.java')) if java_root.is_dir() else []
 
 
+def _source_sets_blocks(masked, raw):
+    """Slices (masked, raw) inside top-level or nested `sourceSets { ... }` blocks."""
+    slices = []
+    for match in re.finditer(r'\bsourceSets\s*\{', masked):
+        brace = match.end() - 1
+        try:
+            end = balanced(masked, brace, '{', '}')
+        except Refusal:
+            continue
+        slices.append((masked[brace + 1:end], raw[brace + 1:end]))
+    return slices
+
+
+def separate_non_main_source_sets_from_scripts(candidate_names, raw_scripts):
+    """Return `src/<name>` directory names that are provably separate non-`main` Gradle source sets."""
+    ignored = {'test'}
+    if not raw_scripts or not candidate_names:
+        return ignored
+    scripts = [(raw, mask(raw)) for raw in raw_scripts]
+    blocks = [pair for raw, masked in scripts for pair in _source_sets_blocks(masked, raw)]
+    for name in sorted(set(candidate_names)):
+        if name in ('main', 'test') or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', name):
+            continue
+        esc = re.escape(name)
+        declared = any(
+            re.search(r'\bsourceSets\s*\.\s*' + esc + r'\b', masked)
+            or re.search(r'\bsourceSets\s*\.\s*(?:create|register|maybeCreate|named|getByName)\s*\(\s*[\'"]'
+                         + esc + r'[\'"]\s*\)', raw)
+            for raw, masked in scripts
+        ) or any(
+            re.search(r'(?:^|[;\n{])\s*' + esc + r'\s*\{', b_masked)
+            or re.search(r'(?:^|[;\n{])\s*(?:create|register|maybeCreate|named)\s*\(\s*[\'"]'
+                         + esc + r'[\'"]\s*\)', b_raw)
+            for b_masked, b_raw in blocks
+        )
+        not_folded_into_main = all(
+            not re.search(r'[\'"]src/' + esc + r'(?:[/\'"])', raw)
+            and not re.search(
+                r'\bsourceSets(?:\s*\.\s*' + esc
+                + r'|\s*\[\s*[\'"]' + esc + r'[\'"]\s*\]'
+                + r'|\s*\.\s*(?:named|getByName)\s*\(\s*[\'"]' + esc + r'[\'"]\s*\))'
+                + r'\s*\.\s*(?:output|allSource|java|kotlin|resources)\b',
+                raw,
+            )
+            for raw, _ in scripts
+        )
+        if declared and not_folded_into_main:
+            ignored.add(name)
+    return ignored
+
+
+def separate_non_main_source_sets(root, module):
+    """Return `src/<name>` directory names that are provably separate non-`main` Gradle source sets."""
+    module_root = root / module if module else root
+    source_root = module_root / 'src'
+    if not source_root.is_dir():
+        return {'test'}
+    script_dirs = [module_root, root] if module else [module_root]
+    raw_scripts = []
+    for directory in script_dirs:
+        for name in ('build.gradle', 'build.gradle.kts'):
+            candidate = directory / name
+            if candidate.is_file():
+                raw_scripts.append(candidate.read_text(encoding='utf-8', errors='replace'))
+    candidate_names = [entry.name for entry in sorted(source_root.iterdir()) if entry.is_dir()]
+    return separate_non_main_source_sets_from_scripts(candidate_names, raw_scripts)
+
+
 def other_jvm_sources(root, module, source_set='main'):
-    """JVM sources the Java scan does not read: for main, those of [<module>/]src except tests; for another source set,
-    those of its own directory. They block a zero-item proof."""
+    """JVM sources the Java scan does not read: for main, those of [<module>/]src except tests and separate declared
+    non-main source sets; for another source set, those of its own directory. They block a zero-item proof."""
     source_root = (root / module if module else root) / 'src'
     if source_set != 'main':
         source_root = source_root / source_set
+    ignored_sets = separate_non_main_source_sets(root, module) if source_set == 'main' else set()
     scanned = set(module_java_files(root, module, source_set))
     found = []
     for path in sorted(source_root.rglob('*')) if source_root.is_dir() else []:
         relative = path.relative_to(root).as_posix()
         parts = path.relative_to(source_root).parts
-        if not path.is_file() or (source_set == 'main' and parts and parts[0] == 'test') or relative in scanned:
+        if not path.is_file() or (source_set == 'main' and parts and parts[0] in ignored_sets) or relative in scanned:
             continue
         if path.suffix in OTHER_JVM_SOURCES or path.suffix == '.java':
             found.append(relative)

@@ -52,15 +52,23 @@ internal class Neo2612Ownership(private val project: Path, units: List<Compilati
         val sourceGetterSignatures = linkedSetOf<String>()
 
         for (type in classes) {
+            val possibleOwnershipSource = type.methods.any { it.nameAsString in setOf(GET_UUID, SET_UUID) } || ownershipFields(type).isNotEmpty()
             val resolution = runCatching { type.resolve() }
             if (resolution.isFailure) {
-                if (type.methods.any { it.nameAsString in setOf(GET_UUID, SET_UUID) } || ownershipFields(type).isNotEmpty()) {
+                if (possibleOwnershipSource) {
                     throw IllegalArgumentException("Cannot bind possible ownership source ${type.nameAsString}", resolution.exceptionOrNull())
                 }
                 continue
             }
             val resolved = resolution.getOrThrow()
-            if (!isA(resolved, TAMABLE)) continue
+            val tamableCheck = runCatching { isA(resolved, TAMABLE) }
+            val isTamable = tamableCheck.getOrElse { failure ->
+                if (possibleOwnershipSource) {
+                    throw IllegalArgumentException("Cannot bind possible ownership source ${type.nameAsString}", failure)
+                }
+                ancestorsAcceptingIncomplete(resolved).any { it.qualifiedName == TAMABLE }
+            }
+            if (!isTamable) continue
             require(type.findAncestor(LocalClassDeclarationStmt::class.java).isEmpty) {
                 "Local TamableAnimal ownership owners cannot be migrated source-stably: ${resolved.qualifiedName}"
             }
@@ -557,16 +565,35 @@ internal class Neo2612Ownership(private val project: Path, units: List<Compilati
         for (other in classes) {
             if (other === type) continue
             val resolved = runCatching { other.resolve() }.getOrNull() ?: continue
-            require(resolved.allAncestors.none { it.qualifiedName == owner.qualifiedName }) {
+            require(ancestorsAcceptingIncomplete(resolved).none { it.qualifiedName == owner.qualifiedName }) {
                 "Source subclass ${resolved.qualifiedName} could observe removed owner-slot layout from ${owner.qualifiedName}"
             }
         }
         for (creation in units.flatMap { it.findAll(ObjectCreationExpr::class.java) }.filter { it.anonymousClassBody.isPresent }) {
             val resolved = runCatching { creation.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: continue
-            require(resolved.qualifiedName != owner.qualifiedName && resolved.allAncestors.none { it.qualifiedName == owner.qualifiedName }) {
+            require(resolved.qualifiedName != owner.qualifiedName && ancestorsAcceptingIncomplete(resolved).none { it.qualifiedName == owner.qualifiedName }) {
                 "Anonymous subclass could observe removed owner-slot layout from ${owner.qualifiedName}: $creation"
             }
         }
+    }
+
+    private fun ancestorsAcceptingIncomplete(type: ResolvedReferenceTypeDeclaration): List<ResolvedReferenceTypeDeclaration> {
+        val result = mutableListOf<ResolvedReferenceTypeDeclaration>()
+        val seen = linkedSetOf(type.qualifiedName)
+        val queue = ArrayDeque<ResolvedReferenceTypeDeclaration>()
+        queue += type
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            val parents = runCatching { current.getAncestors(true) }.getOrDefault(emptyList())
+            for (parent in parents) {
+                val decl = parent.typeDeclaration.orElse(null) ?: continue
+                if (seen.add(decl.qualifiedName)) {
+                    result += decl
+                    queue += decl
+                }
+            }
+        }
+        return result
     }
 
     private fun inside(node: Node, ancestor: Node): Boolean = generateSequence(node) { it.parentNode.orElse(null) }.any { it === ancestor }

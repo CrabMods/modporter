@@ -321,8 +321,9 @@ internal object Neo2612TargetRuntime {
         val windows = System.getProperty("os.name").startsWith("Windows")
         val pythonEntry = root.resolve("scripts/run_gradle.py")
         val canonical = root.resolve("mod-build.ps1")
-        return if (pythonEntry.exists()) mutableListOf(if (windows) "python" else "python3", "-B", pythonEntry.toAbsolutePath().toString(), "gradle")
-            else if (canonical.exists()) mutableListOf("pwsh", "-NoProfile", "-File", canonical.toAbsolutePath().toString(), "gradle")
+        val useModBuild = canonical.isRegularFile() && (pythonEntry.isRegularFile() || root.resolve(".git").exists())
+        return if (pythonEntry.isRegularFile()) mutableListOf(if (windows) "python" else "python3", "-B", pythonEntry.toAbsolutePath().toString(), "gradle")
+            else if (useModBuild) mutableListOf("pwsh", "-NoProfile", "-File", canonical.toAbsolutePath().toString(), "gradle")
             else if (windows) mutableListOf("cmd.exe", "/d", "/c", root.resolve("gradlew.bat").toAbsolutePath().toString())
             else mutableListOf("sh", root.resolve("gradlew").toAbsolutePath().toString())
     }

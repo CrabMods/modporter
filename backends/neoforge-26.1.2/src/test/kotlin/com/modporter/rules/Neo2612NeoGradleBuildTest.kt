@@ -67,6 +67,8 @@ class Neo2612NeoGradleBuildTest {
         val runtime = root.resolve("gradle/modporter-neogradle-runtime.gradle").readText()
         assertTrue(runtime.contains("META-INF/jarjar/mixinextras-neoforge-0.5.5.jar"), runtime)
         assertTrue(runtime.contains("f0c3e3c1ad835b80e70cb3f78359b71f107f74689523b4fb391f160ee487cfbf"), runtime)
+        assertTrue(runtime.contains("notCompatibleWithConfigurationCache"), runtime)
+        assertTrue(runtime.contains("objects.fileCollection().from("), runtime)
         assertEquals(0, Neo2612BuildPass(context()).apply(root).changeCount)
     }
 

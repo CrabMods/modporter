@@ -366,4 +366,36 @@ class Neo2612OwnershipTest {
         }
         put("net/minecraft/world/entity/animal/Wolf.java", "package net.minecraft.world.entity.animal; public class Wolf extends net.minecraft.world.entity.TamableAnimal {public Wolf(net.minecraft.world.level.Level level){super(level);}}")
     }
+
+    @Test
+    fun `unrelated classes with unresolved ancestors are skipped while possible ownership sources still fail closed`() {
+        val ok = bind("incomplete-unrelated", mapOf(
+            "example/CustomNotice.java" to """
+                package example;
+                public class CustomNotice extends UnresolvedBase {}
+            """,
+            "example/Pet.java" to """
+                package example;
+                import net.minecraft.world.entity.animal.Wolf;
+                import net.minecraft.world.level.Level;
+                public class Pet extends Wolf { public Pet(Level level) { super(level); } }
+            """
+        ))
+        val ownership = Neo2612Ownership(ok.root, ok.units, ok.solver)
+        ok.units.forEach { unit -> ownership.plan(unit).forEach { it() } }
+
+        val bad = bind("incomplete-possible-owner", mapOf(
+            "example/AmbiguousPet.java" to """
+                package example;
+                import java.util.UUID;
+                public class AmbiguousPet extends UnresolvedBase {
+                    public UUID getOwnerUUID() { return null; }
+                }
+            """
+        ))
+        val failure = assertFailsWith<IllegalArgumentException> {
+            Neo2612Ownership(bad.root, bad.units, bad.solver)
+        }
+        assertContains(failure.message.orEmpty(), "Cannot bind possible ownership source AmbiguousPet")
+    }
 }

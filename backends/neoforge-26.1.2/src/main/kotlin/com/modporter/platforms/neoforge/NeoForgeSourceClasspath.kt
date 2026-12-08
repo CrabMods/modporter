@@ -59,10 +59,11 @@ class NeoForgeSourceClasspath(
             val windows = System.getProperty("os.name").startsWith("Windows")
             val canonical = projectDir.resolve("mod-build.ps1")
             val pythonEntry = projectDir.resolve("scripts/run_gradle.py")
+            val useModBuild = canonical.isRegularFile() && (pythonEntry.isRegularFile() || projectDir.resolve(".git").exists())
             // The project-owned Python entry performs the same canonical preflight, and
             // preserves -D values containing Windows drive colons and spaces.
-            val command = if (pythonEntry.exists()) mutableListOf(if (windows) "python" else "python3", "-B", pythonEntry.toAbsolutePath().toString(), "gradle")
-                else if (canonical.exists()) mutableListOf("pwsh", "-NoProfile", "-File", canonical.toAbsolutePath().toString(), "gradle")
+            val command = if (pythonEntry.isRegularFile()) mutableListOf(if (windows) "python" else "python3", "-B", pythonEntry.toAbsolutePath().toString(), "gradle")
+                else if (useModBuild) mutableListOf("pwsh", "-NoProfile", "-File", canonical.toAbsolutePath().toString(), "gradle")
                 else if (windows) mutableListOf("cmd.exe", "/d", "/c", projectDir.resolve("gradlew.bat").toAbsolutePath().toString())
                 else mutableListOf("sh", projectDir.resolve("gradlew").toAbsolutePath().toString())
             command += listOf("--init-script", init.toAbsolutePath().toString(), "${taskPrefix}modporterSourceClasspath",

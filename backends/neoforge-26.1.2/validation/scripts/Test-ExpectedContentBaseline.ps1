@@ -327,12 +327,74 @@ if ($noItemRegistrations) {
     $tracked = @((Invoke-ReadOnlyGitText $sourceRoot @(
         'ls-tree', '-r', '-z', '--name-only', $pinnedCommit, '--', $sourcePrefix.TrimEnd('/'))) -split [char]0 |
         Where-Object { $_ })
+    $candidateSetNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($path in $tracked) {
+        if ($path.StartsWith($sourcePrefix, [StringComparison]::Ordinal)) {
+            $rest = $path.Substring($sourcePrefix.Length)
+            if ($rest.Contains('/')) {
+                [void]$candidateSetNames.Add(($rest -split '/')[0])
+            }
+        }
+    }
+    $candidateScriptPaths = if ($sourceModule) {
+        @("$sourceModule/build.gradle", "$sourceModule/build.gradle.kts", 'build.gradle', 'build.gradle.kts')
+    } else {
+        @('build.gradle', 'build.gradle.kts')
+    }
+    $existingScripts = @((Invoke-ReadOnlyGitText $sourceRoot (
+        @('ls-tree', '-z', '--name-only', $pinnedCommit, '--') + $candidateScriptPaths)) -split [char]0 |
+        Where-Object { $_ })
+    $pinnedBuildScripts = @()
+    foreach ($relScript in $existingScripts) {
+        $scriptFull = [IO.Path]::GetFullPath((Join-Path -Path $sourceRoot -ChildPath $relScript))
+        Assert-ManifestChildPath $scriptFull $sourceRoot
+        if (-not (Test-Path -LiteralPath $scriptFull -PathType Leaf)) {
+            throw "Pinned build script is missing in worktree: $scriptFull"
+        }
+        $blobId = (Invoke-ReadOnlyGitText $sourceRoot @('rev-parse', '--verify', ($pinnedCommit + ':' + $relScript))).ToLowerInvariant()
+        $indexBlobId = (Invoke-ReadOnlyGitText $sourceRoot @('rev-parse', '--verify', (':' + $relScript))).ToLowerInvariant()
+        if ($indexBlobId -cne $blobId) {
+            throw "Zero-item build script index differs from pinned blob: $relScript"
+        }
+        $blobBytes = Read-PinnedGitBlob $sourceRoot $blobId
+        $worktreeBytes = [IO.File]::ReadAllBytes($scriptFull)
+        if ((Get-BytesSha256 $worktreeBytes) -cne (Get-BytesSha256 $blobBytes) -or $worktreeBytes.Length -ne $blobBytes.Length) {
+            throw "Zero-item build script worktree differs from pinned blob: $relScript"
+        }
+        try {
+            $pinnedBuildScripts += $strictUtf8.GetString($blobBytes)
+        } catch {
+            throw "Pinned build script is not strict UTF-8: $relScript"
+        }
+    }
+    $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $payloadPath = Join-Path ([IO.Path]::GetTempPath()) ("modporter-source-sets-$([guid]::NewGuid().ToString('N')).json")
+    $ignoredSourceSets = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    try {
+        $payloadJson = ([ordered]@{
+            candidates = @($candidateSetNames | Sort-Object)
+            scripts = @($pinnedBuildScripts)
+        } | ConvertTo-Json -Depth 5 -Compress)
+        [IO.File]::WriteAllText($payloadPath, $payloadJson, [Text.UTF8Encoding]::new($false))
+        $pyCode = "import json, pathlib, sys; sys.path.insert(0, str(pathlib.Path(sys.argv[1]))); from source_registrations import separate_non_main_source_sets_from_scripts; d = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8')); print(json.dumps(sorted(separate_non_main_source_sets_from_scripts(d['candidates'], d['scripts']))))"
+        $ignoredJson = & $python -B -I -c $pyCode $PSScriptRoot $payloadPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "Evaluating separate non-main source sets failed with exit code $LASTEXITCODE"
+        }
+        foreach ($setName in @($ignoredJson | ConvertFrom-Json)) {
+            [void]$ignoredSourceSets.Add([string]$setName)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $payloadPath) { Remove-Item -LiteralPath $payloadPath -Force }
+    }
     $javaMain = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $unscanned = @()
     foreach ($path in $tracked) {
+        $rest = if ($path.StartsWith($sourcePrefix, [StringComparison]::Ordinal)) { $path.Substring($sourcePrefix.Length) } else { '' }
+        $isIgnoredSet = $rest.Contains('/') -and $ignoredSourceSets.Contains(($rest -split '/')[0])
         if ($path.StartsWith("${sourcePrefix}main/java/", [StringComparison]::Ordinal) -and $path.EndsWith('.java')) {
             [void]$javaMain.Add($path)
-        } elseif (-not $path.StartsWith("${sourcePrefix}test/", [StringComparison]::Ordinal) -and
+        } elseif (-not $isIgnoredSet -and
                 [IO.Path]::GetExtension($path) -in @('.java', '.kt', '.kts', '.scala', '.groovy', '.clj')) {
             $unscanned += $path
         }

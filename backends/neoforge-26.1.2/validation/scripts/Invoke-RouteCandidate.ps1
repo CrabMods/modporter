@@ -133,6 +133,12 @@ function Get-PortablePath([string]$PathValue) {
     return [IO.Path]::GetFullPath($PathValue).Replace('\', '/')
 }
 
+function Test-UseCandidateModBuildScript([string]$Root) {
+    return (Test-Path -LiteralPath (Join-Path $Root 'mod-build.ps1') -PathType Leaf) -and
+        ((Test-Path -LiteralPath (Join-Path $Root 'scripts\run_gradle.py') -PathType Leaf) -or
+            (Test-Path -LiteralPath (Join-Path $Root '.git')))
+}
+
 # Runs one command without a window; its standard output and error are written to a log file.
 function Invoke-HiddenProcess([string]$FilePath, [string[]]$Arguments, [string]$WorkingDirectory,
         [string]$LogPath, [hashtable]$Environment) {
@@ -213,7 +219,7 @@ function Invoke-DatagenControlRun([string]$Run, [string]$Task, [string]$Candidat
         '--init-script', (Join-Path $PSScriptRoot 'route-datagen.init.gradle'),
         '--project-prop', "modporterRuntimeDirectory=$(Get-PortablePath $runtime)",
         '--project-prop', "modporterDataRun=$Run", '--project-prop', "modporterDataMaxHeap=$MaxHeap",
-        '--console=plain', '--no-daemon') + $cacheArguments }
+        '--no-configuration-cache', '--console=plain', '--no-daemon') + $cacheArguments }
     $saved = @{}
     $environment = Get-BuildEnvironment
     $environment.EXACT_ROUTE_COMMAND_JSON = ($command | ConvertTo-Json -Compress -Depth 5)
@@ -453,7 +459,7 @@ Invoke-Step 'datagen' {
     $sessionLog = Join-Path $evidenceRoot 'datagen-session.log'
     $entry = Join-Path $ProjectRoot 'mod-build.ps1'
     $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $command = if (Test-Path -LiteralPath $entry -PathType Leaf) {
+    $command = if (Test-UseCandidateModBuildScript $ProjectRoot) {
         [ordered]@{ executable = $pwshPath; arguments = @('-NoProfile', '-File', $entry, 'gradle', $taskPath) }
     } else {
         [ordered]@{ executable = (Join-Path $ProjectRoot 'gradlew.bat'); arguments = @($taskPath) }
@@ -461,7 +467,7 @@ Invoke-Step 'datagen' {
     $command.arguments += @('--init-script', (Join-Path $PSScriptRoot 'route-datagen.init.gradle'),
         '--project-prop', "modporterRuntimeDirectory=$(Get-PortablePath $runtime)",
         '--project-prop', "modporterDataRun=$run", '--project-prop', "modporterDataMaxHeap=$MaxHeap",
-        '--console=plain', '--no-daemon') + $cacheArguments
+        '--no-configuration-cache', '--console=plain', '--no-daemon') + $cacheArguments
     $saved = @{}
     $environment = Get-BuildEnvironment
     $environment.EXACT_ROUTE_COMMAND_JSON = ($command | ConvertTo-Json -Compress -Depth 5)
@@ -619,7 +625,7 @@ $jar = if ($LibraryGate) {
         $tasks = @('modporterLibraryGate', '--init-script', (Join-Path $PSScriptRoot 'library-gate.init.gradle'),
             '--project-prop', "modporterLibraryGateDirectory=$(Get-PortablePath $libraryGateDirectory)",
             '--no-configuration-cache', '--no-daemon', '--console=plain') + $cacheArguments
-        $exit = if (Test-Path -LiteralPath $entry -PathType Leaf) {
+        $exit = if (Test-UseCandidateModBuildScript $ProjectRoot) {
             $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
             Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry, 'gradle') + $tasks) $ProjectRoot $buildLog (Get-BuildEnvironment)
         } else {
@@ -642,7 +648,7 @@ $jar = if ($LibraryGate) {
     # the mod project's build ships and, for a Shadow archive, every input it was assembled from. Source-format lint
     # tasks are disabled by type and recorded: the accepted 1.21.1 baseline's standard is compile, jar, unit tests
     # and the runtime lanes.
-    $pwshPath = if (Test-Path -LiteralPath $entry -PathType Leaf) {
+    $pwshPath = if (Test-UseCandidateModBuildScript $ProjectRoot) {
         (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     } else { $null }
     function Invoke-CandidateGradle([string[]]$GradleArgs, [string]$OutLog) {

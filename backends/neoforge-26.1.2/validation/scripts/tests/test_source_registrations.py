@@ -420,6 +420,42 @@ public enum Food {
         self.assertTrue(document['refused'])
         self.assertFalse(document['noItemRegistrations'])
 
+    def test_zero_items_ignore_separate_declared_non_main_source_sets_only(self):
+        gametest_file = 'src/gameTest/java/example/test/ExampleGameTests.java'
+        gametest_java = 'package example.test;\npublic final class ExampleGameTests {}\n'
+        separate = self.derive({
+            'build.gradle': 'sourceSets {\n    gameTest {\n        compileClasspath += sourceSets.main.output\n    }\n}\n',
+            'src/main/java/example/Example.java': MOD,
+            gametest_file: gametest_java,
+        })
+        self.assertFalse(separate['refused'])
+        self.assertTrue(separate['noItemRegistrations'])
+        self.assertEqual(separate['evidenceFiles'], ['src/main/java/example/Example.java'])
+
+        undeclared = self.derive({
+            'build.gradle': 'plugins { id "java" }\n',
+            'src/main/java/example/Example.java': MOD,
+            gametest_file: gametest_java,
+        })
+        self.assertTrue(undeclared['refused'])
+        self.assertFalse(undeclared['noItemRegistrations'])
+
+        packaged = self.derive({
+            'build.gradle': 'sourceSets {\n    gameTest {}\n}\njar { from(sourceSets.gameTest.output) }\n',
+            'src/main/java/example/Example.java': MOD,
+            gametest_file: gametest_java,
+        })
+        self.assertTrue(packaged['refused'])
+        self.assertFalse(packaged['noItemRegistrations'])
+
+        folded_dir = self.derive({
+            'build.gradle': "sourceSets { gameTest {} }\nsourceSets.main.java.srcDir 'src/gameTest/java'\n",
+            'src/main/java/example/Example.java': MOD,
+            gametest_file: gametest_java,
+        })
+        self.assertTrue(folded_dir['refused'])
+        self.assertFalse(folded_dir['noItemRegistrations'])
+
     def test_refused_derivations_report_only_their_proven_subset(self):
         dynamic = ITEMS.replace('register("core_" + "angel",', 'register(java.util.UUID.randomUUID().toString(),')
         document = self.derive(self.base(items=dynamic))
