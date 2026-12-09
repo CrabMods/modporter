@@ -85,7 +85,11 @@ object ProjectInspector {
             }
         }
         for (file in listOf("build.gradle", "build.gradle.kts").map { dir.resolve(it) }.filter { it.isRegularFile() }) {
-            val active = SourceMask.mask(file.readText(), literals = false)
+            val raw = file.readText()
+            val active = SourceMask.mask(raw, literals = false)
+            val legacyForge = LegacyForgeGradleEvidence.inspect(raw)
+            if (legacyForge.isLegacyForgeBuild) loader("forge", file)
+            legacyForge.minecraftVersions.forEach { version(it, file) }
             Regex("""net\.(?:minecraftforge|neoforged):forge:([0-9.]+)-[0-9]""").findAll(active).forEach { version(it.groupValues[1], file) }
             Regex("""com\.mojang:minecraft:([0-9][A-Za-z0-9.+_-]*)""").findAll(active).forEach { version(it.groupValues[1], file) }
             Regex("""(?:minecraft_version|minecraftVersion|mc_version)\s*=\s*["']([0-9][A-Za-z0-9.+_-]*)["']""")
@@ -110,7 +114,9 @@ object ProjectInspector {
             files.filter { it.isRegularFile() && it.extension == "java" }.sorted().forEach { file ->
                 val active = SourceMask.mask(file.readText())
                 if (buildLoaders.isEmpty()) {
-                    if (Regex("""\bimport\s+(?:static\s+)?net\.minecraftforge\.""").containsMatchIn(active)) loader("forge", file)
+                    if (Regex("""\bimport\s+(?:static\s+)?(?:net\.minecraftforge\.|cpw\.mods\.fml\.)""").containsMatchIn(active)) {
+                        loader("forge", file)
+                    }
                     if (Regex("""\bimport\s+(?:static\s+)?net\.neoforged\.""").containsMatchIn(active)) loader("neoforge", file)
                     if (Regex("""\bimport\s+(?:static\s+)?net\.fabricmc\.""").containsMatchIn(active)) loader("fabric", file)
                 }
