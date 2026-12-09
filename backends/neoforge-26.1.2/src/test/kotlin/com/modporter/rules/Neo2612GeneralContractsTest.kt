@@ -264,6 +264,11 @@ class Neo2612GeneralContractsTest {
         assertTrue(Neo2612MemberRenames().plan(unrelated, types).isEmpty())
         assertTrue(Neo2612HolderLookups.plan(unrelated, types).isEmpty())
 
+        val (source, api) = fixture()
+        put(source, "src/main/java/example/Test.java", "package example; " + unrelated.toString())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+
         val ambiguous = StaticJavaParser.parse("""
             class Test {
                 void use(ExternalReader reader, Object key) { reader.get(key); }

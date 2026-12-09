@@ -167,6 +167,7 @@ class Neo2612ApiTypesPass(
     private val delta = loadDelta().also {
         require(it.from == context.source.platform && it.to == context.target.platform && it.targetLoaderVersion == context.target.loaderVersion)
     }
+    private val directMethodsByName = delta.methods.filterNot { it.overrides }.groupBy { it.name }
     /** Model-generator replicas a unit inherits from a linked library instead of its own (Neo2612LinkedDatagenTypes). */
     private val linkedDatagen = Neo2612LinkedDatagenTypes { linked?.libraries().orEmpty() }
     override fun finishProject(projectDir: Path) = Unit
@@ -1064,8 +1065,12 @@ class Neo2612ApiTypesPass(
                     for (call in unit.findAll(MethodCallExpr::class.java)) {
                         if (scopedHelmet?.consumed?.any { it === call } == true) continue
                         if (call in inputPlan.calls) continue
-                        val possible = delta.methods.filter { !it.overrides && it.name == call.nameAsString &&
-                            if (it.variadic) call.arguments.size >= it.parameters.size - 1 else it.parameters.size == call.arguments.size }
+                        val possible = directMethodsByName[call.nameAsString]?.filter { method ->
+                            if (method.variadic) call.arguments.size >= method.parameters.size - 1
+                            else method.parameters.size == call.arguments.size && method.parameters.withIndex().none { (index, type) ->
+                                Neo2612Resolution.excludesRegistryArgument(type, call.getArgument(index))
+                            }
+                        }.orEmpty()
                         if (possible.isEmpty()) continue
                         // The item contracts replace this call as a whole (a cooking recipe's getIngredients().get(0)).
                         if (itemRecipes.replaces(call)) continue

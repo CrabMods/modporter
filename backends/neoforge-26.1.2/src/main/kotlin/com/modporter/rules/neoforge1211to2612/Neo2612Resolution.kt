@@ -43,7 +43,12 @@ import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
  * the typed arguments (or all such overloads return the same type).
  */
 internal object Neo2612Resolution {
-    /** String and primitive literals cannot invoke an overload with a ResourceKey parameter. */
+    private val registryArgumentTypes = setOf("net.minecraft.resources.ResourceKey", "net.minecraft.resources.ResourceLocation")
+
+    /** Java has no implicit conversion from a string or primitive literal to a registry key or identifier. */
+    fun excludesRegistryArgument(type: String, expression: Expression): Boolean =
+        type.substringBefore('<') in registryArgumentTypes && isNonNullLiteral(expression)
+
     fun isNonNullLiteral(expression: Expression): Boolean = when (expression) {
         is EnclosedExpr -> isNonNullLiteral(expression.inner)
         is NullLiteralExpr -> false

@@ -50,7 +50,7 @@ internal class Neo2612MemberRenames {
             if (replaced(call)) continue
             val candidates = byName[call.nameAsString]?.filter { rule ->
                 rule.parameters.size == call.arguments.size && rule.parameters.withIndex().none { (index, type) ->
-                    type == "net.minecraft.resources.ResourceKey" && Neo2612Resolution.isNonNullLiteral(call.getArgument(index))
+                    Neo2612Resolution.excludesRegistryArgument(type, call.getArgument(index))
                 }
             }.orEmpty()
             if (candidates.isEmpty()) continue
