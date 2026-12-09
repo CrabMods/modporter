@@ -266,6 +266,24 @@ class Neo2612ApiTypesPass(
         }
     }
 
+    /** JavaParser can lose the field's generic tokens when both scoped references in this declaration move. */
+    private fun needsCanonicalSavedDataFactory(unit: com.github.javaparser.ast.CompilationUnit): Boolean {
+        val savedData = "net.minecraft.world.level.saveddata.SavedData"
+        val shortNameBound = unit.imports.any { !it.isStatic &&
+            (!it.isAsterisk && it.nameAsString == savedData ||
+                it.isAsterisk && it.nameAsString == savedData.substringBeforeLast('.')) }
+        fun factory(type: ClassOrInterfaceType): Boolean = type.nameWithScope == "$savedData.Factory" ||
+            shortNameBound && type.nameWithScope == "SavedData.Factory"
+        return unit.findAll(FieldDeclaration::class.java).any { field ->
+            field.variables.any variable@{ variable ->
+                val type = variable.type as? ClassOrInterfaceType ?: return@variable false
+                val initializer = variable.initializer.orElse(null) as? ObjectCreationExpr ?: return@variable false
+                factory(type) && type.typeArguments.isPresent &&
+                    factory(initializer.type) && initializer.type.typeArguments.orElse(null)?.isEmpty() == true
+            }
+        }
+    }
+
     private fun processBound(project: Path, write: Boolean): PassResult {
         gameTestStructures?.required?.clear()
         mixins.reset(project)
@@ -343,7 +361,7 @@ class Neo2612ApiTypesPass(
                 val unit = result.result.orElseThrow().setStorage(file)
                 // The lexical range index repeatedly scans large ASTs, such as embedded data corpora.
                 // Those units keep their original bytes if untouched and use the same verified printer if changed.
-                if (before.length >= 1024 * 1024) canonicalPrintUnits.add(file)
+                if (before.length >= 1024 * 1024 || needsCanonicalSavedDataFactory(unit)) canonicalPrintUnits.add(file)
                 else LexicalPreservingPrinter.setup(unit)
                 sourceUnits[file] = before to unit
                 unitRoots[file] = root
@@ -1567,8 +1585,12 @@ class Neo2612ApiTypesPass(
                         val printed = rendered.source
                         rendered.movedComments.forEach { commentNotes += ReportNote("Moved source comments", "${bound.file}: $it") }
                         if (rendered.canonicalFormatting) commentNotes += ReportNote("Canonical Java formatting",
-                            if (canonical) "${bound.file}: verified structure and comments after canonical formatting of a large source file"
-                            else "${bound.file}: lexical output differed; verified the rewritten structure and comments after canonical formatting")
+                            when {
+                                canonical && bound.before.length >= 1024 * 1024 ->
+                                    "${bound.file}: verified structure and comments after canonical formatting of a large source file"
+                                canonical -> "${bound.file}: verified structure and comments after canonical formatting of a SavedData factory field"
+                                else -> "${bound.file}: lexical output differed; verified the rewritten structure and comments after canonical formatting"
+                            })
                         if (printed != bound.before) {
                             updates[bound.file] = printed
                             changes += Change(bound.file, 1, "Migrate source-resolved Java contracts", bound.before, printed,

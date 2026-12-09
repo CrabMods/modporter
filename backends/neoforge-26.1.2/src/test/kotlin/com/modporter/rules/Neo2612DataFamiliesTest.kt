@@ -389,6 +389,31 @@ class Neo2612DataFamiliesTest {
         assertTrue(notes.size == 2 && notes.all { "<\"exampleData\">.dat" in it }, notes.joinToString(" | "))
     }
 
+    @Test fun `a qualified saved data factory field retains its generic type and diamond initializer`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/Counter.java", """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.level.saveddata.SavedData;
+            public class Counter extends SavedData {
+                // Keep the shared factory for every world.
+                private static final SavedData.Factory<Counter> FACTORY = new SavedData.Factory<>(Counter::new, Counter::load);
+                static Counter load(CompoundTag tag, HolderLookup.Provider registries) { return new Counter(); }
+                @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) { return tag; }
+                static Counter get(ServerLevel level) { return level.getDataStorage().computeIfAbsent(FACTORY, "counter"); }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val printed = file.readText()
+        assertContains(printed, "LegacySavedData.Factory<Counter> FACTORY")
+        assertContains(printed, "new com.modporter.generated.example.v2612.saveddata.LegacySavedData.Factory<>(Counter::new, Counter::load)")
+        assertContains(printed, "// Keep the shared factory for every world.")
+        assertTrue(result.notes.any { it.section == "Canonical Java formatting" && "SavedData factory field" in it.text })
+    }
+
     @Test fun `the generic saved data writer refuses callers that may pass platform data`() {
         val (source, api) = fixture()
         val original = """
