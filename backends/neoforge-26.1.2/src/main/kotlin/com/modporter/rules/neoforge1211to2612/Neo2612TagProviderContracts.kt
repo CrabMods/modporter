@@ -6,7 +6,9 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.CharLiteralExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -20,6 +22,10 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 import java.nio.file.Path
 import kotlin.io.path.*
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Keep tag values and copy dependencies while dropping only inert obsolete validation parameters. */
 class Neo2612TagProviderContracts {
@@ -29,12 +35,16 @@ class Neo2612TagProviderContracts {
     private val commonGlassTags = mapOf("forge:glass" to "c:glass_blocks", "forge:glass_panes" to "c:glass_panes")
     private val populatedItemTags = linkedSetOf<String>()
     private val recipeItemTags = linkedSetOf<String>()
+    private data class ShapedTag(val result: String, val pattern: List<String>, val symbol: String, val tag: String)
+    private val sourceShapedTags = linkedSetOf<ShapedTag>()
+    private val shapedTagsByProject = mutableMapOf<Path, List<ShapedTag>>()
 
     fun reset() {
         itemTags = false
         legacyGlassTags.clear()
         populatedItemTags.clear()
         recipeItemTags.clear()
+        sourceShapedTags.clear()
     }
 
     /**
@@ -45,6 +55,7 @@ class Neo2612TagProviderContracts {
     fun prepare(units: List<CompilationUnit>, types: TypeSolver) {
         populatedItemTags.clear()
         recipeItemTags.clear()
+        sourceShapedTags.clear()
 
         val stringConstants = linkedMapOf<Pair<String, String>, String>()
         for (unit in units) {
@@ -218,6 +229,30 @@ class Neo2612TagProviderContracts {
                 if (hasAncestor(type, "net.minecraft.data.recipes.RecipeProvider")) {
                     type.findAll(MethodCallExpr::class.java).forEach { call ->
                         resolveProjectItemTagCreation(call)?.let { recipeItemTags += it }
+                        if (call.nameAsString != "define" || call.arguments.size != 2) return@forEach
+                        val key = (call.getArgument(0) as? CharLiteralExpr)?.asChar()?.toString() ?: return@forEach
+                        val tag = resolveReferencedItemTag(call.getArgument(1))?.takeIf { it.startsWith("forge:") } ?: return@forEach
+                        val chain = generateSequence(call.scope.orElse(null) as? MethodCallExpr) {
+                            it.scope.orElse(null) as? MethodCallExpr
+                        }.toList()
+                        val factory = chain.lastOrNull()?.takeIf { it.nameAsString == "shaped" && it.arguments.size >= 2 } ?: return@forEach
+                        if (runCatching { Neo2612Resolution.method(factory, types).declaringType().qualifiedName }.getOrNull()
+                            != "net.minecraft.data.recipes.ShapedRecipeBuilder") return@forEach
+                        val getter = factory.getArgument(1) as? MethodCallExpr ?: return@forEach
+                        if (getter.nameAsString != "get" || getter.arguments.isNotEmpty()) return@forEach
+                        val field = getter.scope.orElse(null) as? FieldAccessExpr ?: return@forEach
+                        val declaration = runCatching { Neo2612Resolution.field(field, types).toAst().orElse(null) }.getOrNull()
+                            ?: return@forEach
+                        val variable = declaration.findAll(VariableDeclarator::class.java)
+                            .singleOrNull { it.nameAsString == field.nameAsString } ?: return@forEach
+                        val register = variable.initializer.orElse(null) as? MethodCallExpr ?: return@forEach
+                        if (register.nameAsString !in setOf("register", "registerItem", "registerSimpleItem") ||
+                            runCatching { Neo2612Resolution.method(register, types).declaringType().qualifiedName }
+                                .getOrNull()?.startsWith("net.neoforged.neoforge.registries.DeferredRegister") != true) return@forEach
+                        val id = (register.arguments.firstOrNull() as? StringLiteralExpr)?.asString() ?: return@forEach
+                        val patternCalls = chain.asReversed().filter { it.nameAsString == "pattern" }
+                        val pattern = patternCalls.mapNotNull { (it.arguments.singleOrNull() as? StringLiteralExpr)?.asString() }
+                        if (pattern.isNotEmpty() && pattern.size == patternCalls.size) sourceShapedTags += ShapedTag(id, pattern, key, tag)
                     }
                     type.findAll(FieldAccessExpr::class.java).forEach { access ->
                         resolveReferencedItemTag(access)?.let { recipeItemTags += it }
@@ -230,6 +265,31 @@ class Neo2612TagProviderContracts {
                 }
             }
         }
+    }
+
+    /** Keep a registered generator's tag at its exact checked-in recipe symbol when the first hop renamed only the JSON. */
+    fun reconcileShapedRecipe(project: Path, roots: List<Path>, file: Path, recipe: JsonObject): JsonObject {
+        val witnesses = shapedTagsByProject[project.toAbsolutePath().normalize()].orEmpty()
+        if (witnesses.isEmpty() || recipe["type"] !in setOf(JsonPrimitive("minecraft:crafting_shaped"), JsonPrimitive("crafting_shaped"))) return recipe
+        val result = ((recipe["result"] as? JsonObject)?.get("id") as? JsonPrimitive)?.content ?: return recipe
+        val mod = Neo2612ModMetadata.modIdOrNull(project) ?: return recipe
+        val path = file.nameWithoutExtension
+        if (result != "$mod:$path") return recipe
+        val rows = recipe["pattern"] as? JsonArray ?: return recipe
+        val pattern = rows.map { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content ?: return recipe }
+        val key = recipe["key"] as? JsonObject ?: return recipe
+        val replacements = linkedMapOf<String, JsonElement>()
+        for ((symbol, candidates) in witnesses.filter { it.result == path && it.pattern == pattern }.groupBy { it.symbol }) {
+            val tag = candidates.map { it.tag }.distinct().singleOrNull() ?: continue
+            val suffix = tag.substringAfter(':')
+            if (key[symbol] != JsonPrimitive("#c:$suffix") || suffix.split('/').any { it in setOf("", ".", "..") }) continue
+            if (roots.any { it.resolve("data/c/tags/item/$suffix.json").isRegularFile() }) continue
+            if ((roots + listOf(project.resolve(Neo2612RetainedResources.ROOT))).none {
+                it.resolve("data/forge/tags/item/$suffix.json").isRegularFile()
+            }) continue
+            replacements[symbol] = JsonPrimitive("#$tag")
+        }
+        return if (replacements.isEmpty()) recipe else JsonObject(recipe + ("key" to JsonObject(key + replacements)))
     }
 
     /** Bind the literal IDs in ItemTags.create(ResourceLocation.parse(...)), leaving the Java tag identity intact. */
@@ -297,6 +357,7 @@ class Neo2612TagProviderContracts {
         return actions
     }
     fun generated(project: Path): Map<Path, String> {
+        shapedTagsByProject[project.toAbsolutePath().normalize()] = sourceShapedTags.toList()
         val files = linkedMapOf<Path, String>()
         // Expanding the native tag graphs gives the exact same membership: Forge 47.2.20 (18 and 17 items,
         // fd09878e0da99957d3e868270685524876b3c67d6cfd1bd7efca0b1883921868), NeoForge 26.1.2.126

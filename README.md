@@ -93,8 +93,9 @@ npx skills add CrabMods/modporter
 
 Starting with [v0.5.3](docs/releases/0.5.3.md), the NeoForge 26.1.2 gate
 checks and runs the JAR built from the direct migration output before
-datagen. The server receipt records every packaged recipe and loot table
-and its load result under the resource's NeoForge conditions.
+datagen. The server receipt records the load result for each packaged
+recipe, loot table, biome and configured or placed feature under its
+NeoForge conditions.
 
 | Mod | Pinned Source Input | `1.20.1 -> 1.21.1` | `1.21.1 -> 26.1.2` Exact-JAR Lanes | Highlighted Verification |
 | --- | --- | --- | --- | --- |

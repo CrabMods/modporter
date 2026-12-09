@@ -40,8 +40,17 @@ final class NativeDataReadback {
                     || !path[3].endsWith(".json")) {
                     continue;
                 }
-                boolean recipe = path[2].equals("recipe");
-                if (!recipe && !path[2].equals("loot_table")) {
+                String kind = path[2];
+                String file = path[3];
+                if (kind.equals("worldgen")) {
+                    int separator = file.indexOf('/');
+                    if (separator < 1) {
+                        continue;
+                    }
+                    kind = file.substring(0, separator);
+                    file = file.substring(separator + 1);
+                }
+                if (!List.of("recipe", "loot_table", "biome", "configured_feature", "placed_feature").contains(kind)) {
                     continue;
                 }
                 byte[] archived;
@@ -56,12 +65,19 @@ final class NativeDataReadback {
                         throw new IOException("Server selected different data resource bytes: " + name);
                     }
                 }
-                var id = Identifier.fromNamespaceAndPath(path[1], path[3].substring(0, path[3].length() - 5));
+                var id = Identifier.fromNamespaceAndPath(path[1], file.substring(0, file.length() - 5));
                 var body = JsonParser.parseString(new String(archived, StandardCharsets.UTF_8));
                 boolean enabled = ICondition.conditionsMatched(ops, body);
-                boolean loaded = recipe
-                    ? server.getRecipeManager().byKey(ResourceKey.create(Registries.RECIPE, id)).isPresent()
-                    : loot.get(ResourceKey.create(Registries.LOOT_TABLE, id)).isPresent();
+                boolean loaded = switch (kind) {
+                    case "recipe" -> server.getRecipeManager().byKey(ResourceKey.create(Registries.RECIPE, id)).isPresent();
+                    case "loot_table" -> loot.get(ResourceKey.create(Registries.LOOT_TABLE, id)).isPresent();
+                    case "biome" -> registries.lookupOrThrow(Registries.BIOME).get(ResourceKey.create(Registries.BIOME, id)).isPresent();
+                    case "configured_feature" -> registries.lookupOrThrow(Registries.CONFIGURED_FEATURE)
+                        .get(ResourceKey.create(Registries.CONFIGURED_FEATURE, id)).isPresent();
+                    case "placed_feature" -> registries.lookupOrThrow(Registries.PLACED_FEATURE)
+                        .get(ResourceKey.create(Registries.PLACED_FEATURE, id)).isPresent();
+                    default -> throw new IllegalStateException("Unrecognized data registry: " + kind);
+                };
                 if (enabled != loaded) {
                     failures.add(name
                         + " (enabled=" + enabled + ", loaded=" + loaded + ")");

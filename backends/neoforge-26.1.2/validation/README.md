@@ -58,12 +58,12 @@ from the 1.21.1 input and the pinned original source with
 `scripts/source_registrations.py` (constant item names passed to item
 DeferredRegisters, same-class wrappers or Registrate item chains; anything
 else is refused), assembles the exact candidate JAR on Java 25 before a data
-run can overwrite checked-in resources, and inventories its recipe and loot
-table payload. It then runs the data generator hidden in an owned runtime,
+run can overwrite checked-in resources, and inventories its recipe, loot table,
+biome and feature payload. It then runs the data generator hidden in an owned runtime,
 builds the resulting project with the canonical entry, and checks the data
 run against the pinned 1.21.1 baseline where applicable. It verifies that
 the pre-datagen JAR keeps the source resource paths and that the dedicated
-server loads its recipe and loot entries according to NeoForge conditions.
+server loads those entries according to NeoForge conditions.
 It writes the exact target
 config using the pre-datagen JAR, manifest, pinned runtime dependencies and
 pristine world, then runs the server, gametest and client lanes one at a time in

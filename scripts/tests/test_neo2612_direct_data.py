@@ -56,6 +56,16 @@ class DirectDataTests(unittest.TestCase):
         recipe.touch()
         self.assertEqual(source_coverage([self.root], {}, lambda name: name == RECIPE), ({RECIPE}, [RECIPE], []))
 
+    def test_legacy_biome_codecs_cannot_reach_the_direct_jar(self):
+        name = "data/example/worldgen/biome/forest.json"
+        jar = self.jar("direct.jar", {name: {"carvers": {}, "effects": {"sky_color": 0}}})
+        files, _, findings = data_payload(jar)
+        self.assertEqual(set(files), {name})
+        self.assertEqual(findings, [
+            f"Removed per-step biome carver map in {name}",
+            f"Legacy biome effects must be carried as environment attributes in {name}",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

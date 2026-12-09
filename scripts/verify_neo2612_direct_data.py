@@ -1,4 +1,4 @@
-"""Read the recipe and loot table payload from a pre-datagen candidate JAR."""
+"""Read the recipe, loot and worldgen payload from a pre-datagen candidate JAR."""
 
 import argparse
 import hashlib
@@ -10,6 +10,13 @@ import zipfile
 SCHEMA = "modporter.neo2612-direct-data.v1"
 DATA_DIRECTORIES = {"loot_table", "recipe"}
 LEGACY_DIRECTORIES = {"loot_tables", "recipes"}
+WORLDGEN_DIRECTORIES = {"biome", "configured_feature", "placed_feature"}
+
+
+def kind_of(parts):
+    if parts[2] == "worldgen" and len(parts) >= 5 and parts[3] in WORLDGEN_DIRECTORIES:
+        return parts[3]
+    return parts[2] if parts[2] in DATA_DIRECTORIES else None
 
 
 def sha(data):
@@ -56,7 +63,8 @@ def data_payload(jar):
                 continue
             if parts[2] in LEGACY_DIRECTORIES:
                 findings.append(f"Legacy data directory: {name}")
-            if parts[2] not in DATA_DIRECTORIES:
+            kind = kind_of(parts)
+            if kind is None:
                 continue
             if name in files:
                 findings.append(f"Duplicate data resource: {name}")
@@ -71,13 +79,23 @@ def data_payload(jar):
                 continue
             files[name] = sha(raw)
             values[name] = parsed
-            if parts[2] == "loot_table" and any(legacy_air_entries(parsed)):
+            if kind == "loot_table" and any(legacy_air_entries(parsed)):
                 findings.append(f"Minecraft 26.1.2 rejects the vanilla AIR item in {name}")
-            if parts[2] == "loot_table" and legacy_tool_enchantments(parsed):
+            if kind == "loot_table" and legacy_tool_enchantments(parsed):
                 findings.append(f"Minecraft 26.1.2 ignores legacy match_tool enchantments in {name}")
-            if parts[2] == "loot_table" and any(entry.get("type") in ("loot_table", "minecraft:loot_table")
+            if kind == "loot_table" and any(entry.get("type") in ("loot_table", "minecraft:loot_table")
                     and entry.get("value") in ("empty", "minecraft:empty") for entry in loot_entries(parsed)):
                 findings.append(f"Removed minecraft:empty loot table reference in {name}")
+            if kind == "biome":
+                carvers = parsed.get("carvers")
+                if isinstance(carvers, dict) and "type" not in carvers:
+                    findings.append(f"Removed per-step biome carver map in {name}")
+                effects = parsed.get("effects")
+                if isinstance(effects, dict) and effects.keys() & {
+                    "fog_color", "sky_color", "water_fog_color", "ambient_sound", "mood_sound", "additions_sound",
+                    "particle", "music",
+                }:
+                    findings.append(f"Legacy biome effects must be carried as environment attributes in {name}")
     return files, values, findings
 
 
@@ -102,7 +120,7 @@ def source_data_files(source_roots):
         for file in root.glob("data/*/*/**/*.json"):
             name = file.relative_to(root).as_posix()
             parts = name.split("/")
-            if parts[2] in DATA_DIRECTORIES:
+            if kind_of(parts) is not None:
                 files.setdefault(name, []).append(file)
             elif parts[2] in LEGACY_DIRECTORIES:
                 parts[2] = parts[2][:-1]

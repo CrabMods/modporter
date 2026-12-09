@@ -438,7 +438,7 @@ $directBuild = if (-not $LibraryGate) {
             $rows = @(
                 if (Test-Path -LiteralPath $sourceRoot -PathType Container) {
                     Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Filter '*.json' |
-                        Where-Object { $_.FullName -match '[\\/]data[\\/][^\\/]+[\\/](?:recipe|loot_table)[\\/]' } |
+                        Where-Object { $_.FullName -match '[\\/]data[\\/][^\\/]+[\\/](?:recipe|loot_table|worldgen[\\/](?:biome|configured_feature|placed_feature))[\\/]' } |
                         Sort-Object FullName | ForEach-Object {
                             $relative = [IO.Path]::GetRelativePath($sourceRoot, $_.FullName).Replace('\', '/')
                             "$relative`t$(Get-Sha256 $_.FullName)"

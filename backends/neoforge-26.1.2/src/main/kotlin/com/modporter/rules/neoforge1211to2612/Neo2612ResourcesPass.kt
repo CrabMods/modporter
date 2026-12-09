@@ -29,7 +29,8 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
     private val legacyGeometry: Neo2612LegacyGeometryResources? = null,
     /** `gamerule` commands of the project's function files, with the mod rules and rule readers the API pass recorded. */
     private val gameRuleFunctions: Neo2612GameRuleFunctions = Neo2612GameRuleFunctions(),
-    private val spawnEggs: Neo2612SpawnEggs? = null) : ProjectScopedPass {
+    private val spawnEggs: Neo2612SpawnEggs? = null,
+    private val tagProviders: Neo2612TagProviderContracts? = null) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 resources"
     override val order = 3
     private val json = Json { prettyPrint = true }
@@ -59,6 +60,13 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
         }
         // Carried data generator outputs (Neo2612CarriedOutputs) are main-source-set resources like any other.
         val roots = listOf(project.resolve("src/main/resources"), project.resolve("src/generated/resources")) + Neo2612CarriedOutputs.roots(project)
+        val vanillaGrassIsOverridden = roots.any {
+            it.resolve("data/minecraft/worldgen/configured_feature/single_piece_of_grass.json").isRegularFile()
+        }
+        val vanillaSeagrassIsOverridden = roots.any {
+            it.resolve("data/minecraft/worldgen/placed_feature/seagrass_simple.json").isRegularFile()
+        }
+        val featureCodecs by lazy { Neo2612WorldgenData.featureCodecs(project) }
         val hasAssets = roots.any { it.resolve("assets").isDirectory() }
         val hasData = roots.any { it.resolve("data").isDirectory() }
         val smithingPatterns = try { Neo2612TrimPatterns(roots) } catch (error: IllegalArgumentException) {
@@ -319,12 +327,26 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                             val features = namespace.resolve("worldgen/$kind")
                             if (features.isDirectory()) Files.walk(features).use { files ->
                                 files.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach { file ->
-                                    val before = Json.parseToJsonElement(file.readText())
-                                    val (after, usesLegacyPatch) = Neo2612RandomPatches.resource(project, before)
+                                    val before = Json.parseToJsonElement(updates[file] ?: file.readText())
+                                    val migrated = Neo2612WorldgenData.feature(before, file.toString(), vanillaGrassIsOverridden, featureCodecs)
+                                    if (migrated != before) {
+                                        update(file, json.encodeToString(JsonElement.serializer(), migrated) + "\n", Neo2612WorldgenData.RULE)
+                                    }
+                                    val (after, usesLegacyPatch) = Neo2612RandomPatches.resource(project, migrated)
                                     if (usesLegacyPatch) {
-                                        if (after != before) update(file, json.encodeToString(JsonElement.serializer(), after) + "\n", "neo2612-random-patch")
+                                        if (after != migrated) update(file, json.encodeToString(JsonElement.serializer(), after) + "\n", "neo2612-random-patch")
                                         Neo2612RandomPatches.support(project).forEach { (source, text) -> update(source, text, "neo2612-random-patch") }
                                     }
+                                }
+                            }
+                        }
+                        val biomes = namespace.resolve("worldgen/biome")
+                        if (biomes.isDirectory()) Files.walk(biomes).use { files ->
+                            files.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach { file ->
+                                val before = Json.parseToJsonElement(updates[file] ?: file.readText()).jsonObject
+                                val after = Neo2612WorldgenData.biome(before, file.toString(), vanillaSeagrassIsOverridden)
+                                if (after != before) {
+                                    update(file, json.encodeToString(JsonObject.serializer(), after) + "\n", Neo2612WorldgenData.RULE)
                                 }
                             }
                         }
@@ -384,7 +406,10 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                                         "development runs load it, as they loaded the 1.21.1 file")
                                     return@recipeLoop
                                 } ?: return@recipeLoop
-                                if (migrated != content) update(file, json.encodeToString(JsonObject.serializer(), migrated) + "\n", "neo2612-recipe-ingredients")
+                                val withSourceTags = tagProviders?.reconcileShapedRecipe(project, roots, file, migrated) ?: migrated
+                                if (withSourceTags != content) {
+                                    update(file, json.encodeToString(JsonObject.serializer(), withSourceTags) + "\n", "neo2612-recipe-ingredients")
+                                }
                             }
                         }
                     }
