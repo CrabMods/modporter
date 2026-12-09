@@ -96,6 +96,11 @@ class StrictCaseCacheTests(unittest.TestCase):
         (self.root / "client-gameLog.json").write_text("invalid evidence", encoding="utf-8")
         self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
 
+    def test_validation_readme_edit_alone_keeps_the_runtime_scope(self):
+        self.record()
+        (Path(self.scope["trees"]["validation"]) / "README.md").write_text("Updated guide", encoding="utf-8")
+        self.assertEqual(lookup(fingerprint(self.scope), self.entry), artifact(self.receipt))
+
     def test_scope_change_during_test_cannot_replace_the_previous_pass(self):
         self.record()
         before = fingerprint(self.scope)

@@ -68,7 +68,8 @@ def fingerprint(scope):
     } <= trees.keys():
         raise ValueError("Strict cache scope is missing required inputs")
     # Generated builds and session workspaces are outside the source roots being compared.
-    excluded_roles = {"input", "originalSource", "validation"}
+    excluded = {"input": SOURCE_SCRATCH, "originalSource": SOURCE_SCRATCH,
+                "validation": SOURCE_SCRATCH | {"README.md"}}
     result = {
         key: scope[key] for key in ("case", "target", "mode", "sourceModule", "profile")
     }
@@ -76,7 +77,7 @@ def fingerprint(scope):
         role: file_sha(file) for role, file in files.items() if role != "producer" or mode == "full"
     }
     result["trees"] = {
-        role: tree_sha(root, SOURCE_SCRATCH if role in excluded_roles else ())
+        role: tree_sha(root, excluded.get(role, ()))
         for role, root in trees.items()
     }
     dependencies = scope["runtimeDependencies"]
