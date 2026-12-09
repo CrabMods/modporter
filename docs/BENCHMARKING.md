@@ -32,6 +32,31 @@ Direct Gradle invocations for this milestone need the same override. The
 manifest's upstream WorldEdit URL identifies the source of that preparation;
 passing a raw full-monorepo checkout is a different input.
 
+## Reusing strict results by hash
+
+For NeoForge 26.1.2, run a configured matrix through
+`scripts/run_strict_matrix.py --matrix <plan.json> --receipt <new-summary.json>`.
+Each case has a `scope`, a persistent `cache` path, the fresh strict
+`receipt` path, and the native runner's argument list in `command`.
+An identical case reuses its sealed acceptance without launching Minecraft.
+The matrix reports reused and freshly verified cases separately. A
+`--reuse-only` check lists inputs that still need a run.
+
+A full-case scope binds the producer and validation code, the pinned
+original and prepared source trees, the saved-world fixture, the Java
+runtime, the resolved platform artifacts, the strict policy and each
+runtime dependency. It also binds the target, module and benchmark
+profile. Put additional inputs such as upstream data baselines and
+GameTest manifests in the named file inputs. Keep the exact candidate
+JAR and the sealed acceptance and lane receipts for the current pass.
+Runtime directories can be recycled after the receipts are sealed.
+
+Use `scripts/strict_case_cache.py` with a `native` scope to check runtime
+evidence after a new migration. This scope binds the candidate JAR hash
+and the same runtime inputs. The migration and build checks for the new
+producer still run. A changed input, changed artifact or missing receipt
+causes a cache miss for the affected case.
+
 ## Source Providers
 
 The manifest is tab-separated:

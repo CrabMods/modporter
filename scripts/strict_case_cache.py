@@ -1,0 +1,199 @@
+"""Reuse a sealed strict case when its effective inputs have identical fingerprints."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+SCHEMA = "modporter.strict-case-cache.v1"
+ACCEPTANCE = "modporter.neo2612-candidate-strict-checkpoint.v1"
+LANES = {"server", "gametest", "client"}
+SOURCE_SCRATCH = {".git", ".gradle", ".modporter", ".minecraft-mod-testing", "build"}
+
+
+def read(path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def file_sha(path):
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Missing or linked fingerprint input: {path}")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def tree_sha(path, excluded=()):
+    root = Path(path).resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError(f"Not a fingerprint directory: {root}")
+    rows = []
+    for directory, dirs, files in os.walk(root):
+        parents = Path(directory).relative_to(root)
+        if parents == Path("."):
+            dirs[:] = [name for name in dirs if name not in excluded]
+            files = [name for name in files if name not in excluded]
+        for name in dirs:
+            child = Path(directory, name)
+            if child.is_symlink() or getattr(child, "is_junction", lambda: False)():
+                raise ValueError(f"Linked fixture or source directory: {child}")
+        for name in files:
+            child = Path(directory, name)
+            relative = child.relative_to(root).as_posix()
+            rows.append((relative, file_sha(child)))
+    return digest(sorted(rows))
+
+
+def digest(value):
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def fingerprint(scope):
+    mode = scope["mode"]
+    if mode not in {"full", "native"} or scope["target"] != "neoforge@26.1.2":
+        raise ValueError("Unsupported strict profile")
+    files = scope["files"]
+    trees = scope["trees"]
+    required_files = {"java", "javaModules", "verifier", "runtimePolicy"}
+    required_files.add("producer" if mode == "full" else "candidate")
+    if not required_files <= files.keys() or not {
+        "input", "originalSource", "validation", "pristineWorld", "runtimePlatform"
+    } <= trees.keys():
+        raise ValueError("Strict cache scope is missing required inputs")
+    # Generated builds and session workspaces are outside the source roots being compared.
+    excluded_roles = {"input", "originalSource", "validation"}
+    result = {
+        key: scope[key] for key in ("case", "target", "mode", "sourceModule", "profile")
+    }
+    result["files"] = {
+        role: file_sha(file) for role, file in files.items() if role != "producer" or mode == "full"
+    }
+    result["trees"] = {
+        role: tree_sha(root, SOURCE_SCRATCH if role in excluded_roles else ())
+        for role, root in trees.items()
+    }
+    dependencies = scope["runtimeDependencies"]
+    if not isinstance(dependencies, dict):
+        raise ValueError("Runtime dependency roles must be explicit")
+    result["runtimeDependencies"] = {role: file_sha(jar) for role, jar in dependencies.items()}
+    return result
+
+
+def artifact(path):
+    return {"path": str(Path(path).absolute()), "sha256": file_sha(path)}
+
+
+def check_artifact(record):
+    if file_sha(record["path"]) != record["sha256"]:
+        raise ValueError(f"Sealed evidence changed: {record['path']}")
+
+
+def validate_acceptance(scope, accepted):
+    if (accepted["schema"] != ACCEPTANCE or accepted["passed"] is not True
+            or accepted["target"] != scope["target"] or accepted["modId"] != scope["case"]
+            or accepted["sourceModule"] != scope["sourceModule"] or set(accepted["lanes"]) != LANES
+            or not accepted.get("directData", {}).get("native")):
+        raise ValueError("Receipt is not a complete acceptance for the strict scope")
+    binding = "producer" if scope["mode"] == "full" else "candidate"
+    if accepted[binding]["sha256"] != scope["files"][binding]:
+        raise ValueError(f"Acceptance names a different {binding}")
+    check_artifact(accepted["candidate"])
+    check_artifact(accepted["verifier"])
+    if scope["files"]["verifier"] != accepted["verifier"]["sha256"]:
+        raise ValueError("Acceptance used a different verifier")
+    check_artifact(accepted["directData"]["native"]["receipt"])
+    for lane in accepted["lanes"].values():
+        if (lane["passed"] is not True or lane["unknownLogFindingCount"] != 0 or lane["processStartCount"] != 1
+                or lane["worldLoadCount"] != 1):
+            raise ValueError("Acceptance contains an incomplete native lane")
+        check_artifact(lane["receipt"])
+        observed = {item["sha256"] for item in lane["pinnedRuntimeDependencies"]}
+        expected = set(scope["runtimeDependencies"].values())
+        if observed != expected:
+            raise ValueError("Acceptance and strict scope have different runtime dependencies")
+
+
+def lookup(current, cache):
+    try:
+        entry = read(cache)
+        if entry["schema"] != SCHEMA or entry["fingerprint"] != digest(current):
+            return None
+        check_artifact(entry["accepted"])
+        accepted = read(entry["accepted"]["path"])
+        validate_acceptance(current, accepted)
+        return entry["accepted"]
+    except (KeyError, OSError, ValueError, TypeError):
+        return None
+
+
+def remember(scope, receipt, cache, before):
+    current = fingerprint(scope)
+    if current != before:
+        raise ValueError("The strict scope changed during the run")
+    accepted = read(receipt)
+    validate_acceptance(current, accepted)
+    entry = {"schema": SCHEMA, "fingerprint": digest(current), "components": current, "accepted": artifact(receipt)}
+    cache = Path(cache)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=cache.parent, delete=False) as stream:
+        pending = Path(stream.name)
+        json.dump(entry, stream, indent=2, sort_keys=True)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(pending, cache)
+    return entry["accepted"]
+
+
+def run_case(scope, cache, receipt=None, command=(), reuse_only=False):
+    before = None
+    cache_error = None
+    try:
+        before = fingerprint(scope)
+    except (KeyError, OSError, ValueError, TypeError) as failure:
+        cache_error = str(failure)
+    cached = lookup(before, cache) if before is not None else None
+    if cached is not None:
+        return {"passed": True, "reused": True, "accepted": cached}
+    if reuse_only:
+        return {"passed": False, "reused": False, "exitCode": 3, "cacheError": cache_error}
+    if not command or receipt is None:
+        raise ValueError("A fresh receipt path and test command are required on a cache miss")
+    if Path(receipt).exists():
+        raise ValueError("A new strict run needs a fresh acceptance path")
+    run = subprocess.run(command, check=False)
+    if run.returncode:
+        return {"passed": False, "reused": False, "exitCode": run.returncode}
+    accepted = artifact(receipt)
+    if read(receipt).get("passed") is not True:
+        raise ValueError("The strict run did not seal a passing receipt")
+    if before is not None:
+        try:
+            remember(scope, receipt, cache, before)
+        except (KeyError, OSError, ValueError, TypeError) as failure:
+            cache_error = str(failure)
+    return {"passed": True, "reused": False, "accepted": accepted, "cached": cache_error is None,
+            "cacheError": cache_error}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scope", type=Path, required=True)
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--reuse-only", action="store_true")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    result = run_case(read(args.scope), args.cache, args.receipt, command, args.reuse_only)
+    print(json.dumps(result))
+    return result.get("exitCode", 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
