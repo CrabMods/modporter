@@ -1776,6 +1776,8 @@ class StructuralRefactorExtraTest {
         val constant = srcDir.resolve("ConstantMod.java").readText()
 
         assertTrue(result.changes.count { it.ruleId == "struct-extract-mod-bus-events" } >= 2)
+        assertTrue(literal.contains("import net.neoforged.fml.common.EventBusSubscriber;"), literal)
+        assertTrue(constant.contains("import net.neoforged.fml.common.EventBusSubscriber;"), constant)
         assertTrue(literal.contains("""@EventBusSubscriber(modid = "literalmod", bus = EventBusSubscriber.Bus.MOD)"""), literal)
         assertTrue(literal.contains("""@EventBusSubscriber(modid = "literalmod", bus = EventBusSubscriber.Bus.MOD, value = net.neoforged.api.distmarker.Dist.CLIENT)"""), literal)
         assertTrue(constant.contains("@EventBusSubscriber(modid = ConstantMod.MODID, bus = EventBusSubscriber.Bus.MOD)"), constant)

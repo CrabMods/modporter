@@ -369,6 +369,14 @@
       "isRegex": true
     },
     {
+      "id": "deferred-ForgeRegistries-BIOMES",
+      "pattern": "DeferredRegister\\.create\\(ForgeRegistries\\.BIOMES\\s*,",
+      "replacement": "DeferredRegister.create(Registries.BIOME,",
+      "description": "Use the vanilla biome registry key for the biome deferred register",
+      "fileGlob": "*.java",
+      "isRegex": true
+    },
+    {
       "id": "deferred-ForgeRegistries-POI_TYPES",
       "pattern": "DeferredRegister\\.create\\(ForgeRegistries\\.POI_TYPES",
       "replacement": "DeferredRegister.create(Registries.POINT_OF_INTEREST_TYPE",

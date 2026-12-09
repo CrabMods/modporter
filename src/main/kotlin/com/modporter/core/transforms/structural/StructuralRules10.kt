@@ -1350,7 +1350,7 @@ internal fun StructuralRefactorPass.extractClientOnlyEventMethods(projectDir: Pa
             ))
 
             if (!dryRun) {
-                file.writeText(lines.joinToString(separator))
+                file.writeText(addImportIfMissing(lines.joinToString(separator), "net.neoforged.fml.common.EventBusSubscriber"))
             }
         }
 

@@ -3,6 +3,8 @@ package com.modporter.core.transforms.text
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.PrimitiveType
 import com.modporter.core.pipeline.*
@@ -515,6 +517,14 @@ class TextReplacementPass(
      */
     private fun cleanupImports(content: String, changes: MutableList<Change>, file: Path): String {
         var result = content
+        // JSON-P may be present on the source compile path through a transitive mod dependency.
+        // Drop imports whose names have no executable uses before resolving the target classpath.
+        val unusedJsonp = unusedJsonpImports(result)
+        for (import in unusedJsonp.asReversed()) {
+            changes += Change(file, result.lineNumberAt(import.range.first), "Remove unused JSON-P import",
+                import.value.trim(), "", Confidence.HIGH, "unused-jsonp-import")
+            result = result.removeRange(import.range)
+        }
 
         // Remove stale imports that reference classes removed or renamed in NeoForge
         val staleImports = listOf(
@@ -5999,8 +6009,12 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
         }
         val replacements = if (rule.isRegex) {
             val compiledPattern = requireNotNull(pattern)
+            val separateBonemealOverloads = if (rule.id == "isValidBonemealTarget-blockgetter") {
+                separateBonemealOverloadLines(source, executableOnlyCode)
+            } else emptySet()
             compiledPattern.findAll(executableCode)
                 .filter { startsInExecutableCode(it.range) }
+                .filterNot { separateBonemealOverloads.isNotEmpty() && source.lineNumberAt(it.range.first) in separateBonemealOverloads }
                 .mapNotNull { match ->
                     val original = source.substring(match.range.first, match.range.last + 1)
                     val migrated = compiledPattern.replace(original, rule.replacement)
@@ -6031,6 +6045,44 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
             result = result.replaceRange(replacement.range, replacement.replacement)
         }
         return TextRuleResult(result, replacements)
+    }
+
+    private fun unusedJsonpImports(source: String): List<MatchResult> {
+        if (!source.contains("javax.json.")) return emptyList()
+        val code = maskJavaCommentsAndLiterals(source)
+        val imports = Regex("""(?m)^[ \t]*import[ \t]+javax\.json\.(\w+)[ \t]*;[ \t]*(?:\r?\n|\z)""")
+            .findAll(code).toList()
+        var uses = code
+        for (entry in imports.asReversed()) uses = uses.removeRange(entry.range)
+        return imports.filter { entry -> !Regex("""(?<![\w$])${Regex.escape(entry.groupValues[1])}(?![\w$])""").containsMatchIn(uses) }
+    }
+
+    private fun separateBonemealOverloadLines(source: String, code: String): Set<Int> {
+        val name = "isValidBonemealTarget"
+        if (code.indexOf(name) == code.lastIndexOf(name) || !code.contains("BlockGetter")) return emptySet()
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
+        val parsed = parser.parse(source)
+        if (!parsed.isSuccessful) return emptySet()
+        val unit = parsed.result.orElseThrow()
+        val levelTypes = setOf("net.minecraft.world.level.LevelReader", "net.minecraft.world.level.BlockGetter")
+        if (!unit.imports.filterNot { it.isStatic }.map { it.nameAsString }.containsAll(levelTypes)) return emptySet()
+        fun constant(method: MethodDeclaration): Boolean? = (method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)
+            ?.expression?.orElse(null)?.let { (it as? BooleanLiteralExpr)?.value }
+        return buildSet {
+            for (owner in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val methods = owner.getMethodsByName(name).filter { it.isPublic && !it.isStatic && it.typeAsString == "boolean" }
+                val override = methods.singleOrNull {
+                    it.parameters.map { param -> param.typeAsString } == listOf("LevelReader", "BlockPos", "BlockState") &&
+                        it.annotations.any { annotation -> annotation.nameAsString in setOf("Override", "java.lang.Override") }
+                } ?: continue
+                val answer = constant(override) ?: continue
+                val overload = methods.singleOrNull {
+                    it.parameters.map { param -> param.typeAsString } == listOf("BlockGetter", "BlockPos", "BlockState", "boolean") &&
+                        it.annotations.isEmpty() && constant(it) == answer
+                } ?: continue
+                overload.range.ifPresent { add(it.begin.line) }
+            }
+        }
     }
 
     private fun TextReplacement.matchesJavaStringLiteralArguments(): Boolean =

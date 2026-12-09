@@ -50,6 +50,57 @@ class TextReplacementTest {
     }
 
     @Test
+    fun `bonemeal override migration preserves a distinct BlockGetter overload`() {
+        val project = createTestFile("""
+            package com.example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.LevelReader;
+            import net.minecraft.world.level.block.state.BlockState;
+            class TestMod {
+                public boolean isValidBonemealTarget(BlockGetter level, BlockPos pos, BlockState state, boolean side) {
+                    return true;
+                }
+                @Override
+                public boolean isValidBonemealTarget(LevelReader level, BlockPos pos, BlockState state, boolean side) {
+                    return true;
+                }
+            }
+        """.trimIndent())
+        val pass = TextReplacementPass(MappingDatabase.loadDefault())
+        val result = pass.apply(project)
+        val output = project.resolve("src/main/java/com/example/TestMod.java").readText()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertTrue(output.contains("isValidBonemealTarget(BlockGetter level, BlockPos pos, BlockState state, boolean side)"), output)
+        assertTrue(output.contains("isValidBonemealTarget(LevelReader level, BlockPos pos, BlockState state)"), output)
+        pass.apply(project)
+        assertEquals(output, project.resolve("src/main/java/com/example/TestMod.java").readText())
+    }
+
+    @Test
+    fun `text migration binds biome registers and removes only unused JSON-P imports`() {
+        val project = createTestFile("""
+            package com.example;
+            import javax.json.Json;
+            import javax.json.JsonReader;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            class TestMod {
+                // Json describes the source format.
+                JsonReader parser;
+                Object biomes = DeferredRegister.create(ForgeRegistries.BIOMES, "example");
+            }
+        """.trimIndent())
+        val result = TextReplacementPass(MappingDatabase.loadDefault()).apply(project)
+        val output = project.resolve("src/main/java/com/example/TestMod.java").readText()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertTrue(output.contains("DeferredRegister.create(Registries.BIOME, \"example\")"), output)
+        assertTrue(output.contains("import net.minecraft.core.registries.Registries;"), output)
+        assertTrue(output.contains("import javax.json.JsonReader;"), output)
+        assertFalse(output.contains("import javax.json.Json;"), output)
+    }
+
+    @Test
     fun `forge registry keys and qualified references use the vanilla registries`() {
         val projectDir = createTestFile("""
             package com.example;
