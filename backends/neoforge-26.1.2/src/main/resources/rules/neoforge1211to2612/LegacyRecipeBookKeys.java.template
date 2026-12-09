@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.stats.ServerRecipeBook;
+import net.minecraft.world.item.crafting.RecipeHolder;
+
+public final class LegacyRecipeBookKeys {
+    private LegacyRecipeBookKeys() {}
+
+    /** 1.21.1 RecipeBook.contains(RecipeHolder) returns false for a null holder. */
+    public static boolean contains(ServerRecipeBook book, RecipeHolder<?> holder) {
+        Objects.requireNonNull(book);
+        return holder != null && book.contains(holder.id());
+    }
+}

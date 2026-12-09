@@ -2776,6 +2776,20 @@
     },
     {
       "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "renderOutline",
+      "parameters": [
+        "int",
+        "int",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetName": "outline",
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
       "name": "renderComponentTooltip",
       "parameters": [
         "net.minecraft.client.gui.Font",

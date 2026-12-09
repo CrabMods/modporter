@@ -28,12 +28,14 @@ internal class Neo2612RecipeBookContracts(
 ) {
     private val modId = Neo2612ModMetadata.supportOwner(project)
     private val guiPkg get() = "com.modporter.generated.${requireNotNull(modId)}.v2612.client.gui"
+    private val recipePkg get() = "com.modporter.generated.${requireNotNull(modId)}.v2612.recipes"
     private var usedStateButton = false
     private var usedComponent = false
     private var usedFurnaceComponent = false
     private var usedHolder = false
     private var usedCategories = false
     private var usedRegisterEvent = false
+    private var usedServerKeys = false
 
     private val clientTypeMap = mapOf(
         STATE_SWITCHING_BUTTON to "LegacyStateSwitchingButton",
@@ -58,6 +60,22 @@ internal class Neo2612RecipeBookContracts(
 
         val importsToAdd = linkedSetOf<String>()
         val sourceSimpleTypeNames = unit.types.map { it.nameAsString }.toSet()
+
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "contains" || call.arguments.size != 1) continue
+            val scope = call.scope.orElse(null) ?: continue
+            val receiver = runCatching { Neo2612Resolution.type(scope, types).erasure().describe() }.getOrNull()
+            if (receiver != "net.minecraft.stats.ServerRecipeBook") continue
+            val signature = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (signature.declaringType().qualifiedName != "net.minecraft.stats.RecipeBook" ||
+                signature.getParam(0).type.erasure().describe() != "net.minecraft.world.item.crafting.RecipeHolder") continue
+            usedServerKeys = true
+            addAction(call) {
+                val check = MethodCallExpr(StaticJavaParser.parseExpression("$recipePkg.LegacyRecipeBookKeys"), "contains")
+                check.addArgument(call.scope.orElseThrow()).addArgument(call.getArgument(0))
+                call.replace(check)
+            }
+        }
 
         fun resolveTypeFqn(t: ClassOrInterfaceType): String? = runCatching {
             val r = t.resolve()
@@ -354,16 +372,17 @@ internal class Neo2612RecipeBookContracts(
 
     fun generated(): Map<Path, String> {
         if (modId == null) return emptyMap()
-        if (!usedStateButton && !usedComponent && !usedFurnaceComponent && !usedHolder && !usedCategories && !usedRegisterEvent) {
+        if (!usedStateButton && !usedComponent && !usedFurnaceComponent && !usedHolder && !usedCategories &&
+            !usedRegisterEvent && !usedServerKeys) {
             return emptyMap()
         }
         val out = linkedMapOf<Path, String>()
-        fun emit(name: String) {
+        fun emit(name: String, packageName: String = guiPkg) {
             val text = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
                 .bufferedReader().use { it.readText() }
-                .replace("@PACKAGE@", guiPkg)
+                .replace("@PACKAGE@", packageName)
                 .replace("@MODID@", modId)
-            out[project.resolve("src/main/java/${guiPkg.replace('.', '/')}/$name.java")] = text
+            out[project.resolve("src/main/java/${packageName.replace('.', '/')}/$name.java")] = text
         }
         if (usedStateButton || usedComponent || usedFurnaceComponent || usedHolder) emit("LegacyStateSwitchingButton")
         if (usedComponent || usedFurnaceComponent || usedHolder) emit("LegacyRecipeBookComponent")
@@ -371,6 +390,7 @@ internal class Neo2612RecipeBookContracts(
         if (usedHolder) emit("LegacyRecipeBookHolder")
         if (usedCategories || usedRegisterEvent) emit("LegacyRecipeBookCategories")
         if (usedRegisterEvent) emit("LegacyRegisterRecipeBookCategoriesEvent")
+        if (usedServerKeys) emit("LegacyRecipeBookKeys", recipePkg)
         return out
     }
 
