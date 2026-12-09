@@ -13,6 +13,7 @@ import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
 import kotlin.test.assertContains
+import kotlin.test.assertTrue
 
 class Neo2612LegacyClientGraphicsTest {
     @TempDir lateinit var project: Path
@@ -66,5 +67,51 @@ class Neo2612LegacyClientGraphicsTest {
         assertContains(output, "LegacyClientGraphics.registerTexture(textures, \"probe\", texture)")
         assertContains(output, "other.resizeDisplay();")
         assertContains(rule.generated().values.single(), "fence.awaitCompletion")
+    }
+
+    @Test fun `cycle button builder starts from a selected member of its own choices`() {
+        project.resolve("gradle.properties").writeText("mod_id=example\n")
+        val sdk = project.resolve("sdk/net/minecraft/client/gui/components").createDirectories()
+        sdk.resolve("CycleButton.java").writeText("""
+            package net.minecraft.client.gui.components;
+            public class CycleButton<T> {
+                public static <T> Builder<T> builder(java.util.function.Function<T, String> labels) { return null; }
+                public static class Builder<T> {
+                    public Builder<T> withValues(java.util.Collection<T> choices) { return this; }
+                    public Builder<T> withInitialValue(T value) { return this; }
+                    public Builder<T> displayOnlyValue() { return this; }
+                    public CycleButton<T> create(String title) { return null; }
+                }
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(JavaParserTypeSolver(project.resolve("sdk")), ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val input = """
+            package example;
+            import java.util.List;
+            import net.minecraft.client.gui.components.CycleButton;
+            class Probe {
+                CycleButton<String> button(List<String> source, String preferred) {
+                    List<String> choices = List.copyOf(source);
+                    String value = choices.get(0);
+                    for (String choice : choices) {
+                        if (choice.equals(preferred)) {
+                            value = choice;
+                            break;
+                        }
+                    }
+                    final String initial = value;
+                    return CycleButton.builder(String::toString).displayOnlyValue().withValues(choices).withInitialValue(initial).create("");
+                }
+            }
+        """.trimIndent()
+        val unit = LexicalPreservingPrinter.setup(parser.parse(input).result.orElseThrow())
+        val rule = Neo2612LegacyClientGraphics(project)
+        rule.plan(unit, types).forEach { it() }
+        val result = Neo2612PrintedSource.printVerified(unit, parser) { LexicalPreservingPrinter.print(unit) }.source
+        assertContains(result, "builder(String::toString, initial).displayOnlyValue().withValues(choices).create")
+        val notBound = parser.parse(input.replace("final String initial = value;", "final String initial = preferred;")).result.orElseThrow()
+        assertTrue(Neo2612LegacyClientGraphics(project).plan(notBound, types).isEmpty())
     }
 }

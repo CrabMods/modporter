@@ -2110,7 +2110,7 @@ class Neo2612ApiTypesPass(
                     "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent", "net.minecraft.world.InteractionResultHolder",
                     "net.minecraft.client.renderer.ItemBlockRenderTypes", "net.minecraft.world.level.block.RenderShape",
                     Neo2612LegacyClientGraphics.SCREENSHOT, Neo2612LegacyClientGraphics.MINECRAFT, Neo2612LegacyClientGraphics.TEXTURE_MANAGER,
-                    Neo2612LegacyClientGraphics.IMMEDIATE_WINDOW,
+                    Neo2612LegacyClientGraphics.IMMEDIATE_WINDOW, Neo2612LegacyClientGraphics.CYCLE_BUTTON,
                     // Neo2612BakedModels: the shapes it transports or fails closed
                     Neo2612BakedModels.MODIFY, Neo2612BakedModels.DISPATCHER, Neo2612BakedModels.SHAPER,
                     *Neo2612BakedModels.PENDING_TYPES.keys.toTypedArray(), *Neo2612BakedModels.GEOMETRY_TYPES.toTypedArray(), Neo2612BakedModels.GEOMETRY_EVENT,

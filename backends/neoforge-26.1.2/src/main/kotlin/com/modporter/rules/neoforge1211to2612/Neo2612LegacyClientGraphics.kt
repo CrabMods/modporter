@@ -4,7 +4,10 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -12,6 +15,8 @@ import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
 import java.nio.file.Path
@@ -24,6 +29,7 @@ internal class Neo2612LegacyClientGraphics(private val project: Path) {
     fun plan(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         actions += windowRedirects(unit)
+        actions += initialCycleValues(unit, types)
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if ((call.nameAsString to call.arguments.size) !in candidates) continue
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
@@ -76,6 +82,63 @@ internal class Neo2612LegacyClientGraphics(private val project: Path) {
             }
         }
         return actions
+    }
+
+    /** Move a selected member of an unchanged local choice list into the native builder's initial-value argument. */
+    private fun initialCycleValues(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
+        val actions = mutableListOf<() -> Unit>()
+        for (initial in unit.findAll(MethodCallExpr::class.java)) {
+            if (initial.nameAsString != "withInitialValue" || initial.arguments.size != 1) continue
+            val create = initial.parentNode.orElse(null) as? MethodCallExpr ?: continue
+            if (create.scope.orElse(null) !== initial || create.nameAsString != "create") continue
+            val chain = generateSequence(initial.scope.orElse(null) as? MethodCallExpr) { call ->
+                call.scope.orElse(null) as? MethodCallExpr
+            }.toList()
+            val builder = chain.lastOrNull() ?: continue
+            if (builder.nameAsString != "builder" || builder.arguments.size != 1 ||
+                runCatching { Neo2612Resolution.method(builder, types).declaringType().qualifiedName }.getOrNull() != CYCLE_BUTTON) continue
+            val choices = chain.dropLast(1).singleOrNull { it.nameAsString == "withValues" && it.arguments.size == 1 } ?: continue
+            if (chain.dropLast(1).any { it !== choices && (it.nameAsString != "displayOnlyValue" || it.arguments.isNotEmpty()) }) continue
+            val values = local(choices.getArgument(0)) ?: continue
+            val value = local(initial.getArgument(0)) ?: continue
+            if ((value.parentNode.orElse(null) as? VariableDeclarationExpr)?.isFinal != true) continue
+            val selected = local(value.initializer.orElse(null)) ?: value
+            val entry = selected.initializer.orElse(null) as? MethodCallExpr ?: continue
+            if (local(entry.scope.orElse(null)) !== values || entry.nameAsString != "get" ||
+                entry.arguments.singleOrNull()?.toString() != "0") continue
+            val enclosing = initial.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            val writes = enclosing.findAll(AssignExpr::class.java)
+            if (writes.any { local(it.target) === values }) continue
+            if (writes.filter { local(it.target) === selected }.any { assign ->
+                    val loop = assign.findAncestor(ForEachStmt::class.java).orElse(null)
+                    assign.operator != AssignExpr.Operator.ASSIGN || loop == null ||
+                        local(loop.iterable) !== values || local(assign.value) !== loop.variable.variables.singleOrNull()
+                }) continue
+            if (enclosing.findAll(NameExpr::class.java).filter { it.nameAsString == values.nameAsString && local(it) === values }.any { read ->
+                    when (val parent = read.parentNode.orElse(null)) {
+                        is ForEachStmt -> parent.iterable !== read
+                        is MethodCallExpr -> !(parent === choices && parent.getArgument(0) === read ||
+                            parent.scope.orElse(null) === read && parent.nameAsString in setOf("get", "size", "isEmpty"))
+                        else -> true
+                    }
+                }) continue
+            actions += {
+                builder.addArgument(initial.getArgument(0).clone())
+                check(initial.replace(initial.scope.orElseThrow())) { "Cycle button initial value was detached: $initial" }
+            }
+        }
+        return actions
+    }
+
+    private fun local(expression: Expression?): VariableDeclarator? {
+        val name = expression as? NameExpr ?: return null
+        val declaration = runCatching { name.resolve().toAst().orElse(null) }.getOrNull()
+        return when (declaration) {
+            is VariableDeclarator -> declaration
+            is VariableDeclarationExpr -> declaration.variables.singleOrNull { it.nameAsString == name.nameAsString }
+            is ForEachStmt -> declaration.variable.variables.singleOrNull { it.nameAsString == name.nameAsString }
+            else -> null
+        }?.takeIf { it.parentNode.orElse(null) is VariableDeclarationExpr }
     }
 
     /** Keep the source redirect's hidden-window branch and use the current native factory for its normal branch. */
@@ -160,6 +223,7 @@ internal class Neo2612LegacyClientGraphics(private val project: Path) {
         const val SCREEN = "net.minecraft.client.gui.screens.Screen"
         private const val WINDOW = "com.mojang.blaze3d.platform.Window"
         const val IMMEDIATE_WINDOW = "net.neoforged.fml.loading.ImmediateWindowHandler"
+        const val CYCLE_BUTTON = "net.minecraft.client.gui.components.CycleButton"
         private const val OLD_WINDOW_SELECTOR =
             "Lnet/neoforged/fml/loading/ImmediateWindowHandler;setupMinecraftWindow(Ljava/util/function/IntSupplier;Ljava/util/function/IntSupplier;Ljava/util/function/Supplier;Ljava/util/function/LongSupplier;)J"
         private const val NEW_WINDOW_SELECTOR =
