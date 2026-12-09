@@ -7,22 +7,34 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.nio.file.Path
 
 /** Bind legacy GUI scalar 1.21.1 callbacks to their 26.1.2 events. */
-internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
+internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true, private val project: Path? = null,
+                                        private val mixins: Neo2612GeneratedMixins? = null) {
+    private var carriesModifiers = false
+    private val modifierHelper by lazy {
+        "com.modporter.generated.${Neo2612ModMetadata.supportOwner(requireNotNull(project))}.v2612.client.input.LegacyCharacterModifiers"
+    }
     internal data class Plan(
         val handlers: Set<MethodDeclaration>,
         val calls: Set<MethodCallExpr>,
@@ -75,6 +87,7 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
         val calls = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
         val characterModifiers = Collections.newSetFromMap(IdentityHashMap<NameExpr, Boolean>())
         val zeroModifierLocals = Collections.newSetFromMap(IdentityHashMap<MethodDeclaration, Boolean>())
+        val syntheticModifierLocals = Collections.newSetFromMap(IdentityHashMap<MethodDeclaration, Boolean>())
         val charCastUses = IdentityHashMap<Handler, List<NameExpr>>()
         val actions = mutableListOf<() -> Unit>()
         for (method in unit.findAll(MethodDeclaration::class.java)) {
@@ -109,6 +122,7 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
                     if (modifier is NameExpr && handler?.input == Input.CHARACTER &&
                         modifier.nameAsString == handler.parameters[1].nameAsString) {
                         characterModifiers += modifier
+                        syntheticModifierLocals += handler.method
                     }
                 }
             }
@@ -133,12 +147,14 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
                 val extraUses = method.findAll(NameExpr::class.java)
                     .filter { it.nameAsString == modifierName && it !in characterModifiers }
                 if (extraUses.isNotEmpty()) {
-                    require(extraUses.all { use ->
+                    val forwardingOnly = extraUses.all { use ->
                         val call = use.parentNode.orElse(null) as? MethodCallExpr
                         call != null && call.nameAsString == "charTyped" && call.arguments.any { it === use }
-                    }) {
+                    }
+                    require(forwardingOnly || extraUses.all(::rejectsShortcutModifiers)) {
                         "Legacy character handler reads a modifier outside native forwarding: ${method.declarationAsString}"
                     }
+                    if (!forwardingOnly) carryModifiers()
                     zeroModifierLocals += method
                 }
                 if (handler.parameters[0].typeAsString == "char") {
@@ -151,13 +167,70 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
                     }
                 }
             }
-            actions += { adaptHandler(handler, method in zeroModifierLocals, charCastUses[handler].orEmpty()) }
+            actions += {
+                val modifier = if (carriesModifiers && (method in zeroModifierLocals || method in syntheticModifierLocals)) {
+                    "$modifierHelper.modifiers(${handler.eventName})"
+                } else if (method in zeroModifierLocals) "0" else null
+                adaptHandler(handler, modifier, charCastUses[handler].orEmpty())
+            }
         }
         if (Neo2612LegacyClipboard.isClipboardScreen(unit)) {
             actions += bindClipboardEditing(unit, handlers)
         }
         return Plan(handlers.keys, calls, actions)
     }
+
+    /** Non-plain GLFW characters can stay outside the target callback when the legacy handler rejects these modifiers. */
+    private fun rejectsShortcutModifiers(use: NameExpr): Boolean {
+        val mask = use.parentNode.orElse(null) as? BinaryExpr ?: return false
+        if (mask.operator != BinaryExpr.Operator.BINARY_AND || mask.left !== use) return false
+        fun constants(expression: Expression): Set<String>? = when (expression) {
+            is EnclosedExpr -> constants(expression.inner)
+            is BinaryExpr -> if (expression.operator == BinaryExpr.Operator.BINARY_OR) {
+                val left = constants(expression.left)
+                val right = constants(expression.right)
+                if (left != null && right != null) left + right else null
+            } else null
+            is FieldAccessExpr -> runCatching { expression.resolve().asField().declaringType().qualifiedName }
+                .getOrNull()?.takeIf { it == "org.lwjgl.glfw.GLFW" }?.let { setOf(expression.nameAsString) }
+            else -> null
+        }
+        if (constants(mask.right) != setOf("GLFW_MOD_CONTROL", "GLFW_MOD_SUPER", "GLFW_MOD_ALT")) return false
+        var branch: com.github.javaparser.ast.Node = mask
+        while (branch.parentNode.orElse(null) is EnclosedExpr) branch = branch.parentNode.orElseThrow()
+        val comparison = branch.parentNode.orElse(null) as? BinaryExpr ?: return false
+        if (comparison.operator != BinaryExpr.Operator.NOT_EQUALS || comparison.left !== branch ||
+            (comparison.right as? IntegerLiteralExpr)?.asNumber()?.toInt() != 0) return false
+        branch = comparison
+        while (true) {
+            val parent = branch.parentNode.orElse(null)
+            if (parent !is EnclosedExpr && (parent !is BinaryExpr || parent.operator != BinaryExpr.Operator.OR)) break
+            branch = parent
+        }
+        val condition = branch.parentNode.orElse(null) as? IfStmt ?: return false
+        if (condition.condition !== branch) return false
+        val body = condition.thenStmt
+        val exit = if (body is BlockStmt) body.statements.singleOrNull() else body
+        return ((exit as? ReturnStmt)?.expression?.orElse(null) as? BooleanLiteralExpr)?.value == false
+    }
+
+    private fun carryModifiers() {
+        if (carriesModifiers) return
+        requireNotNull(mixins) { "Character modifiers need the pinned client keyboard hook" }.register(requireNotNull(project),
+            Neo2612GeneratedMixins.Mixin("LegacyCharacterModifiersMixin", modifierTemplate("LegacyCharacterModifiersMixin")
+                .replace("@HELPER@", modifierHelper), "net.minecraft.client.KeyboardHandler", "net/minecraft/client/KeyboardHandler.java",
+                "5651ab3c5a0405318dea5daea3e86a45ac0116abc27a14a0ed11216fba2b1185",
+                side = Neo2612GeneratedMixins.Side.CLIENT, family = "legacy character modifiers"))
+        carriesModifiers = true
+    }
+
+    fun generated(): Map<Path, String> = if (!carriesModifiers) emptyMap() else mapOf(
+        requireNotNull(project).resolve("src/main/java/${modifierHelper.replace('.', '/')}.java") to
+            modifierTemplate("LegacyCharacterModifiers").replace("@PACKAGE@", modifierHelper.substringBeforeLast('.')))
+
+    private fun modifierTemplate(name: String) =
+        requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
+            .bufferedReader().use { it.readText() }
 
     private fun bindClipboardEditing(unit: CompilationUnit, handlers: Map<MethodDeclaration, Handler>): () -> Unit {
         val screen = unit.primaryType.orElseThrow()
@@ -229,7 +302,7 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
 
     private fun adaptHandler(
         handler: Handler,
-        declareZeroModifier: Boolean = false,
+        modifier: String? = null,
         charCasts: List<NameExpr> = emptyList()
     ) {
         val input = handler.input
@@ -245,8 +318,8 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
         else if (input == Input.WIDGET_DRAG) handler.parameters.drop(2).forEach { parameters.add(it.clone()) }
         method.setParameters(parameters)
         val body = method.body.orElseThrow()
-        if (input == Input.CHARACTER && declareZeroModifier) {
-            body.addStatement(0, StaticJavaParser.parseStatement("int ${handler.parameters[1].nameAsString} = 0;"))
+        if (input == Input.CHARACTER && modifier != null) {
+            body.addStatement(0, StaticJavaParser.parseStatement("int ${handler.parameters[1].nameAsString} = $modifier;"))
         }
         for ((index, accessor) in input.accessors.withIndex().reversed()) {
             val old = handler.parameters[index]
@@ -255,7 +328,11 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true) {
         }
     }
 
-    private fun syntheticEvent(input: Input, old: List<Expression>): ObjectCreationExpr {
+    private fun syntheticEvent(input: Input, old: List<Expression>): Expression {
+        if (input == Input.CHARACTER && carriesModifiers) {
+            return MethodCallExpr(StaticJavaParser.parseExpression(modifierHelper), "event",
+                NodeList(old[0].clone(), old[1].clone()))
+        }
         val arguments = when (input) {
             Input.CLICK, Input.RELEASE, Input.DRAG -> listOf(old[0].clone(), old[1].clone(),
                 newEvent("net.minecraft.client.input.MouseButtonInfo", listOf(old[2].clone(), IntegerLiteralExpr("0"))))

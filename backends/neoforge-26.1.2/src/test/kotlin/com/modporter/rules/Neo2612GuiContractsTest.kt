@@ -10,6 +10,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins
 import com.modporter.rules.neoforge1211to2612.Neo2612LegacyScreenInput
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -118,6 +119,49 @@ class Neo2612GuiContractsTest {
     private fun project(name: String, files: Map<String, String>): Path = temp.resolve(name).createDirectories().also { root ->
         put(root, "gradle.properties", "mod_id=example\n")
         files.forEach { (file, code) -> put(root, "src/main/java/example/$file", code) }
+    }
+
+    @Test fun `legacy character shortcut guards receive a snapshot and synthetic events keep their flags`() {
+        val source = project("character-modifiers", mapOf("Editor.java" to """
+            package example;
+            import net.minecraft.client.gui.components.events.GuiEventListener;
+            import org.lwjgl.glfw.GLFW;
+            public class Editor implements GuiEventListener {
+                @Override public boolean charTyped(char value, int modifiers) {
+                    if ((modifiers & (GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_SUPER | GLFW.GLFW_MOD_ALT)) != 0) return false;
+                    return Character.isDigit(value);
+                }
+                boolean send(char value, int flags) { return this.charTyped(value, flags); }
+            }
+        """))
+        val stubs = temp.resolve("character-api")
+        put(stubs, "net/minecraft/client/gui/components/events/GuiEventListener.java", """
+            package net.minecraft.client.gui.components.events;
+            public interface GuiEventListener { default boolean charTyped(char c, int flags) { return false; } }
+        """)
+        put(stubs, "org/lwjgl/glfw/GLFW.java", """
+            package org.lwjgl.glfw;
+            public class GLFW { public static final int GLFW_MOD_CONTROL = 2, GLFW_MOD_ALT = 4, GLFW_MOD_SUPER = 8; }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(stubs, config))
+        solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config))
+        solver.add(ReflectionTypeSolver())
+        val parser = JavaParser(config)
+        val unit = parser.parse(source.resolve("src/main/java/example/Editor.java")).result.orElseThrow()
+        LexicalPreservingPrinter.setup(unit)
+        val mixins = Neo2612GeneratedMixins()
+        val migration = Neo2612LegacyScreenInput(true, source, mixins)
+        migration.plan(unit, solver).actions.forEach { it() }
+        val output = LexicalPreservingPrinter.print(unit)
+        assertContains(output, "LegacyCharacterModifiers.modifiers(modporterInput)")
+        assertContains(output, "LegacyCharacterModifiers.event(value, flags)")
+        val hook = mixins.registered(source).single()
+        assertEquals(Neo2612GeneratedMixins.Side.CLIENT, hook.side)
+        assertContains(hook.source, "LegacyCharacterModifiers.nativeEvent(codepoint)")
+        assertEquals(1, migration.generated().size)
     }
 
     @Test fun `Create input forwarding retains physical events and keeps a synthetic click neutral`() {

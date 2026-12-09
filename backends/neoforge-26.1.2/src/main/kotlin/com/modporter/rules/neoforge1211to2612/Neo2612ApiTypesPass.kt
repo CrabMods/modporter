@@ -702,7 +702,7 @@ class Neo2612ApiTypesPass(
         val legacyStationMarkers = Neo2612LegacyStationMarkers()
         val legacyNeighborOrigins = Neo2612LegacyNeighborOrigins(project, mixins, blockCallbacks.usesOriginMixins)
         val jeiCallbacks = Neo2612JeiCallbacks(enabled = true)
-        val legacyScreenInput = Neo2612LegacyScreenInput(enabled = true)
+        val legacyScreenInput = Neo2612LegacyScreenInput(enabled = true, project = project, mixins = mixins)
         val legacyRecipeIdentity = Neo2612LegacyRecipeIdentity()
         val legacyCraftingRecipes = Neo2612LegacyCraftingRecipes(project)
         val legacyFluidRecipes = Neo2612LegacyFluidRecipes(project)
@@ -1621,7 +1621,7 @@ class Neo2612ApiTypesPass(
             datagen.legacyItemRendererType = blockEntityRenderers.legacyItemModelType
             recordGeneratedFiles(
             project,
-            legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
+            legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyScreenInput.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
                 geckoPoses?.generated().orEmpty() + legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
                 visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + simpleContainers.generated() + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +

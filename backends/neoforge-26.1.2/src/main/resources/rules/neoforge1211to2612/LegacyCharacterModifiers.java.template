@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.util.HashMap;
+import java.util.Map;
+import net.minecraft.client.input.CharacterEvent;
+import org.lwjgl.glfw.GLFW;
+import org.lwjgl.glfw.GLFWCharCallbackI;
+import org.lwjgl.glfw.GLFWCharModsCallback;
+
+public final class LegacyCharacterModifiers {
+    private static final ThreadLocal<NativeInput> NEXT = new ThreadLocal<>();
+    private static final ThreadLocal<Modifiers> ACTIVE = new ThreadLocal<>();
+    private static final Modifiers UNKNOWN = new Modifiers(false, 0);
+    private static final ReferenceQueue<CharacterEvent> COLLECTED = new ReferenceQueue<>();
+    private static final Map<EventIdentity, Modifiers> EVENTS = new HashMap<>();
+
+    private LegacyCharacterModifiers() {}
+
+    @SuppressWarnings({"deprecation", "removal"})
+    public static GLFWCharCallbackI observe(long window, GLFWCharCallbackI callback) {
+        // GLFW 3.4 dispatches the modifier callback immediately before the plain character callback
+        // for the same event. Preserve any observer the window already had.
+        GLFWCharModsCallback[] prior = new GLFWCharModsCallback[1];
+        prior[0] = GLFW.glfwSetCharModsCallback(window, (handle, codepoint, modifiers) -> {
+            if (prior[0] != null) prior[0].invoke(handle, codepoint, modifiers);
+            NEXT.set(new NativeInput(handle, codepoint, new Modifiers(true, modifiers)));
+        });
+        return (handle, codepoint) -> {
+            NativeInput input = NEXT.get();
+            NEXT.remove();
+            Modifiers previous = ACTIVE.get();
+            ACTIVE.set(input != null && input.window() == handle && input.codepoint() == codepoint ? input.modifiers() : UNKNOWN);
+            try {
+                callback.invoke(handle, codepoint);
+            } finally {
+                if (previous == null) ACTIVE.remove();
+                else ACTIVE.set(previous);
+            }
+        };
+    }
+
+    public static CharacterEvent nativeEvent(int codepoint) {
+        Modifiers captured = ACTIVE.get();
+        return remember(new CharacterEvent(codepoint), captured == null ? UNKNOWN : captured);
+    }
+
+    public static CharacterEvent event(int codepoint, int modifiers) {
+        return remember(new CharacterEvent(codepoint), new Modifiers(true, modifiers));
+    }
+
+    private static synchronized CharacterEvent remember(CharacterEvent event, Modifiers modifiers) {
+        clearCollected();
+        EVENTS.put(new EventIdentity(event, COLLECTED), modifiers);
+        return event;
+    }
+
+    public static synchronized int modifiers(CharacterEvent event) {
+        clearCollected();
+        Modifiers modifiers = EVENTS.get(new EventIdentity(event, null));
+        // Events constructed by native target callers outside the legacy transport have no modifier payload.
+        if (modifiers == null) return 0;
+        if (!modifiers.captured()) throw new IllegalStateException("GLFW character event lacked its modifier callback");
+        return modifiers.value();
+    }
+
+    private static void clearCollected() {
+        for (Object entry; (entry = COLLECTED.poll()) != null;) {
+            EVENTS.remove(entry);
+        }
+    }
+
+    private record NativeInput(long window, int codepoint, Modifiers modifiers) {}
+    private record Modifiers(boolean captured, int value) {}
+
+    private static final class EventIdentity extends WeakReference<CharacterEvent> {
+        private final int hash;
+
+        EventIdentity(CharacterEvent referent, ReferenceQueue<CharacterEvent> queue) {
+            super(referent, queue);
+            hash = System.identityHashCode(referent);
+        }
+
+        @Override public int hashCode() { return hash; }
+
+        @Override public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof EventIdentity identity)) return false;
+            CharacterEvent event = get();
+            return event != null && event == identity.get();
+        }
+    }
+}
