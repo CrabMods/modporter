@@ -38,9 +38,14 @@ class Neo2612GameTestContractsTest {
         "net/minecraft/gametest/framework/GameTestGenerator.java" to "package net.minecraft.gametest.framework; public @interface GameTestGenerator {}",
         "net/minecraft/gametest/framework/TestFunction.java" to "package net.minecraft.gametest.framework; public record TestFunction(String batchName, String testName) {}",
         "net/minecraft/gametest/framework/GameTestServer.java" to "package net.minecraft.gametest.framework; public class GameTestServer {}",
+        "net/minecraft/gametest/framework/StructureUtils.java" to "package net.minecraft.gametest.framework; public class StructureUtils {}",
+        "net/minecraft/server/level/ServerLevel.java" to "package net.minecraft.server.level; public class ServerLevel {}",
+        "net/minecraft/world/phys/AABB.java" to "package net.minecraft.world.phys; public class AABB {}",
         "org/spongepowered/asm/mixin/Mixin.java" to "package org.spongepowered.asm.mixin; public @interface Mixin { Class<?>[] value(); }",
         "org/spongepowered/asm/mixin/injection/At.java" to "package org.spongepowered.asm.mixin.injection; public @interface At { String value(); String target() default \"\"; }",
         "org/spongepowered/asm/mixin/injection/ModifyVariable.java" to "package org.spongepowered.asm.mixin.injection; public @interface ModifyVariable { String[] method(); At at(); boolean argsOnly() default false; }",
+        "org/spongepowered/asm/mixin/injection/Inject.java" to "package org.spongepowered.asm.mixin.injection; public @interface Inject { String[] method(); At at(); boolean cancellable() default false; }",
+        "org/spongepowered/asm/mixin/injection/callback/CallbackInfo.java" to "package org.spongepowered.asm.mixin.injection.callback; public class CallbackInfo { public void cancel() {} }",
         "net/minecraft/gametest/framework/GameTestAssertException.java" to "package net.minecraft.gametest.framework; public class GameTestAssertException extends RuntimeException { public GameTestAssertException(String message) { super(message); } }",
         "net/minecraft/gametest/framework/GameTestHelper.java" to """
             package net.minecraft.gametest.framework;
@@ -266,6 +271,34 @@ class Neo2612GameTestContractsTest {
         assertContains(printed, "if (include == null) return all;")
         assertContains(printed, "modporterTest -> modporterTest.key().identifier().getPath()")
         assertContains(printed, "throw new IllegalArgumentException(include)")
+    }
+
+    @Test fun `the test enclosure guard keeps its condition on the new instance method`() {
+        val relative = "src/main/java/example/gametest/Enclosure.java"
+        val root = project("test-enclosure", mapOf(relative to """
+            package example.gametest;
+            import net.minecraft.gametest.framework.StructureUtils;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.phys.AABB;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin(StructureUtils.class)
+            public abstract class Enclosure {
+                @Inject(method = "encaseStructure", at = @At("HEAD"), cancellable = true)
+                private static void openArena(AABB bounds, ServerLevel level, boolean roof, CallbackInfo ci) {
+                    if (Boolean.getBoolean("example.tests.isolatedWorld")) ci.cancel();
+                }
+            }
+        """))
+        val (result, _) = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val printed = root.resolve(relative).readText()
+        assertContains(printed, "@Mixin(net.minecraft.world.level.block.entity.TestInstanceBlockEntity.class)")
+        assertContains(printed, "method = \"encaseStructure()V\"")
+        assertContains(printed, "private void openArena(CallbackInfo ci)")
+        assertContains(printed.replace(Regex("\\s+"), " "), "if (Boolean.getBoolean(\"example.tests.isolatedWorld\")) ci.cancel();")
     }
 
     @Test fun `untyped block entity checks preserve inferred type and evaluate the original receiver once`() {

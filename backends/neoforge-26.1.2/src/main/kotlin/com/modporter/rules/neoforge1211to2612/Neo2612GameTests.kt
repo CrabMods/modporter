@@ -76,9 +76,9 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
         val names = frameworkSubtypes.map { Regex("\\b${Regex.escape(it)}\\b") }
         for ((unit, root) in units) {
             if (reflective.replacement(unit) != null) continue
-            val selector = bindServerSelector(unit)
-            if (selector != null) {
-                actions.getOrPut(unit) { mutableListOf() } += selector
+            val mixinBinding = bindServerSelector(unit) ?: bindEnclosureInjection(unit)
+            if (mixinBinding != null) {
+                actions.getOrPut(unit) { mutableListOf() } += mixinBinding
                 continue
             }
             val text = unit.toString()
@@ -254,6 +254,42 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
             """.trimIndent()))
             imported.remove()
             sourceInjection.remove()
+        }
+    }
+
+    /** 26.1.2 invokes the enclosure at GameTestInfo.java:75 on the test instance block entity. */
+    private fun bindEnclosureInjection(unit: CompilationUnit): (() -> Unit)? {
+        val oldOwner = "net.minecraft.gametest.framework.StructureUtils"
+        val imported = unit.imports.singleOrNull { !it.isStatic && it.nameAsString == oldOwner } ?: return null
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val mixin = type.annotations.singleOrNull() as? SingleMemberAnnotationExpr ?: return null
+        val target = mixin.memberValue as? ClassExpr ?: return null
+        if (runCatching { mixin.resolve().qualifiedName }.getOrNull() != "org.spongepowered.asm.mixin.Mixin" ||
+            runCatching { target.type.resolve().describe() }.getOrNull() != oldOwner) return null
+        val method = type.members.singleOrNull() as? MethodDeclaration ?: return null
+        val annotation = method.annotations.singleOrNull() as? NormalAnnotationExpr ?: return null
+        if (runCatching { annotation.resolve().qualifiedName }.getOrNull() != "org.spongepowered.asm.mixin.injection.Inject" ||
+            !method.isStatic || !method.isPrivate || !method.type.isVoidType || method.body.isEmpty) return null
+        val parameters = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() }
+        if (parameters != listOf("net.minecraft.world.phys.AABB", "net.minecraft.server.level.ServerLevel", "boolean",
+                "org.spongepowered.asm.mixin.injection.callback.CallbackInfo")) return null
+        val attributes = annotation.pairs.associate { it.nameAsString to it.value }
+        val name = attributes["method"] as? StringLiteralExpr ?: return null
+        val at = attributes["at"] as? SingleMemberAnnotationExpr ?: return null
+        if (name.asString() != "encaseStructure" || attributes.keys != setOf("method", "at", "cancellable") ||
+            (attributes["cancellable"] as? BooleanLiteralExpr)?.value != true ||
+            runCatching { at.resolve().qualifiedName }.getOrNull() != "org.spongepowered.asm.mixin.injection.At" ||
+            (at.memberValue as? StringLiteralExpr)?.asString() != "HEAD") return null
+        val removed = method.parameters.take(3)
+        val removedNames = removed.mapTo(mutableSetOf()) { it.nameAsString }
+        if (method.body.orElseThrow().findAll(NameExpr::class.java).any { it.nameAsString in removedNames || it.nameAsString == "StructureUtils" } ||
+            method.body.orElseThrow().findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "StructureUtils" }) return null
+        return {
+            target.setType(StaticJavaParser.parseType("net.minecraft.world.level.block.entity.TestInstanceBlockEntity"))
+            name.setValue("encaseStructure()V")
+            method.setStatic(false)
+            removed.forEach { it.remove() }
+            imported.remove()
         }
     }
 
