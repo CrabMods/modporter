@@ -28,7 +28,7 @@ internal class LegacySourceContractsPass(
                 require(!coordinator.hasInventoryRequest(project)) {
                     "Legacy source contracts were requested without a published sealed inventory"
                 }
-                return PassResult(name, emptyList())
+                return PassResult(name, LegacyNativePlantSoil.migrate(project, dryRun))
             }
 
             val plans = coordinator.preflight(project)

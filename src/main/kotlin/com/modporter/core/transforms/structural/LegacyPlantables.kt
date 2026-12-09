@@ -61,6 +61,8 @@ internal object LegacyPlantables {
             resolvesToRemovedType(source, "IPlantable", legacyTypes, projectTypes)
         }.map { it.file }
         if (legacyFiles.isEmpty()) return emptyList()
+        // In analysis mode the earlier source-contract pass has not written its verified rewrites.
+        if (dryRun && LegacyNativePlantSoil.migrate(project, dryRun = true).isNotEmpty()) return emptyList()
 
         error(
             "Lossless IPlantable migration is unavailable for ${legacyFiles.joinToString()}: " +
