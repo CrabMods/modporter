@@ -136,6 +136,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
         val PENDING_CALLS = mapOf(
             "$DISPATCHER#renderBatched" to "draws a block model into a buffer",
             "$DISPATCHER#renderBreakingTexture" to "draws a breaking overlay into a buffer")
+        private val pendingCallNames = PENDING_CALLS.keys.mapTo(mutableSetOf()) { it.substringAfter('#') }
         const val MODEL_RENDERER = "net.minecraft.client.renderer.block.ModelBlockRenderer"
         const val VERTEX_CONSUMER = "com.mojang.blaze3d.vertex.VertexConsumer"
         const val MODEL_MANAGER = "net.minecraft.client.resources.model.ModelManager"
@@ -862,7 +863,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                     used = true
                     unitActions += { call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyRenderTypes")) }
                 }
-                else -> PENDING_CALLS["${declaringType(call)}#${call.nameAsString}"]?.let { role ->
+                in pendingCallNames -> PENDING_CALLS["${declaringType(call)}#${call.nameAsString}"]?.let { role ->
                     throw IllegalArgumentException("$call $role through the 1.21.1 baked model pipeline, which 26.1.2 replaced; " +
                         "it has no legacy model consumer transport in this port yet")
                 }
@@ -970,13 +971,54 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
 
     /** The caller has already acquired this exact, unchanged renderer layer. */
     private fun sameHeldLayer(buffer: Expression, renderType: Expression): Boolean {
-        val heldBuffer = (buffer as? NameExpr)?.let(::local) ?: return false
-        val get = heldBuffer.initializer.orElse(null) as? MethodCallExpr ?: return false
-        if ((heldBuffer.parentNode.orElse(null) as? VariableDeclarationExpr)?.isFinal != true ||
-            get.nameAsString != "getBuffer" || get.arguments.size != 1 || !bufferSource(get.scope.orElse(null))) return false
-        val supplied = (get.getArgument(0) as? NameExpr)?.let(::local) ?: return false
-        val requested = (renderType as? NameExpr)?.let(::local) ?: return false
-        return supplied === requested && (requested.parentNode.orElse(null) as? VariableDeclarationExpr)?.isFinal == true
+        val name = buffer as? NameExpr ?: return false
+        val heldBuffer = local(name)
+        if (heldBuffer != null) {
+            val get = heldBuffer.initializer.orElse(null) as? MethodCallExpr ?: return false
+            if ((heldBuffer.parentNode.orElse(null) as? VariableDeclarationExpr)?.isFinal != true ||
+                get.nameAsString != "getBuffer" || get.arguments.size != 1 || !bufferSource(get.scope.orElse(null))) return false
+            return sameLayer(get.getArgument(0), renderType)
+        }
+        val parameter = runCatching { name.resolve().toAst().orElse(null) }.getOrNull() as? com.github.javaparser.ast.body.Parameter
+            ?: return false
+        val method = parameter.parentNode.orElse(null) as? MethodDeclaration ?: return false
+        if (!parameter.isFinal || !method.isPrivate || parameter.isVarArgs || fixedLayer(renderType) == null) return false
+        val unit = method.findCompilationUnit().orElseThrow()
+        if (unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == method.nameAsString }) return false
+        val index = method.parameters.indexOf(parameter)
+        val target = runCatching { method.resolve().qualifiedSignature }.getOrNull() ?: return false
+        var found = false
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != method.nameAsString || call.arguments.size != method.parameters.size) continue
+            val called = runCatching { call.resolve().qualifiedSignature }.getOrNull() ?: return false
+            if (called != target) continue
+            // Follow only the first hop. Recursion and forwarding from another parameter cannot prove a buffer origin.
+            val argument = call.getArgument(index) as? NameExpr ?: return false
+            if (local(argument) == null || !sameHeldLayer(argument, renderType)) return false
+            found = true
+        }
+        return found
+    }
+
+    private fun sameLayer(supplied: Expression, requested: Expression): Boolean {
+        fun finalLayer(expression: Expression) = (expression as? NameExpr)?.let(::local)?.takeIf {
+            (it.parentNode.orElse(null) as? VariableDeclarationExpr)?.isFinal == true
+        }
+        val from = finalLayer(supplied)
+        val to = finalLayer(requested)
+        if (from != null && from === to) return true
+        val left = fixedLayer(from?.initializer?.orElse(null) ?: supplied)
+        val right = fixedLayer(to?.initializer?.orElse(null) ?: requested)
+        return left != null && left == right
+    }
+
+    /** These 1.21.1 RenderType factories return pre-existing singleton block layers. */
+    private fun fixedLayer(expression: Expression): String? {
+        val call = expression as? MethodCallExpr ?: return null
+        if (call.arguments.isNotEmpty() || call.nameAsString !in setOf("solid", "cutout", "cutoutMipped", "translucent")) return null
+        val resolved = runCatching { call.resolve() }.getOrNull() ?: return null
+        if (!resolved.isStatic || resolved.declaringType().qualifiedName != "net.minecraft.client.renderer.RenderType") return null
+        return call.nameAsString
     }
 
     /**

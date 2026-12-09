@@ -550,6 +550,7 @@ class Neo2612BlockContractsTest {
                 }
                 @Override
                 public void onDataPacket(Connection connection, ClientboundBlockEntityDataPacket packet, HolderLookup.Provider lookup) {
+                    super.onDataPacket(connection, packet, lookup);
                     if (packet != null) {
                         CompoundTag compound = packet.getTag();
                         if (compound != null) this.handleUpdateTag(compound, lookup);
@@ -565,6 +566,7 @@ class Neo2612BlockContractsTest {
         assertTrue(output.contains("CompoundTag tag = $io.tag(input);"), output)
         assertTrue(output.contains("public void onDataPacket(Connection connection, net.minecraft.world.level.storage.ValueInput input)"), output)
         assertTrue(output.contains("net.minecraft.nbt.CompoundTag packetTag = $io.tag(input);"), output)
+        assertTrue(Regex("""if \(!packetTag\.isEmpty\(\)\)\s+super\.onDataPacket\(connection, input\);""").containsMatchIn(output), output)
         assertTrue(output.contains("CompoundTag compound = packetTag;"), output)
         assertTrue(output.contains("if (true) {"), output)
         assertTrue(output.contains("$io.load(compound, lookup, this::handleUpdateTag);"), output)

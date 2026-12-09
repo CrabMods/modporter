@@ -47,6 +47,10 @@ class Neo2612BakedModelsTest {
                     final RenderType type = RenderType.cutout();
                     final VertexConsumer vertices = buffers.getBuffer(type);
                     renderer.getModelRenderer().renderModel(pose, vertices, state, model, 1, 1, 1, 0, 0, ModelData.EMPTY, type);
+                    drawAgain(pose, vertices, state, model);
+                }
+                private void drawAgain(PoseStack.Pose pose, final VertexConsumer vertices, BlockState state, BakedModel model) {
+                    renderer.getModelRenderer().renderModel(pose, vertices, state, model, 1, 1, 1, 0, 0, ModelData.EMPTY, RenderType.cutout());
                 }
             }
         """, file = "RenderProbe.java")
@@ -93,6 +97,7 @@ class Neo2612BakedModelsTest {
         assertFalse(printed.contains("BlockRenderDispatcher"), printed)
         assertContains(printed, "final VertexConsumer vertices = buffers.getBuffer(type);")
         assertContains(printed, "LegacyBlockRenderer.held(vertices, type)")
+        assertContains(printed, "LegacyBlockRenderer.held(vertices, RenderType.cutout())")
     }
 
     /** 1.21.1 / NeoForge 21.1 declarations the sources name. */

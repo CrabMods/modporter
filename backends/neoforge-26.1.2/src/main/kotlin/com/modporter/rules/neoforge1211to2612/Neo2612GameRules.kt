@@ -7,8 +7,11 @@ import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
@@ -248,7 +251,8 @@ internal class Neo2612GameRules(private val units: List<CompilationUnit>, privat
                         ?: rule(keyExpression, call)
                     consumedKeys += keyExpression
                     val rules = call.scope.orElseThrow { IllegalArgumentException("An implicit 1.21.1 game rule receiver needs explicit transport: $call") }
-                    val maybeClient = !serverRules(project, rules, types)
+                    val maybeClient = !serverRules(project, rules, types) &&
+                        !(rule.key == "RULE_DAYLIGHT" && guardedLevelRules(rules, types))
                     if (name == "getRule") {
                         val parent = call.parentNode.orElse(null) as? MethodCallExpr
                         require(parent != null && parent.scope.orElse(null) === call) {
@@ -435,6 +439,61 @@ internal class Neo2612GameRules(private val units: List<CompilationUnit>, privat
         val type = runCatching { Neo2612Resolution.type(expression, types) }.getOrNull()?.takeIf { it.isReferenceType } ?: return false
         val declaration = type.asReferenceType().typeDeclaration.orElse(null) ?: return false
         return isA(declaration, SERVER_LEVEL)
+    }
+
+    /** The unmodified level passed to a helper has already passed the caller's client-side early return. */
+    private fun guardedLevelRules(rules: Expression, types: TypeSolver): Boolean {
+        val get = rules as? MethodCallExpr ?: return false
+        if (get.nameAsString != "getGameRules" || get.arguments.isNotEmpty() ||
+            runCatching { Neo2612Resolution.method(get, types).declaringType().qualifiedName }.getOrNull() != LEVEL) return false
+        val parameter = levelParameter(get.scope.orElse(null)) ?: return false
+        val method = parameter.parentNode.orElse(null) as? MethodDeclaration ?: return false
+        if (modified(method, parameter)) return false
+        if (afterClientExit(method, parameter, get, types)) return true
+        val holder = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (method.isPublic || method.annotations.any { it.name.identifier != "Override" }) return false
+        val owner = runCatching { holder.resolve() }.getOrNull() ?: return false
+        if (!method.isPrivate && !isA(owner, "net.minecraft.world.level.block.entity.BlockEntity")) return false
+        val target = runCatching { method.resolve().qualifiedSignature }.getOrNull() ?: return false
+        val index = method.parameters.indexOf(parameter)
+        var found = false
+        for (unit in units) {
+            if (unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == method.nameAsString } ||
+                unit.findAll(StringLiteralExpr::class.java).any { it.asString() == method.nameAsString }) return false
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != method.nameAsString || call.arguments.size != method.parameters.size) continue
+                val called = runCatching { Neo2612Resolution.method(call, types).qualifiedSignature }.getOrNull() ?: return false
+                if (called != target) continue
+                val forwarded = levelParameter(call.getArgument(index)) ?: return false
+                val caller = forwarded.parentNode.orElse(null) as? MethodDeclaration ?: return false
+                if (modified(caller, forwarded) || !afterClientExit(caller, forwarded, call, types)) return false
+                found = true
+            }
+        }
+        return found
+    }
+
+    private fun levelParameter(expression: Expression?): Parameter? = (expression as? NameExpr)?.let {
+        runCatching { it.resolve().toAst().orElse(null) as? Parameter }.getOrNull()
+    }
+
+    private fun modified(method: MethodDeclaration, parameter: Parameter): Boolean =
+        method.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == parameter.nameAsString }
+
+    private fun afterClientExit(method: MethodDeclaration, parameter: Parameter, site: Node, types: TypeSolver): Boolean {
+        val statements = method.body.orElse(null)?.statements ?: return false
+        val branch = statements.firstOrNull() as? IfStmt ?: return false
+        if (branch.elseStmt.isPresent || statements.drop(1).none { it === site || it.isAncestorOf(site) }) return false
+        val exit = branch.thenStmt.let { if (it.isBlockStmt) it.asBlockStmt().statements.singleOrNull() else it }
+        if (exit !is ReturnStmt) return false
+        return when (val condition = branch.condition) {
+            is MethodCallExpr -> condition.nameAsString == "isClientSide" && condition.arguments.isEmpty() &&
+                levelParameter(condition.scope.orElse(null)) === parameter &&
+                runCatching { Neo2612Resolution.method(condition, types).declaringType().qualifiedName }.getOrNull() == LEVEL
+            is FieldAccessExpr -> condition.nameAsString == "isClientSide" && levelParameter(condition.scope) === parameter &&
+                runCatching { condition.resolve().asField().declaringType().qualifiedName }.getOrNull() == LEVEL
+            else -> false
+        }
     }
 
     /** Project `getGameRules()` overrides of a level, level data or server, which 26.1.2 no longer reads. */

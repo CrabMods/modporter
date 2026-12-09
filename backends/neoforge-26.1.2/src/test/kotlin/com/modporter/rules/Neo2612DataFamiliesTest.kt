@@ -160,7 +160,10 @@ class Neo2612DataFamiliesTest {
             """.trimIndent(),
             "net/minecraft/world/level/Level.java" to """
                 package net.minecraft.world.level;
-                public class Level { public GameRules getGameRules() { return null; } }
+                public class Level {
+                    public GameRules getGameRules() { return null; }
+                    public boolean isClientSide() { return false; }
+                }
             """.trimIndent(),
             "net/minecraft/server/level/ServerLevel.java" to """
                 package net.minecraft.server.level;
@@ -302,6 +305,35 @@ class Neo2612DataFamiliesTest {
         assertTrue(generated.contains("server.getGameRules()") && generated.contains("new GameRules(key.enabledFeatures())"), generated)
         val notes = result.notes.filter { it.section == "26.1.2 game rules" }.map { it.text }
         assertTrue(notes.size == 2 && notes.any { "GameRuleRegistryFix.java:64" in it } && notes.any { "setAll" in it }, notes.joinToString(" | "))
+    }
+
+    @Test fun `all callers must pass the same level after its client side early return`() {
+        for (guarded in listOf(true, false)) {
+            val (source, api) = fixture()
+            val original = """
+                package example;
+                import net.minecraft.world.level.Level;
+                import net.minecraft.world.level.GameRules;
+                class Case {
+                    void tick(Level level, Level other) {
+                        if (${if (guarded) "level" else "other"}.isClientSide()) { return; }
+                        readTime(level);
+                    }
+                    private boolean readTime(Level level) {
+                        return level.getGameRules().getBoolean(GameRules.RULE_DAYLIGHT);
+                    }
+                }
+            """.trimIndent()
+            val file = put(source, "src/main/java/example/Case.java", original)
+            val result = pass(source, api)
+            if (guarded) {
+                assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+                assertContains(file.readText(), "GameRules.ADVANCE_TIME")
+            } else {
+                assertTrue(result.errors.any { "possibly client-side read" in it }, result.errors.joinToString())
+                assertEquals(original, file.readText())
+            }
+        }
     }
 
     @Test fun `mod rules, changed rules, client daylight reads and out of range writes fail closed`() {
