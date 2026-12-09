@@ -39,6 +39,7 @@ internal class Neo2612WeightedRandom {
     private var usedWeightedRandomList = false
     private var usedSpawnerData = false
     private var usedLazyLoadedValue = false
+    private val staticMembers = IdentityHashMap<TypeSolver, Result<Set<String>>>()
 
     private fun pkg(project: Path) = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.util"
 
@@ -350,10 +351,20 @@ internal class Neo2612WeightedRandom {
         val targetSimpleNames = setOf("Weight", "WeightedEntry", "WeightedRandomList", "SpawnerData", "LazyLoadedValue")
         val canReachUnqualifiedStatic = unit.imports.any { it.isStatic } ||
             unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString in targetSimpleNames }
+        val staticNames = staticMembers.getOrPut(types) {
+            runCatching {
+                targetsFqn.keys.flatMap { name ->
+                    val owner = types.solveType(name)
+                    require(owner.qualifiedName == name)
+                    owner.declaredMethods.filter { it.isStatic }.map { it.name }
+                }.toSet()
+            }
+        }.getOrNull()
 
         // Rewrite static method calls whose scope may be absent (static imports) or qualified/short type expressions.
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call in skipped) continue
+            if (staticNames != null && call.nameAsString !in staticNames) continue
             val preScope = call.scope.orElse(null)
             when (preScope) {
                 null -> if (!canReachUnqualifiedStatic) continue
