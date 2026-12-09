@@ -21570,6 +21570,22 @@ bus.addListener(ActualListenerRegistry::register);
                 protected AbstractContainerMenu createMenu(int id, Inventory inventory) { return null; }
             }
         """.trimIndent())
+        tempDir.resolve("src/main/java/com/example/InventoryWithPublicSetter.java").writeText("""
+            package com.example;
+
+            import net.minecraft.core.NonNullList;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
+
+            abstract class InventoryWithPublicSetter extends BaseContainerBlockEntity {
+                private NonNullList<ItemStack> items;
+
+                public void setItems(net.minecraft.core.NonNullList<ItemStack> replacement) {
+                    this.items = replacement;
+                    this.setChanged();
+                }
+            }
+        """.trimIndent())
         tempDir.resolve("src/main/java/com/example/SyncEntity.java").writeText("""
             package com.example;
 
@@ -21669,6 +21685,7 @@ bus.addListener(ActualListenerRegistry::register);
         val pass = StructuralRefactorPass()
         val result = pass.apply(projectDir)
         val inventory = tempDir.resolve("src/main/java/com/example/BaseInventoryEntity.java").readText()
+        val inventoryWithSetter = tempDir.resolve("src/main/java/com/example/InventoryWithPublicSetter.java").readText()
         val sync = tempDir.resolve("src/main/java/com/example/SyncEntity.java").readText()
         val tooltip = tempDir.resolve("src/main/java/com/example/TooltipBlock.java").readText()
         val renderer = tempDir.resolve("src/main/java/com/example/WaterRenderer.java").readText()
@@ -21681,6 +21698,9 @@ bus.addListener(ActualListenerRegistry::register);
         assertTrue(result.changes.any { it.ruleId == "struct-base-entity-block-codec" })
         assertTrue(inventory.contains("protected NonNullList<ItemStack> getItems()"))
         assertTrue(inventory.contains("protected void setItems(NonNullList<ItemStack> items)"))
+        assertTrue(inventoryWithSetter.contains("protected NonNullList<ItemStack> getItems()"), inventoryWithSetter)
+        assertEquals(1, Regex("""\bvoid\s+setItems\s*\(""").findAll(inventoryWithSetter).count(), inventoryWithSetter)
+        assertTrue(inventoryWithSetter.contains("this.setChanged();"), inventoryWithSetter)
         assertTrue(sync.contains("getUpdateTag(HolderLookup.Provider registries)"))
         assertTrue(sync.contains("saveAdditional(tag, registries);"))
         assertTrue(sync.contains("onDataPacket(net.minecraft.network.Connection connection, net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket pkt, HolderLookup.Provider lookupProvider)"))

@@ -3,6 +3,7 @@ package com.modporter.core.transforms.structural
 import com.modporter.core.pipeline.*
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
@@ -11,6 +12,7 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 import mu.KotlinLogging
@@ -6122,35 +6124,48 @@ internal fun StructuralRefactorPass.javaScreenBaseTypes(): Set<String> = setOf(
 )
 
 internal fun StructuralRefactorPass.migrateBaseContainerBlockEntityItemsSource(source: String): String {
-    if (!source.contains("extends BaseContainerBlockEntity") ||
-        !source.contains("NonNullList<ItemStack>") ||
-        !source.contains("items")
-    ) {
-        return source
+    if (!source.contains("BaseContainerBlockEntity") || !source.contains("NonNullList") || !source.contains("items")) return source
+    val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
+    val parsed = parser.parse(source)
+    if (!parsed.isSuccessful) return source
+    val unit = parsed.result.orElseThrow()
+    val base = "net.minecraft.world.level.block.entity.BaseContainerBlockEntity"
+    val owners = unit.types.filterIsInstance<ClassOrInterfaceDeclaration>().filter { owner ->
+        owner.extendedTypes.singleOrNull()?.let { parent ->
+            parent.nameWithScope == base || parent.nameWithScope == "BaseContainerBlockEntity" &&
+                unit.imports.any { !it.isStatic && it.nameAsString == base }
+        } == true
     }
-    if (source.contains("protected NonNullList<ItemStack> getItems()") &&
-        source.contains("protected void setItems(NonNullList<ItemStack>")
-    ) {
-        return source
+    if (owners.isEmpty()) return source
+
+    LexicalPreservingPrinter.setup(unit)
+    for (owner in owners) {
+        val field = owner.fields.filter { !it.isStatic }.flatMap { it.variables }.singleOrNull {
+            it.nameAsString == "items" && it.typeAsString == "NonNullList<ItemStack>"
+        } ?: continue
+        if (owner.getMethodsByName("getItems").none { it.parameters.isEmpty() }) {
+            owner.addMember(StaticJavaParser.parseMethodDeclaration("""
+                @Override
+                protected NonNullList<ItemStack> getItems() {
+                    return this.items;
+                }
+            """.trimIndent()))
+        }
+        val hasSetter = owner.getMethodsByName("setItems").any {
+            (it.parameters.singleOrNull()?.type as? ClassOrInterfaceType)?.nameAsString == "NonNullList"
+        }
+        if (!hasSetter && !field.findAncestor(FieldDeclaration::class.java).orElseThrow().isFinal) {
+            owner.addMember(StaticJavaParser.parseMethodDeclaration("""
+                @Override
+                protected void setItems(NonNullList<ItemStack> items) {
+                    this.items = items;
+                }
+            """.trimIndent()))
+        }
     }
-
-    val insertion = """
-
-  @Override
-  protected NonNullList<ItemStack> getItems() {
-    return this.items;
-  }
-
-  @Override
-  protected void setItems(NonNullList<ItemStack> items) {
-    this.items = items;
-  }
-""".trimEnd()
-    val anchor = Regex("""(?m)^([ \t]*)@Override\s*\r?\n[ \t]*protected\s+AbstractContainerMenu\s+createMenu\b""").find(source)
-    if (anchor != null) {
-        return source.substring(0, anchor.range.first) + insertion + "\n\n" + source.substring(anchor.range.first)
-    }
-    return insertBeforeLastClassBrace(source, insertion)
+    val result = LexicalPreservingPrinter.print(unit)
+    check(parser.parse(result).result.orElse(null) == unit) { "BaseContainerBlockEntity item accessors did not round-trip" }
+    return result
 }
 
 internal fun StructuralRefactorPass.migrateBaseContainerCustomNameSetterSource(source: String): String {
