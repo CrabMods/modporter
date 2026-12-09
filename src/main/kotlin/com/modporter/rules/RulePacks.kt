@@ -11,6 +11,7 @@ import com.modporter.rules.legacy.Forge1710To189FmlPass
 import com.modporter.rules.legacy.Forge1710To189GradleBuildPass
 import com.modporter.rules.legacy.Forge1710To189TileEntitiesPass
 import com.modporter.rules.legacy.Forge1710To189WindmillApiPass
+import com.modporter.rules.legacy.Forge1710To189WindmillStatesPass
 import com.modporter.rules.legacy.Forge1710To189WorldPositionsPass
 import java.util.ServiceLoader
 import kotlinx.serialization.Serializable
@@ -48,7 +49,7 @@ object RulePacks {
                 Forge1710To189WindmillApiPass(options.legacyApiInputs), Forge1710To189GradleBuildPass(),
                 Forge1710To189FmlPass(),
                 Forge1710To189WorldPositionsPass(), Forge1710To189TileEntitiesPass(),
-                Forge1710To189BlockCallbacksPass(), Forge1710To189DirectionsPass()
+                Forge1710To189BlockCallbacksPass(), Forge1710To189DirectionsPass(), Forge1710To189WindmillStatesPass()
             )
             else -> {
                 val providers = ServiceLoader.load(RulePackProvider::class.java).filter { it.id == id }.toList()
