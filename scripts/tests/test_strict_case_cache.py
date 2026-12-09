@@ -1,12 +1,13 @@
 import json
 from pathlib import Path
 import sys
+from subprocess import CompletedProcess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from strict_case_cache import ACCEPTANCE, LANES, NATIVE_EVIDENCE, artifact, fingerprint, lookup, remember
+from strict_case_cache import ACCEPTANCE, LANES, NATIVE_EVIDENCE, artifact, fingerprint, lookup, remember, run_case
 from run_strict_matrix import run_matrix
 
 
@@ -37,9 +38,13 @@ class StrictCaseCacheTests(unittest.TestCase):
         for name in LANES:
             receipt = self.root / f"{name}.json"
             artifacts = {}
-            for role in NATIVE_EVIDENCE:
+            for role in NATIVE_EVIDENCE | {"stagingReceipt", "pristineWorldPostRunReceipt"}:
                 evidence = self.root / f"{name}-{role}.json"
-                evidence.write_text("{}", encoding="utf-8")
+                data = {}
+                if role == "stagingReceipt":
+                    data = {"lane": name, "targetJarSha256": artifact(files["candidate"])["sha256"],
+                            "targetModId": self.scope["case"]}
+                evidence.write_text(json.dumps(data), encoding="utf-8")
                 artifacts[role] = artifact(evidence)
             receipt.write_text(json.dumps({"lane": name, "passed": True, "artifacts": artifacts}), encoding="utf-8")
             lanes[name] = {
@@ -95,6 +100,27 @@ class StrictCaseCacheTests(unittest.TestCase):
         self.record()
         (self.root / "client-gameLog.json").write_text("invalid evidence", encoding="utf-8")
         self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+
+    def test_success_exit_with_wrong_receipt_fails_the_matrix(self):
+        result_path = self.root / "fresh.json"
+        self.accepted["producer"]["sha256"] = "0" * 64
+
+        def launch(*args, **kwargs):
+            result_path.write_text(json.dumps(self.accepted), encoding="utf-8")
+            return CompletedProcess(args[0], 0)
+
+        with patch("strict_case_cache.subprocess.run", side_effect=launch):
+            result = run_case(self.scope, self.entry, result_path, ["native-runner"])
+        self.assertFalse(result["passed"])
+        self.assertIn("different producer", result["cacheError"])
+        self.assertFalse(self.entry.exists())
+
+    def test_optional_exact_candidate_binds_full_case_acceptance(self):
+        wrong_jar = self.root / "other.jar"
+        wrong_jar.write_bytes(b"other artifact")
+        self.scope["files"]["candidate"] = str(wrong_jar)
+        with self.assertRaisesRegex(ValueError, "different candidate"):
+            self.record()
 
     def test_validation_readme_edit_alone_keeps_the_runtime_scope(self):
         self.record()

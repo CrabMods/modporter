@@ -102,9 +102,10 @@ def validate_acceptance(scope, accepted):
             or accepted["sourceModule"] != scope["sourceModule"] or set(accepted["lanes"]) != LANES
             or not accepted.get("directData", {}).get("native")):
         raise ValueError("Receipt is not a complete acceptance for the strict scope")
-    binding = "producer" if scope["mode"] == "full" else "candidate"
-    if accepted[binding]["sha256"] != scope["files"][binding]:
-        raise ValueError(f"Acceptance names a different {binding}")
+    for binding in ("producer", "candidate"):
+        expected = scope["files"].get(binding)
+        if expected is not None and accepted[binding]["sha256"] != expected:
+            raise ValueError(f"Acceptance names a different {binding}")
     check_artifact(accepted["candidate"])
     check_artifact(accepted["verifier"])
     if scope["files"]["verifier"] != accepted["verifier"]["sha256"]:
@@ -116,11 +117,19 @@ def validate_acceptance(scope, accepted):
             raise ValueError("Acceptance contains an incomplete native lane")
         check_artifact(lane["receipt"])
         run = read(lane["receipt"]["path"])
-        if run["passed"] is not True or run["lane"] != name or not NATIVE_EVIDENCE <= run["artifacts"].keys():
+        evidence = run["artifacts"]
+        required = NATIVE_EVIDENCE | {"stagingReceipt"}
+        if name == "client":
+            required.add("pristineWorldPostRunReceipt")
+        if run["passed"] is not True or run["lane"] != name or any(not evidence.get(role) for role in required):
             raise ValueError(f"Missing native evidence for {name}")
-        for evidence in run["artifacts"].values():
-            if evidence is not None:
-                check_artifact(evidence)
+        for record in evidence.values():
+            if record is not None:
+                check_artifact(record)
+        staging = read(evidence["stagingReceipt"]["path"])
+        if (staging["targetJarSha256"] != accepted["candidate"]["sha256"] or staging["lane"] != name
+                or staging["targetModId"] != scope["case"]):
+            raise ValueError(f"The {name} lane staged a different candidate")
         observed = {item["sha256"] for item in lane["pinnedRuntimeDependencies"]}
         expected = set(scope["runtimeDependencies"].values())
         if observed != expected:
@@ -173,6 +182,8 @@ def run_case(scope, cache, receipt=None, command=(), reuse_only=False):
                 "candidateSha256": accepted["candidate"]["sha256"]}
     if reuse_only:
         return {"passed": False, "reused": False, "exitCode": 3, "cacheError": cache_error}
+    if before is None:
+        return {"passed": False, "reused": False, "exitCode": 2, "cacheError": cache_error}
     if not command or receipt is None:
         raise ValueError("A fresh receipt path and test command are required on a cache miss")
     if Path(receipt).exists():
@@ -180,17 +191,12 @@ def run_case(scope, cache, receipt=None, command=(), reuse_only=False):
     run = subprocess.run(command, check=False)
     if run.returncode:
         return {"passed": False, "reused": False, "exitCode": run.returncode}
-    accepted = artifact(receipt)
-    result = read(receipt)
-    if result.get("passed") is not True or result.get("schema") != ACCEPTANCE:
-        raise ValueError("The strict run did not seal a passing receipt")
-    if before is not None:
-        try:
-            remember(scope, receipt, cache, before)
-        except (KeyError, OSError, ValueError, TypeError) as failure:
-            cache_error = str(failure)
+    try:
+        accepted = remember(scope, receipt, cache, before)
+    except (KeyError, OSError, ValueError, TypeError) as failure:
+        return {"passed": False, "reused": False, "exitCode": 2, "cacheError": str(failure)}
     return {"passed": True, "reused": False, "mode": scope["mode"], "accepted": accepted,
-            "candidateSha256": result["candidate"]["sha256"], "cached": cache_error is None, "cacheError": cache_error}
+            "candidateSha256": read(receipt)["candidate"]["sha256"], "cached": True}
 
 
 def main(argv=None):
