@@ -81,7 +81,7 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
         """.trimIndent() + "\n"
     )) }
 
-    fun plan(unit: CompilationUnit): List<() -> Unit> {
+    fun plan(unit: CompilationUnit, claimedCall: (MethodCallExpr) -> Boolean = { false }): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for ((targetUnit, _, method) in emptyArmorOverrides) {
             if (targetUnit === unit) {
@@ -90,7 +90,7 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString !in QUERY_NAMES || call.arguments.isNotEmpty()) continue
+            if (call.nameAsString !in QUERY_NAMES || call.arguments.isNotEmpty() || claimedCall(call)) continue
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             val owner = method.declaringType().qualifiedName
             val armorCall = call.nameAsString == "getArmorSlots" && owner in ARMOR_OWNERS &&
