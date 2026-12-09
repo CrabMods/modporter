@@ -10,10 +10,12 @@ import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.path
 import com.modporter.AppInfo
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.GradleModLayout
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.PipelineRegistry
 import com.modporter.report.ReportGenerator
+import com.modporter.resources.ModMetadataCreditPass
 import com.modporter.routes.MigrationEngine
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -21,6 +23,7 @@ import kotlin.io.path.createDirectories
 fun main(args: Array<String>) {
     ModPorter().subcommands(
         PortCommand(),
+        RemoveToolCreditCommand(),
         AnalyzeCommand(),
         ValidateCommand(),
         ListCommand(),
@@ -87,9 +90,9 @@ class PortCommand : CliktCommand(
 
     private val addToolCredit by option(
         "--add-tool-credit",
-        help = "Append a ModPorter credit to supported mod metadata credits fields"
+        help = "Include ModPorter in mod metadata credits (default). Use --no-tool-credit to omit it."
     )
-        .flag(default = false)
+        .flag("--no-tool-credit", default = true)
 
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
@@ -132,7 +135,7 @@ class PortCommand : CliktCommand(
         echo("  Mode: ${if (dryRun) "DRY RUN" else "APPLY"}")
         echo("  Min confidence: $confidence")
         if (resolveDeps) echo("  Dep resolution: ${if (offline) "offline only" else "online + offline"}")
-        if (addToolCredit) echo("  Tool credit: enabled")
+        echo("  Tool credit: ${if (addToolCredit) "enabled" else "omitted"}")
         echo("===========================================")
         echo()
 
@@ -158,6 +161,21 @@ class PortCommand : CliktCommand(
         "medium" -> Confidence.MEDIUM
         "low" -> Confidence.LOW
         else -> throw UsageError("Invalid --min-confidence '$value'; expected high, medium, or low.")
+    }
+}
+
+class RemoveToolCreditCommand : CliktCommand(
+    name = "remove-tool-credit",
+    help = "Remove the ModPorter credit from a ported source project's mod metadata"
+) {
+    private val src by option("--src", help = "Ported mod source project directory")
+        .path(mustExist = true, canBeFile = false)
+        .required()
+
+    override fun run() {
+        val project = GradleModLayout.modModule(src.toRealPath())
+        val result = ModMetadataCreditPass(add = false).apply(project)
+        echo("Removed ModPorter credit from ${result.changeCount} metadata file(s).")
     }
 }
 

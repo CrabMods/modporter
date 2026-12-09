@@ -9,6 +9,7 @@ import com.modporter.core.transforms.structural.StructuralRefactorPass
 import com.modporter.core.transforms.text.TextReplacementPass
 import com.modporter.mapping.MappingDatabase
 import com.modporter.registry.PipelineOptions
+import com.modporter.resources.ModMetadataCreditPass
 import com.modporter.resources.ResourceMigrationPass
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.RulePacks
@@ -30,8 +31,8 @@ internal object Forge1201ToNeo1211Rules {
             AstTransformPass(database),
             StructuralRefactorPass(),
             build,
-            ResourceMigrationPass(database, options.addToolCredit, options.toolCreditName, options.toolCreditUrl,
-                targetProfile = context.target)
+            ModMetadataCreditPass(options.addToolCredit, options.toolCreditName, options.toolCreditUrl),
+            ResourceMigrationPass(database, targetProfile = context.target)
         )
     }
 }

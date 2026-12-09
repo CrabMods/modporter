@@ -736,59 +736,10 @@ class ResourceMigrationPass(
         }
     }
 
-    internal fun appendToolCreditToModsToml(content: String): String {
-        val credit = toolCreditText()
-        if (content.contains(toolCreditUrl) || content.contains("Ported with $toolCreditName")) return content
-
-        val simpleCredits = Regex("""(?m)^([ \t]*credits\s*=\s*")([^"\r\n]*)(".*)$""")
-        simpleCredits.find(content)?.let { match ->
-            val current = match.groupValues[2].trim()
-            val separator = if (current.isBlank()) "" else "; "
-            val replacement = "${match.groupValues[1]}${current}${separator}${escapeTomlBasicString(credit)}${match.groupValues[3]}"
-            return content.substring(0, match.range.first) + replacement + content.substring(match.range.last + 1)
-        }
-
-        val literalCredits = Regex(
-            """^([ \t]*credits\s*=\s*''')(.*?)('''[ \t]*(?:#.*)?$)""",
-            setOf(RegexOption.MULTILINE, RegexOption.DOT_MATCHES_ALL)
-        )
-        literalCredits.find(content)?.let { match ->
-            val current = match.groupValues[2].trim()
-            val separator = if (current.isBlank()) "" else "; "
-            val replacement = "${match.groupValues[1]}${current}${separator}$credit${match.groupValues[3]}"
-            return content.substring(0, match.range.first) + replacement + content.substring(match.range.last + 1)
-        }
-
-        val modsHeader = Regex("""(?m)^[ \t]*\[\[\s*mods\s*]][ \t]*(?:#.*)?$""").find(content)
-            ?: return content
-        val nextTable = Regex("""(?m)^[ \t]*\[\[""")
-            .find(content, modsHeader.range.last + 1)
-            ?.range
-            ?.first
-            ?: content.length
-        val modBlock = content.substring(modsHeader.range.first, nextTable)
-        val insertRelative = Regex("""(?m)^[ \t]*(?:authors|description)\s*=""")
-            .find(modBlock)
-            ?.range
-            ?.first
-            ?: modBlock.length
-        val indent = Regex("""(?m)^([ \t]*)modId\s*=""")
-            .find(modBlock)
-            ?.groupValues
-            ?.get(1)
-            ?: ""
-        val insertAt = modsHeader.range.first + insertRelative
-        val prefix = content.substring(0, insertAt)
-        val suffix = content.substring(insertAt)
-        val newlineBefore = if (prefix.endsWith("\n") || prefix.isEmpty()) "" else "\n"
-        val newlineAfter = if (suffix.startsWith("\n") || suffix.isEmpty()) "" else "\n"
-        return prefix + newlineBefore + indent + "credits=\"${escapeTomlBasicString(credit)}\"" + "\n" + newlineAfter + suffix
-    }
+    internal fun appendToolCreditToModsToml(content: String): String =
+        ModMetadataCredit(toolCreditName, toolCreditUrl).update(content, add = true)
 
     private fun toolCreditText(): String = "Ported with $toolCreditName: $toolCreditUrl"
-
-    private fun escapeTomlBasicString(value: String): String =
-        value.replace("\\", "\\\\").replace("\"", "\\\"")
 
     private fun migrateCustomEnchantmentData(projectDir: Path, changes: MutableList<Change>, errors: MutableList<String>) {
         val srcDir = projectDir.resolve("src/main/java")

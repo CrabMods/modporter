@@ -11,7 +11,7 @@ import java.nio.file.Path
 data class PipelineOptions(
     val offline: Boolean = false,
     val resolveDeps: Boolean = true,
-    val addToolCredit: Boolean = false,
+    val addToolCredit: Boolean = true,
     val toolCreditName: String = "ModPorter",
     val toolCreditUrl: String = "https://github.com/CrabMods/modporter",
     val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY

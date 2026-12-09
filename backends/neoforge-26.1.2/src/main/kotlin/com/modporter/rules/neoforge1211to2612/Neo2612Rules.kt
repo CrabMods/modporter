@@ -6,6 +6,7 @@ import com.modporter.core.pipeline.*
 import com.modporter.platforms.SourceMask
 import com.modporter.routes.MigrationContext
 import com.modporter.registry.PipelineOptions
+import com.modporter.resources.ModMetadataCreditPass
 import com.modporter.platforms.neoforge.NeoForgeSourceClasspath
 import java.nio.file.Files
 import java.nio.file.Path
@@ -69,6 +70,7 @@ object Neo2612Rules {
             // Same order as the resources pass and after it, before provenance records the generated guards: linked library
             // ports' generated mixins, declared by this mod under its own name with their version guard.
             Neo2612LibraryMixinGuards(options.portCandidates, context.target.coordinate) { symbols.modules },
+            ModMetadataCreditPass(options.addToolCredit, options.toolCreditName, options.toolCreditUrl),
             Neo2612ProvenancePass(context, carried),
             // Last: the migrated sources compile against the resolved 26.1.2 compile classpath, or every javac error gates.
             Neo2612TargetCompileGate(options.offline || !options.resolveDeps, options.portCandidates, context.target.coordinate))

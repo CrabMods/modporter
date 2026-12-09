@@ -1,6 +1,7 @@
 package com.modporter.integration
 
 import com.modporter.mapping.MappingDatabase
+import com.modporter.resources.ModMetadataCreditPass
 import com.modporter.resources.ResourceMigrationPass
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -18,6 +19,45 @@ class ResourceMigrationTest {
 
     @TempDir
     lateinit var tempDir: Path
+
+    @Test
+    fun `metadata credit round trips templates with multiple mods and preserves original disclosure`() {
+        val project = tempDir.resolve("credit-metadata")
+        val metadata = project.resolve("src/main/templates/META-INF/neoforge.mods.toml")
+        metadata.parent.createDirectories()
+        val content = listOf(
+            "license=\"MIT\"",
+            "[[mods]] # first",
+            "description='''Example containing",
+            "[[mods]]",
+            "credits=\"Example description only\"",
+            "'''",
+            "authors=\"Original Author\"",
+            "credits=\"Original \\\"Contributor\\\"\" # retain explanation",
+            "[[mods]]",
+            "authors='Another Author'",
+            "credits='''Original team",
+            "and maintainers'''",
+            "[[mods]]",
+            "authors='Third Author'",
+            "[properties]",
+            "credits=\"Separate property\""
+        ).joinToString("\r\n", postfix = "\r\n")
+        metadata.writeText(content)
+        val add = ModMetadataCreditPass(add = true)
+        assertEquals(1, add.analyze(project).changeCount)
+        assertEquals(content, metadata.readText())
+        assertEquals(1, add.apply(project).changeCount)
+        val credited = metadata.readText()
+        assertEquals(3, Regex("Ported with ModPorter").findAll(credited).count())
+        assertTrue(credited.contains("credits=\"Example description only\"\r\n"), credited)
+        assertTrue(credited.endsWith("credits=\"Separate property\"\r\n"), credited)
+        assertEquals(0, add.apply(project).changeCount)
+        val remove = ModMetadataCreditPass(add = false)
+        assertEquals(1, remove.apply(project).changeCount)
+        assertEquals(content, metadata.readText())
+        assertEquals(0, remove.apply(project).changeCount)
+    }
 
     private fun setupResourceProject(name: String = "resmod"): Path {
         val projectDir = tempDir.resolve(name)

@@ -49,32 +49,40 @@ input project's build available to Gradle.
 ```sh
 java -jar modporter-0.5.3-all.jar inspect --src ./my-forge-mod
 java -jar modporter-0.5.3-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
-java -jar modporter-0.5.3-all.jar port \
+java -jar modporter-all.jar port \
   --src ./my-forge-mod \
   --out ./my-neoforge-1.21.1 \
   --from forge@1.20.1 \
-  --to neoforge@1.21.1 \
-  --add-tool-credit
+  --to neoforge@1.21.1
 ```
 
 ### 3. Migrate `NeoForge 1.21.1 -> NeoForge 26.1.2` (Java 25, Unobfuscated)
 
 ```sh
 export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
-java -jar modporter-0.5.3-all.jar port \
+java -jar modporter-all.jar port \
   --src ./my-neoforge-1.21.1 \
   --out ./my-neoforge-26.1.2 \
   --from neoforge@1.21.1 \
   --to neoforge@26.1.2 \
-  --experimental \
-  --add-tool-credit
+  --experimental
 ```
 
 ModPorter resolves and hashes the original `1.21.1` Gradle classpath with
 JDK 21 before rewriting the build to Java 25 and Gradle 9.2.1.
-`--add-tool-credit` appends a concise ModPorter credit while preserving original
-authors and existing licenses. `--pipeline forge2neo` remains a deprecated CLI
-alias for `forge@1.20.1 -> neoforge@1.21.1`.
+Use the path to your built JAR in place of `modporter-all.jar`. Current source
+builds add “Ported with ModPorter” to the mod metadata credits by default.
+Existing credits, authors, and licenses are preserved. Pass
+`--no-tool-credit` to `port` to omit the ModPorter credit from the output.
+Run this command on an existing port's source to remove the credit.
+
+```sh
+java -jar modporter-all.jar remove-tool-credit --src ./my-neoforge-26.1.2
+```
+
+Rebuild the mod to include the updated metadata in its JAR.
+`--pipeline forge2neo` remains a deprecated CLI alias for
+`forge@1.20.1 -> neoforge@1.21.1`.
 
 ### 4. AI Agent Skill & GitHub Actions
 

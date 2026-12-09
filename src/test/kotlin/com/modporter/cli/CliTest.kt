@@ -262,19 +262,34 @@ class CliTest {
     }
 
     @Test
-    fun `port command add tool credit appends metadata credits`() {
+    fun `port credits ModPorter by default and supports opting out or removing the credit`() {
         val projectDir = setupMiniModWithMetadata()
+        val original = projectDir.resolve("src/main/resources/META-INF/mods.toml")
+        val originalMetadata = original.readText()
         val outDir = tempDir.resolve("credited-neoforge")
+        val withoutCredit = tempDir.resolve("uncredited-neoforge")
 
         PortCommand().parse(listOf(
             "--src", projectDir.toString(),
-            "--out", outDir.toString(),
-            "--add-tool-credit"
+            "--out", outDir.toString()
         ))
 
-        val metadata = outDir.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
-        assertTrue(metadata.contains("credits=\"Ported with ModPorter: https://github.com/CrabMods/modporter\""), metadata)
-        assertTrue(metadata.contains("authors=\"Original Author\""), metadata)
+        val metadataPath = outDir.resolve("src/main/resources/META-INF/neoforge.mods.toml")
+        val credited = metadataPath.readText()
+        assertTrue(credited.contains("credits=\"Ported with ModPorter: https://github.com/CrabMods/modporter\""), credited)
+        assertEquals(originalMetadata, original.readText())
+        RemoveToolCreditCommand().parse(listOf("--src", outDir.toString()))
+        val removed = metadataPath.readText()
+        assertFalse(removed.contains("Ported with ModPorter"), removed)
+        assertTrue(removed.contains("authors=\"Original Author\""), removed)
+        assertTrue(removed.contains("license=\"MIT\""), removed)
+        RemoveToolCreditCommand().parse(listOf("--src", outDir.toString()))
+        assertEquals(removed, metadataPath.readText())
+
+        PortCommand().parse(listOf(
+            "--src", projectDir.toString(), "--out", withoutCredit.toString(), "--no-tool-credit"
+        ))
+        assertEquals(removed, withoutCredit.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
     }
 
     @Test
