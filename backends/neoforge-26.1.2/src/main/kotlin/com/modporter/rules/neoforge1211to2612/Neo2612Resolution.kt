@@ -43,6 +43,14 @@ import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
  * the typed arguments (or all such overloads return the same type).
  */
 internal object Neo2612Resolution {
+    /** String and primitive literals cannot invoke an overload with a ResourceKey parameter. */
+    fun isNonNullLiteral(expression: Expression): Boolean = when (expression) {
+        is EnclosedExpr -> isNonNullLiteral(expression.inner)
+        is NullLiteralExpr -> false
+        is LiteralExpr -> true
+        else -> false
+    }
+
     fun method(call: MethodCallExpr, types: TypeSolver): ResolvedMethodDeclaration = try {
         call.resolve()
     } catch (failure: RuntimeException) {

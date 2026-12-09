@@ -1,12 +1,15 @@
 package com.modporter.rules
 
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612HolderLookups
+import com.modporter.rules.neoforge1211to2612.Neo2612MemberRenames
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -246,6 +249,27 @@ class Neo2612GeneralContractsTest {
         assertTrue(output.contains("values.get(key); values.getOrThrow(key); values.get(tag); values.listTagIds(); values.listElements();"), output)
         assertTrue(output.contains("access.lookup(registry)"), output)
         assertTrue(output.contains("return values.getValueOrThrow(key);"), output)
+    }
+
+    @Test fun `literal arguments exclude registry lookups with unresolved receivers`() {
+        val types = ReflectionTypeSolver()
+        val unrelated = StaticJavaParser.parse("""
+            class Test {
+                void use(ExternalReader reader) {
+                    reader.get(("field"));
+                    reader.get(3, null);
+                }
+            }
+        """.trimIndent())
+        assertTrue(Neo2612MemberRenames().plan(unrelated, types).isEmpty())
+        assertTrue(Neo2612HolderLookups.plan(unrelated, types).isEmpty())
+
+        val ambiguous = StaticJavaParser.parse("""
+            class Test {
+                void use(ExternalReader reader, Object key) { reader.get(key); }
+            }
+        """.trimIndent())
+        assertFailsWith<IllegalArgumentException> { Neo2612MemberRenames().plan(ambiguous, types) }
     }
 
     @Test fun `virtual renames follow overrides and transport exclusive height bounds`() {

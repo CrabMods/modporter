@@ -48,7 +48,12 @@ internal class Neo2612MemberRenames {
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             // Another contract replaces this call as a whole (a cooking recipe's getIngredients().get(0)).
             if (replaced(call)) continue
-            val candidates = byName[call.nameAsString]?.filter { it.parameters.size == call.arguments.size } ?: continue
+            val candidates = byName[call.nameAsString]?.filter { rule ->
+                rule.parameters.size == call.arguments.size && rule.parameters.withIndex().none { (index, type) ->
+                    type == "net.minecraft.resources.ResourceKey" && Neo2612Resolution.isNonNullLiteral(call.getArgument(index))
+                }
+            }.orEmpty()
+            if (candidates.isEmpty()) continue
             val resolved = try { Neo2612Resolution.method(call, types) } catch (failure: RuntimeException) {
                 if (Neo2612Resolution.cannotBeOwnedBy(call, candidates.map { it.owner }.toSet(), types)) continue
                 // The target compiler rejects a source name that no target owner keeps.

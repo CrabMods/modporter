@@ -56,6 +56,7 @@ internal object Neo2612HolderLookups {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "get" || call.arguments.size != 2 || !call.scope.isPresent) continue
+            if (call.arguments.any(Neo2612Resolution::isNonNullLiteral)) continue
             val resolved = try { Neo2612Resolution.method(call, types) } catch (failure: RuntimeException) {
                 if (Neo2612Resolution.cannotBeOwnedBy(call, setOf(PROVIDER, LOOKUP_PROVIDER), types)) continue
                 throw IllegalArgumentException("Cannot bind $call, a possible registry lookup whose 26.1.2 overload is gone: ${failure.message}")
