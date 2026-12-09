@@ -27,7 +27,9 @@
     "id": "forge-1.7.10-to-forge-1.8.9",
     "from": "forge@1.7.10",
     "to": "forge@1.8.9",
-    "rulePacks": [],
+    "rulePacks": [
+      "forge1710-forge189"
+    ],
     "validationProfile": "forge-1.8.9-legacy-strict7",
     "status": "PLANNED",
     "note": "Legacy Forge is under development; the benchmark suite is not yet strictly verified."

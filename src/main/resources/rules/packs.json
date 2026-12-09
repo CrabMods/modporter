@@ -29,5 +29,14 @@
     "revision": 1,
     "from": "neoforge@1.21.1",
     "to": "neoforge@26.1.2"
+  },
+  {
+    "id": "forge1710-forge189",
+    "revision": 1,
+    "from": "forge@1.7.10",
+    "to": "forge@1.8.9",
+    "validationPatterns": [
+      "cpw.mods.fml."
+    ]
   }
 ]
