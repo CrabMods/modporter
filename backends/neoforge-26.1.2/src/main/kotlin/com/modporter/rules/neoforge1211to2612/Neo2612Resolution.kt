@@ -11,6 +11,8 @@ import com.github.javaparser.ast.nodeTypes.NodeWithArguments
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.BreakStmt
 import com.github.javaparser.ast.stmt.ContinueStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.stmt.ThrowStmt
@@ -1083,12 +1085,13 @@ internal object Neo2612Resolution {
 
     /**
      * A `var` local: the type of its initializer, or for `for (var x : iterable)` the element type of the array or of
-     * the `java.lang.Iterable` it implements. The name must be declared exactly once in its callable or lambda.
+     * the `java.lang.Iterable` it implements. Disjoint blocks can reuse a local name.
      */
     private fun varLocal(name: NameExpr, types: TypeSolver): ResolvedType? {
         val scope = name.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) ?: return null
         val declarations = scope.findAll(VariableDeclarator::class.java).filter { it.nameAsString == name.nameAsString }
-        val declarator = declarations.singleOrNull()?.takeIf { it.type.isVarType } ?: return null
+        val declarator = (declarations.singleOrNull() ?: nearestBlockLocal(name))
+            ?.takeIf { it.type.isVarType } ?: return null
         val loop = (declarator.parentNode.orElse(null) as? VariableDeclarationExpr)?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.ForEachStmt
         val type = if (loop != null && loop.variable.variables.any { it === declarator }) {
             val iterable = typeOf(loop.iterable, types) ?: return null
@@ -1100,6 +1103,26 @@ internal object Neo2612Resolution {
             }
         } else typeOf(declarator.initializer.orElse(null) ?: return null, types) ?: return null
         return type.takeUnless { mentionsTypeVariable(it) || it.isWildcard }
+    }
+
+    /** Follow lexical containment without choosing a declaration from a sibling block or loop. */
+    private fun nearestBlockLocal(name: NameExpr): VariableDeclarator? {
+        var child: Node = name
+        for (parent in generateSequence(name.parentNode.orElse(null)) { it.parentNode.orElse(null) }) {
+            if (parent is CallableDeclaration<*> || parent is TypeDeclaration<*>) break
+            if (parent is ForEachStmt && parent.body === child) {
+                parent.variable.variables.singleOrNull { it.nameAsString == name.nameAsString }?.let { return it }
+            }
+            if (parent is BlockStmt) {
+                val index = parent.statements.indexOfFirst { it === child }
+                for (previous in index - 1 downTo 0) {
+                    val declaration = (parent.statements[previous] as? ExpressionStmt)?.expression as? VariableDeclarationExpr
+                    declaration?.variables?.singleOrNull { it.nameAsString == name.nameAsString }?.let { return it }
+                }
+            }
+            child = parent
+        }
+        return null
     }
 
     /**

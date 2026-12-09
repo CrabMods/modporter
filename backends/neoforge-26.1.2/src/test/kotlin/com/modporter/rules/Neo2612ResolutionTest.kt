@@ -20,6 +20,29 @@ import kotlin.test.assertTrue
 class Neo2612ResolutionTest {
     @TempDir lateinit var temp: Path
 
+    @Test fun `var types follow their own declaration in sibling loops`() {
+        val types = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            class Values {
+                void consume(java.util.List<String> labels, java.util.List<Integer> counts) {
+                    for (var row : labels) {
+                        var value = row;
+                        value.length();
+                    }
+                    for (var row : counts) {
+                        var value = row;
+                        value.intValue();
+                    }
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val calls = unit.findAll(MethodCallExpr::class.java)
+        assertEquals(listOf("java.lang.String", "java.lang.Integer"),
+            calls.map { Neo2612Resolution.type(it.scope.orElseThrow(), types).describe() })
+    }
+
     @Test fun `an invariant class token binds a delegated recipe predicate to its enclosing generic receiver`() {
         val types = CombinedTypeSolver(ReflectionTypeSolver())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
