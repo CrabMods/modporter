@@ -359,9 +359,7 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
                     when {
                         declaring in readerTypes -> Unit
                         isTickAccess(target) -> planned += { use.replace(NameExpr(ticks)) }
-                        declaring == "net.minecraft.world.level.LevelWriter" && target.name == "destroyBlock" &&
-                            target.numberOfParams == 2 && target.getParam(0).type.describe() == POS &&
-                            target.getParam(1).type.describe() == "boolean" -> {
+                        isShapeWriter(target) -> {
                             val helper = shapeSupport()
                             planned += {
                                 val receiver = MethodCallExpr(StaticJavaParser.parseExpression(helper), "writableLevel")
@@ -412,7 +410,9 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
             val superCall = call.scope.orElse(null) is SuperExpr
             val levelIndex = if (superCall) 3 else 2
             require(arguments[levelIndex].let { it is NameExpr && it.nameAsString == level }) { "Shape update forwards a different level: $call" }
-            require(arguments.all { it is NameExpr || it is LiteralExpr || it is ThisExpr || it is FieldAccessExpr && it.scope is ThisExpr }) {
+            // A super call still evaluates the source BlockState first, before any other argument.
+            val reorderedArguments = if (superCall) arguments.drop(1) else arguments
+            require(reorderedArguments.all { it is NameExpr || it is LiteralExpr || it is ThisExpr || it is FieldAccessExpr && it.scope is ThisExpr }) {
                 "Shape update arguments need single-evaluation transport: $call"
             }
             if (!superCall) require(call.scope.orElse(null).let { it is NameExpr || it is ThisExpr }) { "Shape update receiver has evaluation effects: $call" }
@@ -433,6 +433,16 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
                 Parameter(StaticJavaParser.parseType("net.minecraft.util.RandomSource"), random)))
         }
         return planned
+    }
+
+    private fun isShapeWriter(method: ResolvedMethodDeclaration): Boolean {
+        if (method.declaringType().qualifiedName != "net.minecraft.world.level.LevelWriter") return false
+        val params = (0 until method.numberOfParams).map { method.getParam(it).type.describe() }
+        return when (method.name) {
+            "destroyBlock" -> params == listOf(POS, "boolean")
+            "setBlock" -> params == listOf(POS, STATE, "int") || params == listOf(POS, STATE, "int", "int")
+            else -> false
+        }
     }
 
     /** Retain a project's original writer and evaluation order only when the target has the same writable world. */
