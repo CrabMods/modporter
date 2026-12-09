@@ -371,6 +371,27 @@ class Neo2612JukeboxDatagenTest {
         assertTrue(second.notes().isEmpty())
     }
 
+    @Test fun `datapack song keys remain dynamic when the source ships no static songs`() {
+        val sources = mapOf("example/RuntimeDisc.java" to """
+            package example;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.resources.ResourceKey;
+            import net.minecraft.world.item.Item;
+            record RuntimeDisc(ResourceLocation song) {
+                Item.Properties properties() {
+                    return new Item.Properties().jukeboxPlayable(
+                        ResourceKey.create(Registries.JUKEBOX_SONG, song()));
+                }
+            }
+        """)
+        val runtimeOnly = fixture("runtime-only-songs", sources, emptyMap())
+        val plan = Neo2612DatagenRegistries(runtimeOnly.root, runtimeOnly.units)
+        assertTrue(runtimeOnly.units.all { plan.plan(it).isEmpty() })
+        assertTrue(plan.generated().isEmpty())
+        assertRefuses(fixture("mixed-dynamic-songs", sources), "Jukebox identifier factory")
+    }
+
     private fun assertRefuses(fixture: Fixture, message: String, action: (Fixture) -> Unit = {
         Neo2612DatagenRegistries(it.root, it.units)
     }) {

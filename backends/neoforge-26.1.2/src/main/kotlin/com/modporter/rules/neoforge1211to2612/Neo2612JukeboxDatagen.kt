@@ -39,12 +39,13 @@ internal class Neo2612JukeboxDatagen(private val project: Path, units: List<Comp
     private val used: Boolean
 
     init {
-        val referenced = sourceSongKeys(units)
+        val files = songFiles()
+        // Runtime datapacks can supply song keys. This bootstrap only transports checked-in songs.
+        val referenced = if (files.isEmpty()) emptySet() else sourceSongKeys(units)
         if (referenced.isEmpty()) {
             songs = emptyList()
             used = false
         } else {
-            val files = songFiles()
             val available = files.mapTo(linkedSetOf()) { it.key }
             val matched = referenced.intersect(available)
             if (matched.isEmpty()) {
@@ -203,11 +204,11 @@ internal class Neo2612JukeboxDatagen(private val project: Path, units: List<Comp
             val data = root.path.resolve("data")
             if (!data.isDirectory()) continue
             Files.list(data).use { namespaces -> namespaces.filter { it.isDirectory() }.sorted().toList() }.forEach { namespace ->
-                require(namespace.name.matches(NAMESPACE)) { "Invalid jukebox-song namespace directory: $namespace" }
                 val folder = namespace.resolve("jukebox_song")
                 if (!folder.isDirectory()) return@forEach
                 Files.walk(folder).use { walk -> walk.filter { it.isRegularFile() && it.extension == "json" }.sorted().toList() }
                     .forEach { file ->
+                        require(namespace.name.matches(NAMESPACE)) { "Invalid jukebox-song namespace directory: $namespace" }
                         val relative = folder.relativize(file).invariantSeparatorsPathString.removeSuffix(".json")
                         require(relative.matches(PATH)) { "Invalid jukebox-song resource path: $file" }
                         result += SongFile("${namespace.name}:$relative", file, root)
