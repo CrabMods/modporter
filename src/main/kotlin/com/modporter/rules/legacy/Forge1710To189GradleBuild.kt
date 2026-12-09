@@ -18,6 +18,13 @@ internal object Forge1710To189GradleBuild {
     private val existingMappings = Regex("""(?m)^[ \t]*mappings\b""")
     private val explicitJava = Regex("""(?m)^[ \t]*(sourceCompatibility|targetCompatibility)\b""")
 
+    // FG 2.1's jar task visits each output path separately; pointing both main
+    // outputs at the same directory emits duplicate classes and resources.
+    private val mergedOutput = Regex(
+        """(?m)^[ \t]*sourceSets[ \t]*\{[ \t]*\r?\n[ \t]*main[ \t]*\{[ \t]*output\.resourcesDir[ \t]*=[ \t]*output\.classesDir[ \t]*\}[ \t]*\r?\n[ \t]*\}[ \t]*$"""
+    )
+    private val mainOutputAlias = Regex("""\boutput\.resourcesDir[ \t]*=[ \t]*output\.classesDir\b""")
+
     data class Edit(val line: Int, val before: String, val after: String)
     data class Result(val source: String, val edits: List<Edit>, val unsupported: String? = null)
 
@@ -67,6 +74,10 @@ internal object Forge1710To189GradleBuild {
             val output = indentation + statement(indentation)
             return range to Edit(source.take(range.first).count { it == '\n' } + 1, original, output)
         }
+        val merged = mergedOutput.findAll(code).toList()
+        if (merged.size > 1 || mainOutputAlias.findAll(code).count() != merged.size) {
+            return unsupported("Ambiguous class/resource output alias requires a separate migration")
+        }
         val changes = listOf(
             replace(dependency) { "classpath 'net.minecraftforge.gradle:ForgeGradle:$forgeGradleVersion'" },
             replace(pluginStatement) { indent ->
@@ -75,7 +86,11 @@ internal object Forge1710To189GradleBuild {
             },
             replace(repository) { "url = '$forgeRepository'" },
             replace(sdk) { indent -> "version = '$forgeVersion'" + newline + "${indent}mappings = '$mappings'" }
-        )
+        ) + merged.map { alias ->
+            val range = alias.range
+            val line = source.take(range.first).count { it == '\n' } + 1
+            range to Edit(line, source.substring(range), "")
+        }
         val result = changes.sortedByDescending { it.first.first }.fold(source) { output, (range, edit) ->
             output.replaceRange(range.first, range.last + 1, edit.after)
         }

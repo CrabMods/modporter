@@ -45,6 +45,18 @@ class Forge1710To189GradleBuildTest {
         assertEquals(result.source.replace("\n", "\r\n"), crlf.source)
     }
 
+    @Test fun separatesTheExactLegacyOutputAliasWithoutSuppressingOtherPackaging() {
+        val alias = "\nsourceSets {\n    main { output.resourcesDir = output.classesDir }\n}"
+        val result = Forge1710To189GradleBuild.rewrite(old + alias)
+        assertNull(result.unsupported)
+        assertEquals(5, result.edits.size)
+        assertTrue("output.resourcesDir" !in result.source)
+        assertTrue("processResources { inputs.property \"version\", project.version }" in result.source)
+        assertEquals(emptyList(), Forge1710To189GradleBuild.rewrite(result.source).edits)
+        val extended = old + alias.replace("main {", "main { srcDir 'custom';")
+        assertNotNull(Forge1710To189GradleBuild.rewrite(extended).unsupported)
+    }
+
     @Test fun aCommentOrAmbiguousBuildIsNotAuthorizationToReplaceIt() {
         listOf(
             old.replace("    version = '1.7.10-10.13.2.1291'", "    // version = '1.7.10-10.13.2.1291'"),
