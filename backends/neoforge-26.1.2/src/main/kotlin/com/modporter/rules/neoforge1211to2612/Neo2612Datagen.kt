@@ -1986,14 +1986,22 @@ class Neo2612Datagen {
             val declaration = try {
                 creation.type.resolve().asReferenceType().typeDeclaration.orElseThrow()
             } catch (failure: RuntimeException) {
-                // `outer.new Inner()` looks up Inner in the type of outer, not among imports and top-level declarations.
-                val enclosing = creation.scope.orElse(null) ?: throw failure
-                val direct = runCatching { Neo2612Resolution.type(enclosing, sourceTypes) }.getOrNull()
-                val reference = direct?.takeIf { it.isReferenceType }
-                    ?: Neo2612Resolution.referenceScopeWithErasure(enclosing, sourceTypes)?.takeIf { it.isReferenceType }
-                    ?: throw failure
+                val enclosing = creation.scope.orElse(null)
+                // The enclosing expression of `outer.new Inner()` and the type qualifier of
+                // `new Descendant.Inner()` both look up a member type, including inherited declarations.
+                val reference = if (enclosing != null) {
+                    runCatching { Neo2612Resolution.type(enclosing, sourceTypes) }.getOrNull()?.takeIf { it.isReferenceType }
+                        ?: Neo2612Resolution.referenceScopeWithErasure(enclosing, sourceTypes)?.takeIf { it.isReferenceType }
+                } else {
+                    val qualifier = creation.type.scope.orElse(null) ?: throw failure
+                    runCatching { qualifier.resolve() }.getOrNull()?.takeIf { it.isReferenceType }
+                } ?: throw failure
                 val owner = reference.asReferenceType().typeDeclaration.orElseThrow { failure }
-                owner.internalTypes().singleOrNull { it.name == creation.type.nameAsString } ?: throw failure
+                val name = creation.type.nameAsString
+                owner.internalTypes().singleOrNull { it.name == name } ?: owner.allAncestors
+                    .flatMap { ancestor -> ancestor.typeDeclaration.orElseThrow { failure }.internalTypes() }
+                    .filter { it.name == name }.distinctBy { it.qualifiedName }.singleOrNull()
+                    ?: throw failure
             }
             if (declaration.allAncestors.none { it.qualifiedName == recipeProvider }) continue
             // Only concrete source providers of this project receive the generated runner.

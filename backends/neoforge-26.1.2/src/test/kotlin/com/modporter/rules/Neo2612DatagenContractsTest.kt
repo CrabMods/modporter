@@ -16,6 +16,36 @@ import kotlin.test.*
 class Neo2612DatagenContractsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, path: String, value: String) = root.resolve(path).also { it.parent.createDirectories(); it.writeText(value) }
+
+    @Test fun `ordinary constructions of inherited member records stay intact during recipe provider planning`() {
+        val source = temp.resolve("inherited-records").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("record-api")
+        put(api, "linked/Geometry.java", """
+            package linked;
+            public class Geometry { public record Point(int value) {} }
+        """.trimIndent())
+        val javaRoot = source.resolve("src/main/java")
+        val file = put(javaRoot, "example/Mesh.java", """
+            package example;
+            public final class Mesh extends linked.Geometry {}
+            class Builder {
+                Object point() { return new Mesh.Point(3); }
+            }
+        """.trimIndent())
+        val original = file.readText()
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config))
+        solver.add(JavaParserTypeSolver(javaRoot, config))
+        solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(
+            PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertEquals(original, file.readText())
+    }
+
     @Test fun `all-mode datagen keeps client model provider and validates resource-backed generated adapters`() {
         val source = temp.resolve("models").createDirectories()
         put(source, "gradle.properties", "mod_id=example\n")
