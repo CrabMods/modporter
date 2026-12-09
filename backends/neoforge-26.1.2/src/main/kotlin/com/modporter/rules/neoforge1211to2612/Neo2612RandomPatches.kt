@@ -14,6 +14,7 @@ import kotlin.io.path.*
 /** Removed vanilla random-patch types and registry entries, shared by Java and worldgen resources. */
 internal class Neo2612RandomPatches {
     private var used = false
+    private val nitrogenMethods = java.util.IdentityHashMap<TypeSolver, Result<Set<String>>>()
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
         for (type in unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString in setOf("RandomPatchConfiguration", "RandomPatchFeature", "NitrogenConfiguredFeatureBuilders") }) {
@@ -23,10 +24,20 @@ internal class Neo2612RandomPatches {
         if (unit.imports.any { !it.isAsterisk && it.nameAsString in SOURCE_TYPES }) {
             used = true
         }
-        if (unit.findAll(MethodCallExpr::class.java).any { call ->
-                runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == NITROGEN_BUILDERS
-            }) {
-            used = true
+        if (!used) {
+            val methods = nitrogenMethods.getOrPut(types) {
+                runCatching {
+                    val owner = types.tryToSolveType(NITROGEN_BUILDERS)
+                    if (!owner.isSolved) emptySet()
+                    else owner.correspondingDeclaration.declaredMethods.mapTo(mutableSetOf()) { it.name }
+                }
+            }.getOrNull()
+            if (methods == null || methods.isNotEmpty()) {
+                used = unit.findAll(MethodCallExpr::class.java).any { call ->
+                    (methods == null || call.nameAsString in methods) &&
+                        runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == NITROGEN_BUILDERS
+                }
+            }
         }
         fun replace(node: Expression, field: com.github.javaparser.resolution.declarations.ResolvedValueDeclaration, scope: Expression?) {
             if (!field.isField || field.name !in FIELDS || field.asField().declaringType().qualifiedName != FEATURE) return
