@@ -11,6 +11,7 @@ import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
 import com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins
+import com.modporter.rules.neoforge1211to2612.Neo2612LegacyBufferTransforms
 import com.modporter.rules.neoforge1211to2612.Neo2612LegacyScreenInput
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -119,6 +120,33 @@ class Neo2612GuiContractsTest {
     private fun project(name: String, files: Map<String, String>): Path = temp.resolve(name).createDirectories().also { root ->
         put(root, "gradle.properties", "mod_id=example\n")
         files.forEach { (file, code) -> put(root, "src/main/java/example/$file", code) }
+    }
+
+    @Test fun `a declared static transform helper keeps its buffer argument transport`() {
+        val source = project("local-transform", mapOf("StackProbe.java" to """
+            package example;
+            import dev.engine_room.flywheel.lib.transform.PoseTransformStack;
+            import net.createmod.catnip.render.SuperByteBuffer;
+            public class StackProbe {
+                private static void pose(PoseTransformStack stack) {}
+                void render(SuperByteBuffer buffer) { pose(buffer); }
+            }
+        """))
+        val stubs = temp.resolve("local-transform-api")
+        put(stubs, "dev/engine_room/flywheel/lib/transform/PoseTransformStack.java",
+            "package dev.engine_room.flywheel.lib.transform; public class PoseTransformStack {}")
+        put(stubs, "net/createmod/catnip/render/SuperByteBuffer.java",
+            "package net.createmod.catnip.render; public class SuperByteBuffer extends dev.engine_room.flywheel.lib.transform.PoseTransformStack {}")
+        val types = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types))
+        types.add(JavaParserTypeSolver(stubs, config))
+        types.add(ReflectionTypeSolver())
+        val unit = JavaParser(config).parse(source.resolve("src/main/java/example/StackProbe.java")).result.orElseThrow()
+        val actions = Neo2612LegacyBufferTransforms(source, true).plan(unit, types)
+        assertEquals(1, actions.size)
+        actions.single().invoke()
+        assertContains(unit.toString(), "pose(dev.engine_room.flywheel.lib.transform.TransformStack.of(buffer.getTransforms()))")
     }
 
     @Test fun `legacy character shortcut guards receive a snapshot and synthetic events keep their flags`() {

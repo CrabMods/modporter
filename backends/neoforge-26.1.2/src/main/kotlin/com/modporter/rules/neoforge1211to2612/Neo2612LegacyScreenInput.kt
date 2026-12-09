@@ -33,7 +33,10 @@ internal class Neo2612LegacyScreenInput(private val enabled: Boolean = true, pri
                                         private val mixins: Neo2612GeneratedMixins? = null) {
     private var carriesModifiers = false
     private val modifierHelper by lazy {
-        "com.modporter.generated.${Neo2612ModMetadata.supportOwner(requireNotNull(project))}.v2612.client.input.LegacyCharacterModifiers"
+        val owner = requireNotNull(Neo2612ModMetadata.supportOwner(requireNotNull(project))) {
+            "Character modifier transport needs a mod id or Gradle project name"
+        }
+        "com.modporter.generated.$owner.v2612.client.input.LegacyCharacterModifiers"
     }
     internal data class Plan(
         val handlers: Set<MethodDeclaration>,

@@ -46,10 +46,14 @@ internal class Neo2612LegacyBufferTransforms(private val project: Path, private 
     }
 
     private fun rendererTransforms(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
-        val owner = unit.primaryType.flatMap { it.fullyQualifiedName }.orElse(null) ?: return emptyList()
+        val primary = unit.primaryType.orElse(null) ?: return emptyList()
+        val owner = primary.fullyQualifiedName.orElse(null) ?: return emptyList()
+        val staticCalls = primary.methods.filter { it.isStatic }.mapTo(mutableSetOf()) { it.nameAsString to it.parameters.size }
+        if (staticCalls.isEmpty()) return emptyList()
         val actions = mutableListOf<() -> Unit>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.scope.isPresent || call.arguments.isEmpty()) continue
+            if ((call.nameAsString to call.arguments.size) !in staticCalls) continue
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             if (!method.isStatic || method.declaringType().qualifiedName != owner || method.numberOfParams != call.arguments.size) continue
             for (index in 0 until method.numberOfParams) {
