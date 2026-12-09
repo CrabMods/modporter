@@ -202,6 +202,15 @@ class Neo2612SpecialRecipeContractsTest {
             assertEquals(craftingSubtype, "PlacementInfo.createFromOptionals" in migrated, migrated)
             assertContains(migrated, "return input == 7;")
         }
+        val action = source.replace("abstract class BaseRecipe", "record BaseRecipe()")
+            .replace("return false;", "return true;")
+        val (root, api) = fixture("empty-item-action-record", action, "package example; class SampleRecipe {}")
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val migrated = root.resolve("src/main/java/example/BaseRecipe.java").readText()
+        assertContains(migrated, "boolean isSpecial()")
+        assertContains(migrated, "return ItemStack.EMPTY")
+        assertFalse("PlacementInfo.createFromOptionals" in migrated, migrated)
     }
 
     @Test fun `a registry context only passed to project parameters nothing reads becomes null in the one-argument assembly`() {

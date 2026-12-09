@@ -16,6 +16,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from verify_strict_acceptance import bind_candidate_payload, sha_bytes, tree_manifest
+from verify_neo2612_direct_data import (
+    data_payload, inspect as inspect_direct_data, legacy_air_entries, loot_entries, source_coverage, source_data_files,
+)
 
 
 def require(condition, message):
@@ -1950,10 +1953,75 @@ def verify_carried(project, provenance, datagen, archive):
     return len(carried)
 
 
+def verify_direct_resources(report_path, direct_export_path, direct_build_log, module, input_module, source_module,
+                            archive_task):
+    """Re-derive the exact direct artifact and require all source-packaged recipe and loot paths."""
+    report = read(report_path)
+    direct = Path(report["jar"]["path"]).resolve(strict=True)
+    require(report["passed"] is True and report == inspect_direct_data(direct, module / "MODPORTER-PROVENANCE.json"),
+            "Direct resource inventory does not re-derive")
+    export = read(direct_export_path)
+    require(export["schema"] == "modporter.route-archive.v1" and export.get("buildWithoutDatagen") is True
+            and export["project"] == gradle_path(source_module) and same_path(export["projectDir"], module)
+            and export["archiveTask"] == archive_task and export["archive"]["sha256"] == report["jar"]["sha256"],
+            "Archive built without datagen does not bind the candidate")
+    require("BUILD SUCCESSFUL" in direct_build_log.read_text(encoding="utf-8-sig"),
+            "Direct assembly did not pass")
+    source_excludes = {
+        pattern for script in (input_module / "build.gradle", input_module / "build.gradle.kts") if script.is_file()
+        for pattern in extract_gradle_exclude_literals(script.read_text(encoding="utf-8"))
+    }
+    inherited = source_excludes & set(export.get("resourceExcludes") or ())
+    source_roots = [input_module / "src/main/resources", input_module / "src/generated/resources"]
+    required, excluded, missing = source_coverage(
+        source_roots, report["files"],
+        lambda name: any(gradle_exclude_matches(pattern, name) for pattern in inherited))
+    require(not missing, f"Direct JAR dropped source data resources: {missing[:12]}")
+    converted_air = 0
+    mod_id = read(module / "MODPORTER-PROVENANCE.json")["candidate"]["modId"]
+    with zipfile.ZipFile(direct) as jar:
+        for name, paths in source_data_files(source_roots).items():
+            if name.split("/")[2] != "loot_table" or name in excluded:
+                continue
+            inputs = [list(legacy_air_entries(read(path))) for path in paths]
+            if not any(inputs):
+                continue
+            require(all(entries == inputs[0] for entries in inputs), f"Conflicting source AIR loot: {name}")
+            expected = [entry.get("weight", 1) for entry in inputs[0]]
+            observed = [entry.get("weight", 1) for entry in loot_entries(json.loads(jar.read(name)))
+                        if entry.get("type") == f"{mod_id}:modporter_legacy_air"]
+            require(observed == expected, f"Direct JAR lost or changed the selection weight of an AIR loot entry: {name}")
+            converted_air += len(expected)
+    return direct, dict(report=artifact(report_path), archiveRecord=artifact(direct_export_path),
+                        buildLog=artifact(direct_build_log), sourceCount=len(required), excluded=excluded,
+                        convertedAirEntries=converted_air)
+
+
+def verify_native_direct_data(server_lane, direct, direct_data):
+    """Require the dedicated server to observe every inventoried entry from the exact direct JAR."""
+    directory = Path(server_lane).resolve(strict=True)
+    harness = read(directory / "harness.json")
+    origin = harness["scenarios"][0]
+    evidence = directory / "native-data-readback.json"
+    require(origin["details"]["nativeDataReadback"] == artifact(evidence), "Native data readback is not bound to the server lane")
+    runtime = read(evidence)
+    require(runtime["schema"] == "modporter.native-data-readback.v1"
+            and runtime["candidateJarSha256"] == sha(direct) and runtime["failures"] == [],
+            "Server data readback failed or is for another JAR")
+    files = runtime["files"]
+    require({name: entry["sha256"] for name, entry in files.items()} == read(direct_data["report"]["path"])["files"],
+            "The server readback and the packaged data inventory differ")
+    require(all(isinstance(entry["loaded"], bool) and entry["conditionMatched"] is entry["loaded"]
+                for entry in files.values()), "Server did not load all resources with satisfied conditions")
+    return dict(receipt=artifact(evidence), loaded=sum(entry["loaded"] for entry in files.values()),
+                inactiveByCondition=sum(not entry["loaded"] for entry in files.values()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("candidate", "input", "producer", "build-log", "datagen-evidence",
-                 "server", "gametest", "client", "receipt", "archive-export"):
+                 "server", "gametest", "client", "receipt", "archive-export", "direct-data",
+                 "direct-archive-export", "direct-build-log"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--source-module", default="")
     parser.add_argument("--java", type=Path)
@@ -1971,7 +2039,8 @@ def main():
     provenance = read(module / "MODPORTER-PROVENANCE.json")
     mod_id = provenance["candidate"]["modId"]
     export, jar = candidate_archive(args.archive_export, module, args.source_module)
-    jar_sha = sha(jar)
+    _, _, packaged_data_findings = data_payload(jar)
+    require(not packaged_data_findings, f"Post-datagen archive has incompatible data: {packaged_data_findings[:12]}")
     require(sha(args.producer) == provenance["generator"]["jarSha256"], "Candidate producer drifted")
     build_log = args.build_log.read_text(encoding="utf-8-sig")
     # The canonical entry is mandatory when the candidate has one; otherwise its Gradle wrapper built it.
@@ -2053,9 +2122,13 @@ def main():
     else:
         require(not replicas or datagen.get("applicable", True) is False,
                 f"Replicated 1.21.1 datagen helpers need the comparison with the 1.21.1 data run: {replicas}")
-    lanes = {lane: verify_lane(getattr(args, lane), lane, jar_sha, mod_id) for lane in SCENARIOS}
+    direct_jar, direct_data = verify_direct_resources(args.direct_data, args.direct_archive_export, args.direct_build_log,
+                                                     module, input_module, args.source_module, export["archiveTask"])
+    lanes = {lane: verify_lane(getattr(args, lane), lane, sha(direct_jar), mod_id) for lane in SCENARIOS}
+    direct_data["native"] = verify_native_direct_data(args.server, direct_jar, direct_data)
     require(len({v["sourceSha256"] for v in lanes.values()}) == 1, "Native harness differs between lanes")
-    dependencies = [artifact(Path(__file__).with_name("verify_strict_acceptance.py"))]
+    dependencies = [artifact(Path(__file__).with_name(name)) for name in
+                    ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py")]
     if accounting is not None and accounting["relocatedClassCheck"] is not None:
         dependencies.append(artifact(RELOCATED_CLASS_CHECK))
     if not_applicable is not None:
@@ -2066,11 +2139,12 @@ def main():
         dependencies.append(equivalence.pop("dependency"))
     excluded_generated = [] if datagen.get("applicable", True) is False else excluded_generated
     result = dict(schema="modporter.neo2612-candidate-strict-checkpoint.v1", passed=True,
-                  target="neoforge@26.1.2", modId=mod_id, candidate=artifact(jar),
+                  target="neoforge@26.1.2", modId=mod_id, candidate=artifact(direct_jar),
                   sourceModule=gradle_path(args.source_module), archiveTask=export["archiveTask"],
                   excludedBuildTasks=excluded_lint,
                   inheritedExcludedBuildTasks=inherited_excluded,
                   archiveRecord=artifact(args.archive_export), archiveAccounting=accounting,
+                  postDatagenBuild=artifact(jar), directData=direct_data,
                   baselineArchiveComparison=baseline_comparison,
                   inputLicenses=licenses, rootLicenseFiles=root_licenses, licenseCarryOver=license_carry_over,
                   producer=artifact(args.producer), upstreamJavaFilesUnchanged=len(inventory["sourceFiles"]),

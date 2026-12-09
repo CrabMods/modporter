@@ -435,6 +435,76 @@ Invoke-Step 'expected-content-manifest' {
         inputDerivation = Get-Artifact $fromInput; originalDerivation = Get-Artifact $fromOriginal }
 } | Out-Null
 
+# --- package the migration output before a data run can overwrite checked-in resources -------------------------
+$directDataPath = Join-Path $evidenceRoot 'direct-data.json'
+$directBuild = if (-not $LibraryGate) {
+    Invoke-Step 'direct-build' {
+        function Get-DirectDataSourceDigest {
+            $sourceRoot = Join-Path $ModuleRoot 'src'
+            $rows = @(
+                if (Test-Path -LiteralPath $sourceRoot -PathType Container) {
+                    Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Filter '*.json' |
+                        Where-Object { $_.FullName -match '[\\/]data[\\/][^\\/]+[\\/](?:recipe|loot_table|worldgen[\\/](?:biome|configured_feature|placed_feature))[\\/]' } |
+                        Sort-Object FullName | ForEach-Object {
+                            $relative = [IO.Path]::GetRelativePath($sourceRoot, $_.FullName).Replace('\', '/')
+                            "$relative`t$(Get-Sha256 $_.FullName)"
+                        }
+                }
+            )
+            $bytes = [Text.Encoding]::UTF8.GetBytes(($rows -join "`n"))
+            return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        }
+        $libs = Join-Path $ModuleRoot 'build\libs'
+        if (Test-Path -LiteralPath $libs -PathType Container) {
+            if (@(Get-ChildItem -LiteralPath $libs -File -Filter '*.jar').Count) {
+                throw 'Direct candidate build needs a fresh project without existing build/libs JARs'
+            }
+        }
+        $directRoot = Join-Path $evidenceRoot 'direct-build'
+        New-Item -ItemType Directory -Path $directRoot | Out-Null
+        $directExport = Join-Path $directRoot 'route-archive.json'
+        $directLog = Join-Path $directRoot 'assemble.log'
+        $task = if ($SourceModule) { "${gradleProjectPath}:modporterRouteArchive" } else { 'modporterRouteArchive' }
+        $tasks = @($task, '--init-script', (Join-Path $PSScriptRoot 'route-archive.init.gradle'),
+            '--project-prop', "modporterArchiveProject=$gradleProjectPath",
+            '--project-prop', "modporterArchiveExport=$(Get-PortablePath $directExport)",
+            '--project-prop', 'modporterBuildWithoutDatagen=true',
+            '--no-configuration-cache', '--no-daemon', '--console=plain') + $cacheArguments
+        $entry = Join-Path $ProjectRoot 'mod-build.ps1'
+        $sourceBefore = Get-DirectDataSourceDigest
+        $exit = if (Test-Path -LiteralPath $entry -PathType Leaf) {
+            $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry, 'gradle') + $tasks) $ProjectRoot $directLog (Get-BuildEnvironment)
+        } else {
+            Invoke-HiddenProcess (Join-Path $ProjectRoot 'gradlew.bat') $tasks $ProjectRoot $directLog (Get-BuildEnvironment)
+        }
+        if ($exit -ne 0) { throw "Direct candidate assembly failed ($exit); see $directLog" }
+        if ((Get-DirectDataSourceDigest) -cne $sourceBefore) {
+            throw "Direct candidate assembly modified checked-in data sources; see $directLog"
+        }
+        $archive = Get-CandidateArchive $directExport $ModuleRoot $gradleProjectPath
+        $archivePath = (Resolve-Path -LiteralPath $archive.path).ProviderPath
+        if ((Split-Path -Parent $archivePath) -ne (Resolve-Path -LiteralPath $libs).ProviderPath) {
+            throw "Direct archive is outside the candidate build/libs: $archivePath"
+        }
+        # Move the exact archive before the post-datagen build can overwrite it.
+        $archiveFile = Get-Artifact $archivePath
+        $directJar = Join-Path $directRoot (Split-Path -Leaf $archivePath)
+        [IO.File]::Move($archivePath, $directJar, $false)
+        if ((Get-Sha256 $directJar) -cne $archiveFile.sha256) { throw 'Direct candidate archive changed during staging' }
+        foreach ($other in @(Get-ChildItem -LiteralPath $libs -File -Filter '*.jar')) {
+            [IO.File]::Move($other.FullName, (Join-Path $directRoot $other.Name), $false)
+        }
+        $auditScript = Join-Path (Split-Path -Parent $Verifier) 'verify_neo2612_direct_data.py'
+        $auditLog = Join-Path $directRoot 'data-readback.log'
+        & $python -B $auditScript --jar $directJar --provenance $provenancePath --output $directDataPath *> $auditLog
+        if ($LASTEXITCODE -ne 0) { throw "Direct candidate resource readback failed; see $auditLog" }
+        [ordered]@{ jar = Get-Artifact $directJar; archiveTask = $archive.task; archiveExport = Get-Artifact $directExport
+            unchangedSourceDataSha256 = $sourceBefore
+            data = Get-Artifact $directDataPath; buildLog = Get-Artifact $directLog }
+    }
+}
+
 # --- data generation, hidden, through the owned-runtime session ------------------------------------------------
 $datagenEvidencePath = Join-Path $evidenceRoot 'datagen-evidence.json'
 Invoke-Step 'datagen' {
@@ -768,8 +838,9 @@ $jar = if ($LibraryGate) {
         buildLog = Get-Artifact $buildLog }
     }
 }
-$jarPath = [string]$jar.jar.path
-$jarSha256 = [string]$jar.jar.sha256
+$nativeJar = if ($LibraryGate) { $jar.jar } else { $directBuild.jar }
+$jarPath = [string]$nativeJar.path
+$jarSha256 = [string]$nativeJar.sha256
 
 # --- library linkage against its exact 26.1.2 runtime classpath -------------------------------------------------
 $linkageReport = Join-Path $libraryGateDirectory 'linkage.json'
@@ -870,7 +941,9 @@ Invoke-Step 'acceptance' {
     $log = Join-Path $evidenceRoot 'acceptance-verifier.log'
     $equivalenceArguments = @(if (Test-Path -LiteralPath $equivalencePath -PathType Leaf) { '--datagen-equivalence'; $equivalencePath })
     $libraryArguments = $equivalenceArguments + $(if ($LibraryGate) { @('--library-gate', [string]$jar.export.path, '--linkage', $linkageReport) } else {
-        @('--archive-export', $archiveExport, '--java', (Join-Path $JavaHome 'bin\java.exe')) +
+        @('--archive-export', $archiveExport, '--direct-data', $directDataPath,
+            '--direct-archive-export', [string]$directBuild.archiveExport.path,
+            '--direct-build-log', [string]$directBuild.buildLog.path, '--java', (Join-Path $JavaHome 'bin\java.exe')) +
             @(if ($SourceModule) { '--source-module'; $SourceModule }) +
             @(if ($BaselineArchiveRecord) {
                 $baselineCopy = Join-Path $evidenceRoot 'baseline-route-archive.json'

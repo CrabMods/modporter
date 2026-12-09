@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** The exact variant of a frog in a damage-source loot condition. */
+/** Versioned predicates within native loot-table conditions. */
 internal object Neo2612LootEntityPredicates {
     const val RULE = "neo2612-loot-entity-predicates"
 
@@ -18,9 +18,36 @@ internal object Neo2612LootEntityPredicates {
         is JsonArray -> JsonArray(value.map { migrate(it, where) })
         is JsonObject -> {
             val children = JsonObject(value.mapValues { (_, child) -> migrate(child, where) })
-            if (id(children["condition"]) == "minecraft:damage_source_properties") damageSource(children, where) else children
+            when (id(children["condition"])) {
+                "minecraft:damage_source_properties" -> damageSource(children, where)
+                "minecraft:match_tool" -> matchTool(children, where)
+                else -> children
+            }
         }
         else -> value
+    }
+
+    private fun matchTool(condition: JsonObject, where: String): JsonObject {
+        val item = condition["predicate"] as? JsonObject ?: return condition
+        val enchantments = item["enchantments"] ?: return condition
+        require(enchantments is JsonArray) { "Expected a list of enchantment constraints in $where" }
+        val constraints = JsonArray(enchantments.map { constraint ->
+            require(constraint is JsonObject && constraint.keys.all { it in setOf("enchantment", "levels") }) {
+                "Unrecognized match_tool enchantment constraint in $where: $constraint"
+            }
+            val enchantment = constraint["enchantment"]
+            if (enchantment == null) constraint
+            else JsonObject(constraint - "enchantment" + ("enchantments" to enchantment))
+        })
+        val predicates = item["predicates"] ?: JsonObject(emptyMap())
+        val key = "minecraft:enchantments"
+        require(predicates is JsonObject && predicates["enchantments"] == null &&
+            (predicates[key] == null || predicates[key] == constraints)) {
+            "Conflicting item enchantment predicates in $where"
+        }
+        val modernItem = JsonObject(item - "enchantments" +
+            ("predicates" to JsonObject(predicates + (key to constraints))))
+        return JsonObject(condition + ("predicate" to modernItem))
     }
 
     private fun damageSource(condition: JsonObject, where: String): JsonObject {

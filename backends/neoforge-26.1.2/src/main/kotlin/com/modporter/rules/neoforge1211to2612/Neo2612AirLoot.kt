@@ -10,6 +10,10 @@ import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
 import com.modporter.platforms.neoforge.ResolvedSourceModule
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.nio.file.Path
 
 /** AIR was a valid LootItem in 1.21.1; target Item.CODEC rejects it, so give that entry its own native codec. */
@@ -20,7 +24,7 @@ internal class Neo2612AirLoot(
     private val sourceModules: List<ResolvedSourceModule> = emptyList()
 ) {
     private val modId = Neo2612ModMetadata.modIdOrNull(project)
-    private val pkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.loot"
+    private val pkg = supportPackage(Neo2612Datagen().modId(project))
     private val helper = "$pkg.LegacyAirLootItem"
     private val blockLoot = "net.minecraft.data.loot.BlockLootSubProvider"
     private var used = false
@@ -91,8 +95,43 @@ internal class Neo2612AirLoot(
         val type = context.solveType(name)
         return type.isSolved && type.correspondingDeclaration.qualifiedName == "net.minecraft.world.level.storage.loot.entries.LootItem"
     }
-    fun generated(): Map<Path,String> = if (!used) emptyMap() else mapOf(
-        project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyAirLootItem.java") to
-            requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyAirLootItem.java.template"))
-                .bufferedReader().use { it.readText() }.replace("@PACKAGE@",pkg).replace("@MODID@",requireNotNull(modId)))
+    fun generated(): Map<Path, String> =
+        if (!used) emptyMap() else mapOf(supportSource(project, requireNotNull(modId)))
+
+    companion object {
+        const val RESOURCE_RULE = "neo2612-loot-entry-resource"
+        private fun supportPackage(modId: String) = "com.modporter.generated.$modId.v2612.loot"
+
+        fun supportSource(project: Path, modId: String): Pair<Path, String> {
+            val pkg = supportPackage(modId)
+            val path = project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyAirLootItem.java")
+            val template = requireNotNull(Neo2612AirLoot::class.java.getResourceAsStream(
+                "/rules/neoforge1211to2612/LegacyAirLootItem.java.template"
+            )).bufferedReader().use { it.readText() }
+            return path to template.replace("@PACKAGE@", pkg).replace("@MODID@", modId)
+        }
+
+        /** Keep the entry's selection weight, functions and conditions while switching to the registered codec. */
+        fun migrateResource(table: JsonElement, type: () -> String): JsonElement = when (table) {
+            is JsonArray -> JsonArray(table.map { migrateResource(it, type) })
+            is JsonObject -> JsonObject(table.mapValues { (key, value) ->
+                if (key in setOf("entries", "children") && value is JsonArray) {
+                    JsonArray(value.map { entry ->
+                        val migrated = migrateResource(entry, type)
+                        if (migrated !is JsonObject) migrated else when {
+                            migrated["type"] in setOf(JsonPrimitive("item"), JsonPrimitive("minecraft:item")) &&
+                                migrated["name"] in setOf(JsonPrimitive("air"), JsonPrimitive("minecraft:air")) ->
+                                JsonObject(migrated - "name" + ("type" to JsonPrimitive(type())))
+                            migrated["type"] in setOf(JsonPrimitive("loot_table"), JsonPrimitive("minecraft:loot_table")) &&
+                                migrated["value"] in setOf(JsonPrimitive("empty"), JsonPrimitive("minecraft:empty")) ->
+                                // The removed BuiltInLootTables.EMPTY reference emitted no stacks.
+                                JsonObject(migrated - "value" + ("type" to JsonPrimitive("minecraft:empty")))
+                            else -> migrated
+                        }
+                    })
+                } else migrateResource(value, type)
+            })
+            else -> table
+        }
+    }
 }

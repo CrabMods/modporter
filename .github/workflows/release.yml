@@ -1,44 +1,281 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      release-tag:
+        description: Existing release tag to build and verify
+        type: string
+        required: true
+      verify-published:
+        description: Verify an existing public JAR without rebuilding or publishing
+        type: boolean
+        default: false
+      accepted-ci-run:
+        description: Successful CI run that produced the JAR used for strict acceptance
+        type: string
+        required: false
+      accepted-producer-sha256:
+        description: SHA-256 of the CI JAR used for strict acceptance
+        type: string
+        required: false
 
 permissions:
   contents: read
+env:
+  MODPORTER_RELEASE_TAG: ${{ inputs.release-tag || github.ref_name }}
 
 jobs:
-  build:
-    name: Build and test release
-    uses: ./.github/workflows/ci.yml
+  candidate:
+    name: Bind the strict-tested package to the release tag
+    if: inputs.verify-published != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.release-tag }}
+          persist-credentials: false
+      - name: Verify the accepted CI run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCEPTED_RUN: ${{ inputs.accepted-ci-run }}
+          ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:ACCEPTED_RUN -notmatch '^[1-9][0-9]*$' -or $env:ACCEPTED_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw "Publication requires the CI run and producer SHA-256 used in strict acceptance"
+          }
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the release tag commit" }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:ACCEPTED_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.path -ne '.github/workflows/ci.yml' -or
+              $run.head_sha -cne $commit -or $run.event -ne 'workflow_dispatch' -or $run.conclusion -ne 'success') {
+            throw "The accepted CI run must pass on the exact tagged commit"
+          }
+
+  inputs:
+    name: Prepare verified public archives
+    needs: candidate
+    if: ${{ !cancelled() && (needs.candidate.result == 'success' || inputs.verify-published == true) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact: ${{ steps.lookup.outputs.name }}
+      run-id: ${{ steps.prepare.outputs.run-id }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Find an existing bundle with the same input digests
+        id: lookup
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name=$(python -B -c 'from scripts.standalone_release_inputs import artifact_name; print(artifact_name())')
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts" --method GET -f name="$name" \
+            --jq '[.artifacts[] | select(.expired == false)] | max_by(.created_at) | select(. != null) | [.workflow_run.id, .id] | @tsv'); then
+            if [[ -n "$previous" ]]; then
+              read -r run_id artifact_id <<< "$previous"
+              echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+              echo "artifact-id=$artifact_id" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Restore public archives from a previous run
+        id: restore
+        if: steps.lookup.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.lookup.outputs.artifact-id }}
+          run-id: ${{ steps.lookup.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/modporter-inputs
+
+      - name: Verify restored bytes and download any missing archives
+        id: prepare
+        shell: bash
+        env:
+          RESTORED_RUN_ID: ${{ steps.lookup.outputs.run-id }}
+          RESTORE_OUTCOME: ${{ steps.restore.outcome }}
+        run: |
+          directory="$RUNNER_TEMP/modporter-inputs"
+          if [[ "$RESTORE_OUTCOME" == success ]] && python -B scripts/standalone_release_inputs.py "$directory" --verify-only; then
+            echo "run-id=$RESTORED_RUN_ID" >> "$GITHUB_OUTPUT"
+          else
+            python -B scripts/standalone_release_inputs.py "$directory"
+            echo "run-id=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+            echo "upload=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Share verified archives with both runners and future releases
+        if: steps.prepare.outputs.upload == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.lookup.outputs.name }}
+          path: ${{ runner.temp }}/modporter-inputs/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  standalone:
+    name: Cold standalone verification (${{ matrix.id }})
+    needs: [candidate, inputs]
+    if: ${{ !cancelled() && needs.inputs.result == 'success' && (needs.candidate.result == 'success' || inputs.verify-published == true) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - id: ubuntu
+            os: ubuntu-latest
+          - id: windows
+            os: windows-latest
+    steps:
+      - name: Check out verification code
+        uses: actions/checkout@v7
+
+      - name: Set up public Java toolchains
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+            25
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Download the candidate that will be published
+        if: inputs.verify-published != true
+        uses: actions/download-artifact@v8
+        with:
+          name: modporter-package-ubuntu
+          run-id: ${{ inputs.accepted-ci-run }}
+          github-token: ${{ github.token }}
+          path: dist
+
+      - name: Download the existing public release
+        if: inputs.verify-published == true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:MODPORTER_RELEASE_TAG -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
+            throw "Release tag must have the form vMAJOR.MINOR.PATCH"
+          }
+          $jarName = "modporter-$($Matches.version)-all.jar"
+          $downloadBase = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:MODPORTER_RELEASE_TAG"
+          New-Item -ItemType Directory -Path dist | Out-Null
+          $curl = Get-Command curl -CommandType Application -ErrorAction Stop | Select-Object -First 1
+          foreach ($name in @($jarName, "SHA256SUMS")) {
+            & $curl.Source --fail --silent --show-error --location --retry 2 --max-time 300 `
+              --output (Join-Path dist $name) "$downloadBase/$name"
+            if ($LASTEXITCODE -ne 0) { throw "Public download failed for $name" }
+          }
+
+      - name: Download the verified immutable inputs
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.inputs.outputs.artifact }}
+          run-id: ${{ needs.inputs.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/modporter-inputs
+
+      - name: Verify SDK resolution and both routes from the JAR alone
+        shell: pwsh
+        env:
+          VERIFY_PUBLISHED: ${{ inputs.verify-published }}
+          ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $jars = @(Get-ChildItem "dist/modporter-*-all.jar" -File)
+          if ($jars.Count -ne 1) { throw "Expected one candidate JAR" }
+          if ($env:VERIFY_PUBLISHED -ne "true" -and
+              (Get-FileHash $jars[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:ACCEPTED_SHA256) {
+            throw "CI package differs from the producer used in strict acceptance"
+          }
+          python -B scripts/standalone_release_gate.py `
+            --jar $jars[0].FullName --checksums dist/SHA256SUMS `
+            --inputs-dir (Join-Path $env:RUNNER_TEMP "modporter-inputs") `
+            --work-dir (Join-Path $env:RUNNER_TEMP "modporter-cold") `
+            --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/${{ matrix.id }}.json") `
+            --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64 `
+            --public-central-mirror
+
+      - name: Upload standalone verification receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: standalone-release-${{ matrix.id }}
+          path: ${{ runner.temp }}/standalone-evidence/${{ matrix.id }}.json
+          if-no-files-found: error
+
+      - name: Upload cold verification logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: standalone-logs-${{ matrix.id }}
+          path: ${{ runner.temp }}/modporter-cold/*.log
+          if-no-files-found: ignore
 
   release:
     name: Publish developer preview
-    needs: build
+    needs: [candidate, standalone]
+    if: inputs.verify-published != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.release-tag || github.ref_name }}
 
       - name: Download verified Ubuntu package
         uses: actions/download-artifact@v8
         with:
           name: modporter-package-ubuntu
+          run-id: ${{ inputs.accepted-ci-run }}
+          github-token: ${{ github.token }}
           path: dist
+
+      - name: Download independent verification receipts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: standalone-release-*
+          path: standalone-receipts
+          merge-multiple: true
 
       - name: Validate release inputs
         id: release
         shell: pwsh
+        env:
+          ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
-          if ($env:GITHUB_REF_NAME -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
+          if ($env:MODPORTER_RELEASE_TAG -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
             throw "Release tag must have the form vMAJOR.MINOR.PATCH"
           }
           $version = $Matches.version
@@ -78,9 +315,30 @@ jobs:
 
           $checksumLine = (Get-Content $checksumPath -Raw).Trim()
           $actualHash = (Get-FileHash $jarPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -cne $env:ACCEPTED_SHA256) {
+            throw "Release candidate differs from the producer used in strict acceptance"
+          }
           $expectedLine = "$actualHash  $jarName"
           if ($checksumLine -cne $expectedLine) {
             throw "SHA256SUMS does not match $jarName"
+          }
+
+          foreach ($hostId in @("ubuntu", "windows")) {
+            $receiptPath = Join-Path "standalone-receipts" "$hostId.json"
+            $proof = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+            $routes = @($proof.routes)
+            if (
+              $proof.schema -ne 'modporter-standalone-release-v1' -or
+              $proof.verified -ne $true -or
+              $proof.candidateSha256 -cne $actualHash -or
+              $proof.legacyForgeSdk -ne 'net.minecraftforge:forge:1.20.1-47.1.33' -or
+              $routes.Count -ne 2 -or
+              $routes[0].from -ne 'forge@1.20.1' -or $routes[0].to -ne 'neoforge@1.21.1' -or
+              $routes[1].from -ne 'neoforge@1.21.1' -or $routes[1].to -ne 'neoforge@26.1.2' -or
+              !$routes[0].built.Count -or !$routes[1].built.Count
+            ) {
+              throw "Cold standalone receipt does not verify the published JAR on $hostId"
+            }
           }
 
           "version=$version" >> $env:GITHUB_OUTPUT
@@ -96,10 +354,10 @@ jobs:
           RELEASE_NOTES: ${{ steps.release.outputs.notes_path }}
         run: |
           $ErrorActionPreference = "Stop"
-          gh release create $env:GITHUB_REF_NAME `
+          gh release create $env:MODPORTER_RELEASE_TAG `
             $env:RELEASE_JAR `
             $env:RELEASE_CHECKSUMS `
             --verify-tag `
             --prerelease `
-            --title "ModPorter $env:GITHUB_REF_NAME Developer Preview" `
+            --title "ModPorter $env:MODPORTER_RELEASE_TAG Developer Preview" `
             --notes-file $env:RELEASE_NOTES

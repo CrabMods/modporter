@@ -8,6 +8,19 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class Neo2612LootEntityPredicatesTest {
+    @Test fun `match tool keeps enchantment level and other item constraints`() {
+        val source = Json.parseToJsonElement("""{
+          "condition":"match_tool","predicate":{"items":["minecraft:diamond_pickaxe"],
+            "enchantments":[{"enchantment":"minecraft:silk_touch","levels":{"min":2}}]}
+        }""")
+        val expected = Json.parseToJsonElement("""{
+          "condition":"match_tool","predicate":{"items":["minecraft:diamond_pickaxe"],
+            "predicates":{"minecraft:enchantments":[{"enchantments":"minecraft:silk_touch","levels":{"min":2}}]}}
+        }""")
+        assertEquals(expected, Neo2612LootEntityPredicates.migrate(source, "loot_table/tool.json"))
+        assertEquals(expected, Neo2612LootEntityPredicates.migrate(expected, "loot_table/tool.json"))
+    }
+
     @Test fun `frog variant transport retains the other constraints and is idempotent`() {
         val source = Json.parseToJsonElement("""{
           "condition":"minecraft:damage_source_properties",

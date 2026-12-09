@@ -222,6 +222,7 @@ class Neo2612BuiltinModelLoadersTest {
         val result = Result(updates, geometry.notes(root).map { it.text })
         val pickaxeGui = model(root, result, "item/giant_pickaxe_modporter_gui")
         assertEquals(JsonPrimitive("front"), pickaxeGui["gui_light"])
+        assertEquals(JsonPrimitive("minecraft:missingno"), pickaxeGui["textures"]!!.jsonObject["particle"])
     }
 
     @Test fun `partial and unequal face lights transport via modporter keys when face light mixins are registered`() {

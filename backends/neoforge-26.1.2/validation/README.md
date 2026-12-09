@@ -57,10 +57,16 @@ to a sealed per-candidate acceptance: it derives the expected-content manifest
 from the 1.21.1 input and the pinned original source with
 `scripts/source_registrations.py` (constant item names passed to item
 DeferredRegisters, same-class wrappers or Registrate item chains; anything
-else is refused), runs the candidate's data run hidden in an owned runtime
-session, builds the JAR with the canonical entry on Java 25, writes the exact
-target config (JAR, manifest, required runtime mods from a pinned catalog,
-pristine world), runs the server, gametest and client lanes one at a time in
+else is refused), assembles the exact candidate JAR on Java 25 before a data
+run can overwrite checked-in resources, and inventories its recipe, loot table,
+biome and feature payload. It then runs the data generator hidden in an owned runtime,
+builds the resulting project with the canonical entry, and checks the data
+run against the pinned 1.21.1 baseline where applicable. It verifies that
+the pre-datagen JAR keeps the source resource paths and that the dedicated
+server loads those entries according to NeoForge conditions.
+It writes the exact target
+config using the pre-datagen JAR, manifest, pinned runtime dependencies and
+pristine world, then runs the server, gametest and client lanes one at a time in
 their own owned runtimes (recycling a previous owned runtime only through the
 reviewed recycle-only helper, audited first), and seals the result with
 `scripts/verify_neo2612_acceptance.py`. Evidence stays under

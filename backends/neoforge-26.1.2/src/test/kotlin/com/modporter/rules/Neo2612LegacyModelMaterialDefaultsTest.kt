@@ -44,6 +44,18 @@ class Neo2612LegacyModelMaterialDefaultsTest {
         assertTrue(plan().isEmpty())
     }
 
+    @Test fun `particle-only block model keeps its particle without the removed builtin entity marker`() {
+        val particle = """{"particle":"example:block/planks"}"""
+        val marker = put("assets/example/models/block/chest.json", """{"parent":"minecraft:builtin/entity","textures":$particle}""")
+        val custom = put("assets/example/models/block/custom_chest.json", """{"parent":"builtin/entity","loader":"example:custom","textures":$particle}""")
+        val changes = plan()
+        assertEquals(setOf(marker), changes.keys)
+        assertEquals(Json.parseToJsonElement("""{"textures":$particle}"""), Json.parseToJsonElement(changes.getValue(marker)))
+        assertFalse(custom in changes)
+        marker.writeText(changes.getValue(marker))
+        assertTrue(plan().isEmpty())
+    }
+
     @Test fun `a malformed material object is refused rather than repaired`() {
         put("assets/example/models/block/test.json", """{"parent":"block/cube_all","textures":[]}""")
         assertFailsWith<IllegalArgumentException> { plan() }

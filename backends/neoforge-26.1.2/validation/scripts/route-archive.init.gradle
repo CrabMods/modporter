@@ -54,7 +54,14 @@ def excludedLint = []
 def inheritedExcluded = []
 def requestedInherited = [] as Set
 def archiveProj = null
+def buildWithoutDatagen = false
 gradle.taskGraph.whenReady { graph ->
+    if (buildWithoutDatagen) {
+        def dataTasks = graph.allTasks.findAll { it.name ==~ /(?i)run.*data.*/ }
+        if (!dataTasks.isEmpty()) {
+            throw new GradleException("Direct candidate build includes data generation: ${dataTasks*.path.join(', ')}")
+        }
+    }
     def closure = [] as Set
     if (archiveProj != null) {
         def seeds = [archiveProj.tasks.findByName('assemble'), archiveProj.tasks.findByName('jar'),
@@ -96,6 +103,7 @@ gradle.taskGraph.whenReady { graph ->
     inheritedExcluded.sort { it.path }
 }
 gradle.projectsEvaluated { g ->
+    buildWithoutDatagen = g.rootProject.providers.gradleProperty('modporterBuildWithoutDatagen').getOrElse('false') == 'true'
     def rawInherited = g.rootProject.providers.gradleProperty('modporterInheritedExcludedTasks').getOrElse('')
     rawInherited.split(',').collect { it.trim() }.findAll { !it.isEmpty() }.each { requestedInherited << it }
     g.rootProject.allprojects { project ->
@@ -119,7 +127,10 @@ gradle.projectsEvaluated { g ->
     archiveProj = p
     p.tasks.register('modporterRouteArchive') { task ->
         // The archive task itself as well: not every Shadow version wires shadowJar into assemble.
-        dependsOn(p.tasks.named('assemble'), p.tasks.named(p.tasks.findByName('shadowJar') != null ? 'shadowJar' : 'jar'))
+        if (!buildWithoutDatagen) {
+            dependsOn(p.tasks.named('assemble'))
+        }
+        dependsOn(p.tasks.named(p.tasks.findByName('shadowJar') != null ? 'shadowJar' : 'jar'))
         doLast {
             def digest = { File file ->
                 def md = java.security.MessageDigest.getInstance('SHA-256')
@@ -262,6 +273,7 @@ gradle.projectsEvaluated { g ->
             def archive = archiveTask.archiveFile.get().asFile.canonicalFile
             def record = [schema: 'modporter.route-archive.v1', project: p.path, projectDir: p.projectDir.canonicalPath,
                           archiveTask: archiveTask.path, archive: [path: archive.path, sha256: digest(archive)],
+                          buildWithoutDatagen: buildWithoutDatagen,
                           manifest: archiveTask.manifest.effectiveManifest.attributes.collectEntries { k, v ->
                               // Gradle serializes a Provider's value, not Provider.toString()'s task/property description.
                               def resolved = v instanceof org.gradle.api.provider.Provider ? v.getOrNull() : v

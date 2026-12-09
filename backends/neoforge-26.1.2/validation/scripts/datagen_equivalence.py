@@ -366,13 +366,21 @@ def kind_of(relative):
     return None
 
 
-def scan(root):
+def scan(root, legacy_recipe_paths=False):
     files = {}
     for path in sorted(Path(root).rglob('*.json')):
         relative = path.relative_to(root).as_posix()
         if '.cache' in relative.split('/'):
             continue
+        parts = relative.split('/')
+        if legacy_recipe_paths and len(parts) >= 4 and parts[0] == 'data' and parts[2] == 'recipes':
+            # The signed source baseline contains the original custom provider's output path.
+            # Compare its recipe payload with the target provider's corrected singular directory.
+            parts[2] = 'recipe'
+            relative = '/'.join(parts)
         if kind_of(relative):
+            if relative in files:
+                raise ValueError(f'Data baseline contains two sources for {relative}')
             files[relative] = path
     return files
 
@@ -509,7 +517,7 @@ def trim_pattern_contract(roots, pinned):
 
 def run(baseline_record, candidate_root, input_digest=None, project=None, air_template=None, input_root=None, trim_patterns_file=None):
     record, root = verify_baseline(baseline_record, input_digest)
-    baseline_files, candidate_files = scan(root), scan(candidate_root)
+    baseline_files, candidate_files = scan(root, legacy_recipe_paths=True), scan(candidate_root)
     carried, carried_record, air_type, contracts = {}, None, None, []
     if project is not None:
         project = Path(project).resolve()

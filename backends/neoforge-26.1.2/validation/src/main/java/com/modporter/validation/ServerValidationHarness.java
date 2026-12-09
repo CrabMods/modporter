@@ -60,12 +60,13 @@ public final class ServerValidationHarness {
             }
             ledger.start("target-jar-origin", ticks);
             targetEvidence = ExactJarVerifier.verify(config);
+            var dataReadback = NativeDataReadback.verify(event.getServer(), config);
             ledger.pass(
                 ticks,
                 true,
                 List.of(ReceiptSupport.artifact(
-                    config.expectedJarPath())),
-                Map.of("modListOwningFileMatched", true)
+                    config.expectedJarPath()), dataReadback),
+                Map.of("modListOwningFileMatched", true, "nativeDataReadback", dataReadback)
             );
             ExactJarValidationMod.LOGGER.info(
                 "[ExactJarValidation] PASS target-jar-origin");

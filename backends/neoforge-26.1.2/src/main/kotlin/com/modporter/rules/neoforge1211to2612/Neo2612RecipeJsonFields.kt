@@ -4,12 +4,19 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.EnumDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import java.nio.file.Path
+import java.util.Locale
 import kotlin.io.path.readText
 import kotlin.io.path.isRegularFile
 
@@ -28,14 +35,15 @@ import kotlin.io.path.isRegularFile
  * code decodes to the same ingredient.
  */
 internal class Neo2612RecipeJsonFields(private val project: Path) {
-    data class Contract(val single: List<String>, val list: List<String>, val legacyIngredients: Boolean = false,
+    data class Contract(val single: List<String>, val list: List<String>, val legacyIngredientFields: Set<String> = emptySet(),
                         val stacks: List<String> = emptyList(), val stackLists: List<String> = emptyList(),
-                        val map: List<String> = emptyList())
+                        val map: List<String> = emptyList(), val mixedLists: Map<String, Set<String>> = emptyMap())
 
     /** Recipe type id -> ingredient keys. */
     val contracts = linkedMapOf<String, Contract>()
     /** Project recipe type ids whose serializer shape binds no ingredient keys, with the reason. */
     val unbound = linkedMapOf<String, String>()
+    val blockTagIngredients: Set<String> by lazy { bindBlockTagIngredients() }
 
     private val units: List<CompilationUnit>
     private val types: Map<String, ClassOrInterfaceDeclaration>
@@ -186,6 +194,129 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
             }
             unbound[id] = "serializer is not constructed from one recipe class literal"
         }
+        bindEnumSerializers(registers)
+    }
+
+    /** An enum whose constructors register their supplier under the lowercased entry name. */
+    private fun bindEnumSerializers(registers: Map<String, String>) {
+        for (unit in units) for (owner in unit.findAll(EnumDeclaration::class.java)) {
+            val namespaces = owner.constructors.flatMap { constructor ->
+                val supplier = constructor.parameters.firstOrNull() ?: return@flatMap emptyList()
+                if (!supplier.type.asString().contains("Supplier<RecipeSerializer<")) return@flatMap emptyList()
+                constructor.body.findAll(MethodCallExpr::class.java).mapNotNull { register ->
+                    val namespace = registers[register.scope.orElse(null)?.toString()] ?: return@mapNotNull null
+                    if (register.nameAsString != "register" || register.arguments.size != 2 ||
+                        (register.getArgument(1) as? NameExpr)?.nameAsString != supplier.nameAsString) return@mapNotNull null
+                    val name = register.getArgument(0) as? NameExpr ?: return@mapNotNull null
+                    val initializer = constructor.body.findAll(VariableDeclarator::class.java)
+                        .singleOrNull { it.nameAsString == name.nameAsString }?.initializer?.orElse(null) as? MethodCallExpr
+                        ?: return@mapNotNull null
+                    val lang = "net.createmod.catnip.api.lang.Lang"
+                    if (initializer.nameAsString == "asId" && initializer.arguments.singleOrNull()?.toString() == "name()" &&
+                        initializer.scope.orElse(null)?.let { it.toString() == lang || isType(it, lang) } == true) namespace else null
+                }
+            }.distinct()
+            val namespace = namespaces.singleOrNull() ?: continue
+            val factoryConstructors = owner.constructors.mapNotNull { constructor ->
+                val param = constructor.parameters.singleOrNull() ?: return@mapNotNull null
+                val delegation = constructor.body.statements.singleOrNull() as? ExplicitConstructorInvocationStmt ?: return@mapNotNull null
+                val serializer = delegation.arguments.singleOrNull()?.takeIf { delegation.isThis }?.let(::suppliedSerializer)
+                    ?: return@mapNotNull null
+                if ((serializer.arguments.singleOrNull() as? NameExpr)?.nameAsString != param.nameAsString) return@mapNotNull null
+                resolveType(unit, owner, serializer.type.nameWithScope)?.let(::mixedIngredientContract)
+            }.distinct()
+            val mixed = factoryConstructors.singleOrNull()
+            for (entry in owner.entries) {
+                if (!entry.nameAsString.matches(Regex("[A-Z][A-Z0-9_]*"))) continue
+                val argument = entry.arguments.firstOrNull() ?: continue
+                val contract = when (argument) {
+                    is LambdaExpr -> suppliedSerializer(argument)?.let { creation ->
+                        resolveType(unit, owner, creation.type.nameWithScope)?.let(::codecContract) as? Contract
+                    }
+                    is MethodReferenceExpr -> mixed?.takeIf { argument.identifier == "new" &&
+                        resolveType(unit, owner, argument.scope.toString()) != null }
+                    else -> null
+                } ?: continue
+                val id = "$namespace:${entry.nameAsString.lowercase(Locale.ROOT)}"
+                require(contracts.putIfAbsent(id, contract)?.let { it == contract } != false) {
+                    "Conflicting JSON serializer contracts for $id"
+                }
+            }
+        }
+    }
+
+    private fun suppliedSerializer(argument: Expression): ObjectCreationExpr? {
+        val lambda = argument as? LambdaExpr ?: return null
+        if (lambda.parameters.isNotEmpty()) return null
+        val body = (lambda.body as? ExpressionStmt)?.expression ?: return null
+        return body as? ObjectCreationExpr ?: (body as? MethodCallExpr)?.takeIf {
+            it.arguments.isEmpty() && it.nameAsString.matches(Regex("modporterNativeSerializer\\d*"))
+        }?.scope?.orElse(null) as? ObjectCreationExpr
+    }
+
+    /** Prove that the generated ingredient bridge still forwards the source block tag as its only data field. */
+    private fun bindBlockTagIngredients(): Set<String> = buildSet {
+        val mod = Neo2612ModMetadata.modIdOrNull(project) ?: return@buildSet
+        for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "register" || call.arguments.size != 3 ||
+                call.getArgument(0).toString() != "net.neoforged.neoforge.registries.NeoForgeRegistries.Keys.INGREDIENT_TYPES") continue
+            val name = call.getArgument(1) as? MethodCallExpr ?: continue
+            val path = (name.arguments.singleOrNull() as? StringLiteralExpr)?.asString() ?: continue
+            val factory = name.scope.orElse(null)?.let { resolveType(unit, call, it.toString()) } ?: continue
+            val resource = factory.getMethodsByName(name.nameAsString).singleOrNull { it.isStatic && it.parameters.size == 1 } ?: continue
+            val returned = (resource.body.orElse(null)?.statements?.singleOrNull()
+                as? com.github.javaparser.ast.stmt.ReturnStmt)?.expression?.orElse(null) as? MethodCallExpr ?: continue
+            if (returned.nameAsString != "fromNamespaceAndPath" || returned.arguments.size != 2 ||
+                returned.scope.orElse(null)?.let { isType(it, "net.minecraft.resources.Identifier") } != true ||
+                constant(returned.getArgument(0)) != mod || returned.getArgument(1).toString() != resource.getParameter(0).nameAsString) continue
+            val supplier = call.getArgument(2) as? LambdaExpr ?: continue
+            val field = (supplier.body as? ExpressionStmt)?.expression as? FieldAccessExpr ?: continue
+            if (supplier.parameters.isNotEmpty() || field.nameAsString != "modporterIngredientType") continue
+            val ingredient = resolveType(unit, call, field.scope.toString()) ?: continue
+            if (ingredient.fields.none { it.variables.any { variable -> variable.nameAsString == field.nameAsString } }) continue
+            val serializer = ingredient.members.filterIsInstance<ClassOrInterfaceDeclaration>().singleOrNull { it.nameAsString == "Serializer" } ?: continue
+            val parser = serializer.getMethodsByName("parse").singleOrNull {
+                it.parameters.size == 1 && it.getParameter(0).type.asString() == "JsonObject"
+            } ?: continue
+            val lookups = parser.findAll(MethodCallExpr::class.java).filter { it.nameAsString.startsWith("getAs") }
+            val lookup = lookups.singleOrNull() ?: continue
+            if (lookup.nameAsString == "getAsString" && lookup.arguments.size == 2 &&
+                lookup.getArgument(0).toString() == parser.getParameter(0).nameAsString &&
+                (lookup.getArgument(1) as? StringLiteralExpr)?.asString() == "tag" &&
+                parser.findAll(MethodCallExpr::class.java).any { it.nameAsString == "create" &&
+                    it.scope.orElse(null)?.toString() == "TagKey" && it.arguments.firstOrNull()?.toString() == "Registries.BLOCK" }) {
+                add("$mod:$path")
+            }
+        }
+    }
+
+    /** A mixed JSON array whose alternate arm proves exactly which object keys belong to a fluid. */
+    private fun mixedIngredientContract(serializer: ClassOrInterfaceDeclaration): Contract? {
+        val bridge = emptyBridge ?: return null
+        val unit = serializer.findCompilationUnit().orElseThrow()
+        for (loop in serializer.findAll(ForEachStmt::class.java)) {
+            val iterable = loop.iterable as? MethodCallExpr ?: continue
+            val field = (iterable.arguments.getOrNull(1) as? StringLiteralExpr)?.asString() ?: continue
+            if (iterable.nameAsString != "getAsJsonArray" || iterable.arguments.size != 2 ||
+                iterable.scope.orElse(null)?.let { isType(it, "net.minecraft.util.GsonHelper") } != true) continue
+            val item = loop.variable.variables.singleOrNull()?.nameAsString ?: continue
+            val body = if (loop.body.isBlockStmt) loop.body.asBlockStmt().statements.singleOrNull() else loop.body
+            val branch = body as? IfStmt ?: continue
+            val fluid = branch.condition as? MethodCallExpr ?: continue
+            if (fluid.arguments.singleOrNull()?.toString() != item) continue
+            val fluidType = fluid.scope.orElse(null)?.let { resolveType(unit, serializer, it.toString()) } ?: continue
+            val discriminator = fluidType.getMethodsByName(fluid.nameAsString).singleOrNull { it.isStatic && it.parameters.size == 1 } ?: continue
+            val keys = discriminator.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "has" }.mapNotNull {
+                (it.arguments.singleOrNull() as? StringLiteralExpr)?.asString()
+            }.toSet()
+            if (keys != setOf("fluid", "fluidTag")) continue
+            if (branch.elseStmt.orElse(null)?.findAll(MethodCallExpr::class.java)?.singleOrNull {
+                it.nameAsString == "parse" && it.arguments.size == 2 && jsonOps(it.getArgument(0)) &&
+                    it.getArgument(1).toString() == item && it.scope.orElse(null)?.toString() == "$bridge.CODEC_NONEMPTY"
+            } == null) continue
+            return Contract(emptyList(), emptyList(), mixedLists = mapOf(field to keys))
+        }
+        return null
     }
 
     /** Codec contract of a 0-arg `RecipeSerializer` using `RecordCodecBuilder.mapCodec(...)`, or failure reason. */
@@ -217,7 +348,7 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
         val stacks = mutableListOf<String>()
         val stackLists = mutableListOf<String>()
         val maps = mutableListOf<String>()
-        var legacyIngredients = false
+        val legacyIngredientFields = linkedSetOf<String>()
         val singleIngredientBases = setOf(
             "Ingredient.CODEC", "Ingredient.CODEC_NONEMPTY",
             "$INGREDIENT.CODEC", "$INGREDIENT.CODEC_NONEMPTY"
@@ -228,6 +359,12 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
         for (group in groups) for (entry in group.arguments) {
             val codecExpr = (entry as? MethodCallExpr)?.takeIf { it.nameAsString == "forGetter" && it.arguments.size == 1 }
                 ?.scope?.orElse(null) ?: entry
+            if (codecExpr is FieldAccessExpr && codecExpr.nameAsString == "MAP_CODEC" &&
+                isType(codecExpr.scope, "net.minecraft.world.item.crafting.ShapedRecipe")) {
+                maps += "key"
+                stacks += "result"
+                continue
+            }
             if (codecExpr.toString() in setOf("ShapedRecipePattern.MAP_CODEC", "net.minecraft.world.item.crafting.ShapedRecipePattern.MAP_CODEC")) {
                 maps += "key"
                 continue
@@ -247,17 +384,17 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
                     base in singleIngredientBases -> singles += key
                     base in emptyIngredientBases -> {
                         singles += key
-                        legacyIngredients = true
+                        legacyIngredientFields += key
                     }
                     mapValue != null && mapValue in singleIngredientBases -> maps += key
                     mapValue != null && mapValue in emptyIngredientBases -> {
                         maps += key
-                        legacyIngredients = true
+                        legacyIngredientFields += key
                     }
                     (base.endsWith(".listOf()") || base.startsWith("NonNullList.codecOf(") || base.startsWith("net.minecraft.core.NonNullList.codecOf(")) &&
                         emptyBridge != null && base.contains("$emptyBridge.CODEC") -> {
                         lists += key
-                        legacyIngredients = true
+                        legacyIngredientFields += key
                     }
                     (base.endsWith(".listOf()") || base.startsWith("NonNullList.codecOf(") || base.startsWith("net.minecraft.core.NonNullList.codecOf(")) &&
                         standaloneIngredientCodec.containsMatchIn(base) -> lists += key
@@ -269,7 +406,7 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
                 return "unrecognized Ingredient codec entry $codecExpr"
             }
         }
-        return Contract(singles, lists, legacyIngredients, stacks, stackLists, maps)
+        return Contract(singles, lists, legacyIngredientFields, stacks, stackLists, maps)
     }
 
     /** A nested serializer can return a single static codec field of its enclosing recipe class. */
@@ -364,7 +501,7 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
             }
             current = current.extendedTypes.singleOrNull()?.let { types[it.nameAsString] }
         }
-        return Contract(singles, lists, legacyIngredients, stacks, stackLists)
+        return Contract(singles, lists, if (legacyIngredients) (singles + lists).toSet() else emptySet(), stacks, stackLists)
     }
 
     /** A type name that holds item ingredients: Ingredient itself or a generic/array over it. */

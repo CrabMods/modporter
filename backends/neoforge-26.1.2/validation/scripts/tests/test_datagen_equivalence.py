@@ -40,6 +40,15 @@ class DatagenEquivalenceTests(unittest.TestCase):
     loot = {'type': 'minecraft:block', 'pools': [{'bonus_rolls': 0.0, 'rolls': 1.0, 'entries': [
         {'type': 'minecraft:item', 'name': 'minecraft:diamond'}]}], 'random_sequence': 'testmod:blocks/testblock'}
 
+    def test_source_provider_plural_path_must_become_a_target_recipe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            record = self.baseline(root / 'b', {'data/testmod/recipes/manual/a.json': self.smelting_1211})
+            self.tree(root / 'c', {'data/testmod/recipe/manual/a.json': self.smelting_2612})
+            report = equivalence.run(record, root / 'c')
+            self.assertTrue(report['passed'], report['findings'])
+            self.assertEqual(report['comparedCount'], 1)
+
     def test_platform_rules_make_equal_data_equal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

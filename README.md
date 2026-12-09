@@ -7,7 +7,7 @@ isolated versioned AST rules, Gradle toolchain rewrites, and resource/datagen
 transports convert projects across explicit routes so developers can focus on
 mod-specific behavior and testing.
 
-**[Download v0.5.1](https://github.com/CrabMods/modporter/releases/tag/v0.5.1)** ·
+**[Download v0.5.3](https://github.com/CrabMods/modporter/releases/tag/v0.5.3)** ·
 **[Interactive Showcase](https://crabmods.github.io/modporter/)** ·
 **[0.5.1 Benchmark JSON](docs/strict-0.5.1.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
@@ -26,22 +26,30 @@ ConstructionWand.*
 
 ## Quick Start
 
-### 1. Download & Verify `v0.5.1`
+### 1. Download & Verify `v0.5.3`
 
 *(Running the ModPorter CLI requires Java 17+.)*
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.1/modporter-0.5.1-all.jar
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.1/SHA256SUMS
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.3/modporter-0.5.3-all.jar
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.3/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
 ### 2. Migrate `Forge 1.20.1 -> NeoForge 1.21.1` (Java 21)
 
+On this route the packaged CLI uses a checksum-pinned Gradle bootstrap and an
+embedded dependency resolver. It resolves the Minecraft and loader SDKs from
+the upstream Gradle repositories. A ModPorter checkout and pre-existing Gradle
+cache are optional. Network access is needed for dependencies that are missing
+locally. Set `MODPORTER_JAVA_21_HOME` if the Java 21 installation is not the Java
+used to launch the CLI. Keep any additional Java toolchains required by the
+input project's build available to Gradle.
+
 ```sh
-java -jar modporter-0.5.1-all.jar inspect --src ./my-forge-mod
-java -jar modporter-0.5.1-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
-java -jar modporter-0.5.1-all.jar port \
+java -jar modporter-0.5.3-all.jar inspect --src ./my-forge-mod
+java -jar modporter-0.5.3-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
+java -jar modporter-0.5.3-all.jar port \
   --src ./my-forge-mod \
   --out ./my-neoforge-1.21.1 \
   --from forge@1.20.1 \
@@ -53,7 +61,7 @@ java -jar modporter-0.5.1-all.jar port \
 
 ```sh
 export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
-java -jar modporter-0.5.1-all.jar port \
+java -jar modporter-0.5.3-all.jar port \
   --src ./my-neoforge-1.21.1 \
   --out ./my-neoforge-26.1.2 \
   --from neoforge@1.21.1 \
@@ -82,6 +90,12 @@ npx skills add CrabMods/modporter
   download the converted project artifact.
 
 ## `v0.5.1` Strict Benchmark Matrix (11 / 11 Real-World Mods)
+
+Starting with [v0.5.3](docs/releases/0.5.3.md), the NeoForge 26.1.2 gate
+checks and runs the JAR built from the direct migration output before
+datagen. The server receipt records the load result for each packaged
+recipe, loot table, biome and configured or placed feature under its
+NeoForge conditions.
 
 | Mod | Pinned Source Input | `1.20.1 -> 1.21.1` | `1.21.1 -> 26.1.2` Exact-JAR Lanes | Highlighted Verification |
 | --- | --- | --- | --- | --- |

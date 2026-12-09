@@ -19,3 +19,8 @@ When a fix is ready, regenerate affected research ports from the tool rather
 than accumulating independent handwritten behavior patches in each example.
 Human source review and mod-specific playtesting remain part of preparing a
 candidate for wider distribution.
+
+For a release, dispatch CI on the candidate commit and use its Ubuntu JAR for
+the strict benchmark. Tag the accepted commit and dispatch Release with the
+CI run ID and the JAR's strict-verified SHA-256. Both standalone lanes verify
+that package before it is published.

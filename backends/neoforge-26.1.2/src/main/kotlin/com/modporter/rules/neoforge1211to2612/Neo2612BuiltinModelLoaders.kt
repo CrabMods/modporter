@@ -325,6 +325,15 @@ class Neo2612BuiltinModelLoaders {
                 note(project, "$where: the ground model ($what) takes 1.21.1's item particle $particle (26.1.2 reads item particles from the ground context's model)" +
                     if (particle == missing) "; 1.21.1 set no particle on the outer or base chain, so its item particles drew the missing texture" else "")
             }
+            // This inline cuboid becomes a standalone target model. The target baker
+            // asks for its particle even in display contexts that never spawn one.
+            if ("parent" !in model && "elements" in model && !ground &&
+                (result["textures"] as? JsonObject)?.containsKey("particle") != true
+            ) {
+                result = JsonObject(result + ("textures" to JsonObject(
+                    (result["textures"] as? JsonObject).orEmpty() + ("particle" to JsonPrimitive(missing))
+                )))
+            }
             return result
         }
         files[id] = adjusted(base, baseChain, "gui" !in perspectives, "ground" !in perspectives, "base")

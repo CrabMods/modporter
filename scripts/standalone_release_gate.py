@@ -1,0 +1,171 @@
+"""Fail-closed smoke for the exact JAR shipped by the release workflow."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import zipfile
+from standalone_release_inputs import (
+    FIXTURE_ARCHIVE,
+    FIXTURE_REVISION,
+    fetch_archive,
+    sha256,
+    stage_gradle_archives,
+    verify_archive,
+)
+
+ROUTES = (
+    ("forge@1.20.1", "neoforge@1.21.1", "port-1211", "21"),
+    ("neoforge@1.21.1", "neoforge@26.1.2", "port-2612", "25"),
+)
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def java(home, major):
+    home = home.resolve(strict=True)
+    release = (home / "release").read_text(encoding="utf-8").splitlines()
+    version = next(line.split("=", 1)[1].strip('"') for line in release
+                   if line.startswith("JAVA_VERSION="))
+    require(version.split(".", 1)[0] == major, f"Expected Java {major} at {home}, found {version}")
+    return (home / "bin" / ("java.exe" if os.name == "nt" else "java")).resolve(strict=True)
+
+
+def run(command, *, cwd, env, log, timeout=2100):
+    print(f"Running {log.stem} in {cwd}", flush=True)
+    with log.open("wb") as output:
+        subprocess.run([str(part) for part in command], cwd=cwd, env=env,
+                       stdout=output, stderr=subprocess.STDOUT, check=True, timeout=timeout)
+
+
+def extract_fixture(work, archive):
+    verify_archive(archive, FIXTURE_ARCHIVE)
+    with zipfile.ZipFile(archive) as container:
+        for member in container.infolist():
+            target = (work / member.filename).resolve()
+            require(target.is_relative_to(work), f"Unexpected archive member: {member.filename}")
+        container.extractall(work)
+    fixture = work / f"ConstructionWand-{FIXTURE_REVISION}"
+    require((fixture / "gradle.properties").is_file(), "Expected pinned ConstructionWand build input")
+    return fixture
+
+
+def cold_environment(work, homes):
+    removed = {"GRADLE_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
+               "_JAVA_OPTIONS", "CLASSPATH", "GRADLE_RO_DEP_CACHE"}
+    env = {name: value for name, value in os.environ.items()
+           if not name.startswith(("MODPORTER_", "SHOWCASE_")) and name not in removed}
+    env.update({
+        "GRADLE_USER_HOME": str(work / "gradle-user"),
+        "JAVA_HOME": str(homes["21"]),
+        "MODPORTER_JAVA_21_HOME": str(homes["21"]),
+        "MODPORTER_JAVA_25_HOME": str(homes["25"]),
+    })
+    return env
+
+
+def configure_java_toolchains(gradle_home, env, homes):
+    toolchains = {f"MODPORTER_GATE_JAVA_{major}_HOME": str(path) for major, path in homes.items()}
+    env.update(toolchains)
+    (gradle_home / "gradle.properties").write_text(
+        f"org.gradle.java.installations.fromEnv={','.join(toolchains)}\n"
+        "org.gradle.java.installations.auto-detect=false\n"
+        "org.gradle.java.installations.auto-download=false\n",
+        encoding="ascii",
+    )
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jar",type=Path,required=True)
+    parser.add_argument("--checksums",type=Path,required=True)
+    parser.add_argument("--inputs-dir", type=Path, help="Verified public archives to reuse")
+    parser.add_argument("--public-central-mirror", action="store_true",
+                        help="Use the public Maven Central mirror in the fresh Gradle home")
+    parser.add_argument("--work-dir",type=Path,required=True)
+    parser.add_argument("--receipt",type=Path,required=True)
+    parser.add_argument("--java-17",type=Path,required=True)
+    parser.add_argument("--java-21",type=Path,required=True)
+    parser.add_argument("--java-25",type=Path,required=True)
+    args=parser.parse_args()
+    work=args.work_dir.resolve()
+    require(not work.exists(), f"Cold workspace already exists: {work}")
+    work.mkdir(parents=True)
+    require(not args.receipt.exists(), "Refusing to overwrite a standalone verification receipt")
+    published=args.jar.resolve(strict=True)
+    original_sha=sha256(published)
+    require(args.checksums.read_text(encoding="ascii").split()==[original_sha,published.name],
+            "Packaged release bytes do not match SHA256SUMS")
+    consumer=work/"consumer"
+    consumer.mkdir()
+    jar=shutil.copy2(published,consumer/published.name)
+    homes={"17":args.java_17.resolve(),"21":args.java_21.resolve(),"25":args.java_25.resolve()}
+    hosts={major:java(home,major) for major,home in homes.items()}
+    env=cold_environment(work,homes)
+    gradle_home = Path(env["GRADLE_USER_HOME"])
+    gradle_home.mkdir()
+    configure_java_toolchains(gradle_home, env, homes)
+    if args.inputs_dir is None:
+        fixture_archive = work / FIXTURE_ARCHIVE
+        fetch_archive(work, FIXTURE_ARCHIVE)
+    else:
+        fixture_archive = args.inputs_dir / FIXTURE_ARCHIVE
+        stage_gradle_archives(args.inputs_dir, gradle_home)
+    if args.public_central_mirror:
+        init = gradle_home / "init.d" / "public-central-mirror.gradle"
+        init.parent.mkdir(parents=True)
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "gradle/ci-central-mirror.init.gradle", init)
+    isolated_java_home=work/"java-user"
+    isolated_java_home.mkdir()
+    user_option=f"-Duser.home={isolated_java_home}"
+    env["JAVA_TOOL_OPTIONS"]=f'"{user_option}"'
+    probe=Path(__file__).resolve().with_name("StandaloneLegacySdkProbe.java")
+    probe_dir=work/"sdk-probe"
+    run([hosts["21"], "-classpath", jar, probe, probe_dir], cwd=consumer, env=env, log=work/"legacy-sdk.log")
+    graph=json.loads((probe_dir/"source-sdk.json").read_text(encoding="utf-8"))
+    require(graph["phase"]=="source" and graph["schema"]=="modporter-legacy-plant-resolved-graph-v1",
+            "Packaged resolver did not produce the Forge SDK graph")
+    require(graph["platformIdentity"]["resolvedLoaderCoordinate"]=="net.minecraftforge:forge:1.20.1-47.1.33",
+            "Packaged resolver produced the wrong Forge SDK coordinate")
+    require(not graph["unresolved"], "Packaged resolver graph has unresolved dependencies")
+
+    source=extract_fixture(work, fixture_archive)
+    results=[]
+    for start,end,name,major in ROUTES:
+        out=work/name
+        report=work/(name+".md")
+        options=["--experimental"] if major=="25" else []
+        run([hosts[major], "-jar", jar, "port", "--src", source, "--out", out,
+             "--from", start, "--to", end, "--report", report, *options],
+            cwd=consumer, env={**env,"JAVA_HOME":str(homes[major])}, log=work/(name+"-cli.log"))
+        text=report.read_text(encoding="utf-8")
+        require("**Total errors**: 0" in text and "**Total skipped**: 0" in text,
+                f"Migration report did not record a clean {start} -> {end} conversion")
+        wrapper=(out/"gradle/wrapper/gradle-wrapper.jar").resolve(strict=True)
+        run([hosts[major], "-classpath", wrapper, "org.gradle.wrapper.GradleWrapperMain",
+             "jar", "--no-daemon", "--console=plain", "--max-workers=3"],
+            cwd=out, env={**env,"JAVA_HOME":str(homes[major])}, log=work/(name+"-build.log"))
+        binaries=list((out/"build/libs").glob("*.jar"))
+        require(binaries, f"No candidate JAR after building {end}")
+        results.append({"from":start,"to":end,"reportSha256":sha256(report),
+                        "built":[{"name":f.name,"sha256":sha256(f)} for f in sorted(binaries)]})
+        source=out
+    require(sha256(Path(jar))==original_sha and sha256(published)==original_sha,
+            "Release JAR bytes changed during the smoke")
+    args.receipt.parent.mkdir(parents=True, exist_ok=True)
+    with args.receipt.open("x",encoding="utf-8") as file:
+        json.dump({"schema":"modporter-standalone-release-v1","verified":True,
+                   "candidateSha256":original_sha,"fixtureRevision":FIXTURE_REVISION,
+                   "publicCentralMirror":args.public_central_mirror,
+                   "legacyForgeSdk":graph["platformIdentity"]["resolvedLoaderCoordinate"],
+                   "routes":results},file,indent=2)
+    print("Standalone cold release gate passed for",original_sha,flush=True)
+
+
+if __name__=="__main__":
+    main()

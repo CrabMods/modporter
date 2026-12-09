@@ -207,7 +207,7 @@ class Neo2612EmptyIngredientsTest {
         val helper = put(project, "src/main/java/com/modporter/generated/example/v2612/recipes/LegacyEmptyIngredient.java", template)
         helper.writeText(template)
         val fields = Neo2612RecipeJsonFields(project)
-        assertEquals(Neo2612RecipeJsonFields.Contract(listOf("input"), emptyList(), legacyIngredients = true), fields.contracts["example:cooking"])
+        assertEquals(Neo2612RecipeJsonFields.Contract(listOf("input"), emptyList(), legacyIngredientFields = setOf("input")), fields.contracts["example:cooking"])
         val recipe = Json.parseToJsonElement("""{"type":"example:cooking","input":{"item":"minecraft:stone"}}""").jsonObject
         assertEquals(recipe["input"], Neo2612RecipeData.migrate(recipe, "recipe.json", fields)!!["input"])
         helper.appendText("\n// changed implementation\n")
