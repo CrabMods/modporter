@@ -78,6 +78,56 @@ class Neo2612GeckoLibRenderersTest {
     }
 
     @Test
+    fun `legacy render offsets are captured per entity render state`() {
+        val api = root.resolve("api").createDirectories()
+        write(api.resolve("net/minecraft/world/phys/Vec3.java"), """
+            package net.minecraft.world.phys;
+            public class Vec3 { public static final Vec3 ZERO = new Vec3(); }
+        """)
+        write(api.resolve("net/minecraft/client/renderer/entity/EntityRenderer.java"), """
+            package net.minecraft.client.renderer.entity;
+            import net.minecraft.world.phys.Vec3;
+            public class EntityRenderer<T> {
+                public Vec3 getRenderOffset(T value, float tick) { return Vec3.ZERO; }
+            }
+        """)
+        write(api.resolve("software/bernie/geckolib/renderer/GeoEntityRenderer.java"), """
+            package software.bernie.geckolib.renderer;
+            import net.minecraft.client.renderer.entity.EntityRenderer;
+            public class GeoEntityRenderer<T> extends EntityRenderer<T> {}
+        """)
+        val solver = CombinedTypeSolver(ReflectionTypeSolver(), JavaParserTypeSolver(api))
+        val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver)))
+        val unit = parser.parse("""
+            package example;
+            import software.bernie.geckolib.renderer.GeoEntityRenderer;
+            import net.minecraft.world.phys.Vec3;
+            class Fish { boolean swimming() { return true; } }
+            class Renderer<T extends Fish> extends GeoEntityRenderer<T> {
+                static final Vec3 SWIMMING_OFFSET = new Vec3();
+                @Override public Vec3 getRenderOffset(T value, float tick) {
+                    if (value.swimming()) return SWIMMING_OFFSET;
+                    return super.getRenderOffset(value, tick);
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        LexicalPreservingPrinter.setup(unit)
+        Neo2612GeckoLibRenderers.plan(unit).forEach { it() }
+        val rewritten = parser.parse(LexicalPreservingPrinter.print(unit)).result.orElseThrow()
+            .getClassByName("Renderer").orElseThrow()
+        val legacy = rewritten.getMethodsByName("modporterLegacyRenderOffset").single()
+        assertContains(legacy.toString(), "if (value.swimming())")
+        assertContains(legacy.toString(), "return net.minecraft.world.phys.Vec3.ZERO;")
+        assertFalse(legacy.toString().contains("@Override"))
+        val capture = rewritten.getMethodsByName("extractRenderState").single()
+        assertContains(capture.toString(), "super.extractRenderState(entity, state, partialTick);")
+        assertContains(capture.toString(), "addGeckolibData(MODPORTER_LEGACY_RENDER_OFFSET, modporterLegacyRenderOffset(entity, partialTick))")
+        val getter = rewritten.getMethodsByName("getRenderOffset").single()
+        assertEquals(1, getter.parameters.size)
+        assertContains(getter.toString(), "getOrDefaultGeckolibData(MODPORTER_LEGACY_RENDER_OFFSET")
+    }
+
+    @Test
     fun `legacy assets plan byte-preserving moves and reject duplicate target cache ids`() {
         val main = root.resolve("main")
         val generated = root.resolve("generated")

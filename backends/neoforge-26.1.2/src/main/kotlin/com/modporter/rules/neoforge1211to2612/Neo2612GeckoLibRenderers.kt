@@ -6,6 +6,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 
@@ -15,6 +16,9 @@ internal object Neo2612GeckoLibRenderers {
     private const val MODEL = "software.bernie.geckolib.model.GeoModel"
     private const val ENTITY_STATE = "net.minecraft.client.renderer.entity.state.EntityRenderState"
     private const val GEO_STATE = "com.geckolib.renderer.base.GeoRenderState"
+    private const val BASE_RENDERER = "net.minecraft.client.renderer.entity.EntityRenderer"
+    private const val OFFSET = "getRenderOffset"
+    private const val VEC3 = "net.minecraft.world.phys.Vec3"
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
@@ -22,6 +26,8 @@ internal object Neo2612GeckoLibRenderers {
             val base = owner.extendedTypes.singleOrNull()
             if (base?.nameAsString == "GeoEntityRenderer" && qualifiedName(base) == RENDERER &&
                 base.typeArguments.orElse(null)?.size == 1) {
+                val entityType = base.typeArguments.orElseThrow().single().asString()
+                renderOffset(owner, entityType)?.let(actions::add)
                 actions += {
                     val entity = base.typeArguments.orElseThrow().single()
                     check(base.replace(StaticJavaParser.parseClassOrInterfaceType(
@@ -43,6 +49,51 @@ internal object Neo2612GeckoLibRenderers {
             }
         }
         return actions
+    }
+
+    private fun renderOffset(owner: ClassOrInterfaceDeclaration, entity: String): (() -> Unit)? {
+        val method = owner.getMethodsByName(OFFSET).singleOrNull() ?: return null
+        if (method.isStatic || method.parameters.map { it.typeAsString } != listOf(entity, "float") ||
+            qualifiedName(method.type as? ClassOrInterfaceType) != VEC3 ||
+            method.annotations.none { it.nameAsString in setOf("Override", "java.lang.Override") }) return null
+        val body = method.body.orElse(null) ?: return null
+        val superCalls = body.findAll(MethodCallExpr::class.java).filter { it.nameAsString == OFFSET }
+        val originalArgs = method.parameters.map { it.nameAsString }
+        require(superCalls.all { call ->
+            val scope = call.scope.orElse(null)
+            scope is SuperExpr && scope.typeName.isEmpty && call.arguments.map(Any::toString) == originalArgs &&
+                runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == BASE_RENDERER
+        }) { "Cannot retain the legacy renderer's offset delegation: ${method.declarationAsString}" }
+        val legacy = "modporterLegacyRenderOffset"
+        val ticket = "MODPORTER_LEGACY_RENDER_OFFSET"
+        require(owner.methods.none { it.nameAsString in setOf("extractRenderState", legacy) } &&
+            owner.fields.none { field -> field.variables.any { it.nameAsString == ticket } }) {
+            "The render offset needs an available render-state extraction hook: ${owner.nameAsString}"
+        }
+        val key = owner.fullyQualifiedName.orElseThrow() + ".legacy_render_offset"
+        val dataTicket = "com.geckolib.constant.dataticket.DataTicket"
+        return {
+            // The 1.21.1 EntityRenderer default returned ZERO, while the target default supplies passenger offsets.
+            superCalls.forEach { check(it.replace(StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>("$VEC3.ZERO"))) }
+            method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") }
+            method.setName(legacy)
+            owner.addMember(StaticJavaParser.parseBodyDeclaration(
+                """private static final $dataTicket<$VEC3> $ticket = $dataTicket.create("$key", $VEC3.class);"""
+            ))
+            owner.addMember(StaticJavaParser.parseBodyDeclaration("""
+                @Override
+                public void extractRenderState($entity entity, $ENTITY_STATE state, float partialTick) {
+                    super.extractRenderState(entity, state, partialTick);
+                    (($GEO_STATE) state).addGeckolibData($ticket, $legacy(entity, partialTick));
+                }
+            """.trimIndent()))
+            owner.addMember(StaticJavaParser.parseBodyDeclaration("""
+                @Override
+                public $VEC3 $OFFSET($ENTITY_STATE state) {
+                    return (($GEO_STATE) state).getOrDefaultGeckolibData($ticket, $VEC3.ZERO);
+                }
+            """.trimIndent()))
+        }
     }
 
     private fun resourceMethod(method: MethodDeclaration, modelArgument: String): (() -> Unit)? {
