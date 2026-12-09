@@ -22,7 +22,9 @@ class Neo2612CustomModelDataTest {
         val api = project.resolve("sdk/net/minecraft/world/item/component").createDirectories()
         api.resolve("CustomModelData.java").writeText("""
             package net.minecraft.world.item.component;
-            public record CustomModelData(int value) {}
+            public record CustomModelData(int value) {
+                public static final CustomModelData DEFAULT = new CustomModelData(0);
+            }
         """.trimIndent())
         val types = CombinedTypeSolver(JavaParserTypeSolver(project.resolve("sdk")), ReflectionTypeSolver())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
@@ -33,6 +35,9 @@ class Neo2612CustomModelDataTest {
             class Probe {
                 static int read(CustomModelData component) { return component.value(); }
                 static int roundTrip(int value) { return new CustomModelData(value).value(); }
+                static CustomModelData base() { return CustomModelData.DEFAULT; }
+                static java.util.function.IntFunction<CustomModelData> factory() { return CustomModelData::new; }
+                static java.util.function.ToIntFunction<CustomModelData> accessor() { return CustomModelData::value; }
                 static int unrelated(Other other) { return other.value(); }
                 record Other(int value) {}
             }
@@ -43,6 +48,9 @@ class Neo2612CustomModelDataTest {
         val helper = "com.modporter.generated.example.v2612.items.LegacyCustomModelData"
         assertContains(output, "return $helper.value(component);")
         assertContains(output, "return $helper.value($helper.create(value));")
+        assertContains(output, "return $helper.DEFAULT;")
+        assertContains(output, "return $helper::create;")
+        assertContains(output, "return $helper::value;")
         assertContains(output, "return other.value();")
     }
 }

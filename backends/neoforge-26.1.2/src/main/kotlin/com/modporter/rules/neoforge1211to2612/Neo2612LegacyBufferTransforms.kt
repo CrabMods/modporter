@@ -48,7 +48,12 @@ internal class Neo2612LegacyBufferTransforms(private val project: Path, private 
     private fun rendererTransforms(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
         val primary = unit.primaryType.orElse(null) ?: return emptyList()
         val owner = primary.fullyQualifiedName.orElse(null) ?: return emptyList()
-        val staticCalls = primary.methods.filter { it.isStatic }.mapTo(mutableSetOf()) { it.nameAsString to it.parameters.size }
+        val staticCalls = primary.methods.filter { method ->
+            method.isStatic && method.parameters.any { parameter ->
+                // Keep an unresolved declaration for call-site binding. Known non-Flywheel helpers cannot be rewritten.
+                runCatching { parameter.type.resolve().erasure().describe().startsWith(FLYWHEEL_TRANSFORMS) }.getOrDefault(true)
+            }
+        }.mapTo(mutableSetOf()) { it.nameAsString to it.parameters.size }
         if (staticCalls.isEmpty()) return emptyList()
         val actions = mutableListOf<() -> Unit>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {

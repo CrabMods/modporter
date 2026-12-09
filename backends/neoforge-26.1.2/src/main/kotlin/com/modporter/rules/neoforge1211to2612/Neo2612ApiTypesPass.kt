@@ -835,6 +835,10 @@ class Neo2612ApiTypesPass(
                     val tagAppenderBase = legacyTagAppenders.sourceBase(unit)
                     val datagenOwner = linkedDatagen.owner(unit)
                     val maskedBefore by lazy(LazyThreadSafetyMode.NONE) { SourceMask.mask(before) }
+                    // No edits are applied during this loop. Index the original references once for all type deltas.
+                    val typeReferences = unit.findAll(ClassOrInterfaceType::class.java).groupBy { it.nameAsString }
+                    val nameReferences by lazy { unit.findAll(NameExpr::class.java).groupBy { it.nameAsString } }
+                    val fieldReferences by lazy { unit.findAll(FieldAccessExpr::class.java).groupBy { it.nameAsString } }
                     for (specification in delta.types) {
                         if (specification.outsideMixins && mixinUnit) continue
                         if (!Neo2612LibraryApiSurfaces.isExternalLibraryType(specification.from, projectDeclaredTypes)) continue
@@ -842,11 +846,11 @@ class Neo2612ApiTypesPass(
                         val relevant = unit.imports.any { it.nameAsString == specification.from || it.nameAsString == specification.from.substringBeforeLast('.') || it.nameAsString.startsWith(specification.from + ".") ||
                             (it.isAsterisk && !it.isStatic && it.nameAsString == specification.from.substringBeforeLast('.')) } ||
                             maskedBefore.contains(specification.from) ||
-                            unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple }
+                            simple in typeReferences
                         if (!relevant) continue
                         val rule = modIdTarget(specification, project, datagenOwner)
                         if (datagenOwner != null && Neo2612LinkedDatagenTypes.retargets(specification.from, specification.to) &&
-                            unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple }) linkedDatagen.requireShipped(datagenOwner, rule.to)
+                            simple in typeReferences) linkedDatagen.requireShipped(datagenOwner, rule.to)
                         val newSimple = rule.to.substringAfterLast('.')
                         val unitCollision = unit.imports.any { !it.isStatic && it.nameAsString.substringAfterLast('.') == newSimple && it.nameAsString !in setOf(rule.to, rule.from) } ||
                             unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == newSimple } ||
@@ -865,7 +869,7 @@ class Neo2612ApiTypesPass(
                             val existing = scope.solveType(newSimple)
                             return existing.isSolved && existing.correspondingDeclaration.qualifiedName != rule.to
                         }
-                        unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == simple }.forEach typeLoop@{ node ->
+                        typeReferences[simple].orEmpty().forEach typeLoop@{ node ->
                             if (node === tagAppenderBase || libraryClaims.any { it === node } || geckoPoses?.ownsType(node) == true) return@typeLoop
                             val referenceScope = (node.parentNode.orElse(null) as? com.github.javaparser.ast.expr.TypeExpr)?.let { expression ->
                                 (expression.parentNode.orElse(null) as? com.github.javaparser.ast.expr.MethodReferenceExpr)?.takeIf { it.scope === expression }
@@ -1002,7 +1006,7 @@ class Neo2612ApiTypesPass(
                                 }
                             }
                         }
-                        unit.findAll(NameExpr::class.java).filter { it.nameAsString == simple }.forEach { node ->
+                        nameReferences[simple].orEmpty().forEach { node ->
                             // A same-spelling explicit import already transports bare type qualifiers. No lookup of
                             // unrelated value patterns in a switch or lambda is needed to keep that spelling.
                             if (importedMove && rule.keepNested.isEmpty()) return@forEach
@@ -1023,7 +1027,7 @@ class Neo2612ApiTypesPass(
                                 }
                             }
                         }
-                        unit.findAll(FieldAccessExpr::class.java).filter { it.toString() == rule.from &&
+                        fieldReferences[simple].orEmpty().filter { it.toString() == rule.from &&
                             (it.parentNode.orElse(null) as? FieldAccessExpr)?.takeIf { owner -> owner.scope === it }?.nameAsString !in rule.keepNested }.forEach { node ->
                             val scope = JavaParserFactory.getContext(node, types())
                             if (!scope.solveSymbol(rule.from.substringBefore('.')).isSolved) {

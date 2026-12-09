@@ -1,10 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import com.mojang.serialization.Codec;
+import io.netty.buffer.ByteBuf;
 import java.util.List;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.world.item.component.CustomModelData;
 
 public final class LegacyCustomModelData {
     private static final String EXACT_INT = "modporter:legacy_int/";
+
+    public static final CustomModelData DEFAULT = create(0);
+    public static final Codec<CustomModelData> CODEC = Codec.INT.xmap(LegacyCustomModelData::create, LegacyCustomModelData::value);
+    public static final StreamCodec<ByteBuf, CustomModelData> STREAM_CODEC =
+        ByteBufCodecs.VAR_INT.map(LegacyCustomModelData::create, LegacyCustomModelData::value);
 
     private LegacyCustomModelData() {}
 
