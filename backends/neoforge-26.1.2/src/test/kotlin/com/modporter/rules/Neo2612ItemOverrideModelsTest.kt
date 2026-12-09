@@ -116,6 +116,19 @@ class Neo2612ItemOverrideModelsTest {
         }
     }
 
+    @Test fun `generic custom model data uses the native float slot in ordered mixed overrides`() {
+        val source = Json.parseToJsonElement("""[
+            {"predicate":{"custom_model_data":24,"example:other":0},"model":"example:item/first"},
+            {"predicate":{"minecraft:custom_model_data":12},"model":"example:item/second"}
+        ]""").jsonArray.map { it.jsonObject }
+        val result = Neo2612ItemOverrideModels.definition("example", source,
+            model("example:item/base"), { it == "example:other" }, ::model, "source")
+        val entries = result.getValue("overrides").jsonArray.map { it.jsonObject.getValue("predicates").jsonArray }
+        assertEquals(Json.parseToJsonElement("""{"property":"minecraft:custom_model_data","index":0,"threshold":24}"""), entries[0][0])
+        assertEquals(Json.parseToJsonElement("""{"property":"example:modporter_legacy_property","id":"example:other","threshold":0}"""), entries[0][1])
+        assertEquals(Json.parseToJsonElement("""{"property":"minecraft:custom_model_data","index":0,"threshold":12}"""), entries[1].single())
+    }
+
     @Test fun `printed generated bake update and selection preserve source differential including exceptional float values`() {
         val template = javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyPredicateItemModel.java.template")!!.bufferedReader().use { it.readText() }
             .replace("@PACKAGE@", "probe").replace("@MODID@", "example")

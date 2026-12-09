@@ -27,6 +27,14 @@ internal object Neo2612PrintedSource {
 
     data class VerifiedPrint(val source: String, val movedComments: List<String>, val canonicalFormatting: Boolean)
 
+    data class CanonicalSnapshot(val source: String, val comments: Map<String, Int>)
+
+    fun snapshot(unit: CompilationUnit): CanonicalSnapshot {
+        val emitted = mutableListOf<Comment>()
+        val source = canonicalSource(unit) { emitted += it }
+        return CanonicalSnapshot(source, commentKeys(unit, emitted).groupingBy { it.first }.eachCount())
+    }
+
     private fun canonicalSource(unit: CompilationUnit, visitComment: (Comment) -> Unit = {}): String {
         val printer = DefaultPrettyPrinter({ configuration ->
             object : DefaultPrettyPrinterVisitor(configuration) {
@@ -201,7 +209,7 @@ internal object Neo2612PrintedSource {
         // The typed visitor reaches retained comments that a rewritten node's generic child list may miss.
         val emitted = mutableListOf<Comment>()
         val canonical = canonicalSource(unit) { emitted += it }
-        val planned = parser.parse(canonical)
+        val planned = if (canonical == printed) reparsed else parser.parse(canonical)
         require(planned.isSuccessful) { "Planned target does not parse as Java 25" }
         val expected = planned.result.orElseThrow()
         val actual = reparsed.result.orElseThrow()
@@ -213,7 +221,7 @@ internal object Neo2612PrintedSource {
         }
         val plannedComments = commentKeys(unit, emitted).groupingBy { it.first }.eachCount()
         val printedComments = commentKeys(actual).groupingBy { it.first }.eachCount()
-        require(structure(canonical) == structure(printed) && plannedComments == printedComments) {
+        require((canonical == printed || structure(canonical) == structure(printed)) && plannedComments == printedComments) {
             val expectedLines = expected.toString().lines()
             val actualLines = actual.toString().lines()
             val index = (0 until maxOf(expectedLines.size, actualLines.size))

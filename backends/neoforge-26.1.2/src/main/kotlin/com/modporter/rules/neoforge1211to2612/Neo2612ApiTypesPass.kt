@@ -313,7 +313,7 @@ class Neo2612ApiTypesPass(
         val commentNotes = mutableListOf<ReportNote>()
         val occlusionNotes = mutableListOf<ReportNote>()
         val sourceUnits = linkedMapOf<Path, Pair<String, com.github.javaparser.ast.CompilationUnit>>()
-        val canonicalPrintUnits = mutableSetOf<Path>()
+        val canonicalPrintUnits = mutableMapOf<Path, Neo2612PrintedSource.CanonicalSnapshot>()
         val boundUnits = mutableListOf<BoundJavaUnit>()
         val patternRenames = IdentityHashMap<com.github.javaparser.ast.expr.Expression, MutableList<TypeRename>>()
         val patternOperandGetters = IdentityHashMap<InstanceOfExpr, String>()
@@ -361,8 +361,9 @@ class Neo2612ApiTypesPass(
                 val unit = result.result.orElseThrow().setStorage(file)
                 // The lexical range index repeatedly scans large ASTs, such as embedded data corpora.
                 // Those units keep their original bytes if untouched and use the same verified printer if changed.
-                if (before.length >= 1024 * 1024 || needsCanonicalSavedDataFactory(unit)) canonicalPrintUnits.add(file)
-                else LexicalPreservingPrinter.setup(unit)
+                if (before.length >= 1024 * 1024 || needsCanonicalSavedDataFactory(unit)) {
+                    canonicalPrintUnits[file] = Neo2612PrintedSource.snapshot(unit)
+                } else LexicalPreservingPrinter.setup(unit)
                 sourceUnits[file] = before to unit
                 unitRoots[file] = root
             } catch (failure: Exception) {
@@ -389,6 +390,7 @@ class Neo2612ApiTypesPass(
                 it.literalArguments.isEmpty() && it.targetSource == null && it.orderedHelper == null && !it.overrides && it.resultOffset == 0 }
                 .groupBy({ Triple(it.owner, it.name, it.parameters.size) }, { it.targetName }).mapValues { it.value.toSet() }, nbt.libraries)
         val unitCodecs = Neo2612UnitCodecs(project)
+        val customModelData = Neo2612CustomModelData(project)
         val serializers = try { Neo2612SerializerContracts(project, sourceUnits.values.map { it.second }, types()) }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove custom serializer registration: ${failure.message}") + datagenSoftErrors())
@@ -1383,6 +1385,7 @@ class Neo2612ApiTypesPass(
                     actions += recipeActions
                     actions += serializers.plan(unit)
                     actions += unitCodecs.plan(unit, types())
+                    actions += customModelData.plan(unit, types())
                     actions += specialRecipes.plan(unit)
                     actions += emptyIngredients.plan(unit)
                     actions += recipeOps.plan(unit)
@@ -1575,8 +1578,9 @@ class Neo2612ApiTypesPass(
                     if (damageOverrides.plan(unit).isNotEmpty() || bound.actions.isNotEmpty() || bound.reprints.isNotEmpty() || fieldsToReprint.isNotEmpty() || constructorIds.actions(unit).isNotEmpty() || itemRecipes.lateActions(unit).isNotEmpty() ||
                         blockTooltips.lateActions(unit).isNotEmpty() || entityLootQueries.lateActions(unit).isNotEmpty() || entityPhysical.lateActions(unit).isNotEmpty() || entityReferences.lateActions(unit).isNotEmpty() || ownership.lateActions(unit).isNotEmpty() || projectileConstructors.lateActions(unit).isNotEmpty() || itemInterfaces.lateActions(unit).isNotEmpty() || entityAi.lateActions(unit).isNotEmpty() || entityCompat.lateActions(unit).isNotEmpty() || modFilePacks.lateActions(unit).isNotEmpty() || lifecycle.lateActions(unit).isNotEmpty()) {
                         // The lexical printer can drop a comment next to a rewritten node; restore it before the statement.
-                        val canonical = bound.file in canonicalPrintUnits
-                        if (canonical && runCatching { Neo2612PrintedSource.verify(unit, bound.before, targetParser) }.isSuccess) continue
+                        val original = canonicalPrintUnits[bound.file]
+                        val canonical = original != null
+                        if (original != null && Neo2612PrintedSource.snapshot(unit) == original) continue
                         val rendered = Neo2612PrintedSource.printVerified(unit, targetParser, canonical) {
                             entityLootQueries.printed(unit, blockClones.printed(unit, itemRecipes.printed(unit, clientDamageAmount.printed(unit,
                                 modFilePacks.printed(unit, ownership.printed(unit, actualHurt.printed(unit, bookEnchanting.printed(unit,
@@ -1646,7 +1650,7 @@ class Neo2612ApiTypesPass(
             legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyScreenInput.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
                 geckoPoses?.generated().orEmpty() + legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
                 visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + simpleContainers.generated() + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
-                interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
+                interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() + customModelData.generated() +
                 legacyMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls, guiTint) + guiTint.generated(project) + commonSetupStacks.generated() + general.generated(project) +
                 serverInternals.generated() + serverCommands.generated(project) + entityDrops.generated() + lootTables.generated() + effectCallbacks.generated() + villagerTradeFiles + tagStrings.generated() + itemCooldowns.generated() + attributeComputations.generated() + bookEnchanting.generated() + actualHurt.generated() + clientDamageAmount.generated() + itemHitTransport.generated() + mixins.javaSources(project) + library.generated(project) + armour.generated() + spawnEggs.generated(project) +
                 clientFluids.generated(project) + viewportEvents.generated(project) + dimensionEffects.generated(project) + replicas.generated() + gui.generated() + dynamicTileRenderer.generated() + legacyAddresses.generated() + legacyMenuSupport.generated() + legacyCachedBuffers.generated() + legacyAnimationClock.generated() + legacyBufferTransforms.generated() + catnipConfigSpec.generated() + catnipGoggleText.generated() + unitCodecs.generated() +
@@ -2102,6 +2106,7 @@ class Neo2612ApiTypesPass(
                     Neo2612BakedModels.REGISTER_ADDITIONAL, Neo2612BakedModels.MODEL_RENDERER, Neo2612BakedModels.MODEL_MANAGER, Neo2612BakedModels.ITEM_MODEL_SHAPER,
                     // Neo2612LibraryClientContracts and Neo2612LinkedClientContracts
                     "net.minecraft.client.color.item.ItemColor", "net.minecraft.client.color.block.BlockColor",
+                    Neo2612CustomModelData.OWNER,
                     // Neo2612ButtonContracts
                     "net.minecraft.client.gui.components.Button", "net.minecraft.client.gui.components.AbstractButton",
                     // Neo2612IntegratedServerStartTick

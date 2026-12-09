@@ -1,0 +1,27 @@
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.world.item.component.CustomModelData;
+
+public final class LegacyCustomModelData {
+    private static final String EXACT_INT = "modporter:legacy_int/";
+
+    private LegacyCustomModelData() {}
+
+    public static CustomModelData create(int value) {
+        float rendered = value;
+        // Vanilla predicates read float slot 0. Retain any low bits it rounds away for Java callers.
+        List<String> exact = (long) rendered == value ? List.of() : List.of(EXACT_INT + value);
+        return new CustomModelData(List.of(rendered), List.of(), exact, List.of());
+    }
+
+    public static int value(CustomModelData data) {
+        Float rendered = data.getFloat(0);
+        String exact = data.getString(0);
+        if (exact != null && exact.startsWith(EXACT_INT)) {
+            int stored = Integer.parseInt(exact.substring(EXACT_INT.length()));
+            if (rendered != null && rendered == (float) stored) return stored;
+        }
+        return rendered == null ? 0 : rendered.intValue();
+    }
+}
