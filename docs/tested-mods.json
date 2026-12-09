@@ -320,12 +320,12 @@
         "zh": "无（ASSETS_LICENSE.txt 限制）"
       },
       "playerNote": {
-        "en": "Assets ARR; unofficial ports disallowed per `ASSETS_LICENSE.txt`.",
-        "zh": "遵循 `ASSETS_LICENSE.txt` 禁外部移植声明，不对外分发。"
+        "en": "Assets ARR (`ASSETS_LICENSE.txt`); zero public port distributed.",
+        "zh": "美术受 `ASSETS_LICENSE.txt` 保护，不对外分发移植成品。"
       },
       "playerAccessNote": {
-        "en": "Play official 1.20.1; no public port.",
-        "zh": "请游玩官方 1.20.1；无公开迁移仓库。"
+        "en": "No public build · Self-build locally via ModPorter (user responsible for license compliance)",
+        "zh": "不分发成品 · 可用 ModPorter 本地自建（自行遵守上游协议并自负合规责任）"
       },
       "outreach": {
         "status": {
@@ -435,12 +435,12 @@
         "zh": "无（禁止衍生分发）"
       },
       "playerNote": {
-        "en": "CC BY-NC-ND 3.0 bars modified builds.",
-        "zh": "CC BY-NC-ND 3.0 禁止衍生分发，原作者自有 1.20 分支。"
+        "en": "CC BY-NC-ND 3.0 bars redistribution; upstream maintains a 1.20 branch.",
+        "zh": "CC BY-NC-ND 3.0 禁止衍生分发，上游另有 1.20 开发分支。"
       },
       "playerAccessNote": {
-        "en": "Wait for official CurseForge updates.",
-        "zh": "等待官方更新；仅本地测试。"
+        "en": "No public build · Self-build locally via ModPorter (user responsible for license compliance)",
+        "zh": "不分发成品 · 可用 ModPorter 本地自建（自行遵守上游协议并自负合规责任）"
       },
       "outreach": {
         "status": {
@@ -531,8 +531,8 @@
         "zh": "无（美术 ARR）"
       },
       "playerNote": {
-        "en": "Use official 1.21.1; higher target tested locally only.",
-        "zh": "1.21.1 请用官方版；更高版本仅作本地验证。"
+        "en": "Official 1.21.1 released; higher targets not redistributed (self-build locally at your own responsibility).",
+        "zh": "官方已支持 1.21.1；更高版本不分发成品，可本地自建并自负合规与兼容责任。"
       },
       "playerAccess": [
         {
@@ -633,8 +633,8 @@
         "zh": "无（美术 ARR）"
       },
       "playerNote": {
-        "en": "Official 1.21.1 released; upstream develops 26.x branches.",
-        "zh": "1.21.1 已可官方游玩，且官方已建 26.x 分支。"
+        "en": "Official 1.21.1 released & 26.x in dev; no redistributed build (self-build locally at your own responsibility).",
+        "zh": "官方已发 1.21.1 并推进 26.x；不分发成品，可本地自建并自负合规与兼容责任。"
       },
       "playerAccess": [
         {
@@ -734,8 +734,8 @@
         "zh": "无（美术 ARR）"
       },
       "playerNote": {
-        "en": "Play official 1.21.1 release on Modrinth.",
-        "zh": "请在 Modrinth 下载官方 1.21.1 版本。"
+        "en": "Official 1.21.1 on Modrinth; higher targets not redistributed (self-build locally at your own responsibility).",
+        "zh": "官方 1.21.1 已上 Modrinth；更高版本不分发成品，可本地自建并自负合规与兼容责任。"
       },
       "playerAccess": [
         {
@@ -839,8 +839,8 @@
         }
       },
       "playerNote": {
-        "en": "Official builds already cover 1.21.1–26.3.",
-        "zh": "官方已发布 1.21.1 至 26.3，请直接用官方版。"
+        "en": "Official builds cover 1.21.1–26.3; public repo is Forge benchmark only.",
+        "zh": "官方已覆盖 1.21.1–26.3；公开仓仅作 Forge 基准参考。"
       },
       "playerAccess": [
         {
