@@ -1747,9 +1747,34 @@ class Neo2612Datagen {
         }
     }
 
+    /** A custom provider that writes JSON directly under the old data-pack recipe directory. */
+    private fun planPackOutputRecipePaths(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        fun concatenatedParts(expression: Expression): List<Expression> =
+            if (expression is BinaryExpr && expression.operator == BinaryExpr.Operator.PLUS) {
+                concatenatedParts(expression.left) + concatenatedParts(expression.right)
+            } else listOf(expression)
+
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "resolve" || call.arguments.size != 1) continue
+            val root = call.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (root.nameAsString != "getOutputFolder" || root.arguments.isNotEmpty()) continue
+            val parts = concatenatedParts(call.getArgument(0))
+            if ((parts.firstOrNull() as? StringLiteralExpr)?.asString() != "data/" ||
+                (parts.lastOrNull() as? StringLiteralExpr)?.asString() != ".json") continue
+            val legacy = parts.filterIsInstance<StringLiteralExpr>().singleOrNull {
+                it.asString().startsWith("/recipes/") && it.asString().endsWith("/")
+            } ?: continue
+            if (runCatching { root.resolve().declaringType().qualifiedName }.getOrNull() != packOutput ||
+                runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() != "java.nio.file.Path") continue
+            val target = "/recipe/" + legacy.asString().removePrefix("/recipes/")
+            actions += { legacy.setValue(target) }
+        }
+    }
+
     fun plan(project: Path, unit: CompilationUnit, reprints: MutableList<Expression> = mutableListOf()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         planModelFolders(unit, actions)
+        planPackOutputRecipePaths(unit, actions)
         // A unit inheriting a linked library's model-generator replicas names that library's (Neo2612LinkedDatagenTypes).
         val isLinked = linkedGenerators(unit)
         val generatorImports = unit.imports.filter { it.nameAsString.startsWith(generators) }.takeUnless { isLinked }.orEmpty()

@@ -17,7 +17,7 @@ import zipfile
 
 from verify_strict_acceptance import bind_candidate_payload, sha_bytes, tree_manifest
 from verify_neo2612_direct_data import (
-    inspect as inspect_direct_data, legacy_air_entries, loot_entries, source_coverage, source_data_files,
+    data_payload, inspect as inspect_direct_data, legacy_air_entries, loot_entries, source_coverage, source_data_files,
 )
 
 
@@ -2039,6 +2039,8 @@ def main():
     provenance = read(module / "MODPORTER-PROVENANCE.json")
     mod_id = provenance["candidate"]["modId"]
     export, jar = candidate_archive(args.archive_export, module, args.source_module)
+    _, _, packaged_data_findings = data_payload(jar)
+    require(not packaged_data_findings, f"Post-datagen archive has incompatible data: {packaged_data_findings[:12]}")
     require(sha(args.producer) == provenance["generator"]["jarSha256"], "Candidate producer drifted")
     build_log = args.build_log.read_text(encoding="utf-8-sig")
     # The canonical entry is mandatory when the candidate has one; otherwise its Gradle wrapper built it.

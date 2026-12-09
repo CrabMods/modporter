@@ -76,7 +76,10 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
             val statement = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return@all false
             val value = statement.expression.orElse(null) ?: return@all false
             when (name) {
-                "matches", "canCraftInDimensions" -> value.isBooleanLiteralExpr && !value.asBooleanLiteralExpr().value
+                // A plain recipe record that unconditionally returns empty item stacks has no crafting result.
+                // Its source matches predicate may be a sentinel for a separate block or entity action.
+                "matches", "canCraftInDimensions" -> value.isBooleanLiteralExpr &&
+                    (!value.asBooleanLiteralExpr().value || root is com.github.javaparser.ast.body.RecordDeclaration)
                 else -> value is FieldAccessExpr && value.nameAsString == "EMPTY" &&
                     runCatching { value.resolve().asField().declaringType().qualifiedName }.getOrNull() == "net.minecraft.world.item.ItemStack"
             }
@@ -321,7 +324,7 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                 val nonCraftingPolicy = neverCrafts(type, inputDesc, subtypes)
                 plan += {
                     // The 26.1.2 recipe manager exempts special recipes from crafting-grid placement.
-                    // Source recipes that never match or craft can keep their other behavior without a grid.
+                    // Source recipes with no item crafting result keep their own non-grid lookup behavior.
                     if (nonCraftingPolicy) {
                         type.addMember(StaticJavaParser.parseMethodDeclaration("@Override public boolean isSpecial() { return true; }"))
                     } else if (type.methods.none { it.nameAsString == "placementInfo" && it.parameters.isEmpty() }) {
