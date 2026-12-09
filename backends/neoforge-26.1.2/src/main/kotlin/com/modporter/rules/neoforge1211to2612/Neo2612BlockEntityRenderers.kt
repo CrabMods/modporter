@@ -574,17 +574,21 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
      * A refusal is the reason of its own unit (reported when the unit is planned), so other units keep their own reasons.
      */
     private fun bindRendererValues(units: List<CompilationUnit>, legacyTypes: Set<ClassOrInterfaceDeclaration>) {
+        val rendererMethods = runCatching {
+            requireNotNull(types).solveType(RENDERER).takeIf { it.qualifiedName == RENDERER }
+                ?.declaredMethods?.mapTo(mutableSetOf()) { it.name }
+        }.getOrNull()
         for (unit in units) {
             if (Neo2612EntityRendering.isMixinUnit(unit)) continue
             try {
-                bindRendererValues(unit, legacyTypes)
+                bindRendererValues(unit, legacyTypes, rendererMethods)
             } catch (failure: IllegalArgumentException) {
                 failures[unit] = failure.message ?: failure.toString()
             }
         }
     }
 
-    private fun bindRendererValues(unit: CompilationUnit, legacyTypes: Set<ClassOrInterfaceDeclaration>) {
+    private fun bindRendererValues(unit: CompilationUnit, legacyTypes: Set<ClassOrInterfaceDeclaration>, rendererMethods: Set<String>?) {
         fun inside(node: Node) = generateSequence(node.parentNode.orElse(null)) { it.parentNode.orElse(null) }.any { it in legacyTypes }
         val virtual = legacyVirtual.bind(unit) { pkg }
         run {
@@ -647,6 +651,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 }
             }
             for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (rendererMethods != null && call.nameAsString !in rendererMethods) continue
                 val declaring = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
                 if (declaring != RENDERER || call === virtual?.immediateCall) continue
                 val scope = call.scope.orElse(null)
