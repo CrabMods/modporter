@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import java.util.Optional;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.ObjectSelectionList;
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import org.jspecify.annotations.Nullable;
+
+/** Fixed-height 1.21.1 list rows on the native 26.1.2 widget and input APIs. */
+public abstract class LegacyObjectSelectionList<E extends LegacyObjectSelectionList.Entry<E>> extends ObjectSelectionList<E> {
+    private static final Identifier TRACK = Identifier.withDefaultNamespace("widget/scroller_background");
+    private static final Identifier THUMB = Identifier.withDefaultNamespace("widget/scroller");
+    private @Nullable E legacyHovered;
+    private boolean legacyScrolling;
+
+    protected LegacyObjectSelectionList(Minecraft minecraft, int width, int height, int y, int rowHeight) {
+        super(minecraft, width, height, y, rowHeight);
+    }
+
+    protected int getMaxPosition() { return getItemCount() * defaultEntryHeight; }
+    public int getMaxScroll() { return Math.max(0, getMaxPosition() - (getHeight() - 4)); }
+    public double getScrollAmount() { return scrollAmount(); }
+    @Override public int maxScrollAmount() { return getMaxScroll(); }
+    protected int getScrollbarPosition() { return super.getRowLeft() + getRowWidth() + 10; }
+    @Override protected int scrollBarX() { return getScrollbarPosition(); }
+    @Override protected @Nullable E getHovered() { return legacyHovered; }
+
+    @Override public int getRowLeft() { return super.getRowLeft() + 2; }
+    @Override public int getRowTop(int row) { return getY() + 4 - (int) scrollAmount() + row * defaultEntryHeight; }
+    @Override public int getRowBottom(int row) { return getRowTop(row) + defaultEntryHeight; }
+
+    protected boolean isSelectedItem(int index) { return Objects.equals(getSelected(), children().get(index)); }
+
+    private @Nullable E entryAt(double x, double y) {
+        int middle = getX() + getWidth() / 2;
+        int halfWidth = getRowWidth() / 2;
+        int offset = Mth.floor(y - getY()) + (int) scrollAmount() - 4;
+        if (offset < 0 || x < middle - halfWidth || x > middle + halfWidth) return null;
+        int index = offset / defaultEntryHeight;
+        return index < getItemCount() ? children().get(index) : null;
+    }
+
+    @Override
+    public Optional<GuiEventListener> getChildAt(double x, double y) {
+        return Optional.ofNullable(entryAt(x, y));
+    }
+
+    @Override
+    public boolean isMouseOver(double x, double y) {
+        return x >= getX() && x <= getRight() && y >= getY() && y <= getBottom();
+    }
+
+    @Override
+    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (event.button() != 0) return false;
+        int bar = getScrollbarPosition();
+        legacyScrolling = event.x() >= bar && event.x() < bar + 6;
+        if (!isMouseOver(event.x(), event.y())) return false;
+        E entry = entryAt(event.x(), event.y());
+        if (entry != null && entry.mouseClicked(event, doubleClick)) {
+            setFocused(entry);
+            setDragging(true);
+            return true;
+        }
+        return legacyScrolling;
+    }
+
+    @Override
+    public boolean mouseReleased(MouseButtonEvent event) {
+        E focused = getFocused();
+        return focused != null && focused.mouseReleased(event);
+    }
+
+    @Override
+    public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+        E focused = getFocused();
+        if (focused != null && isDragging() && event.button() == 0 && focused.mouseDragged(event, dx, dy)) return true;
+        if (event.button() != 0 || !legacyScrolling) return false;
+        if (event.y() < getY()) {
+            setScrollAmount(0);
+        } else if (event.y() > getBottom()) {
+            setScrollAmount(getMaxScroll());
+        } else {
+            double scale = Math.max(1.0, (double) Math.max(1, getMaxScroll()) / (getHeight() - legacyThumbHeight()));
+            setScrollAmount(scrollAmount() + dy * scale);
+        }
+        return true;
+    }
+
+    @Override
+    public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
+        setScrollAmount(scrollAmount() - scrollY * defaultEntryHeight / 2.0);
+        return true;
+    }
+
+    @Override
+    public void setFocused(@Nullable GuiEventListener focused) {
+        super.setFocused(focused);
+        int index = children().indexOf(focused);
+        if (index < 0 || !minecraft.getLastInputType().isKeyboard()) return;
+        int above = getRowTop(index) - getY() - 4 - defaultEntryHeight;
+        if (above < 0) setScrollAmount(scrollAmount() + above);
+        int below = getBottom() - getRowTop(index) - 2 * defaultEntryHeight;
+        if (below < 0) setScrollAmount(scrollAmount() - below);
+    }
+
+    @Override
+    public void updateSizeAndPosition(int width, int height, int y) {
+        setSize(width, height);
+        setPosition(0, y);
+        setScrollAmount(scrollAmount());
+    }
+
+    private int legacyThumbHeight() {
+        return Mth.clamp((int) ((float) (getHeight() * getHeight()) / getMaxPosition()), 32, getHeight() - 8);
+    }
+
+    protected void renderListBackground(GuiGraphicsExtractor graphics) { super.extractListBackground(graphics); }
+    protected void renderListSeparators(GuiGraphicsExtractor graphics) { super.extractListSeparators(graphics); }
+    protected void renderDecorations(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {}
+
+    protected void renderSelection(GuiGraphicsExtractor graphics, int top, int width, int height, int outer, int inner) {
+        int left = getX() + (getWidth() - width) / 2;
+        int right = getX() + (getWidth() + width) / 2;
+        graphics.fill(left, top - 2, right, top + height + 2, outer);
+        graphics.fill(left + 1, top - 1, right - 1, top + height + 1, inner);
+    }
+
+    @Override
+    public void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        legacyHovered = isMouseOver(mouseX, mouseY) ? entryAt(mouseX, mouseY) : null;
+        renderListBackground(graphics);
+        enableScissor(graphics);
+        int left = getRowLeft();
+        int width = getRowWidth();
+        int height = defaultEntryHeight - 4;
+        int count = getItemCount();
+        for (int index = 0; index < count; index++) {
+            int top = getRowTop(index);
+            if (getRowBottom(index) < getY() || top > getBottom()) continue;
+            E entry = children().get(index);
+            boolean hovered = Objects.equals(legacyHovered, entry);
+            entry.renderBack(graphics, index, top, left, width, height, mouseX, mouseY, hovered, partialTick);
+            if (isSelectedItem(index)) {
+                renderSelection(graphics, top, width, height, isFocused() ? -1 : -8355712, -16777216);
+            }
+            entry.render(graphics, index, top, left, width, height, mouseX, mouseY, hovered, partialTick);
+        }
+        graphics.disableScissor();
+        renderListSeparators(graphics);
+        int limit = getMaxScroll();
+        if (limit > 0) {
+            int x = getScrollbarPosition();
+            int heightOfThumb = legacyThumbHeight();
+            int y = Math.max(getY(), getY() + (int) scrollAmount() * (getHeight() - heightOfThumb) / limit);
+            graphics.blitSprite(RenderPipelines.GUI_TEXTURED, TRACK, x, getY(), 6, getHeight());
+            graphics.blitSprite(RenderPipelines.GUI_TEXTURED, THUMB, x, y, 6, heightOfThumb);
+        }
+        renderDecorations(graphics, mouseX, mouseY);
+    }
+
+    public abstract static class Entry<E extends Entry<E>> extends ObjectSelectionList.Entry<E> {
+        public abstract void render(GuiGraphicsExtractor graphics, int index, int top, int left,
+                                     int width, int height, int mouseX, int mouseY, boolean hovered, float partialTick);
+
+        public void renderBack(GuiGraphicsExtractor graphics, int index, int top, int left,
+                               int width, int height, int mouseX, int mouseY, boolean hovered, float partialTick) {}
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public final void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean hovered, float partialTick) {
+            render(graphics, list.children().indexOf(this), getContentY(), getContentX(),
+                getWidth(), getContentHeight(), mouseX, mouseY, hovered, partialTick);
+        }
+    }
+}

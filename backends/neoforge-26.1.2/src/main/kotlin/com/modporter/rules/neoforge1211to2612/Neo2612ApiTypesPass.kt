@@ -698,6 +698,9 @@ class Neo2612ApiTypesPass(
         val legacyAddresses = Neo2612LegacyAddresses(project, targetPonderPinned, mixins)
         val legacyMenuSupport = Neo2612LegacyMenuSupport(project, projectUnits, targetPonderPinned, mixins)
         val legacyGuiFinish = Neo2612LegacyGuiFinish(project)
+        val legacyClientGraphics = Neo2612LegacyClientGraphics(project)
+        val legacyObjectLists = try { Neo2612ObjectSelectionLists(project, projectUnits) }
+        catch (failure: IllegalArgumentException) { return PassResult(name, emptyList(), errors = listOf(failure.message.orEmpty())) }
         val legacyGuiVisuals = Neo2612LegacyGuiVisuals(project)
         val legacyModelPreviews = Neo2612LegacyModelPreviews(project, targetPonderPinned, mixins)
         val legacyCachedBuffers = Neo2612LegacyCachedBuffers(project, targetPonderPinned)
@@ -1336,6 +1339,8 @@ class Neo2612ApiTypesPass(
                     actions += jeiCallbacks.plan(unit)
                     actions += legacyMenuSupport.plan(unit)
                     actions += legacyGuiFinish.plan(unit)
+                    actions += legacyClientGraphics.plan(unit, types())
+                    actions += legacyObjectLists.plan(unit)
                     actions += legacyGuiVisuals.plan(unit)
                     actions += legacyModelPreviews.plan(unit)
                     actions += builderDatagen.plan(unit)
@@ -1651,7 +1656,7 @@ class Neo2612ApiTypesPass(
             datagen.legacyItemRendererType = blockEntityRenderers.legacyItemModelType
             recordGeneratedFiles(
             project,
-            legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyScreenInput.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
+            legacyGuiFinish.generated() + legacyObjectLists.generated() + legacyClientGraphics.generated() + legacyGuiVisuals.generated() + legacyScreenInput.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
                 geckoPoses?.generated().orEmpty() + legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
                 visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + simpleContainers.generated() + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() + customModelData.generated() +
@@ -2104,6 +2109,8 @@ class Neo2612ApiTypesPass(
                     "net.neoforged.api.distmarker.OnlyIn",
                     "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent", "net.minecraft.world.InteractionResultHolder",
                     "net.minecraft.client.renderer.ItemBlockRenderTypes", "net.minecraft.world.level.block.RenderShape",
+                    Neo2612LegacyClientGraphics.SCREENSHOT, Neo2612LegacyClientGraphics.MINECRAFT, Neo2612LegacyClientGraphics.TEXTURE_MANAGER,
+                    Neo2612LegacyClientGraphics.IMMEDIATE_WINDOW,
                     // Neo2612BakedModels: the shapes it transports or fails closed
                     Neo2612BakedModels.MODIFY, Neo2612BakedModels.DISPATCHER, Neo2612BakedModels.SHAPER,
                     *Neo2612BakedModels.PENDING_TYPES.keys.toTypedArray(), *Neo2612BakedModels.GEOMETRY_TYPES.toTypedArray(), Neo2612BakedModels.GEOMETRY_EVENT,

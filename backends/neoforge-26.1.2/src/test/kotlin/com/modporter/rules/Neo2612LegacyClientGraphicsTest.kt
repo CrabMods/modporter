@@ -1,0 +1,70 @@
+package com.modporter.rules.neoforge1211to2612
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.writeText
+import kotlin.test.assertContains
+
+class Neo2612LegacyClientGraphicsTest {
+    @TempDir lateinit var project: Path
+
+    @Test fun `client graphics calls preserve receiver and argument order`() {
+        project.resolve("gradle.properties").writeText("mod_id=example\n")
+        val sdk = project.resolve("sdk")
+        fun source(path: String, text: String) = sdk.resolve(path).also {
+            it.parent.createDirectories()
+            it.writeText(text)
+        }
+        source("com/mojang/blaze3d/pipeline/RenderTarget.java", "package com.mojang.blaze3d.pipeline; public class RenderTarget {}")
+        source("com/mojang/blaze3d/platform/NativeImage.java", "package com.mojang.blaze3d.platform; public class NativeImage {}")
+        source("net/minecraft/client/Minecraft.java", "package net.minecraft.client; public class Minecraft { public void resizeDisplay() {} }")
+        source("net/minecraft/client/Screenshot.java", """
+            package net.minecraft.client;
+            public class Screenshot {
+                public static com.mojang.blaze3d.platform.NativeImage takeScreenshot(com.mojang.blaze3d.pipeline.RenderTarget target) { return null; }
+            }
+        """.trimIndent())
+        source("net/minecraft/client/renderer/texture/DynamicTexture.java", "package net.minecraft.client.renderer.texture; public class DynamicTexture {}")
+        source("net/minecraft/client/renderer/texture/TextureManager.java", """
+            package net.minecraft.client.renderer.texture;
+            public class TextureManager {
+                public Object register(String prefix, DynamicTexture texture) { return null; }
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(JavaParserTypeSolver(sdk), ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = LexicalPreservingPrinter.setup(parser.parse("""
+            package example;
+            import com.mojang.blaze3d.pipeline.RenderTarget;
+            import com.mojang.blaze3d.platform.NativeImage;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.Screenshot;
+            import net.minecraft.client.renderer.texture.*;
+            class Probe {
+                NativeImage capture(RenderTarget target) { return Screenshot.takeScreenshot(target); }
+                void resize(Minecraft client) { client.resizeDisplay(); }
+                Object upload(TextureManager textures, DynamicTexture texture) { return textures.register("probe", texture); }
+                void unrelated(Other other) { other.resizeDisplay(); }
+                static class Other { void resizeDisplay() {} }
+            }
+        """.trimIndent()).result.orElseThrow())
+        val rule = Neo2612LegacyClientGraphics(project)
+        rule.plan(unit, types).forEach { it() }
+        val output = Neo2612PrintedSource.printVerified(unit, parser) { LexicalPreservingPrinter.print(unit) }.source
+        assertContains(output, "LegacyClientGraphics.takeScreenshot(target)")
+        assertContains(output, "LegacyClientGraphics.resizeDisplay(client)")
+        assertContains(output, "LegacyClientGraphics.registerTexture(textures, \"probe\", texture)")
+        assertContains(output, "other.resizeDisplay();")
+        assertContains(rule.generated().values.single(), "fence.awaitCompletion")
+    }
+}
