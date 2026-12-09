@@ -52,7 +52,31 @@ internal class Forge1710To189WindmillApiPass(
         return PassResult(name, if (apply && errors.isNotEmpty()) emptyList() else changes, errors)
     }
 
-    private companion object {
+    companion object {
+        /** RF's original release provided these API classes even in the no-TE configuration. */
+        internal fun verifyTargetPackagingTree(project: Path) {
+            val api = project.resolve("src/api/java")
+            val pins = loadPins().associate { it.path to it.target } + mapOf(
+                "buildcraft/LICENSE" to "1ad9fa058678196bfd211a44bbc64296e26aa69a2c160e394800e8a57b2aca26",
+                "buildcraft/api/tools/IToolPipette.java" to "122bbd87c253a1a4e5f38eda46f86c4981b9471af1c8596c200426f2867375cc",
+                "buildcraft/api/tools/package-info.java" to "83fa3fa105455b0f9c9fb4b30a18ab9e9cf9773fc5b931bd187098d29757205b"
+            )
+            Files.walk(api).use { paths ->
+                val entries = paths.filter { Files.isSymbolicLink(it) || !Files.isDirectory(it) }
+                    .map { api.relativize(it).toString().replace(java.io.File.separatorChar, '/') }
+                    .toList().toSet()
+                require(entries == pins.keys) { "RF embedded API runtime packaging tree differs from exact pins" }
+            }
+            for ((relative, target) in pins) {
+                val bytes = pinnedRead(project, api.resolve(relative))
+                val hash = sha256(bytes)
+                // The earlier FML relocation pass writes the same publisher file with one import changed.
+                val relocatedPackageInfo = relative == "buildcraft/api/tools/package-info.java" &&
+                    hash == "7561a74987dfb83e0edb93658da5d48cda716ee854df1ad7fc5b562692349e8d"
+                require(hash == target || relocatedPackageInfo) { "RF embedded API packaging source differs: $relative" }
+            }
+        }
+
         private const val maxBytes = 1024 * 1024
 
         private fun pinnedRead(root: Path, file: Path): ByteArray {

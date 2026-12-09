@@ -1,6 +1,8 @@
 package com.modporter.routes
 
 import com.modporter.rules.legacy.Forge1710To189GradleBuild
+import com.modporter.rules.legacy.Forge1710To189GradleBuildPass
+import kotlin.test.assertFailsWith
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -55,6 +57,17 @@ class Forge1710To189GradleBuildTest {
         assertEquals(emptyList(), Forge1710To189GradleBuild.rewrite(result.source).edits)
         val extended = old + alias.replace("main {", "main { srcDir 'custom';")
         assertNotNull(Forge1710To189GradleBuild.rewrite(extended).unsupported)
+    }
+
+    @Test fun emitsTheRfApiOutputAndLicenseOnceWithoutGuessingCustomJarLayout() {
+        val source = Forge1710To189GradleBuild.rewrite(old).source
+        val packed = Forge1710To189GradleBuildPass.rfApiOutput(source)
+        assertTrue("from(sourceSets.api.output)" in packed)
+        assertTrue("from(\"src/api/java/buildcraft/LICENSE\")" in packed)
+        assertEquals(packed, Forge1710To189GradleBuildPass.rfApiOutput(packed))
+        assertFailsWith<IllegalArgumentException> {
+            Forge1710To189GradleBuildPass.rfApiOutput(source + "\njar { from(custom) }")
+        }
     }
 
     @Test fun aCommentOrAmbiguousBuildIsNotAuthorizationToReplaceIt() {
