@@ -8,7 +8,7 @@ transports convert projects across explicit routes so developers can focus on
 mod-specific behavior and testing.
 
 **[Download v0.5.3](https://github.com/CrabMods/modporter/releases/tag/v0.5.3)** ·
-**[Interactive Showcase](https://crabmods.github.io/modporter/)** ·
+**[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
 **[0.5.1 Benchmark JSON](docs/strict-0.5.1.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
 **[Report Rule Issue](https://github.com/CrabMods/modporter/issues)**
