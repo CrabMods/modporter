@@ -63,7 +63,7 @@ private data class FieldDelta(val owner: String, val name: String, val getter: S
 private data class ApiTypes(val from: String, val to: String, val targetLoaderVersion: String,
     val types: List<TypeDelta>, val methods: List<MethodDelta> = emptyList(), val fields: List<FieldDelta> = emptyList())
 @Serializable
-private data class PonderCatnipTypeDelta(val schemaVersion: Int, val sourceModule: String, val sourceVersion: String,
+private data class ExternalLibraryTypeDelta(val schemaVersion: Int, val sourceModule: String, val sourceVersion: String,
     val sourceSha256: String, val targetVersion: String, val targetModules: Map<String, String>, val types: List<TypeDelta>)
 private data class VariableTypeProjection(val variable: VariableDeclarator, val replacement: Type,
     val references: IdentityHashMap<ClassOrInterfaceType, ClassOrInterfaceType>)
@@ -158,7 +158,8 @@ class Neo2612ApiTypesPass(
     private val targetComputerDetailsPinned: Boolean = false,
     private val targetXaeroWorldMapPinned: Boolean = false,
     private val targetFlywheelModelsPinned: Boolean = false,
-    private val hasCutoutAtlasConsumer: Boolean = false
+    private val hasCutoutAtlasConsumer: Boolean = false,
+    private val targetGeckoLibPinned: Boolean = false
 ) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
@@ -196,7 +197,7 @@ class Neo2612ApiTypesPass(
         datagen.trimErrors().map { "Cannot prove trim material transport: $it" }
     private fun ponderCatnipLibraryTypeMoves(): List<TypeDelta> {
         val resource = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/ponder-catnip-type-relocations.json"))
-        val evidence = Json { ignoreUnknownKeys = true }.decodeFromString<PonderCatnipTypeDelta>(resource.bufferedReader().use { it.readText() })
+        val evidence = Json { ignoreUnknownKeys = true }.decodeFromString<ExternalLibraryTypeDelta>(resource.bufferedReader().use { it.readText() })
         require(evidence.schemaVersion == 1 && evidence.sourceModule == Neo2612LibraryApiSurfaces.PONDER_MODULE &&
             "${evidence.sourceModule}:${evidence.targetVersion}" == Neo2612LibraryApiSurfaces.TARGET_PONDER &&
             evidence.targetModules.keys == setOf(evidence.sourceModule, Neo2612LibraryApiSurfaces.CATNIP_MODULE)) {
@@ -209,6 +210,24 @@ class Neo2612ApiTypesPass(
             "Client-library type moves require the exact audited 1.21.1 Ponder artifact"
         }
         require(evidence.types.map { it.from }.distinct().size == evidence.types.size) { "Client-library source bindings overlap" }
+        return evidence.types
+    }
+
+    private fun geckoLibTypeMoves(): List<TypeDelta> {
+        val resource = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/geckolib-type-relocations.json"))
+        val evidence = Json.decodeFromString<ExternalLibraryTypeDelta>(resource.bufferedReader().use { it.readText() })
+        val module = Neo2612GeckoLibControllers.MODULE
+        require(evidence.schemaVersion == 1 && evidence.sourceModule == module &&
+            "$module:${evidence.targetVersion}" == Neo2612GeckoLibControllers.TARGET &&
+            evidence.targetModules.keys == setOf(module)) {
+            "GeckoLib type relocation manifest does not match the selected dependency route"
+        }
+        val source = sourceModules().filter { it.key == module }
+        val artifact = source.map { it.file }.distinct().singleOrNull()
+        require(artifact != null && source.all { it.version == evidence.sourceVersion } &&
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(artifact))) == evidence.sourceSha256) {
+            "GeckoLib migration requires the audited 1.21.1 source artifact"
+        }
         return evidence.types
     }
 
@@ -251,7 +270,13 @@ class Neo2612ApiTypesPass(
         gameTestStructures?.required?.clear()
         mixins.reset(project)
         if (!needsSymbols(project)) return PassResult(name, emptyList())
-        val baseDelta = legacyPlatformAliases(this.delta)
+        val base = legacyPlatformAliases(this.delta)
+        val geckoLib = targetGeckoLibPinned && Neo2612LibraryApiSurfaces.hasModule(sourceModules(), Neo2612GeckoLibControllers.MODULE)
+        val baseDelta = if (geckoLib) try {
+            base.copy(types = base.types + geckoLibTypeMoves())
+        } catch (failure: IllegalArgumentException) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot bind GeckoLib API migration: ${failure.message}"))
+        } else base
         val hasPonderSource = Neo2612LibraryApiSurfaces.hasModule(sourceModules(), Neo2612LibraryApiSurfaces.PONDER_MODULE)
         val delta = if (targetPonderPinned && hasPonderSource) try {
             baseDelta.copy(types = baseDelta.types + ponderCatnipLibraryTypeMoves() + TypeDelta(
@@ -757,6 +782,8 @@ class Neo2612ApiTypesPass(
                     val reprintExpressions = mutableListOf<com.github.javaparser.ast.expr.Expression>()
                     val earlyRenderActions = renderContracts.plan(unit, reprintExpressions)
                     actions += earlyRenderActions
+                    // Bind the 1.21.1 predicate before changing any GeckoLib type.
+                    val geckoLibActions = if (geckoLib) Neo2612GeckoLibControllers.plan(unit) else emptyList()
                     actions += recipeBook.plan(unit, types())
                     // Plan the whole-expression families while every source node is still bound, before type deltas claim patterns.
                     val generalActions = general.plan(project, unit, types(), { itemRecipes.replaces(it) || emptyIngredients.ownsCall(it) },
@@ -1218,6 +1245,7 @@ class Neo2612ApiTypesPass(
                         }
                     } }
                     val apiActionCount = actions.size
+                    actions += geckoLibActions
                     reprintExpressions += bakedModels.reprints(unit)
                     actions += generalActions
                     actions += Neo2612PropertyContracts.plan(unit, types())
@@ -2014,6 +2042,7 @@ class Neo2612ApiTypesPass(
             val delta = loadDelta()
             return (delta.types.map { it.from } + delta.methods.map { it.owner } + delta.fields.map { it.owner } +
                 listOf("net.neoforged.neoforge.registries.DeferredRegister", "net.minecraft.client.renderer.item.ItemProperties",
+                    Neo2612GeckoLibControllers.SOURCE_CONTROLLER,
                     "net.neoforged.neoforge.items.IItemHandler",
                     "net.neoforged.neoforge.items.ItemStackHandler",
                     Neo2612ItemHandlerProviders.COMBINED,
