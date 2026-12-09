@@ -116,6 +116,23 @@ internal object Neo2612RecipeData {
             val value = recipe[name] ?: continue
             if (value is JsonArray && value.isEmpty()) result.remove(name) else result[name] = ingredient(value, "$where#$name")
         }
+        for ((name, fluidKeys) in contract?.mixedLists.orEmpty()) {
+            val values = recipe[name] as? JsonArray ?: throw IllegalArgumentException("Recipe $name is not a mixed ingredient list: $where")
+            result[name] = JsonArray(values.mapIndexed { index, value ->
+                if (value is JsonObject && value.keys.any { it in fluidKeys }) value
+                else if (value is JsonObject && value.keys == setOf("type", "tag") &&
+                    (value["type"] as? JsonPrimitive)?.contentOrNull in custom?.blockTagIngredients.orEmpty()) {
+                    JsonObject(value - "type" + (TYPE_KEY to value.getValue("type")))
+                } else ingredient(value, "$where#$name[$index]")
+            })
+        }
+        if (type in vanilla && type != "minecraft:smithing_trim") {
+            val stack = recipe["result"] as? JsonObject
+            val id = stack?.get("id") as? JsonPrimitive
+            if (stack != null && id?.isString == true && itemId(id.content) != id.content) {
+                result["result"] = JsonObject(stack + ("id" to JsonPrimitive(itemId(id.content))))
+            }
+        }
         for (name in contract?.stacks.orEmpty()) recipe[name]?.let { result[name] = itemStack(it, "$where#$name") }
         for (name in contract?.stackLists.orEmpty()) recipe[name]?.let { values ->
             if (values !is JsonNull) {
@@ -143,6 +160,8 @@ internal object Neo2612RecipeData {
             } else value.toMutableMap()
             else -> throw IllegalArgumentException("Item stack is not a string or object: $where")
         }
+        val id = map["id"] as? JsonPrimitive
+        if (id?.isString == true) map["id"] = JsonPrimitive(itemId(id.content))
         if ("count" !in map) map["count"] = JsonPrimitive(1)
         return JsonObject(map)
     }

@@ -2,7 +2,6 @@
 
 import argparse
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import zipfile
@@ -11,27 +10,39 @@ import zipfile
 SCHEMA = "modporter.neo2612-direct-data.v1"
 DATA_DIRECTORIES = {"loot_table", "recipe"}
 LEGACY_DIRECTORIES = {"loot_tables", "recipes"}
-EQUIVALENCE = (Path(__file__).resolve().parents[1] /
-               "backends/neoforge-26.1.2/validation/scripts/datagen_equivalence.py")
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def legacy_air_entries(value):
-    """Find legacy AIR item entries, including entries in nested pools and functions."""
+def loot_entries(value):
+    """Visit entries in nested pools, composites and functions."""
     if isinstance(value, dict):
         for key, child in value.items():
             if key in {"entries", "children"} and isinstance(child, list):
                 for entry in child:
-                    if (isinstance(entry, dict) and entry.get("type") in ("item", "minecraft:item")
-                            and entry.get("name") in ("air", "minecraft:air")):
+                    if isinstance(entry, dict):
                         yield entry
-            yield from legacy_air_entries(child)
+            yield from loot_entries(child)
     elif isinstance(value, list):
         for child in value:
-            yield from legacy_air_entries(child)
+            yield from loot_entries(child)
+
+
+def legacy_air_entries(value):
+    return (entry for entry in loot_entries(value) if entry.get("type") in ("item", "minecraft:item")
+            and entry.get("name") in ("air", "minecraft:air"))
+
+
+def legacy_tool_enchantments(value):
+    if isinstance(value, list):
+        return any(legacy_tool_enchantments(child) for child in value)
+    if isinstance(value, dict):
+        predicate = value.get("predicate")
+        return ((value.get("condition") in ("match_tool", "minecraft:match_tool") and isinstance(predicate, dict)
+                 and "enchantments" in predicate) or any(legacy_tool_enchantments(child) for child in value.values()))
+    return False
 
 
 def data_payload(jar):
@@ -62,6 +73,11 @@ def data_payload(jar):
             values[name] = parsed
             if parts[2] == "loot_table" and any(legacy_air_entries(parsed)):
                 findings.append(f"Minecraft 26.1.2 rejects the vanilla AIR item in {name}")
+            if parts[2] == "loot_table" and legacy_tool_enchantments(parsed):
+                findings.append(f"Minecraft 26.1.2 ignores legacy match_tool enchantments in {name}")
+            if parts[2] == "loot_table" and any(entry.get("type") in ("loot_table", "minecraft:loot_table")
+                    and entry.get("value") in ("empty", "minecraft:empty") for entry in loot_entries(parsed)):
+                findings.append(f"Removed minecraft:empty loot table reference in {name}")
     return files, values, findings
 
 
@@ -79,43 +95,34 @@ def inspect(jar, provenance):
     }
 
 
-def compare(direct, regenerated):
-    """Compare both packaged data sets with the same typed JSON equality as the datagen gate."""
-    spec = importlib.util.spec_from_file_location("datagen_equivalence", EQUIVALENCE)
-    equivalence = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(equivalence)
-    _, before, before_errors = data_payload(direct)
-    _, after, after_errors = data_payload(regenerated)
-    findings = before_errors + after_errors
-    findings.extend(f"Missing from direct candidate: {name}" for name in sorted(after.keys() - before.keys()))
-    findings.extend(f"Only in direct candidate: {name}" for name in sorted(before.keys() - after.keys()))
-    common = sorted(before.keys() & after.keys())
-    for name in common:
-        old, new = before[name], after[name]
-        if equivalence.kind_of(name) == "recipe":
-            old = equivalence.notification_default(old, {})
-            new = equivalence.notification_default(new, {})
-        delta = equivalence.differences(old, new)
-        if delta:
-            findings.append(f"Direct candidate data differs: {name}#{delta[0]['pointer']}")
-    return len(common), findings
+def source_data_files(source_roots):
+    """Resolve the input roots' recipe and loot paths in the target directory layout."""
+    files = {}
+    for root in source_roots:
+        for file in root.glob("data/*/*/**/*.json"):
+            name = file.relative_to(root).as_posix()
+            parts = name.split("/")
+            if parts[2] in DATA_DIRECTORIES:
+                files.setdefault(name, []).append(file)
+            elif parts[2] in LEGACY_DIRECTORIES:
+                parts[2] = parts[2][:-1]
+                files.setdefault("/".join(parts), []).append(file)
+    return files
+
+
+def source_coverage(source_roots, packaged, inherited_excludes):
+    """Find checked-in recipes and loot tables missing from the direct JAR."""
+    required = set(source_data_files(source_roots))
+    excluded = sorted(name for name in required - packaged.keys() if inherited_excludes(name))
+    return required, excluded, sorted(required - packaged.keys() - set(excluded))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--provenance", type=Path)
-    parser.add_argument("--output", type=Path)
-    parser.add_argument("--compare-with", type=Path)
+    parser.add_argument("--provenance", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if args.compare_with is not None:
-        count, findings = compare(args.jar, args.compare_with)
-        for finding in findings:
-            print(finding)
-        print(f"Compared {count} packaged recipes and loot tables. Findings: {len(findings)}")
-        return 2 if findings else 0
-    if args.provenance is None or args.output is None:
-        parser.error("--provenance and --output are required for a direct inventory")
     report = inspect(args.jar, args.provenance)
     with args.output.open("x", encoding="utf-8") as output:
         json.dump(report, output, indent=2)

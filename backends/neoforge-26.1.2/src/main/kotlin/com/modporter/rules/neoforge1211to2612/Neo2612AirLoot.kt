@@ -99,7 +99,7 @@ internal class Neo2612AirLoot(
         if (!used) emptyMap() else mapOf(supportSource(project, requireNotNull(modId)))
 
     companion object {
-        const val RESOURCE_RULE = "neo2612-air-loot-resource"
+        const val RESOURCE_RULE = "neo2612-loot-entry-resource"
         private fun supportPackage(modId: String) = "com.modporter.generated.$modId.v2612.loot"
 
         fun supportSource(project: Path, modId: String): Pair<Path, String> {
@@ -118,11 +118,16 @@ internal class Neo2612AirLoot(
                 if (key in setOf("entries", "children") && value is JsonArray) {
                     JsonArray(value.map { entry ->
                         val migrated = migrateResource(entry, type)
-                        if (migrated is JsonObject &&
+                        if (migrated !is JsonObject) migrated else when {
                             migrated["type"] in setOf(JsonPrimitive("item"), JsonPrimitive("minecraft:item")) &&
-                            migrated["name"] in setOf(JsonPrimitive("air"), JsonPrimitive("minecraft:air"))) {
-                            JsonObject(migrated - "name" + ("type" to JsonPrimitive(type())))
-                        } else migrated
+                                migrated["name"] in setOf(JsonPrimitive("air"), JsonPrimitive("minecraft:air")) ->
+                                JsonObject(migrated - "name" + ("type" to JsonPrimitive(type())))
+                            migrated["type"] in setOf(JsonPrimitive("loot_table"), JsonPrimitive("minecraft:loot_table")) &&
+                                migrated["value"] in setOf(JsonPrimitive("empty"), JsonPrimitive("minecraft:empty")) ->
+                                // The removed BuiltInLootTables.EMPTY reference emitted no stacks.
+                                JsonObject(migrated - "value" + ("type" to JsonPrimitive("minecraft:empty")))
+                            else -> migrated
+                        }
                     })
                 } else migrateResource(value, type)
             })

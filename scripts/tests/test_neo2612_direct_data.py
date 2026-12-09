@@ -6,7 +6,7 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verify_neo2612_direct_data import compare, data_payload
+from verify_neo2612_direct_data import data_payload, source_coverage
 
 
 LOOT = "data/example/loot_table/blocks/itemless.json"
@@ -36,26 +36,25 @@ class DirectDataTests(unittest.TestCase):
         direct = self.jar("direct.jar", {LOOT: self.loot({"type": "item", "name": "air", "weight": 3})})
         generated = self.jar("generated.jar", {LOOT: self.loot({"type": "example:modporter_legacy_air", "weight": 3})})
         self.assertFalse(data_payload(generated)[2])
-        count, findings = compare(direct, generated)
-        self.assertEqual(count, 1)
+        files, _, findings = data_payload(direct)
+        self.assertEqual(len(files), 1)
         self.assertTrue(any("rejects the vanilla AIR item" in finding for finding in findings), findings)
 
-    def test_missing_recipe_or_changed_weight_fails(self):
-        direct = self.jar("direct.jar", {LOOT: self.loot({"type": "example:modporter_legacy_air", "weight": 2})})
-        generated = self.jar("generated.jar", {
-            LOOT: self.loot({"type": "example:modporter_legacy_air", "weight": 3}),
-            RECIPE: {"type": "example:pressing"},
-        })
-        _, findings = compare(direct, generated)
-        self.assertEqual(findings, [
-            f"Missing from direct candidate: {RECIPE}",
-            f"Direct candidate data differs: {LOOT}#/pools/0/entries/0/children/0/weight",
-        ])
+    def test_missing_recipe_is_found_from_the_original_input_tree(self):
+        root = self.root / "input"
+        recipe = root / RECIPE.replace("/recipe/", "/recipes/")
+        recipe.parent.mkdir(parents=True)
+        recipe.write_text('{"type":"example:pressing"}', encoding="utf-8")
+        required, excluded, missing = source_coverage([root], {}, lambda _: False)
+        self.assertEqual(required, {RECIPE})
+        self.assertEqual(excluded, [])
+        self.assertEqual(missing, [RECIPE])
 
-    def test_json_object_order_and_numeric_spelling_do_not_change_data(self):
-        direct = self.jar("direct.jar", {RECIPE: {"type": "example:pressing", "duration": 1}})
-        generated = self.jar("generated.jar", {RECIPE: {"duration": 1.0, "type": "example:pressing"}})
-        self.assertEqual(compare(direct, generated), (1, []))
+    def test_source_coverage_only_accepts_an_explicit_exclusion(self):
+        recipe = self.root / RECIPE
+        recipe.parent.mkdir(parents=True)
+        recipe.touch()
+        self.assertEqual(source_coverage([self.root], {}, lambda name: name == RECIPE), ({RECIPE}, [RECIPE], []))
 
 
 if __name__ == "__main__":

@@ -433,6 +433,21 @@ Invoke-Step 'expected-content-manifest' {
 $directDataPath = Join-Path $evidenceRoot 'direct-data.json'
 $directBuild = if (-not $LibraryGate) {
     Invoke-Step 'direct-build' {
+        function Get-DirectDataSourceDigest {
+            $sourceRoot = Join-Path $ModuleRoot 'src'
+            $rows = @(
+                if (Test-Path -LiteralPath $sourceRoot -PathType Container) {
+                    Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Filter '*.json' |
+                        Where-Object { $_.FullName -match '[\\/]data[\\/][^\\/]+[\\/](?:recipe|loot_table)[\\/]' } |
+                        Sort-Object FullName | ForEach-Object {
+                            $relative = [IO.Path]::GetRelativePath($sourceRoot, $_.FullName).Replace('\', '/')
+                            "$relative`t$(Get-Sha256 $_.FullName)"
+                        }
+                }
+            )
+            $bytes = [Text.Encoding]::UTF8.GetBytes(($rows -join "`n"))
+            return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        }
         $libs = Join-Path $ModuleRoot 'build\libs'
         if (Test-Path -LiteralPath $libs -PathType Container) {
             if (@(Get-ChildItem -LiteralPath $libs -File -Filter '*.jar').Count) {
@@ -450,6 +465,7 @@ $directBuild = if (-not $LibraryGate) {
             '--project-prop', 'modporterBuildWithoutDatagen=true',
             '--no-configuration-cache', '--no-daemon', '--console=plain') + $cacheArguments
         $entry = Join-Path $ProjectRoot 'mod-build.ps1'
+        $sourceBefore = Get-DirectDataSourceDigest
         $exit = if (Test-Path -LiteralPath $entry -PathType Leaf) {
             $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
             Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry, 'gradle') + $tasks) $ProjectRoot $directLog (Get-BuildEnvironment)
@@ -457,6 +473,9 @@ $directBuild = if (-not $LibraryGate) {
             Invoke-HiddenProcess (Join-Path $ProjectRoot 'gradlew.bat') $tasks $ProjectRoot $directLog (Get-BuildEnvironment)
         }
         if ($exit -ne 0) { throw "Direct candidate assembly failed ($exit); see $directLog" }
+        if ((Get-DirectDataSourceDigest) -cne $sourceBefore) {
+            throw "Direct candidate assembly modified checked-in data sources; see $directLog"
+        }
         $archive = Get-CandidateArchive $directExport $ModuleRoot $gradleProjectPath
         $archivePath = (Resolve-Path -LiteralPath $archive.path).ProviderPath
         if ((Split-Path -Parent $archivePath) -ne (Resolve-Path -LiteralPath $libs).ProviderPath) {
@@ -475,6 +494,7 @@ $directBuild = if (-not $LibraryGate) {
         & $python -B $auditScript --jar $directJar --provenance $provenancePath --output $directDataPath *> $auditLog
         if ($LASTEXITCODE -ne 0) { throw "Direct candidate resource readback failed; see $auditLog" }
         [ordered]@{ jar = Get-Artifact $directJar; archiveTask = $archive.task; archiveExport = Get-Artifact $directExport
+            unchangedSourceDataSha256 = $sourceBefore
             data = Get-Artifact $directDataPath; buildLog = Get-Artifact $directLog }
     }
 }
@@ -815,16 +835,6 @@ $jar = if ($LibraryGate) {
 $nativeJar = if ($LibraryGate) { $jar.jar } else { $directBuild.jar }
 $jarPath = [string]$nativeJar.path
 $jarSha256 = [string]$nativeJar.sha256
-
-if (-not $LibraryGate) {
-    Invoke-Step 'direct-data-equivalence' {
-        $log = Join-Path $evidenceRoot 'direct-data-equivalence.log'
-        $auditScript = Join-Path (Split-Path -Parent $Verifier) 'verify_neo2612_direct_data.py'
-        & $python -B $auditScript --jar $jarPath --compare-with ([string]$jar.jar.path) *> $log
-        if ($LASTEXITCODE -ne 0) { throw "Direct candidate recipes or loot tables differ; see $log" }
-        [ordered]@{ log = Get-Artifact $log; directJar = $nativeJar; postDatagenJar = $jar.jar }
-    } | Out-Null
-}
 
 # --- library linkage against its exact 26.1.2 runtime classpath -------------------------------------------------
 $linkageReport = Join-Path $libraryGateDirectory 'linkage.json'

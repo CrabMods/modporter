@@ -91,6 +91,11 @@ npx skills add CrabMods/modporter
 
 ## `v0.5.1` Strict Benchmark Matrix (11 / 11 Real-World Mods)
 
+Starting with [v0.5.3](docs/releases/0.5.3.md), the NeoForge 26.1.2 gate
+checks and runs the JAR built from the direct migration output before
+datagen. The server receipt records every packaged recipe and loot table
+and its load result under the resource's NeoForge conditions.
+
 | Mod | Pinned Source Input | `1.20.1 -> 1.21.1` | `1.21.1 -> 26.1.2` Exact-JAR Lanes | Highlighted Verification |
 | --- | --- | --- | --- | --- |
 | **ConstructionWand** | `Theta-Dev/ConstructionWand@bc64f11a` | Passed (`1/1` GameTest) | Server · GameTest · Client | End-to-end two-hop `1.20.1 -> 1.21.1 -> 26.1.2` |

@@ -71,13 +71,14 @@ class Neo2612RecipeDataTest {
         val file = recipe(root, "fixture", """
             {"type":"minecraft:crafting_shapeless","ingredients":[
                 {"item":"minecraft:chain"},{"item":"chain"},{"item":"example:chain"},{"tag":"minecraft:chain"}
-            ],"result":{"id":"example:fixture"}}
+            ],"result":{"id":"minecraft:chain"}}
         """)
         val pass = Neo2612ResourcesPass(context())
         val result = pass.apply(root)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         assertEquals(listOf("minecraft:iron_chain", "minecraft:iron_chain", "example:chain", "#minecraft:chain"),
             read(file).getValue("ingredients").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(buildJsonObject { put("id", "minecraft:iron_chain") }, read(file)["result"])
         assertEquals(0, pass.apply(root).changeCount)
     }
 
