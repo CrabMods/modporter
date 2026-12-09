@@ -8,6 +8,7 @@ import com.modporter.rules.legacy.Forge1201ToNeo1211Rules
 import com.modporter.rules.legacy.Forge1710To189FmlPass
 import com.modporter.rules.legacy.Forge1710To189GradleBuildPass
 import com.modporter.rules.legacy.Forge1710To189TileEntitiesPass
+import com.modporter.rules.legacy.Forge1710To189WindmillApiPass
 import com.modporter.rules.legacy.Forge1710To189WorldPositionsPass
 import java.util.ServiceLoader
 import kotlinx.serialization.Serializable
@@ -42,7 +43,8 @@ object RulePacks {
             "forge1201-neoforge1211" -> Forge1201ToNeo1211Rules.create(
                 mappings ?: MappingDatabase.load(requireNotNull(pack.mappingsPrefix)), context, options)
             "forge1710-forge189" -> listOf(
-                Forge1710To189GradleBuildPass(), Forge1710To189FmlPass(),
+                Forge1710To189WindmillApiPass(options.legacyApiInputs), Forge1710To189GradleBuildPass(),
+                Forge1710To189FmlPass(),
                 Forge1710To189WorldPositionsPass(), Forge1710To189TileEntitiesPass()
             )
             else -> {
