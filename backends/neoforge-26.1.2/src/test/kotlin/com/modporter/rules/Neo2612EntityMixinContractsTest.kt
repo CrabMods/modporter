@@ -220,7 +220,8 @@ class Neo2612EntityMixinContractsTest {
             @Mixin(HumanoidModel.class)
             public abstract class SitMixin {
                 @Shadow @Final public ModelPart rightLeg;
-                @Inject(method = "setupAnim(Lnet/minecraft/world/entity/LivingEntity;FFFFF)V", at = @At("TAIL"))
+                @Inject(method = "Lnet/minecraft/client/model/HumanoidModel;setupAnim(Lnet/minecraft/world/entity/LivingEntity;FFFFF)V",
+                        at = @At("TAIL"), cancellable = true, require = 1)
                 private void example${'$'}sit(LivingEntity entity, float swing, float speed, float age, float yaw, float pitch, CallbackInfo ci) {
                     rightLeg.xRot = -1.5F;
                 }
@@ -232,6 +233,7 @@ class Neo2612EntityMixinContractsTest {
         assertFalse(printed.contains("setupAnim(Lnet/minecraft/world/entity/LivingEntity;FFFFF)V"), printed)
         assertContains(printed, "method = \"setupAnim(Lnet/minecraft/client/renderer/entity/state/HumanoidRenderState;)V\"")
         assertContains(printed, "at = @org.spongepowered.asm.mixin.injection.At(\"TAIL\")")
+        assertContains(printed, "cancellable = true, require = 1")
         assertContains(printed, "modporterState.getRenderData(com.modporter.generated.example.v2612.client.entity.LegacyHumanoidSetupAnim.ENTITY_KEY)")
         assertContains(printed, "modporterState.walkAnimationPos, modporterState.walkAnimationSpeed, modporterState.ageInTicks, modporterState.yRot, modporterState.xRot, modporterCi")
 
@@ -299,7 +301,7 @@ class Neo2612EntityMixinContractsTest {
         "net/minecraft/client/model/geom/ModelPart.java" to "package net.minecraft.client.model.geom; public class ModelPart { public float xRot; }",
         "org/spongepowered/asm/mixin/Mixin.java" to "package org.spongepowered.asm.mixin; public @interface Mixin { Class<?>[] value() default {}; String[] targets() default {}; }",
         "org/spongepowered/asm/mixin/Shadow.java" to "package org.spongepowered.asm.mixin; public @interface Shadow { boolean remap() default true; }",
-        "org/spongepowered/asm/mixin/injection/Inject.java" to "package org.spongepowered.asm.mixin.injection; public @interface Inject { String[] method() default {}; At[] at() default {}; boolean remap() default true; }",
+        "org/spongepowered/asm/mixin/injection/Inject.java" to "package org.spongepowered.asm.mixin.injection; public @interface Inject { String[] method() default {}; At[] at() default {}; boolean remap() default true; boolean cancellable() default false; int require() default -1; }",
         "org/spongepowered/asm/mixin/injection/At.java" to "package org.spongepowered.asm.mixin.injection; public @interface At { String value(); }",
         "org/spongepowered/asm/mixin/injection/callback/CallbackInfo.java" to "package org.spongepowered.asm.mixin.injection.callback; public class CallbackInfo { public void cancel() {} }"
     )

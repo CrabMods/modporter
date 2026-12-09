@@ -340,15 +340,24 @@ internal class Neo2612EntityMixinContracts(
     private fun planHumanoidSetupAnim(unit: CompilationUnit, type: ClassOrInterfaceDeclaration, avatarState: Boolean = false) {
         if (skipSkyhook && isSkyhookHumanoidMixin(type)) return
 
+        val owner = if (avatarState) PLAYER_MODEL else HUMANOID_MODEL
+        val ownerDesc = "L${owner.replace('.', '/')};"
+        val legacyDescriptor = Regex("""setupAnim\(L[^;]+;FFFFF\)V""")
+        fun legacyTarget(selector: String): Boolean {
+            val target = selector.removePrefix(ownerDesc)
+            return target == "setupAnim" || target == "setupAnim*" || legacyDescriptor.matches(target)
+        }
         val matches = mutableListOf<Triple<MethodDeclaration, AnnotationExpr, String>>()
         for (method in type.methods) {
             for (annotation in method.annotations) {
                 if (qualified(annotation) != INJECT) continue
                 val targets = injectTargets(annotation)
-                if (targets.none { target ->
-                        target == "setupAnim" || target == "setupAnim*" || Regex("""setupAnim\(L[^;]+;FFFFF\)V""").matches(target)
-                    }) continue
+                if (targets.none(::legacyTarget)) continue
                 val where = "${type.nameAsString}#${method.nameAsString}"
+                require(targets.all(::legacyTarget)) { "@Inject $where mixes setupAnim with another target" }
+                require((annotation as? NormalAnnotationExpr)?.pairs.orEmpty().all { pair ->
+                    pair.nameAsString in setOf("method", "value", "at", "cancellable", "require", "expect", "allow", "remap", "id", "order")
+                }) { "@Inject $where has options that require separate setupAnim transport" }
                 val point = atPoint(annotation, where)
                 val paramTypes = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() }
                 require(!method.isStatic && method.type.isVoidType && method.body.isPresent &&
@@ -398,6 +407,9 @@ internal class Neo2612EntityMixinContracts(
                 else "net.minecraft.client.renderer.entity.state.HumanoidRenderState"
             val targetStateDesc = if (avatarState) "Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;"
                 else "Lnet/minecraft/client/renderer/entity/state/HumanoidRenderState;"
+            val retainedOptions = (annotation as? NormalAnnotationExpr)?.pairs.orEmpty()
+                .filterNot { it.nameAsString in setOf("method", "value", "at") }
+                .joinToString("") { ", $it" }
             add(unit) {
                 if (avatarState) {
                     type.annotations.firstOrNull {
@@ -425,7 +437,7 @@ internal class Neo2612EntityMixinContracts(
                 type.addMember(StaticJavaParser.parseBodyDeclaration(
                     "@org.spongepowered.asm.mixin.injection.Inject(" +
                         "method = \"setupAnim($targetStateDesc)V\", " +
-                        "at = @org.spongepowered.asm.mixin.injection.At(\"$point\"))" +
+                        "at = @org.spongepowered.asm.mixin.injection.At(\"$point\")$retainedOptions)" +
                         "private void $bridgeName(" +
                         "$targetStateType modporterState, " +
                         "org.spongepowered.asm.mixin.injection.callback.CallbackInfo modporterCi) { " +
