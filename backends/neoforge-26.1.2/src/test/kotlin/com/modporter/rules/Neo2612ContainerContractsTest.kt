@@ -20,6 +20,55 @@ class Neo2612ContainerContractsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, path: String, value: String) = root.resolve(path).also { it.parent.createDirectories(); it.writeText(value) }
 
+    @Test fun `paired item saves follow literal key overrides without allowing a colliding write`() {
+        val (_, api) = fixture()
+        put(api, "net/minecraft/world/level/block/entity/BlockEntity.java", """
+            package net.minecraft.world.level.block.entity;
+            import net.minecraft.core.HolderLookup.Provider;
+            import net.minecraft.nbt.CompoundTag;
+            public class BlockEntity {
+                protected void loadAdditional(CompoundTag tag, Provider registry) {}
+                protected void saveAdditional(CompoundTag tag, Provider registry) {}
+            }
+        """.trimIndent())
+        fun run(name: String, childKey: String): com.modporter.core.pipeline.PassResult {
+            val source = temp.resolve(name).createDirectories()
+            put(source, "gradle.properties", "mod_id=example\n")
+            put(source, "src/main/java/example/Slot.java", """
+                package example;
+                import net.minecraft.core.HolderLookup.Provider;
+                import net.minecraft.nbt.CompoundTag;
+                import net.minecraft.world.item.ItemStack;
+                import net.minecraft.world.level.block.entity.BlockEntity;
+                class Slot extends BlockEntity {
+                    ItemStack content;
+                    protected String key() { return "Item"; }
+                    @Override protected void loadAdditional(CompoundTag tag, Provider registry) {
+                        super.loadAdditional(tag, registry);
+                        content = ItemStack.parseOptional(registry, tag.getCompound(key()));
+                    }
+                    @Override protected void saveAdditional(CompoundTag tag, Provider registry) {
+                        super.saveAdditional(tag, registry);
+                        tag.put(key(), content.save(registry, new CompoundTag()));
+                    }
+                }
+                class RecordPlayer extends Slot {
+                    @Override protected String key() { return "DiscItem"; }
+                    @Override protected void saveAdditional(CompoundTag tag, Provider registry) {
+                        super.saveAdditional(tag, registry);
+                        tag.putInt("$childKey", 1);
+                    }
+                }
+            """.trimIndent())
+            return pass(source, api)
+        }
+        val supported = run("paired-key", "ticks")
+        assertTrue(supported.errors.isEmpty(), supported.errors.joinToString("\n"))
+        assertTrue(supported.notes.any { "same source key selector pairs the item read and save" in it.text })
+        val colliding = run("colliding-key", "DiscItem")
+        assertTrue(colliding.errors.any { "no proven item data provenance" in it }, colliding.errors.joinToString("\n"))
+    }
+
     @Test fun `a freshly written native registry id and unit count use the current item codec`() {
         val (source, api) = fixture()
         val compound = api.resolve("net/minecraft/nbt/CompoundTag.java")
