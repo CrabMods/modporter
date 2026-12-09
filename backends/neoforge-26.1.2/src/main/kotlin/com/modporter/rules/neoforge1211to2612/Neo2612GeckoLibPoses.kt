@@ -112,6 +112,9 @@ internal class Neo2612GeckoLibPoses(private val project: Path, units: Collection
                         partial.scope.orElse(null)?.toString() == state.nameAsString && partial.arguments.isEmpty()) {
                         "Procedural GeckoLib entity read is unavailable in the render snapshot: $call"
                     }
+                    if (call.nameAsString == "isInWaterOrBubble") require(
+                        runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == ENTITY
+                    ) { "The procedural water check does not use the legacy Entity predicate: $call" }
                     entityReads[call] = true
                 } else {
                     val ticket = call.arguments.singleOrNull() as? FieldAccessExpr
@@ -186,6 +189,7 @@ internal class Neo2612GeckoLibPoses(private val project: Path, units: Collection
         private const val ANIMATION_STATE = "software.bernie.geckolib.animation.AnimationState"
         private const val DATA_TICKETS = "software.bernie.geckolib.constant.DataTickets"
         private const val POSE = "setCustomAnimations"
+        private const val ENTITY = "net.minecraft.world.entity.Entity"
         private const val LIVING = "net.minecraft.world.entity.LivingEntity"
 
         private fun qualifiedName(type: ClassOrInterfaceType?): String? =

@@ -90,7 +90,7 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString !in QUERY_NAMES || call.arguments.isNotEmpty() || claimedCall(call)) continue
+            if (call.nameAsString !in QUERY_NAMES || call.arguments.isNotEmpty()) continue
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             val owner = method.declaringType().qualifiedName
             val armorCall = call.nameAsString == "getArmorSlots" && owner in ARMOR_OWNERS &&
@@ -99,6 +99,7 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
             if (!armorCall && !waterCall) continue
             require(!method.isStatic) { "Entity query is not an instance method: $call" }
             refuseSourceOverrides(if (armorCall) setOf("getArmorSlots", "createEquipment") else setOf(call.nameAsString))
+            if (claimedCall(call)) continue
             if (armorCall) {
                 proveArmorIteration(unit, call)
                 require(units.none { source -> source.findAll(MethodDeclaration::class.java).any { it.nameAsString == equipmentMethod } }) {
