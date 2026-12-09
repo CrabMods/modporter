@@ -11,8 +11,8 @@ cli/                     inspect, routes, plan, port, analyze, validate
 platforms/               exact coordinates, static project facts, profiles
 routes/                  route graph, planning, context, execution
 rules/                   applicability descriptors and Kotlin factory bindings
-rules/legacy/            accepted Forge 1.20.1 -> NeoForge 1.21.1 assembly
-backends/neoforge-26.1.2/ independent Java 25 rule implementation and tests
+rules/legacy/            bundled Forge 1.20.1 -> NeoForge 1.21.1 provider
+backends/neoforge-26.1.2/ isolated 1.21.1 -> 26.1.2 rule pack and target validation
 core/pipeline/           ordered pass execution, project lifetime, results
 core/transforms/         existing version-scoped semantic implementations
 resources/               existing version-scoped resource implementations
@@ -81,15 +81,28 @@ preserving existing `ProjectScopedPass` and `PlannedChangesAwarePass` contracts.
 Reports record the route, profile, rule-pack revisions, and source evidence.
 A named validation profile describes a separate native gate, not a passing test.
 
+## Adding a migration route
+
+1. Define any new endpoint profiles in `platforms/profiles.json`.
+2. Register a directed edge in `routes/migrations.json` and its exact
+   source/target rule-pack descriptors in `rules/packs.json`. Give the edge a
+   validation profile and a status that reflects its acceptance.
+3. Implement `RulePackProvider` for each new pack and list its public no-argument
+   implementation in `META-INF/services/com.modporter.rules.RulePackProvider`.
+   The provider ID matches the descriptor ID. The engine uses the route's
+   pack order and each provider's passes through the shared pipeline.
+4. If a provider needs isolated parser dependencies, include its Gradle
+   module in `settings.gradle.kts` and bundle its shaded artifact as a
+   runtime dependency of the app. Check provider loading in the assembled
+   app and validate the new route against its exact artifacts.
+
 ## Frontend isolation and semantic source facts
 
-Version backends implement the host `RulePackProvider` service interface. The
-host contains route descriptors and the accepted legacy implementation. Each
-new backend is compiled independently; the 26.1.2 backend owns JavaParser 3.28.2
-and relocates it, Javassist and its Guava implementation inside its bundled
-artifact. The host keeps the accepted JavaParser 3.26.4. A target frontend
-upgrade therefore does not replace the legacy frontend through dependency
-resolution. The fat JAR merges provider service records.
+Both existing routes use the same `RulePackProvider` lookup. The legacy
+provider lives in the host and uses JavaParser 3.26.4. The 26.1.2 provider
+has an isolated Gradle module that shades JavaParser 3.28.2, Javassist and
+Guava into private packages. The fat JAR merges the service records from
+the host and bundled modules.
 
 The NeoForge classpath producer runs before build/source changes. It resolves
 the actual source Gradle classpath, including builtBy producers, with the source

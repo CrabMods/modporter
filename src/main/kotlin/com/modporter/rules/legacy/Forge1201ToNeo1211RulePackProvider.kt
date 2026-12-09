@@ -11,12 +11,16 @@ import com.modporter.mapping.MappingDatabase
 import com.modporter.registry.PipelineOptions
 import com.modporter.resources.ResourceMigrationPass
 import com.modporter.routes.MigrationContext
+import com.modporter.rules.MappedRulePackProvider
 import com.modporter.rules.RulePacks
 
 /** Preserves the accepted pass ordering and shared prepass/build lifetime of the old route. */
-internal object Forge1201ToNeo1211Rules {
-    fun create(database: MappingDatabase, context: MigrationContext, options: PipelineOptions): List<Pass> {
-        val prefix = requireNotNull(RulePacks.descriptor("forge1201-neoforge1211").mappingsPrefix)
+internal class Forge1201ToNeo1211RulePackProvider : MappedRulePackProvider {
+    override val id = "forge1201-neoforge1211"
+
+    override fun create(context: MigrationContext, options: PipelineOptions, mappings: MappingDatabase?): List<Pass> {
+        val prefix = requireNotNull(RulePacks.descriptor(id).mappingsPrefix)
+        val database = mappings ?: MappingDatabase.load(prefix)
         val build = BuildSystemPass(
             offlineMode = options.offline || !options.resolveDeps,
             mappingsPrefix = prefix,

@@ -4,7 +4,6 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.mapping.MappingDatabase
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
-import com.modporter.rules.legacy.Forge1201ToNeo1211Rules
 import java.util.ServiceLoader
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -34,14 +33,15 @@ object RulePacks {
         require(pack.from == context.source.platform && pack.to == context.target.platform) {
             "Rule pack $id applies only to ${pack.from} -> ${pack.to}"
         }
-        return when (id) {
-            "forge1201-neoforge1211" -> Forge1201ToNeo1211Rules.create(
-                mappings ?: MappingDatabase.load(requireNotNull(pack.mappingsPrefix)), context, options)
-            else -> {
-                val providers = ServiceLoader.load(RulePackProvider::class.java).filter { it.id == id }.toList()
-                require(providers.size == 1) { "Expected exactly one bundled implementation for rule pack $id; found ${providers.size}" }
-                providers.single().create(context, options)
-            }
+        val providers = ServiceLoader.load(RulePackProvider::class.java).filter { it.id == id }.toList()
+        require(providers.size == 1) {
+            "Expected exactly one bundled implementation for rule pack $id; found ${providers.size}"
+        }
+        val provider = providers.single()
+        return if (mappings != null && provider is MappedRulePackProvider) {
+            provider.create(context, options, mappings)
+        } else {
+            provider.create(context, options)
         }
     }
 }
