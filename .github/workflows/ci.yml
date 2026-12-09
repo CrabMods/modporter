@@ -5,6 +5,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      use-central-mirror:
+        description: Use the public Maven Central mirror for a release candidate build
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       source-ref:

@@ -1,9 +1,6 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       release-tag:
@@ -14,6 +11,14 @@ on:
         description: Verify an existing public JAR without rebuilding or publishing
         type: boolean
         default: false
+      accepted-ci-run:
+        description: Successful CI run that produced the JAR used for strict acceptance
+        type: string
+        required: false
+      accepted-producer-sha256:
+        description: SHA-256 of the CI JAR used for strict acceptance
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -21,19 +26,41 @@ env:
   MODPORTER_RELEASE_TAG: ${{ inputs.release-tag || github.ref_name }}
 
 jobs:
-  build:
-    name: Build and test release
+  candidate:
+    name: Bind the strict-tested package to the release tag
     if: inputs.verify-published != true
-    uses: ./.github/workflows/ci.yml
-    with:
-      source-ref: refs/tags/${{ inputs.release-tag || github.ref_name }}
-      fail-fast: true
-      use-central-mirror: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.release-tag }}
+          persist-credentials: false
+      - name: Verify the accepted CI run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCEPTED_RUN: ${{ inputs.accepted-ci-run }}
+          ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:ACCEPTED_RUN -notmatch '^[1-9][0-9]*$' -or $env:ACCEPTED_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw "Publication requires the CI run and producer SHA-256 used in strict acceptance"
+          }
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the release tag commit" }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:ACCEPTED_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.path -ne '.github/workflows/ci.yml' -or
+              $run.head_sha -cne $commit -or $run.event -ne 'workflow_dispatch' -or $run.conclusion -ne 'success') {
+            throw "The accepted CI run must pass on the exact tagged commit"
+          }
 
   inputs:
     name: Prepare verified public archives
-    needs: build
-    if: ${{ !cancelled() && (needs.build.result == 'success' || inputs.verify-published == true) }}
+    needs: candidate
+    if: ${{ !cancelled() && (needs.candidate.result == 'success' || inputs.verify-published == true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -104,8 +131,8 @@ jobs:
 
   standalone:
     name: Cold standalone verification (${{ matrix.id }})
-    needs: [build, inputs]
-    if: ${{ !cancelled() && needs.inputs.result == 'success' && (needs.build.result == 'success' || inputs.verify-published == true) }}
+    needs: [candidate, inputs]
+    if: ${{ !cancelled() && needs.inputs.result == 'success' && (needs.candidate.result == 'success' || inputs.verify-published == true) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     permissions:
@@ -142,6 +169,8 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: modporter-package-ubuntu
+          run-id: ${{ inputs.accepted-ci-run }}
+          github-token: ${{ github.token }}
           path: dist
 
       - name: Download the existing public release
@@ -172,10 +201,17 @@ jobs:
 
       - name: Verify SDK resolution and both routes from the JAR alone
         shell: pwsh
+        env:
+          VERIFY_PUBLISHED: ${{ inputs.verify-published }}
+          ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
           $jars = @(Get-ChildItem "dist/modporter-*-all.jar" -File)
           if ($jars.Count -ne 1) { throw "Expected one candidate JAR" }
+          if ($env:VERIFY_PUBLISHED -ne "true" -and
+              (Get-FileHash $jars[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:ACCEPTED_SHA256) {
+            throw "CI package differs from the producer used in strict acceptance"
+          }
           python -B scripts/standalone_release_gate.py `
             --jar $jars[0].FullName --checksums dist/SHA256SUMS `
             --inputs-dir (Join-Path $env:RUNNER_TEMP "modporter-inputs") `
@@ -201,12 +237,13 @@ jobs:
 
   release:
     name: Publish developer preview
-    needs: [build, standalone]
+    needs: [candidate, standalone]
     if: inputs.verify-published != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
 
@@ -220,6 +257,8 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: modporter-package-ubuntu
+          run-id: ${{ inputs.accepted-ci-run }}
+          github-token: ${{ github.token }}
           path: dist
 
       - name: Download independent verification receipts
@@ -232,6 +271,8 @@ jobs:
       - name: Validate release inputs
         id: release
         shell: pwsh
+        env:
+          ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
           if ($env:MODPORTER_RELEASE_TAG -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
@@ -274,6 +315,9 @@ jobs:
 
           $checksumLine = (Get-Content $checksumPath -Raw).Trim()
           $actualHash = (Get-FileHash $jarPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -cne $env:ACCEPTED_SHA256) {
+            throw "Release candidate differs from the producer used in strict acceptance"
+          }
           $expectedLine = "$actualHash  $jarName"
           if ($checksumLine -cne $expectedLine) {
             throw "SHA256SUMS does not match $jarName"

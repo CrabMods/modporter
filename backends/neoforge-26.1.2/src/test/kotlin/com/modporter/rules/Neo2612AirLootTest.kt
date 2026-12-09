@@ -6,6 +6,9 @@ import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinte
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
 import com.modporter.rules.neoforge1211to2612.Neo2612AirLoot
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -101,5 +104,27 @@ class Neo2612AirLootTest {
         """.trimIndent(), "package example; class Source1 extends Source0 {}")
         assertEquals(1, Regex("createSingleItemTable\\(").findAll(output).count(), output)
         assertTrue(files.isEmpty())
+    }
+
+    @Test fun `checked-in loot retains the AIR entry's weight functions conditions and composite ordering`() {
+        val loot = Json.parseToJsonElement("""
+            {"pools":[{"rolls":1,"entries":[{"type":"minecraft:alternatives","children":[
+                {"type":"item","name":"air","weight":3,"quality":2,
+                    "functions":[{"function":"example:custom"}],
+                    "conditions":[{"condition":"minecraft:survives_explosion"}]},
+                {"type":"minecraft:item","name":"example:air"},
+                {"type":"minecraft:item","name":"minecraft:stone"}
+            ]}]}],"random_sequence":"example:test"}
+        """.trimIndent())
+        val migrated = Neo2612AirLoot.migrateResource(loot) { "example:modporter_legacy_air" }
+        fun entries(value: kotlinx.serialization.json.JsonElement) = value.jsonObject.getValue("pools")
+            .jsonArray.single().jsonObject.getValue("entries").jsonArray.single().jsonObject.getValue("children").jsonArray
+        val before = entries(loot)
+        val after = entries(migrated)
+        assertEquals(Json.parseToJsonElement(""""example:modporter_legacy_air""""), after[0].jsonObject["type"])
+        assertEquals(before[0].jsonObject - "type" - "name", after[0].jsonObject - "type")
+        assertEquals(before.drop(1), after.drop(1))
+        assertEquals(loot.jsonObject.getValue("random_sequence"), migrated.jsonObject.getValue("random_sequence"))
+        assertEquals(migrated, Neo2612AirLoot.migrateResource(migrated) { error("Already migrated") })
     }
 }

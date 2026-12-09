@@ -348,9 +348,25 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                         val lootTables = namespace.resolve("loot_table")
                         if (lootTables.isDirectory()) Files.walk(lootTables).use { files ->
                             files.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach { file ->
-                                val before = Json.parseToJsonElement(file.readText())
-                                val after = Neo2612LootEntityPredicates.migrate(before, file.toString())
-                                if (after != before) update(file, json.encodeToString(JsonElement.serializer(), after) + "\n", Neo2612LootEntityPredicates.RULE)
+                                val before = Json.parseToJsonElement(updates[file] ?: file.readText())
+                                val predicates = Neo2612LootEntityPredicates.migrate(before, file.toString())
+                                if (predicates != before) {
+                                    update(file, json.encodeToString(JsonElement.serializer(), predicates) + "\n", Neo2612LootEntityPredicates.RULE)
+                                }
+                                val air = Neo2612AirLoot.migrateResource(predicates) {
+                                    val modId = requireNotNull(Neo2612ModMetadata.modIdOrNull(project)) {
+                                        "AIR loot entry requires the owning mod ID for its NeoForge codec: $file"
+                                    }
+                                    val (source, text) = Neo2612AirLoot.supportSource(project, modId)
+                                    require((updates[source] ?: source.takeIf { it.exists() }?.readText())?.let { it == text } != false) {
+                                        "AIR loot codec support conflicts with existing source: $source"
+                                    }
+                                    update(source, text, Neo2612AirLoot.RESOURCE_RULE)
+                                    "$modId:modporter_legacy_air"
+                                }
+                                if (air != predicates) {
+                                    update(file, json.encodeToString(JsonElement.serializer(), air) + "\n", Neo2612AirLoot.RESOURCE_RULE)
+                                }
                             }
                         }
                         val recipes = namespace.resolve("recipe")
