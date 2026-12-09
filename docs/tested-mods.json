@@ -872,11 +872,11 @@
           "zh": "官方已发 26.x"
         },
         "attitude": {
-          "en": "EngineHub ships official 26.2/26.3 and develops `feature/26.4`.",
-          "zh": "EngineHub 已官方发布 26.2/26.3 并推进 `feature/26.4`。"
+          "en": "EngineHub ships official 26.2/26.3 and updated `version/7.4.x` for 26.4.",
+          "zh": "EngineHub 已官方发布 26.2/26.3 并在 `version/7.4.x` 跟进 26.4。"
         },
         "tone": "nodisturb",
-        "sourceUrl": "https://github.com/EngineHub/WorldEdit/tree/feature/26.4",
+        "sourceUrl": "https://github.com/EngineHub/WorldEdit/tree/version/7.4.x",
         "contacted": false,
         "noDisturb": true
       },
