@@ -110,7 +110,17 @@ def validate_acceptance(scope, accepted):
     check_artifact(accepted["verifier"])
     if scope["files"]["verifier"] != accepted["verifier"]["sha256"]:
         raise ValueError("Acceptance used a different verifier")
-    check_artifact(accepted["directData"]["native"]["receipt"])
+    for dependency in accepted["verifierDependencies"]:
+        check_artifact(dependency)
+    direct = accepted["directData"]
+    check_artifact(direct["report"])
+    data_audit = read(direct["report"]["path"])
+    check_artifact(direct["native"]["receipt"])
+    data_readback = read(direct["native"]["receipt"]["path"])
+    candidate_hash = accepted["candidate"]["sha256"]
+    if (data_audit["passed"] is not True or data_audit["jar"]["sha256"] != candidate_hash
+            or data_readback["candidateJarSha256"] != candidate_hash or data_readback["failures"]):
+        raise ValueError("Direct resource evidence does not match the accepted candidate")
     for name, lane in accepted["lanes"].items():
         if (lane["passed"] is not True or lane["unknownLogFindingCount"] != 0 or lane["processStartCount"] != 1
                 or lane["worldLoadCount"] != 1):

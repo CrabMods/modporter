@@ -52,11 +52,18 @@ class StrictCaseCacheTests(unittest.TestCase):
                 "receipt": artifact(receipt),
                 "pinnedRuntimeDependencies": [{"sha256": artifact(dependency)["sha256"]}],
             }
+        candidate = artifact(files["candidate"])
         native = self.root / "native-data-readback.json"
-        native.write_text("{}", encoding="utf-8")
+        native.write_text(json.dumps({"candidateJarSha256": candidate["sha256"], "failures": []}), encoding="utf-8")
+        direct = self.root / "direct-data.json"
+        direct.write_text(json.dumps({"passed": True, "jar": candidate}), encoding="utf-8")
+        verifier_dependency = self.root / "verifier-policy.py"
+        verifier_dependency.write_text("# strict policy", encoding="utf-8")
         self.accepted = {
             "schema": ACCEPTANCE, "passed": True, "target": self.scope["target"], "modId": "example",
-            "sourceModule": ":", "lanes": lanes, "directData": {"native": {"receipt": artifact(native)}},
+            "sourceModule": ":", "lanes": lanes,
+            "verifierDependencies": [artifact(verifier_dependency)],
+            "directData": {"report": artifact(direct), "native": {"receipt": artifact(native)}},
             **{name: artifact(path) for name, path in files.items() if name in {"candidate", "producer", "verifier"}},
         }
         self.receipt = self.root / "acceptance.json"
@@ -121,6 +128,11 @@ class StrictCaseCacheTests(unittest.TestCase):
         self.scope["files"]["candidate"] = str(wrong_jar)
         with self.assertRaisesRegex(ValueError, "different candidate"):
             self.record()
+
+    def test_verifier_dependency_drift_invalidates_native_reuse(self):
+        self.record()
+        (self.root / "verifier-policy.py").write_text("# edited policy", encoding="utf-8")
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
 
     def test_validation_readme_edit_alone_keeps_the_runtime_scope(self):
         self.record()
