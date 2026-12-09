@@ -13,6 +13,7 @@ SCHEMA = "modporter.strict-case-cache.v1"
 ACCEPTANCE = "modporter.neo2612-candidate-strict-checkpoint.v1"
 LANES = {"server", "gametest", "client"}
 SOURCE_SCRATCH = {".git", ".gradle", ".modporter", ".minecraft-mod-testing", "build"}
+NATIVE_EVIDENCE = {"gameLog", "harnessReceipt", "runtimeSessionReceipt", "logAuditReceipt", "harnessSourceManifest"}
 
 
 def read(path):
@@ -55,7 +56,8 @@ def digest(value):
 
 def fingerprint(scope):
     mode = scope["mode"]
-    if mode not in {"full", "native"} or scope["target"] != "neoforge@26.1.2":
+    if (mode not in {"full", "native"} or scope["target"] != "neoforge@26.1.2"
+            or not isinstance(scope["profile"], dict) or not scope["profile"]):
         raise ValueError("Unsupported strict profile")
     files = scope["files"]
     trees = scope["trees"]
@@ -107,11 +109,17 @@ def validate_acceptance(scope, accepted):
     if scope["files"]["verifier"] != accepted["verifier"]["sha256"]:
         raise ValueError("Acceptance used a different verifier")
     check_artifact(accepted["directData"]["native"]["receipt"])
-    for lane in accepted["lanes"].values():
+    for name, lane in accepted["lanes"].items():
         if (lane["passed"] is not True or lane["unknownLogFindingCount"] != 0 or lane["processStartCount"] != 1
                 or lane["worldLoadCount"] != 1):
             raise ValueError("Acceptance contains an incomplete native lane")
         check_artifact(lane["receipt"])
+        run = read(lane["receipt"]["path"])
+        if run["passed"] is not True or run["lane"] != name or not NATIVE_EVIDENCE <= run["artifacts"].keys():
+            raise ValueError(f"Missing native evidence for {name}")
+        for evidence in run["artifacts"].values():
+            if evidence is not None:
+                check_artifact(evidence)
         observed = {item["sha256"] for item in lane["pinnedRuntimeDependencies"]}
         expected = set(scope["runtimeDependencies"].values())
         if observed != expected:

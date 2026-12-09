@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from strict_case_cache import ACCEPTANCE, LANES, artifact, fingerprint, lookup, remember
+from strict_case_cache import ACCEPTANCE, LANES, NATIVE_EVIDENCE, artifact, fingerprint, lookup, remember
 from run_strict_matrix import run_matrix
 
 
@@ -36,7 +36,12 @@ class StrictCaseCacheTests(unittest.TestCase):
         lanes = {}
         for name in LANES:
             receipt = self.root / f"{name}.json"
-            receipt.write_text(json.dumps({"lane": name, "passed": True}), encoding="utf-8")
+            artifacts = {}
+            for role in NATIVE_EVIDENCE:
+                evidence = self.root / f"{name}-{role}.json"
+                evidence.write_text("{}", encoding="utf-8")
+                artifacts[role] = artifact(evidence)
+            receipt.write_text(json.dumps({"lane": name, "passed": True, "artifacts": artifacts}), encoding="utf-8")
             lanes[name] = {
                 "passed": True, "unknownLogFindingCount": 0, "processStartCount": 1, "worldLoadCount": 1,
                 "receipt": artifact(receipt),
@@ -84,6 +89,11 @@ class StrictCaseCacheTests(unittest.TestCase):
     def test_missing_or_changed_receipt_cannot_reuse(self):
         self.record()
         Path(self.accepted["lanes"]["gametest"]["receipt"]["path"]).unlink()
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+
+    def test_edited_native_log_invalidates_an_unchanged_summary(self):
+        self.record()
+        (self.root / "client-gameLog.json").write_text("invalid evidence", encoding="utf-8")
         self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
 
     def test_scope_change_during_test_cannot_replace_the_previous_pass(self):
