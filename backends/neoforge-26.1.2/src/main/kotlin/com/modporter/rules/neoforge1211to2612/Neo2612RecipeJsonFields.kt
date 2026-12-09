@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import java.nio.file.Path
 import kotlin.io.path.readText
@@ -204,7 +205,8 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
                     call.scope.map { it.toString().substringAfterLast('.') == "RecordCodecBuilder" }.orElse(false)
             }
         }
-        val groups = mapCodecs.flatMap { mc ->
+        val codecFactories = mapCodecs.ifEmpty { listOfNotNull(enclosingCodecFactory(serializer)) }
+        val groups = codecFactories.flatMap { mc ->
             mc.findAll(MethodCallExpr::class.java).filter { g ->
                 g.nameAsString == "group" && (g.parentNode.orElse(null) as? MethodCallExpr)?.nameAsString == "apply"
             }
@@ -268,6 +270,28 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
             }
         }
         return Contract(singles, lists, legacyIngredients, stacks, stackLists, maps)
+    }
+
+    /** A nested serializer can return a single static codec field of its enclosing recipe class. */
+    private fun enclosingCodecFactory(serializer: ClassOrInterfaceDeclaration): MethodCallExpr? {
+        val owner = serializer.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        if (!serializer.isStatic || serializer.extendedTypes.isNotEmpty() || serializer.implementedTypes.isNotEmpty()) return null
+        val codec = serializer.getMethodsByName("codec").singleOrNull()?.takeIf { it.parameters.isEmpty() } ?: return null
+        val statement = codec.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return null
+        val name = (statement.expression.orElse(null) as? NameExpr)?.nameAsString ?: return null
+        if (serializer.fields.any { field -> field.variables.any { it.nameAsString == name } }) return null
+
+        val declaration = owner.fields.singleOrNull { field -> field.variables.any { it.nameAsString == name } } ?: return null
+        if (!declaration.isStatic || !declaration.isFinal) return null
+        val variable = declaration.variables.singleOrNull { it.nameAsString == name } ?: return null
+        val type = codec.type as? ClassOrInterfaceType ?: return null
+        if (variable.type != type || type.typeArguments.orElse(null)?.singleOrNull()?.asString() != owner.nameAsString ||
+            (type.nameWithScope != MAP_CODEC && (type.nameWithScope != "MapCodec" || !imports(type, MAP_CODEC)))) return null
+        val init = variable.initializer.orElse(null) as? MethodCallExpr ?: return null
+        val builder = init.scope.orElse(null) ?: return null
+        return init.takeIf {
+            it.nameAsString == "mapCodec" && it.arguments.size == 1 && isType(builder, "com.mojang.serialization.codecs.RecordCodecBuilder")
+        }
     }
 
     /** The Gson contract of [serializer] for [recipe], or the reason it does not bind. */
@@ -351,6 +375,7 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
         registrations.any { (it.getArgument(0) as? ClassExpr)?.type?.asString() == simple }
 
     private companion object {
+        const val MAP_CODEC = "com.mojang.serialization.MapCodec"
         const val INGREDIENT = "net.minecraft.world.item.crafting.Ingredient"
         const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
     }

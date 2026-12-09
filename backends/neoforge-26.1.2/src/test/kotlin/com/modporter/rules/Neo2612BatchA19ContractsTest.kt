@@ -109,6 +109,43 @@ class Neo2612BatchA19ContractsTest {
         assertEquals("\"minecraft:apple\"", migratedCook.getValue("ingredient").toString())
     }
 
+    @Test fun `nested serializers bind only the enclosing codec their getter returns`() {
+        val project = temp.resolve("enclosing-codec").createDirectories()
+        put(project, "src/main/java/example/Registry.java", """
+            package example;
+            class Registry {
+                static final Object REG = DeferredRegister.create(Registries.RECIPE_SERIALIZER, "example");
+                static final Object VALUE = REG.register("recipe", () -> new Recipe.Serializer().modporterNativeSerializer());
+            }
+        """)
+        val source = """
+            package example;
+            import com.mojang.serialization.MapCodec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            import net.minecraft.world.item.crafting.Ingredient;
+            class Recipe {
+                static final MapCodec<Recipe> CODEC = RecordCodecBuilder.mapCodec(i -> i.group(
+                    Ingredient.CODEC.fieldOf("input").forGetter(r -> null)).apply(i, null));
+                static final MapCodec<Recipe> OTHER = RecordCodecBuilder.mapCodec(i -> i.group(
+                    Ingredient.CODEC.fieldOf("unrelated").forGetter(r -> null)).apply(i, null));
+                static class Serializer {
+                    public MapCodec<Recipe> codec() { return CODEC; }
+                    public Object modporterNativeSerializer() { return null; }
+                }
+            }
+        """.trimIndent()
+        val recipe = put(project, "src/main/java/example/Recipe.java", source)
+        val fields = Neo2612RecipeJsonFields(project)
+        assertEquals(listOf("input"), fields.contracts.getValue("example:recipe").single)
+        val json = Json.parseToJsonElement("""{"type":"example:recipe","input":{"item":"minecraft:stone"},"unrelated":{"item":"example:preserve"}}""").jsonObject
+        val migrated = assertNotNull(Neo2612RecipeData.migrate(json, "fixture.json", fields))
+        assertEquals("\"minecraft:stone\"", migrated.getValue("input").toString())
+        assertEquals(json.getValue("unrelated"), migrated.getValue("unrelated"))
+
+        recipe.writeText(source.replace("public MapCodec<Recipe> codec()", "static final MapCodec<Recipe> CODEC = null; public MapCodec<Recipe> codec()"))
+        assertTrue("example:recipe" in Neo2612RecipeJsonFields(project).unbound)
+    }
+
     @Test fun `dimension types migrate default_clock and RegistrySetBuilder registers LegacyClocks bootstrap methods`() {
         val clock = Neo2612LegacyClock.Clock("example:sky", "example:sky", "example.SkyData", setOf(1, 3), "1")
         val legacyJson = Json.parseToJsonElement("""
