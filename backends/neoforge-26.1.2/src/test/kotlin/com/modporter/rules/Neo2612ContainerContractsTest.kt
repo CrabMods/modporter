@@ -20,6 +20,43 @@ class Neo2612ContainerContractsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, path: String, value: String) = root.resolve(path).also { it.parent.createDirectories(); it.writeText(value) }
 
+    @Test fun `a freshly written native registry id and unit count use the current item codec`() {
+        val (source, api) = fixture()
+        val compound = api.resolve("net/minecraft/nbt/CompoundTag.java")
+        compound.writeText(compound.readText().trimEnd().dropLast(1) + """
+            public void putString(String key, String value) {}
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/resources/ResourceLocation.java", "package net.minecraft.resources; public class ResourceLocation {}")
+        put(api, "net/minecraft/core/registries/BuiltInRegistries.java", """
+            package net.minecraft.core.registries;
+            public class BuiltInRegistries {
+                public static final Items ITEM = new Items();
+                public static class Items {
+                    public net.minecraft.resources.ResourceLocation getKey(Object item) { return null; }
+                }
+            }
+        """.trimIndent())
+        put(source, "src/main/java/example/ItemRead.java", """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.core.registries.BuiltInRegistries;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.item.ItemStack;
+            class ItemRead {
+                ItemStack read(HolderLookup.Provider registry, Object item) {
+                    var saved = new CompoundTag();
+                    saved.putString("id", BuiltInRegistries.ITEM.getKey(item).toString());
+                    saved.putInt("count", 1);
+                    return ItemStack.parseOptional(registry, saved);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertTrue(result.notes.any { "native item registry id and a literal unit count" in it.text })
+    }
+
     @Test fun `an inherited reader keeps the receiver bound across its virtual call`() {
         val (_, api) = fixture()
         fun migrate(name: String, networkReceiver: String): com.modporter.core.pipeline.PassResult {
