@@ -114,6 +114,7 @@ class StrictCaseCacheTests(unittest.TestCase):
         self.assertTrue(report["passed"])
         self.assertEqual(report["reused"], 1)
         self.assertEqual(report["freshPassed"], 0)
+        self.assertEqual(report["cases"][0]["candidateSha256"], self.accepted["candidate"]["sha256"])
 
         Path(self.scope["files"]["producer"]).write_bytes(b"new producer")
         with patch("strict_case_cache.subprocess.run") as launch:

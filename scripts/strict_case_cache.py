@@ -167,7 +167,9 @@ def run_case(scope, cache, receipt=None, command=(), reuse_only=False):
         cache_error = str(failure)
     cached = lookup(before, cache) if before is not None else None
     if cached is not None:
-        return {"passed": True, "reused": True, "accepted": cached}
+        accepted = read(cached["path"])
+        return {"passed": True, "reused": True, "mode": scope["mode"], "accepted": cached,
+                "candidateSha256": accepted["candidate"]["sha256"]}
     if reuse_only:
         return {"passed": False, "reused": False, "exitCode": 3, "cacheError": cache_error}
     if not command or receipt is None:
@@ -178,15 +180,16 @@ def run_case(scope, cache, receipt=None, command=(), reuse_only=False):
     if run.returncode:
         return {"passed": False, "reused": False, "exitCode": run.returncode}
     accepted = artifact(receipt)
-    if read(receipt).get("passed") is not True:
+    result = read(receipt)
+    if result.get("passed") is not True or result.get("schema") != ACCEPTANCE:
         raise ValueError("The strict run did not seal a passing receipt")
     if before is not None:
         try:
             remember(scope, receipt, cache, before)
         except (KeyError, OSError, ValueError, TypeError) as failure:
             cache_error = str(failure)
-    return {"passed": True, "reused": False, "accepted": accepted, "cached": cache_error is None,
-            "cacheError": cache_error}
+    return {"passed": True, "reused": False, "mode": scope["mode"], "accepted": accepted,
+            "candidateSha256": result["candidate"]["sha256"], "cached": cache_error is None, "cacheError": cache_error}
 
 
 def main(argv=None):
