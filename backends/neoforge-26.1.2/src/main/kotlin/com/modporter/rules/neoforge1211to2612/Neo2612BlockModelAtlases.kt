@@ -183,7 +183,6 @@ internal object Neo2612BlockModelAtlases {
             return alias
         }
         fun rewriteSlot(name: String, slot: Slot, sprite: String) {
-            require(slot.model.file.startsWith(project.resolve("src/main/resources"))) { "Generated block model materials need datagen atlas transport before regeneration: ${slot.model.file}" }
             val alias = validateAlias(name, sprite)
             aliases[sprite] = alias
             val target = changes.getOrPut(slot.model.file) { slot.model.json.toMutableMap() }
@@ -233,6 +232,7 @@ internal object Neo2612BlockModelAtlases {
                 val sprite = slotSprite(slot) ?: continue
                 if (!sprite.substringAfter(':').startsWith(legacyPrefix)) continue
                 require(chain.none { "loader" in it.json }) { "Custom geometry reaching item sprite $sprite needs its own atlas/material contract: $name" }
+                require(slot.model.file.startsWith(project.resolve("src/main/resources"))) { "Generated block model materials need datagen atlas transport before regeneration: ${slot.model.file}" }
                 rewriteSlot(name, slot, sprite)
             }
         }
@@ -283,11 +283,8 @@ internal object Neo2612BlockModelAtlases {
             if (!hasItemFace || !hasBlockFace) continue
             for ((slot, sprite) in resolvedFaces) {
                 if (sprite.substringAfter(':').startsWith(legacyPrefix)) {
-                    if (slot.model.file.startsWith(project.resolve("src/main/resources"))) {
-                        rewriteSlot(name, slot, sprite)
-                    } else {
-                        aliases[sprite] = validateAlias(name, sprite)
-                    }
+                    // The checked-in item model also ships when runData is never invoked.
+                    rewriteSlot(name, slot, sprite)
                 }
             }
             val particleSlot = resolveItemSlot("particle")
@@ -295,11 +292,7 @@ internal object Neo2612BlockModelAtlases {
             if (particleSlot != null && particleSprite != null &&
                 particleSprite.substringAfter(':').startsWith(legacyPrefix)
             ) {
-                if (particleSlot.model.file.startsWith(project.resolve("src/main/resources"))) {
-                    rewriteSlot(name, particleSlot, particleSprite)
-                } else {
-                    aliases[particleSprite] = validateAlias(name, particleSprite)
-                }
+                rewriteSlot(name, particleSlot, particleSprite)
             }
         }
         for ((sprite, alias) in standaloneAliases) aliases.putIfAbsent(sprite, alias)

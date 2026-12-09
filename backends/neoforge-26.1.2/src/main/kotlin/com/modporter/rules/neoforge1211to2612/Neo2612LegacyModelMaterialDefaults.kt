@@ -147,7 +147,15 @@ internal object Neo2612LegacyModelMaterialDefaults {
             }
             activeStack.add(entry.file)
             val before = currentJson.getValue(entry.file)
-            val after = applyDefaults(before, entry.file) { pid -> byId[pid]?.let(::visit) }
+            // A legacy particle-only block model supplied no baked geometry. Its block
+            // entity renderer still draws independently in 26.1.2, using this model's
+            // authored particle just as the regenerated BlockModelBuilder output does.
+            val parent = (before["parent"] as? JsonPrimitive)?.contentOrNull?.let(::normId)
+            val particleOnly = entry.id.substringAfter(':').startsWith("block/") &&
+                before.keys == setOf("parent", "textures") &&
+                (before["textures"] as? JsonObject)?.keys == setOf("particle")
+            val model = if (parent == "minecraft:builtin/entity" && particleOnly) JsonObject(before - "parent") else before
+            val after = applyDefaults(model, entry.file) { pid -> byId[pid]?.let(::visit) }
             activeStack.remove(entry.file)
             visited.add(entry.file)
             if (after != before) {

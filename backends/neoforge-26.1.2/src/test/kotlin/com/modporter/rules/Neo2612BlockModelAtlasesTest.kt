@@ -142,7 +142,7 @@ class Neo2612BlockModelAtlasesTest {
         Neo2612BlockModelAtlases.migrate(temp, listOf(root, generated), { rerunUpdates[it] ?: it.readText() }, { it in rerunUpdates || it.isRegularFile() }, null, rerunStandalone) { p, text -> rerunUpdates[p] = text }
         assertTrue(rerunUpdates.isEmpty())
     }
-    @Test fun `mixed atlas generated item models register blocks atlas aliases without editing generated files`() {
+    @Test fun `mixed atlas checked-in item models use their aliases without datagen`() {
         temp.resolve("gradle.properties").writeText("mod_id=example\n")
         val generated = temp.resolve("src/generated/resources")
         val flask = generated.resolve("assets/example/models/item/flask.json")
@@ -151,10 +151,12 @@ class Neo2612BlockModelAtlasesTest {
         val png = root.resolve("assets/example/textures/item/flask_overlay.png")
         png.parent.createDirectories(); png.writeBytes(byteArrayOf(1, 2, 3))
         val updates = plan(extra = listOf(generated))
-        assertFalse(flask in updates)
         val atlasFile = root.resolve(Neo2612CutoutAtlas.ATLAS)
-        assertEquals(setOf(atlasFile), updates.keys)
+        assertEquals(setOf(atlasFile, flask), updates.keys)
         val alias = "example:block/modporter_legacy_atlas/example/item/flask_overlay"
+        val textures = Json.parseToJsonElement(updates.getValue(flask)).jsonObject.getValue("textures").jsonObject
+        assertEquals(JsonPrimitive("example:block/blank"), textures["layer0"])
+        assertEquals(JsonPrimitive(alias), textures["layer1"])
         val atlas = Json.parseToJsonElement(updates.getValue(atlasFile)).jsonObject
         assertEquals(Json.parseToJsonElement("""[{"type":"minecraft:single","resource":"example:item/flask_overlay","sprite":"$alias"}]"""), atlas["sources"])
     }
