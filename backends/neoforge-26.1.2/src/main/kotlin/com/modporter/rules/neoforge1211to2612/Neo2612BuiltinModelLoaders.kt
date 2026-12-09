@@ -327,7 +327,7 @@ class Neo2612BuiltinModelLoaders {
             }
             // This inline cuboid becomes a standalone target model. The target baker
             // asks for its particle even in display contexts that never spawn one.
-            if (chain.elements != null && chain.texture("particle") == null &&
+            if ("parent" !in model && "elements" in model && !ground &&
                 (result["textures"] as? JsonObject)?.containsKey("particle") != true
             ) {
                 result = JsonObject(result + ("textures" to JsonObject(
