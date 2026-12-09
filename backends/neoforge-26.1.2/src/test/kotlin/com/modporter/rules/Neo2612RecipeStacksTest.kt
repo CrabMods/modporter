@@ -59,6 +59,28 @@ class Neo2612RecipeStacksTest {
         assertEquals(setOf("LegacyRecipeStackConstructor", "LegacyRecipeComponentMapAccess", "LegacyRecipeComponentMapCopies"), mixins.registered(temp.resolve("project")).map { it.name }.toSet())
         assertTrue(mixins.javaSources(temp.resolve("project")).values.all { "@MAP_ACCESS@" !in it && "@HELPER@" !in it })
     }
+    @Test fun `recipe classes keep deferred stack fields when their source serializer owns the codec`() {
+        val (output, _, _) = run("""
+            package example;
+            import com.mojang.serialization.Codec;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            class Use {
+                private static final Codec<ItemStack> DIRECT = CodecHolder.make(ItemStack.CODEC);
+                private static final Codec<ItemStack> PROPERTY = ItemStack.CODEC;
+                static class Serializer implements RecipeSerializer<Use> {}
+                static Codec<ItemStack> ordinarySave() { return ItemStack.CODEC; }
+            }
+            class CodecHolder {
+                static <T> Codec<T> make(Codec<T> value) { return value; }
+            }
+        """.trimIndent())
+        assertContains(output, "CodecHolder.make($helper.CODEC)")
+        assertContains(output, "PROPERTY = $helper.CODEC")
+        assertContains(output, "ordinarySave() { return ItemStack.CODEC; }")
+        assertEquals(1, Regex(Regex.escape("$helper.install()")).findAll(output).count())
+    }
+
     @Test fun `ordinary save codec operations add no binding hooks`() {
         val text = "package example; import net.minecraft.world.item.ItemStack; class Use { Object read(Object ops,Object input) { return ItemStack.CODEC.decode(ops,input); } }"
         val (output, files, mixins) = run(text)

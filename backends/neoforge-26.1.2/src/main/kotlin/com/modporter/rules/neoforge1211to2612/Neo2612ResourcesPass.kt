@@ -51,6 +51,7 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
         val itemNotes = mutableListOf<ReportNote>()
         val tagNotes = mutableListOf<ReportNote>()
         val lootNotes = mutableListOf<ReportNote>()
+        val legacyRecipeTags = linkedSetOf<String>()
         val itemRoots = Neo2612ItemModelRoots(project)
         fun update(file: Path, rawAfter: String, rule: String) {
             val after = itemRoots.definition(file, rawAfter)
@@ -420,6 +421,8 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                                     return@recipeLoop
                                 } ?: return@recipeLoop
                                 val withSourceTags = tagProviders?.reconcileShapedRecipe(project, roots, file, migrated) ?: migrated
+                                Neo2612RecipeData.referencedTags(withSourceTags, recipeFields)
+                                    .mapNotNullTo(legacyRecipeTags) { Neo2612RecipeTagAliases.legacyTag(it.content) }
                                 if (withSourceTags != content) {
                                     update(file, json.encodeToString(JsonObject.serializer(), withSourceTags) + "\n", "neo2612-recipe-ingredients")
                                 }
@@ -455,6 +458,12 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             } catch (error: IllegalArgumentException) {
                 errors += error.message ?: "Unsupported resource contract in $root"
             }
+        }
+        if (errors.isEmpty()) try {
+            Neo2612RecipeTagAliases.plan(project, roots, legacyRecipeTags) { file -> updates[file] ?: file.readText() }
+                .forEach { (file, content) -> update(file, json.encodeToString(JsonObject.serializer(), content) + "\n", Neo2612RecipeTagAliases.RULE) }
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot preserve the original common recipe tag: ${error.message}"
         }
         if (errors.isEmpty()) try {
             Neo2612LegacyLootTables.moves(roots).forEach { (from, to) -> migrateLoot(from, to) }
