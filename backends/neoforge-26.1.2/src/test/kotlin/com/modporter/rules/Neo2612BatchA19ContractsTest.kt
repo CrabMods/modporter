@@ -109,10 +109,12 @@ class Neo2612BatchA19ContractsTest {
             import com.mojang.serialization.Codec;
             import com.mojang.serialization.MapCodec;
             import com.mojang.serialization.codecs.RecordCodecBuilder;
+            import net.minecraft.world.item.crafting.Ingredient;
             import net.minecraft.world.item.crafting.RecipeSerializer;
             public class BenchSerializer implements RecipeSerializer<Object> {
                 public static final MapCodec<Object> CODEC = RecordCodecBuilder.mapCodec(inst -> inst.group(
-                    Codec.unboundedMap(Codec.STRING, com.modporter.generated.example.v2612.recipes.LegacyEmptyIngredient.CODEC_NONEMPTY).fieldOf("key").forGetter(r -> null)
+                    Codec.unboundedMap(Codec.STRING, com.modporter.generated.example.v2612.recipes.LegacyEmptyIngredient.CODEC_NONEMPTY).fieldOf("key").forGetter(r -> null),
+                    Ingredient.CODEC.fieldOf("input").forGetter(r -> null)
                 ).apply(inst, null));
             }
         """)
@@ -137,11 +139,12 @@ class Neo2612BatchA19ContractsTest {
         assertEquals(emptyList(), fields.contracts.getValue("example:block_ban").single)
         val bench = fields.contracts.getValue("example:bench")
         assertEquals(listOf("key"), bench.map)
-        assertTrue(bench.legacyIngredients)
+        assertEquals(setOf("key"), bench.legacyIngredientFields)
 
-        val benchJson = Json.parseToJsonElement("""{"type":"example:bench","key":{"A":{"item":"minecraft:diamond"}}}""").jsonObject
+        val benchJson = Json.parseToJsonElement("""{"type":"example:bench","key":{"A":{"item":"minecraft:diamond"}},"input":{"item":"minecraft:apple"}}""").jsonObject
         val migratedBench = assertNotNull(Neo2612RecipeData.migrate(benchJson, "test", fields))
         assertEquals("{\"item\":\"minecraft:diamond\"}", migratedBench.getValue("key").jsonObject.getValue("A").toString())
+        assertEquals("\"minecraft:apple\"", migratedBench.getValue("input").toString())
 
         val cookJson = Json.parseToJsonElement("""{"type":"example:cooking","ingredient":{"item":"minecraft:apple"}}""").jsonObject
         val migratedCook = assertNotNull(Neo2612RecipeData.migrate(cookJson, "test", fields))

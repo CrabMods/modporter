@@ -93,11 +93,12 @@ internal object Neo2612RecipeData {
             require(result["pattern"] == null || result["pattern"] == expected) { "Smithing trim explicit pattern contradicts its source template: $where" }
             result["pattern"] = expected
         }
-        fun customIngredient(value: JsonElement, location: String) = if (contract?.legacyIngredients == true) value else ingredient(value, location)
+        fun customIngredient(name: String, value: JsonElement, location: String) =
+            if (name in contract?.legacyIngredientFields.orEmpty()) value else ingredient(value, location)
         for (name in fields.single) result[name] = ingredient(recipe[name] ?: throw IllegalArgumentException("Recipe lacks ingredient $name: $where"), "$where#$name")
         for (name in fields.nullable) {
             val value = recipe[name] ?: continue
-            if (value !is JsonNull) result[name] = customIngredient(value, "$where#$name")
+            if (value !is JsonNull) result[name] = customIngredient(name, value, "$where#$name")
         }
         for (name in fields.list) {
             // A Gson list field may be absent or null; a vanilla list is required.
@@ -106,11 +107,11 @@ internal object Neo2612RecipeData {
                 if (value == null || value is JsonNull) continue
             }
             val values = recipe[name] as? JsonArray ?: throw IllegalArgumentException("Recipe $name is not an ingredient list: $where")
-            result[name] = JsonArray(values.mapIndexed { index, value -> if (value is JsonNull && vanilla[type] == null) value else customIngredient(value, "$where#$name[$index]") })
+            result[name] = JsonArray(values.mapIndexed { index, value -> if (value is JsonNull && vanilla[type] == null) value else customIngredient(name, value, "$where#$name[$index]") })
         }
         for (name in fields.map) {
             val values = recipe[name] as? JsonObject ?: throw IllegalArgumentException("Recipe $name is not an ingredient map: $where")
-            result[name] = JsonObject(values.mapValues { (key, value) -> customIngredient(value, "$where#$name.$key") })
+            result[name] = JsonObject(values.mapValues { (key, value) -> customIngredient(name, value, "$where#$name.$key") })
         }
         for (name in fields.optional) {
             val value = recipe[name] ?: continue

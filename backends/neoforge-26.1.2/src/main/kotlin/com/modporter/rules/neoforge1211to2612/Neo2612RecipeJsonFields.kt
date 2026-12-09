@@ -34,7 +34,7 @@ import kotlin.io.path.isRegularFile
  * code decodes to the same ingredient.
  */
 internal class Neo2612RecipeJsonFields(private val project: Path) {
-    data class Contract(val single: List<String>, val list: List<String>, val legacyIngredients: Boolean = false,
+    data class Contract(val single: List<String>, val list: List<String>, val legacyIngredientFields: Set<String> = emptySet(),
                         val stacks: List<String> = emptyList(), val stackLists: List<String> = emptyList(),
                         val map: List<String> = emptyList(), val mixedLists: Map<String, Set<String>> = emptyMap())
 
@@ -346,7 +346,7 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
         val stacks = mutableListOf<String>()
         val stackLists = mutableListOf<String>()
         val maps = mutableListOf<String>()
-        var legacyIngredients = false
+        val legacyIngredientFields = linkedSetOf<String>()
         val singleIngredientBases = setOf(
             "Ingredient.CODEC", "Ingredient.CODEC_NONEMPTY",
             "$INGREDIENT.CODEC", "$INGREDIENT.CODEC_NONEMPTY"
@@ -382,17 +382,17 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
                     base in singleIngredientBases -> singles += key
                     base in emptyIngredientBases -> {
                         singles += key
-                        legacyIngredients = true
+                        legacyIngredientFields += key
                     }
                     mapValue != null && mapValue in singleIngredientBases -> maps += key
                     mapValue != null && mapValue in emptyIngredientBases -> {
                         maps += key
-                        legacyIngredients = true
+                        legacyIngredientFields += key
                     }
                     (base.endsWith(".listOf()") || base.startsWith("NonNullList.codecOf(") || base.startsWith("net.minecraft.core.NonNullList.codecOf(")) &&
                         emptyBridge != null && base.contains("$emptyBridge.CODEC") -> {
                         lists += key
-                        legacyIngredients = true
+                        legacyIngredientFields += key
                     }
                     (base.endsWith(".listOf()") || base.startsWith("NonNullList.codecOf(") || base.startsWith("net.minecraft.core.NonNullList.codecOf(")) &&
                         standaloneIngredientCodec.containsMatchIn(base) -> lists += key
@@ -404,7 +404,7 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
                 return "unrecognized Ingredient codec entry $codecExpr"
             }
         }
-        return Contract(singles, lists, legacyIngredients, stacks, stackLists, maps)
+        return Contract(singles, lists, legacyIngredientFields, stacks, stackLists, maps)
     }
 
     /** The Gson contract of [serializer] for [recipe], or the reason it does not bind. */
@@ -477,7 +477,7 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
             }
             current = current.extendedTypes.singleOrNull()?.let { types[it.nameAsString] }
         }
-        return Contract(singles, lists, legacyIngredients, stacks, stackLists)
+        return Contract(singles, lists, if (legacyIngredients) (singles + lists).toSet() else emptySet(), stacks, stackLists)
     }
 
     /** A type name that holds item ingredients: Ingredient itself or a generic/array over it. */
