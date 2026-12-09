@@ -11,6 +11,7 @@ internal object Forge1710To189FmlImports {
     private val retained = setOf(
         "client.FMLClientHandler",
         "client.registry.ClientRegistry",
+        "common.API",
         "common.FMLCommonHandler",
         "common.Loader",
         "common.Mod",
