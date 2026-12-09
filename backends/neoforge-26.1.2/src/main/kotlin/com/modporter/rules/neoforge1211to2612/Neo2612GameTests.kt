@@ -76,6 +76,11 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
         val names = frameworkSubtypes.map { Regex("\\b${Regex.escape(it)}\\b") }
         for ((unit, root) in units) {
             if (reflective.replacement(unit) != null) continue
+            val selector = bindServerSelector(unit)
+            if (selector != null) {
+                actions.getOrPut(unit) { mutableListOf() } += selector
+                continue
+            }
             val text = unit.toString()
             if (!text.contains("gametest", ignoreCase = true) && names.none { it.containsMatchIn(text) }) continue
             fun fail(node: Node, message: String) { errors += "$message: ${describe(node)}" }
@@ -182,6 +187,74 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
         }
         require(errors.isEmpty()) { errors.joinToString("; ") }
         for ((root, bound) in tests) for (test in bound) structures?.required?.add(Neo2612GameTestStructures.Requirement(root, test.structure, test.id))
+    }
+
+    /**
+     * 26.1.2 GameTestServer.evaluateTestsToRun passes its selected collection to divideIntoBatches
+     * (GameTestServer.java SHA-256 bd39c7a6720d633360d4461d7e9cd5ecdc09e8f7dbcb25e55d1bda854ed719ba).
+     * A collection-only source selector keeps its body, including its full-suite and error branches.
+     */
+    private fun bindServerSelector(unit: CompilationUnit): (() -> Unit)? {
+        val testFunction = "net.minecraft.gametest.framework.TestFunction"
+        val testServer = "net.minecraft.gametest.framework.GameTestServer"
+        val modifyVariable = "org.spongepowered.asm.mixin.injection.ModifyVariable"
+        val imported = unit.imports.singleOrNull { !it.isStatic && it.nameAsString == testFunction } ?: return null
+        val sourceInjection = unit.imports.singleOrNull { !it.isStatic && it.nameAsString == modifyVariable } ?: return null
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val mixin = owner.annotations.singleOrNull() as? SingleMemberAnnotationExpr ?: return null
+        val mixinTarget = mixin.memberValue as? ClassExpr ?: return null
+        if (runCatching { mixin.resolve().qualifiedName }.getOrNull() != "org.spongepowered.asm.mixin.Mixin" ||
+            runCatching { mixinTarget.type.resolve().describe() }.getOrNull() != testServer) return null
+        val method = owner.members.singleOrNull() as? MethodDeclaration ?: return null
+        val injection = method.annotations.singleOrNull() as? NormalAnnotationExpr ?: return null
+        if (runCatching { injection.resolve().qualifiedName }.getOrNull() != modifyVariable ||
+            !method.isStatic || !method.isPrivate || method.parameters.size != 1 || method.body.isEmpty) return null
+        val oldCollection = "java.util.Collection<$testFunction>"
+        if (runCatching { method.type.resolve().describe() }.getOrNull() != oldCollection ||
+            runCatching { method.getParameter(0).type.resolve().describe() }.getOrNull() != oldCollection) return null
+        val targets = injection.pairs.associate { it.nameAsString to it.value }
+        if (targets.keys != setOf("method", "at", "argsOnly") ||
+            (targets["method"] as? StringLiteralExpr)?.asString() != "create" ||
+            (targets["argsOnly"] as? BooleanLiteralExpr)?.value != true) return null
+        val at = targets["at"] as? SingleMemberAnnotationExpr ?: return null
+        if (runCatching { at.resolve().qualifiedName }.getOrNull() != "org.spongepowered.asm.mixin.injection.At" ||
+            (at.memberValue as? StringLiteralExpr)?.asString() != "HEAD") return null
+        val oldTypes = unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == "TestFunction" }
+        if (oldTypes.any { runCatching { it.resolve().describe() }.getOrNull() != testFunction }) return null
+        val calls = method.findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString == "testName" && it.scope.isPresent && it.arguments.isEmpty() &&
+                runCatching { Neo2612Resolution.method(it, types).declaringType().qualifiedName }.getOrNull() == testFunction
+        }
+        val references = method.findAll(MethodReferenceExpr::class.java).filter {
+            it.identifier == "testName" && runCatching { it.resolve().declaringType().qualifiedName }.getOrNull() == testFunction
+        }
+        if (calls.isEmpty() && references.isEmpty()) return null
+        if (method.findAll(MethodCallExpr::class.java).any { it !in calls && checkTargetMember(it) != null } ||
+            method.findAll(MethodReferenceExpr::class.java).any { it !in references && checkTargetMember(it) != null } ||
+            method.findAll(ObjectCreationExpr::class.java).any { checkTargetMember(it) != null }) return null
+
+        val localNames = method.findAll(SimpleName::class.java).mapTo(mutableSetOf()) { it.identifier }
+        val argument = generateSequence("modporterTest") { it + "_" }.first { it !in localNames }
+        val targetType = "net.minecraft.core.Holder.Reference<net.minecraft.gametest.framework.GameTestInstance>"
+        val batchCall = "Lnet/minecraft/gametest/framework/GameTestBatchFactory;divideIntoBatches(Ljava/util/Collection;" +
+            "Lnet/minecraft/gametest/framework/GameTestBatchFactory\$TestDecorator;Lnet/minecraft/server/level/ServerLevel;)Ljava/util/List;"
+        return {
+            references.forEach { it.replace(StaticJavaParser.parseExpression("$argument -> $argument.key().identifier().getPath()")) }
+            calls.forEach { call ->
+                call.replace(StaticJavaParser.parseExpression("(${call.scope.orElseThrow()}).key().identifier().getPath()"))
+            }
+            oldTypes.filter { it.findAncestor(MethodReferenceExpr::class.java).isEmpty }.forEach {
+                it.replace(StaticJavaParser.parseClassOrInterfaceType(targetType))
+            }
+            method.setStatic(false)
+            injection.replace(StaticJavaParser.parseAnnotation("""
+                @org.spongepowered.asm.mixin.injection.ModifyArg(
+                    method = "evaluateTestsToRun(Lnet/minecraft/server/level/ServerLevel;)Ljava/util/List;",
+                    at = @At(value = "INVOKE", target = "$batchCall"), index = 0, require = 1)
+            """.trimIndent()))
+            imported.remove()
+            sourceInjection.remove()
+        }
     }
 
     /**

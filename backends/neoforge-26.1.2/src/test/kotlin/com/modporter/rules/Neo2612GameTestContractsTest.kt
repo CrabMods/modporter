@@ -36,7 +36,11 @@ class Neo2612GameTestContractsTest {
             }
         """,
         "net/minecraft/gametest/framework/GameTestGenerator.java" to "package net.minecraft.gametest.framework; public @interface GameTestGenerator {}",
-        "net/minecraft/gametest/framework/TestFunction.java" to "package net.minecraft.gametest.framework; public record TestFunction(String batchName) {}",
+        "net/minecraft/gametest/framework/TestFunction.java" to "package net.minecraft.gametest.framework; public record TestFunction(String batchName, String testName) {}",
+        "net/minecraft/gametest/framework/GameTestServer.java" to "package net.minecraft.gametest.framework; public class GameTestServer {}",
+        "org/spongepowered/asm/mixin/Mixin.java" to "package org.spongepowered.asm.mixin; public @interface Mixin { Class<?>[] value(); }",
+        "org/spongepowered/asm/mixin/injection/At.java" to "package org.spongepowered.asm.mixin.injection; public @interface At { String value(); String target() default \"\"; }",
+        "org/spongepowered/asm/mixin/injection/ModifyVariable.java" to "package org.spongepowered.asm.mixin.injection; public @interface ModifyVariable { String[] method(); At at(); boolean argsOnly() default false; }",
         "net/minecraft/gametest/framework/GameTestAssertException.java" to "package net.minecraft.gametest.framework; public class GameTestAssertException extends RuntimeException { public GameTestAssertException(String message) { super(message); } }",
         "net/minecraft/gametest/framework/GameTestHelper.java" to """
             package net.minecraft.gametest.framework;
@@ -229,6 +233,40 @@ class Neo2612GameTestContractsTest {
     }
 
     private fun snapshot(root: Path) = Files.walk(root).use { it.filter { p -> p.isRegularFile() }.toList().associate { p -> root.relativize(p).toString() to p.readBytes().toList() } }
+
+    @Test fun `server test selectors retain exact names and the default full suite`() {
+        val relative = "src/main/java/example/gametest/Selector.java"
+        val root = project("server-selector", mapOf(relative to """
+            package example.gametest;
+            import java.util.Collection;
+            import net.minecraft.gametest.framework.GameTestServer;
+            import net.minecraft.gametest.framework.TestFunction;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.ModifyVariable;
+            @Mixin(GameTestServer.class)
+            public abstract class Selector {
+                @ModifyVariable(method = "create", at = @At("HEAD"), argsOnly = true)
+                private static Collection<TestFunction> choose(Collection<TestFunction> all) {
+                    String include = System.getProperty("example.tests.include");
+                    if (include == null) return all;
+                    var selected = all.stream().filter(test -> include.equals(test.testName())).toList();
+                    if (selected.isEmpty()) throw new IllegalArgumentException(include);
+                    selected.stream().map(TestFunction::testName).toList();
+                    return selected;
+                }
+            }
+        """))
+        val (result, _) = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val printed = root.resolve(relative).readText()
+        assertFalse(printed.contains("TestFunction"), printed)
+        assertContains(printed, "@org.spongepowered.asm.mixin.injection.ModifyArg")
+        assertContains(printed, "GameTestBatchFactory;divideIntoBatches")
+        assertContains(printed, "if (include == null) return all;")
+        assertContains(printed, "modporterTest -> modporterTest.key().identifier().getPath()")
+        assertContains(printed, "throw new IllegalArgumentException(include)")
+    }
 
     @Test fun `untyped block entity checks preserve inferred type and evaluate the original receiver once`() {
         val relative = "src/main/java/example/gametest/Lookup.java"
