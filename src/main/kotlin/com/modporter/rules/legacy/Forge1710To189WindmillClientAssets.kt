@@ -73,8 +73,13 @@ internal object Forge1710To189WindmillClientAssets {
             com.piepenguin.rfwindmill.items.ModItems.rotor3,
             com.piepenguin.rfwindmill.items.ModItems.rotor4
         };
-        for (com.piepenguin.rfwindmill.items.RFWItem part : rotors)
-            itemModel(part, 0, "rf_rotor_" + part.getRegistryName().getResourcePath().toLowerCase(java.util.Locale.ROOT));
+        for (com.piepenguin.rfwindmill.items.RFWItem part : rotors) {
+            net.minecraftforge.fml.common.registry.GameRegistry.UniqueIdentifier id =
+                net.minecraftforge.fml.common.registry.GameRegistry.findUniqueIdentifierFor(part);
+            if (id == null || !"rfwindmill".equals(id.modId))
+                throw new IllegalStateException("Unregistered RF Windmills rotor item");
+            itemModel(part, 0, "rf_rotor_" + id.name.toLowerCase(java.util.Locale.ROOT));
+        }
     }
 
     private static String rotorName(int material) {

@@ -37,6 +37,21 @@ class Forge1710To189WindmillClientAssetsTest {
         }
     }
 
+    @Test fun usesForge189GameRegistryIdentifierForTheRegisteredRotorItem() {
+        val src = """
+            package rf;
+            public class ClientProxy extends CommonProxy {
+
+                public void registerTileEntities() {}
+            }
+        """.trimIndent()
+        val next = Assets.rewrite("proxy/ClientProxy", src)
+        assertTrue("GameRegistry.findUniqueIdentifierFor(part)" in next)
+        assertTrue("id.name.toLowerCase(java.util.Locale.ROOT)" in next)
+        assertTrue("getResourcePath()" !in next)
+        assertEquals(next, Assets.rewrite("proxy/ClientProxy", next))
+    }
+
     @Test fun mapsTheExactOldPacketCallOnce() {
         val src = "package rf; class Tile { void read(Packet pPacket) { consume(pPacket.func_148857_g()); } }"
         val next = Assets.rewrite("tileentities/TileEntityRotorBlock", src)
