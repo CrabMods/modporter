@@ -155,6 +155,7 @@ class StrictCaseCacheTests(unittest.TestCase):
             report = run_matrix(rows)
         launch.assert_not_called()
         self.assertTrue(report["passed"])
+        self.assertEqual(report["producerSha256"], self.accepted["producer"]["sha256"])
         self.assertEqual(report["reused"], 1)
         self.assertEqual(report["freshPassed"], 0)
         self.assertEqual(report["cases"][0]["candidateSha256"], self.accepted["candidate"]["sha256"])
@@ -165,6 +166,15 @@ class StrictCaseCacheTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertFalse(report["passed"])
         self.assertEqual(report["untested"], ["example"])
+
+    def test_matrix_refuses_mixed_producers_before_launching_any_case(self):
+        other = self.root / "other-producer.jar"
+        other.write_bytes(b"other producer")
+        different = {**self.scope, "case": "other", "files": {**self.scope["files"], "producer": str(other)}}
+        rows = [{"scope": scope, "cache": self.entry} for scope in (self.scope, different)]
+        with patch("strict_case_cache.subprocess.run") as launch, self.assertRaisesRegex(ValueError, "same producer SHA-256"):
+            run_matrix(rows)
+        launch.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from strict_case_cache import read, run_case
+from strict_case_cache import file_sha, read, run_case
 
 
 def run_matrix(cases, reuse_only=False):
@@ -13,13 +13,23 @@ def run_matrix(cases, reuse_only=False):
         raise ValueError("The strict matrix needs a nonempty set of unique cases")
     if any(case["scope"]["mode"] != "full" for case in cases):
         raise ValueError("A full matrix must bind the migration producer for every case")
+    producer_paths = {Path(case["scope"]["files"]["producer"]) for case in cases}
+    producer_hashes = {file_sha(path) for path in producer_paths}
+    if len(producer_hashes) != 1:
+        raise ValueError("Every strict case must use the same producer SHA-256")
+    producer_sha = producer_hashes.pop()
     results = []
     for name, case in zip(names, cases):
         status = run_case(case["scope"], case["cache"], case.get("receipt"), case.get("command", ()), reuse_only)
+        if status["passed"] and read(status["accepted"]["path"])["producer"]["sha256"] != producer_sha:
+            raise ValueError(f"{name} passed with a different producer SHA-256")
         results.append({"case": name, **status})
+    if any(file_sha(path) != producer_sha for path in producer_paths):
+        raise ValueError("The producer SHA-256 changed during the strict matrix")
     failed = [case["case"] for case in results if not case["passed"]]
     return {
         "schema": "modporter.strict-matrix-cache-result.v1", "passed": not failed,
+        "producerSha256": producer_sha,
         "untested": failed if reuse_only else [], "failed": [] if reuse_only else failed,
         "reused": sum(case["reused"] for case in results),
         "freshPassed": sum(case["passed"] and not case["reused"] for case in results),
