@@ -88,7 +88,8 @@ class Neo2612ItemVisuals {
         return true
     }
 
-    fun plan(project: Path, unit: CompilationUnit, projectUnits: List<CompilationUnit> = listOf(unit)): List<() -> Unit> {
+    fun plan(project: Path, unit: CompilationUnit, projectUnits: List<CompilationUnit> = listOf(unit),
+             ownsRegisteredItem: (Expression) -> Boolean = { false }): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         val imports = unit.imports.map { it.nameAsString }
         if (imports.none { it.contains("ItemProperties") || it.contains("RegisterColorHandlersEvent") }) return actions
@@ -121,7 +122,7 @@ class Neo2612ItemVisuals {
                 val property = identifier(clipboardInitializer(project, unit, argument) ?: argument, emptyMap(), 0)
                 // The generated registry is keyed by property and item; a foreign-namespace property is
                 // only this project's own when it is attached to an item this project registers.
-                require(property.substringBefore(':') == id || projectItem(call.getArgument(0))) {
+                require(property.substringBefore(':') == id || ownsRegisteredItem(call.getArgument(0)) || projectItem(call.getArgument(0))) {
                     "Cross-mod or vanilla property replacement needs a shared registry adapter: $property"
                 }
                 properties += property

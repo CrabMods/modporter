@@ -1429,7 +1429,7 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612SolidRender.plan(unit, types(), occlusionNotes, project.relativize(file).toString().replace('\\', '/'))
                     actions += blockConstructors.plan(unit)
                     actions += Neo2612ConstantValues.plan(unit, types())
-                    val visualActions = visuals?.plan(project, unit, projectUnits).orEmpty()
+                    val visualActions = visuals?.plan(project, unit, projectUnits, itemRecipes.materials::ownsRegisteredItem).orEmpty()
                     actions += visualActions
                     val nativePositionCallback = legacyEntityCallbacks.sourceLerp(unit)
                     actions += Neo2612ClientBoundaries.plan(unit, delta.types.filter { it.from != it.to }.map { it.from }.toSet(),

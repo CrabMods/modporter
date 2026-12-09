@@ -321,6 +321,7 @@ internal class Neo2612ToolMaterials(private val project: Path, private val units
             holders["$owner.${variable.nameAsString}"] = Holder("ITEM", "$namespace:${block.second.id.substringAfter(':')}", factory,
                 if (wraps) block.first else null)
         }
+        // Item helpers can return the original registered supplier after recording it for a creative tab.
         // Block helpers `static .. h(String name, Supplier<..> s, ...) { var ret = BLOCKS.register(name, s);
         // ITEMS.register(name, () -> new BlockItem(ret.get(), ...)); return ret; }` called as `X = h("literal", ...)`:
         // the block is BLOCKS' namespace:name and its block item ITEMS' namespace:name.
@@ -346,9 +347,22 @@ internal class Neo2612ToolMaterials(private val project: Path, private val units
                 (blockRegistration.getArgument(0) as? NameExpr)?.nameAsString != nameParameter) continue
             val (blockRegistry, blockNamespace) = blockRegistration.scope.orElse(null)?.let(::qualifiedField)?.let { registers[it] } ?: continue
             val returned = (statements.lastOrNull() as? ReturnStmt)?.expression?.orElse(null) as? NameExpr
-            if (blockRegistry != "BLOCK" || returned?.nameAsString != declared.nameAsString) continue
+            if (returned?.nameAsString != declared.nameAsString) continue
             val owner = variable.findAncestor(ClassOrInterfaceDeclaration::class.java).flatMap { it.fullyQualifiedName }.orElse(null) ?: continue
             val field = "$owner.${variable.nameAsString}"
+            if (blockRegistry == "ITEM") {
+                val fieldDeclaration = variable.parentNode.orElse(null) as? FieldDeclaration ?: continue
+                if (!fieldDeclaration.isStatic || !fieldDeclaration.isFinal ||
+                    helper.findAll(ReturnStmt::class.java).size != 1 ||
+                    helper.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == declared.nameAsString }) continue
+                val supplier = blockRegistration.getArgument(1) as? NameExpr ?: continue
+                val index = helper.parameters.indexOfFirst { it.nameAsString == supplier.nameAsString }
+                if (index <= 0) continue
+                val factory = (call.getArgument(index) as? LambdaExpr)?.expressionBody?.orElse(null)
+                holders[field] = Holder("ITEM", "$blockNamespace:$name", factory,
+                    blockItemOperand(factory)?.let { it.scope.orElse(null)?.let(::qualifiedField) })
+                continue
+            }
             holders[field] = Holder("BLOCK", "$blockNamespace:$name", null)
             for (statement in statements.drop(1).dropLast(1)) {
                 val itemRegistration = (statement as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression as? MethodCallExpr ?: continue
@@ -415,6 +429,14 @@ internal class Neo2612ToolMaterials(private val project: Path, private val units
         val entry = holders.entries.singleOrNull { it.value.registry == "ITEM" && it.value.factory === creation } ?: return null
         if (entry.value.builder) builderChecks[entry.key] = entry.value.id
         return entry.value.id
+    }
+
+    /** Read of a holder tied to a literal registration in the mod's own namespace. */
+    fun ownsRegisteredItem(expression: Expression): Boolean {
+        val call = expression as? MethodCallExpr ?: return false
+        if (call.nameAsString != "get" || call.arguments.isNotEmpty()) return false
+        val holder = call.scope.orElse(null)?.let(::qualifiedField)?.let { holders[it] } ?: return false
+        return holder.registry == "ITEM" && holder.id.substringBefore(':') == modId
     }
 
     /** The 26.1.2 repair tag expression for a 1.21.1 repair ingredient expression (also used by Neo2612ArmorMaterials). */

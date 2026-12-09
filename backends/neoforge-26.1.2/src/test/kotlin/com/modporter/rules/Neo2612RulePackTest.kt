@@ -489,22 +489,31 @@ class Neo2612RulePackTest {
                 public static void register(net.minecraft.world.item.Item item, net.minecraft.resources.ResourceLocation id, ItemPropertyFunction function) {}
             }
         """.trimIndent())
-        put(api, "net/neoforged/neoforge/registries/DeferredHolder.java", "package net.neoforged.neoforge.registries; public class DeferredHolder<T> { public T get() { return null; } }")
+        put(api, "net/neoforged/neoforge/registries/DeferredHolder.java", "package net.neoforged.neoforge.registries; public class DeferredHolder<T> implements java.util.function.Supplier<T> { public T get() { return null; } }")
         put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
             package net.neoforged.neoforge.registries;
             public class DeferredRegister<T> {
                 public static DeferredRegister<Object> create(String modid) { return new DeferredRegister<>(); }
+                public static DeferredRegister<Object> create(Object registry, String modid) { return new DeferredRegister<>(); }
                 public <I extends T> DeferredHolder<I> register(String name, java.util.function.Supplier<I> factory) { return new DeferredHolder<>(); }
             }
         """.trimIndent())
+        put(api, "net/minecraft/core/registries/Registries.java", "package net.minecraft.core.registries; public class Registries { public static final Object ITEM = null; }")
         put(source, "src/main/java/example/ModItems.java", """
             package example;
+            import java.util.function.Supplier;
+            import net.minecraft.core.registries.Registries;
             import net.minecraft.world.item.Item;
             import net.neoforged.neoforge.registries.*;
             class ModItems {
-                // Untyped registry: the registration identity contract is another family's test.
-                static final DeferredRegister<Object> ITEMS = DeferredRegister.create("example");
-                static final DeferredHolder<Item> ROD = ITEMS.register("rod", Item::new);
+                static final DeferredRegister<Object> ITEMS = DeferredRegister.create(Registries.ITEM, "example");
+                static final java.util.List<Supplier<Item>> DISPLAY = new java.util.ArrayList<>();
+                static final Supplier<Item> ROD = registerWithDisplay("rod", Item::new);
+                static Supplier<Item> registerWithDisplay(String name, Supplier<Item> supplier) {
+                    Supplier<Item> registeredItem = ITEMS.register(name, supplier);
+                    DISPLAY.add(registeredItem);
+                    return registeredItem;
+                }
             }
         """.trimIndent())
         val file = put(source, "src/main/java/example/Visuals.java", """
