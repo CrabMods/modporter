@@ -359,6 +359,16 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
                     when {
                         declaring in readerTypes -> Unit
                         isTickAccess(target) -> planned += { use.replace(NameExpr(ticks)) }
+                        declaring == "net.minecraft.world.level.LevelWriter" && target.name == "destroyBlock" &&
+                            target.numberOfParams == 2 && target.getParam(0).type.describe() == POS &&
+                            target.getParam(1).type.describe() == "boolean" -> {
+                            val helper = shapeSupport()
+                            planned += {
+                                val receiver = MethodCallExpr(StaticJavaParser.parseExpression(helper), "writableLevel")
+                                    .addArgument(NameExpr(level)).addArgument(NameExpr(ticks))
+                                check(use.replace(receiver))
+                            }
+                        }
                         else -> throw IllegalArgumentException("Shape update uses a level writer member: $parent")
                     }
                 }

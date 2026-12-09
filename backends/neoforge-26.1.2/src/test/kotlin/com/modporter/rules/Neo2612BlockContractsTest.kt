@@ -1188,6 +1188,34 @@ class Neo2612BlockContractsTest {
         assertEquals(1, Regex("Keep the duplicate tick check").findAll(output).count())
     }
 
+    @Test fun `a legacy shape break uses the checked writable level and keeps its drops argument`() {
+        val (source, api) = fixture()
+        val accessor = api.resolve("net/minecraft/world/level/LevelAccessor.java")
+        accessor.writeText(accessor.readText().replace("extends LevelReader", "extends LevelReader, LevelWriter"))
+        put(api, "net/minecraft/world/level/LevelWriter.java", """
+            package net.minecraft.world.level;
+            public interface LevelWriter {
+                default boolean destroyBlock(net.minecraft.core.BlockPos pos, boolean drops) { return true; }
+            }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/Plant.java", """
+            package example;
+            import net.minecraft.core.*;
+            import net.minecraft.world.level.LevelAccessor;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockState;
+            class Plant extends Block {
+                @Override public BlockState updateShape(BlockState state, Direction facing, BlockState neighbour, LevelAccessor world, BlockPos pos, BlockPos neighbourPos) {
+                    if (facing == Direction.DOWN) world.destroyBlock(pos, true);
+                    return state;
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertContains(file.readText(), "LegacyBlockShapeUpdates.writableLevel(world, scheduledTicks).destroyBlock(pos, true)")
+    }
+
     @Test fun `shape update that writes the level aborts every Java edit`() {
         val (source, api) = fixture()
         val file = put(source, "src/main/java/example/Plant.java", """
