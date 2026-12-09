@@ -353,6 +353,8 @@ class Neo2612ApiTypesPass(
             dimensionTypes.legacyClocks(project, levelScan.legacyClock.clocks(project).associateBy { it.type })
             dimensionTypes.customEffects(project, Neo2612DimensionTypes.scanCustomEffects(sourceUnits.values.map { it.second }))
         }
+        val geckoMovement = if (geckoLib) Neo2612GeckoLibMovement.registeredRenderers(sourceUnits.values.map { it.second }) else emptyMap()
+        val geckoMovementActors = geckoMovement.values.toSet()
         val constructorIds = Neo2612ConstructorIdentities(sourceUnits.values.map { it.second }, "com.modporter.generated.${datagen.modId(project)}.v2612.items",
             delta.methods.filter { it.appendArguments.isEmpty() && it.targetScope == null && it.bundleType == null && !it.variadic && it.targetArguments.isEmpty() &&
                 it.literalArguments.isEmpty() && it.targetSource == null && it.orderedHelper == null && !it.overrides && it.resultOffset == 0 }
@@ -783,8 +785,8 @@ class Neo2612ApiTypesPass(
                     val earlyRenderActions = renderContracts.plan(unit, reprintExpressions)
                     actions += earlyRenderActions
                     // Bind the 1.21.1 predicate before changing any GeckoLib type.
-                    val geckoLibActions = if (geckoLib) Neo2612GeckoLibControllers.plan(unit) +
-                        Neo2612GeckoLibRenderers.plan(unit) else emptyList()
+                    val geckoLibActions = if (geckoLib) Neo2612GeckoLibControllers.plan(unit, geckoMovementActors) +
+                        Neo2612GeckoLibRenderers.plan(unit, geckoMovement) else emptyList()
                     actions += recipeBook.plan(unit, types())
                     // Plan the whole-expression families while every source node is still bound, before type deltas claim patterns.
                     val generalActions = general.plan(project, unit, types(), { itemRecipes.replaces(it) || emptyIngredients.ownsCall(it) },

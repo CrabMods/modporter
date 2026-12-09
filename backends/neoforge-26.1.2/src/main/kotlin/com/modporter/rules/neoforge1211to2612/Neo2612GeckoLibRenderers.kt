@@ -20,7 +20,7 @@ internal object Neo2612GeckoLibRenderers {
     private const val OFFSET = "getRenderOffset"
     private const val VEC3 = "net.minecraft.world.phys.Vec3"
 
-    fun plan(unit: CompilationUnit): List<() -> Unit> {
+    fun plan(unit: CompilationUnit, legacyMovement: Map<String, String> = emptyMap()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (owner in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
             val base = owner.extendedTypes.singleOrNull()
@@ -28,6 +28,9 @@ internal object Neo2612GeckoLibRenderers {
                 base.typeArguments.orElse(null)?.size == 1) {
                 val entityType = base.typeArguments.orElseThrow().single().asString()
                 renderOffset(owner, entityType)?.let(actions::add)
+                legacyMovement[owner.fullyQualifiedName.orElse("")]?.let { actor ->
+                    actions += { Neo2612GeckoLibMovement.capture(owner, entityType, actor) }
+                }
                 actions += {
                     val entity = base.typeArguments.orElseThrow().single()
                     check(base.replace(StaticJavaParser.parseClassOrInterfaceType(
