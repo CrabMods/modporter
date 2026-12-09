@@ -783,7 +783,8 @@ class Neo2612ApiTypesPass(
                     val earlyRenderActions = renderContracts.plan(unit, reprintExpressions)
                     actions += earlyRenderActions
                     // Bind the 1.21.1 predicate before changing any GeckoLib type.
-                    val geckoLibActions = if (geckoLib) Neo2612GeckoLibControllers.plan(unit) else emptyList()
+                    val geckoLibActions = if (geckoLib) Neo2612GeckoLibControllers.plan(unit) +
+                        Neo2612GeckoLibRenderers.plan(unit) else emptyList()
                     actions += recipeBook.plan(unit, types())
                     // Plan the whole-expression families while every source node is still bound, before type deltas claim patterns.
                     val generalActions = general.plan(project, unit, types(), { itemRecipes.replaces(it) || emptyIngredients.ownsCall(it) },
@@ -2042,7 +2043,6 @@ class Neo2612ApiTypesPass(
             val delta = loadDelta()
             return (delta.types.map { it.from } + delta.methods.map { it.owner } + delta.fields.map { it.owner } +
                 listOf("net.neoforged.neoforge.registries.DeferredRegister", "net.minecraft.client.renderer.item.ItemProperties",
-                    Neo2612GeckoLibControllers.SOURCE_CONTROLLER,
                     "net.neoforged.neoforge.items.IItemHandler",
                     "net.neoforged.neoforge.items.ItemStackHandler",
                     Neo2612ItemHandlerProviders.COMBINED,
@@ -2103,7 +2103,7 @@ class Neo2612ApiTypesPass(
                     Neo2612ContainerOpenersContracts.names + Neo2612BlockCallbacks.names + Neo2612BlockCloneContracts.names + Neo2612Ownership.names + Neo2612RenderContracts.names + Neo2612GuiTintContracts.names + Neo2612CommonSetupStacks.names + Neo2612EntityQueries.names + Neo2612EntityLootQueries.names + Neo2612ToolDropQueries.names + Neo2612BrushableBlocks.names + Neo2612EntityTypeTags.names + Neo2612EntityReferences.names + Neo2612AnimalVariants.names + Neo2612EntityAiContracts.names + Neo2612SoundConstants.names + Neo2612ModFilePacks.names + Neo2612GuiHeartState.names + Neo2612RecipeBookContracts.names + listOf("isRaining", "isThundering", "setRaining", "AbstractCookingRecipe", "SimpleCookingSerializer", "AbstractBlockStateRecipe")).distinct()
                 .map { Regex("\\b${Regex.escape(it.substringAfterLast('.'))}\\b") } +
                 // Neo2612BlockLifecycle: a block class may name nothing but its vanilla block superclass.
-                Regex("\\b[A-Z]\\w*Block\\b")
+                Regex("\\b[A-Z]\\w*Block\\b") + Regex("\\bsoftware\\.bernie\\.geckolib\\.")
         }
     }
 }

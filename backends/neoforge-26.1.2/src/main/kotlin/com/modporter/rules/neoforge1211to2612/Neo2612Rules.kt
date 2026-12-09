@@ -34,6 +34,7 @@ object Neo2612Rules {
         val dimensionTypes = Neo2612DimensionTypes()
         val gameRuleFunctions = Neo2612GameRuleFunctions()
         val targetRuntime = { project: Path -> Neo2612TargetRuntime.resolve(project, options.offline || !options.resolveDeps) }
+        val targetGeckoLibPinned = dependencyEvidence.selectsUpstream(Neo2612GeckoLibControllers.MODULE, Neo2612GeckoLibControllers.TARGET)
         return listOf(Neo1211SyntaxGate(), Neo2612BenchmarkScaffoldingPass(), symbols, Neo2612BuildPass(context, options.portCandidates, { symbols.loaderVersion }, { symbols.modules }, carried),
             // Same order as the build pass and after it: the coremod proofs need only the resolved 1.21.1 closure.
             Neo2612CoremodPass(coremods, { symbols.modules }, { symbols.artifacts }),
@@ -53,7 +54,7 @@ object Neo2612Rules {
                 targetXaeroWorldMapPinned = dependencyEvidence.selectsUpstream(Neo2612XaeroWorldMap.MODULE, Neo2612XaeroWorldMap.TARGET),
                 targetFlywheelModelsPinned = dependencyEvidence.selectsUpstream(Neo2612FlywheelModels.SOURCE_API,
                     Neo2612FlywheelModels.TARGET_API),
-                targetGeckoLibPinned = dependencyEvidence.selectsUpstream(Neo2612GeckoLibControllers.MODULE, Neo2612GeckoLibControllers.TARGET)),
+                targetGeckoLibPinned = targetGeckoLibPinned),
             // Same order as the API pass and after it: annotation uses of removed 1.21.1 annotation types.
             Neo2612RemovedAnnotationsPass(),
             Neo2612AccessTransformerPass(sourceArtifacts = { symbols.artifacts }, widenings = widenings),
@@ -61,7 +62,8 @@ object Neo2612Rules {
             Neo2612StaticFieldProofPass(staticFields, targetRuntime),
             Neo2612ResourcesPass(context, visuals, gameTestStructures, itemModels, mixins, coremods, targetRuntime, equipment,
                 refmapBuild = { module -> Neo2612MixinRefmaps.resolve(module, options.offline || !options.resolveDeps) }, dimensionTypes = dimensionTypes,
-                cutoutAtlas = cutoutAtlas, legacyGeometry = legacyGeometry, gameRuleFunctions = gameRuleFunctions, spawnEggs = spawnEggs),
+                cutoutAtlas = cutoutAtlas, legacyGeometry = legacyGeometry, gameRuleFunctions = gameRuleFunctions, spawnEggs = spawnEggs,
+                moveGeckoLibAssets = { targetGeckoLibPinned && Neo2612LibraryApiSurfaces.hasModule(symbols.modules, Neo2612GeckoLibControllers.MODULE) }),
             // Same order as the resources pass and after it, before provenance records the generated guards: linked library
             // ports' generated mixins, declared by this mod under its own name with their version guard.
             Neo2612LibraryMixinGuards(options.portCandidates, context.target.coordinate) { symbols.modules },

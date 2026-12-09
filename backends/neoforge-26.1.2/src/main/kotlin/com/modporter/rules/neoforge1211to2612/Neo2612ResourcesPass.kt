@@ -29,7 +29,8 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
     private val legacyGeometry: Neo2612LegacyGeometryResources? = null,
     /** `gamerule` commands of the project's function files, with the mod rules and rule readers the API pass recorded. */
     private val gameRuleFunctions: Neo2612GameRuleFunctions = Neo2612GameRuleFunctions(),
-    private val spawnEggs: Neo2612SpawnEggs? = null) : ProjectScopedPass {
+    private val spawnEggs: Neo2612SpawnEggs? = null,
+    private val moveGeckoLibAssets: () -> Boolean = { false }) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 resources"
     override val order = 3
     private val json = Json { prettyPrint = true }
@@ -401,6 +402,18 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             } catch (error: IllegalArgumentException) {
                 errors += error.message ?: "Unsupported resource contract in $root"
             }
+        }
+        if (errors.isEmpty() && moveGeckoLibAssets()) try {
+            for ((from, to) in Neo2612GeckoLibAssets.plan(roots)) {
+                require(from !in updates && from !in resourceMoves && to !in updates && to !in resourceMoves.values) {
+                    "GeckoLib asset conflicts with another resource edit: $from -> $to"
+                }
+                resourceMoves[from] = to
+                changes += Change(to, 1, "Move GeckoLib asset to the 26.1.2 loader directory", "",
+                    from.readText(), Confidence.HIGH, Neo2612GeckoLibAssets.RULE)
+            }
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot transport GeckoLib assets: ${error.message}"
         }
         if (errors.isEmpty()) try {
             val loot = Neo2612GlobalLootResources.plan(project, roots) { file -> updates[file] ?: file.readText() }
