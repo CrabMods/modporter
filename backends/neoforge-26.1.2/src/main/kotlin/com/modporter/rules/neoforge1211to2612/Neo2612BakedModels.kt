@@ -242,6 +242,23 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
     /** Topmost project classes inheriting a vanilla 1.21.1 ENTITYBLOCK_ANIMATED, for the block layer family. */
     val inheritedAnimated: Map<String, String> get() = renderShapes.animated
 
+    // A resolved method owned by one of these types must have a name in its declared source surface.
+    // Keep the unrestricted check when the source solver cannot enumerate all of those owners.
+    private val checkedCallNames: Set<String>? by lazy {
+        runCatching {
+            buildSet {
+                add("bake")
+                for ((owner, supported) in MEMBERS) {
+                    val declaration = types.solveType(owner)
+                    require(declaration.qualifiedName == owner)
+                    declaration.declaredMethods.mapNotNullTo(this) { method ->
+                        method.name.takeIf { it !in supported }
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+
     init {
         for (unit in units) {
             try {
@@ -1188,7 +1205,9 @@ class Neo2612BakedModels(private val project: Path, units: List<CompilationUnit>
             if (member in setOf("equals", "hashCode", "toString", "getClass")) return
             require(member in allowed) { "1.21.1 $owner#$member has no legacy geometry transport: $node" }
         }
+        val names = checkedCallNames
         for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (names != null && call.nameAsString !in names) continue
             val owner = declaringType(call)
             if ((owner == MODEL_BAKER || owner == MODEL_BAKER_EXT) && call.nameAsString == "bake") bakeDependency(call) else check(owner, call.nameAsString, call)
         }

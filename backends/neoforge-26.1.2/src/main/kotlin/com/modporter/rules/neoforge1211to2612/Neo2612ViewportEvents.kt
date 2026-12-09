@@ -355,8 +355,19 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
         // A fluid type's 1.21.1 modifyFogRender(Camera, FogMode, ...) is the client fluid family's (Neo2612ClientFluids).
         fun fluidHook(node: Node) = node.findAncestor(MethodDeclaration::class.java).map { it.nameAsString == "modifyFogRender" && it.parameters.size == 7 }.orElse(false)
         val types = scope.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == nested && resolvedType(it) == qualified && !fluidHook(it) }
-        val constants = scope.findAll(FieldAccessExpr::class.java).filter { enumConstantType(it) == qualified && !fluidHook(it) }
-        val bare = scope.findAll(NameExpr::class.java).filter { it.parentNode.orElse(null) !is FieldAccessExpr && enumConstantType(it) == qualified && !fluidHook(it) }
+        // The audited 1.21.1 enums have exactly these constants, also declared in LegacyRenderFog.
+        val constantNames = when (qualified) {
+            FOG_MODE -> setOf("FOG_SKY", "FOG_TERRAIN")
+            FOG_SHAPE -> setOf("SPHERE", "CYLINDER")
+            else -> error("Unsupported legacy fog enum $qualified")
+        }
+        val constants = scope.findAll(FieldAccessExpr::class.java).filter {
+            it.nameAsString in constantNames && enumConstantType(it) == qualified && !fluidHook(it)
+        }
+        val bare = scope.findAll(NameExpr::class.java).filter {
+            it.nameAsString in constantNames && it.parentNode.orElse(null) !is FieldAccessExpr &&
+                enumConstantType(it) == qualified && !fluidHook(it)
+        }
         val imported = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == qualified }
         if (types.isEmpty() && constants.isEmpty() && bare.isEmpty()) return
         require(bare.isEmpty()) { "`${location(project, bare.first())}`: a statically imported 1.21.1 $nested constant `${bare.first()}` has no proven transport" }
