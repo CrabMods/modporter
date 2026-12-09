@@ -346,6 +346,39 @@ class Neo2612EntityAiContractsTest {
         assertContains(generated, "entity instanceof Override custom")
     }
 
+    @Test fun `local control override retains its server branch and native fallback`() {
+        val path = "fixture/ControlledMob.java"
+        val source = mapOf(path to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.Mob;
+            class ControlledMob extends Mob {
+                private boolean serverMoves;
+                @Override public boolean isControlledByLocalInstance() {
+                    if (!level().isClientSide() && serverMoves) return true;
+                    return super.isControlledByLocalInstance();
+                }
+                boolean viaBase(Entity receiver) { return receiver.isControlledByLocalInstance(); }
+            }
+        """)
+        val project = project("native-fallback", oldApi(), source)
+        val mixins = Neo2612GeneratedMixins()
+        val family = Neo2612EntityAiContracts(project.root, project.units, project.solver, mixins)
+        project.units.forEach { unit -> family.plan(unit).forEach { it() } }
+
+        val output = print(project).getValue(path)
+        assertContains(output, "LegacyEntityAuthority.NativeOverride")
+        assertContains(output, "if (!level().isClientSide() && serverMoves)")
+        assertContains(output, "LegacyEntityAuthority.nativeControl(this)")
+        assertContains(output, "LegacyEntityAuthority.isControlledByLocalInstance(receiver)")
+        val helper = family.generated().values.single { it.contains("class LegacyEntityAuthority {") }
+        assertContains(helper, "return nativeControl(entity);")
+        assertContains(helper, "public static boolean nativeControl(Entity entity)")
+        val entityMixin = mixins.registered(project.root).single { it.name == "LegacyEntityAuthorityEntityMixin" }
+        assertContains(entityMixin.source, "isLocalInstanceAuthoritative()Z")
+        assertContains(entityMixin.source, "instanceof LegacyEntityAuthority.NativeOverride custom")
+    }
+
     @Test fun `legacy method references refuse before mutation`() {
         val source = mapOf("fixture/NavigationReference.java" to """
             package fixture;

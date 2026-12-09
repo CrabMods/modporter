@@ -10,7 +10,7 @@ public final class LegacyEntityAuthority {@OVERRIDE_INTERFACE@
 
     private LegacyEntityAuthority() {}
 
-    public static boolean isControlledByLocalInstance(Entity entity) {@OVERRIDE_BRANCH@
+    public static boolean isControlledByLocalInstance(Entity entity) {@OVERRIDE_BRANCH@@NATIVE_CONTROL_ENTRY@
         if (entity.getControllingPassenger() instanceof Player player) {
             return player.isLocalPlayer();
         }

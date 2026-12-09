@@ -54,7 +54,8 @@ internal class Neo2612EntityAiContracts(
         val unit: CompilationUnit,
         val type: ClassOrInterfaceDeclaration,
         val method: MethodDeclaration,
-        val guard: Expression? = null
+        val guard: Expression? = null,
+        val nativeFallback: MethodCallExpr? = null
     )
 
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
@@ -79,7 +80,8 @@ internal class Neo2612EntityAiContracts(
         validateMethodReferences()
         scanPredicateConstructors(predicates, targetAssignments)
         scanCalls(predicates, navigation, authority)
-        val needsAuthorityBridge = authority.isNotEmpty() || localControlOverrides.any { it.guard != null }
+        val hasNativeFallback = localControlOverrides.any { it.nativeFallback != null }
+        val needsAuthorityBridge = authority.isNotEmpty() || hasNativeFallback || localControlOverrides.any { it.guard != null }
 
         if (predicates.isNotEmpty()) {
             requireLegacyType(TARGETING_CONDITIONS, "predicate-selector owner")
@@ -113,6 +115,15 @@ internal class Neo2612EntityAiContracts(
         ))
         if (needsAuthorityBridge) {
             val entityMixin = template("LegacyEntityAuthorityEntityMixin").replace("@AUTHORITY@", authorityHelper)
+                .replace("@LOCAL_CONTROL_OVERRIDE@", if (hasNativeFallback) """
+
+    @Inject(method = "isLocalInstanceAuthoritative()Z", at = @At("HEAD"), cancellable = true, require = 1)
+    private void modporter${'$'}ai${'$'}legacyLocalControl(CallbackInfoReturnable<Boolean> callback) {
+        if ((Object)this instanceof LegacyEntityAuthority.NativeOverride custom) {
+            callback.setReturnValue(custom.modporter${'$'}isControlledByLocalInstance());
+        }
+    }
+""" else "")
             val playerMixin = template("LegacyEntityAuthorityPlayerMixin").replace("@AUTHORITY@", authorityHelper)
             mixins.register(project, Neo2612GeneratedMixins.Mixin(
                 name = "LegacyEntityAuthorityEntityMixin",
@@ -178,19 +189,28 @@ internal class Neo2612EntityAiContracts(
             )
         }
         if (FAMILY_AUTHORITY in used) {
-            val hasGuardedOverride = localControlOverrides.any { it.guard != null }
-            val overrideInterface = if (hasGuardedOverride) {
+            val hasNativeFallback = localControlOverrides.any { it.nativeFallback != null }
+            val hasOverride = hasNativeFallback || localControlOverrides.any { it.guard != null }
+            val overrideInterface = if (hasOverride) {
                 "\n    public interface Override {\n        boolean modporter\$isControlledByLocalInstance();\n    }\n"
             } else ""
-            val overrideBranch = if (hasGuardedOverride) {
+            val nativeOverride = if (hasNativeFallback) "\n    public interface NativeOverride extends Override {}\n" else ""
+            val overrideBranch = if (hasOverride) {
                 "\n        if (entity instanceof Override custom) {\n            return custom.modporter\$isControlledByLocalInstance();\n        }"
             } else ""
+            val nativeEntry = if (hasNativeFallback) """
+
+        return nativeControl(entity);
+    }
+
+    public static boolean nativeControl(Entity entity) {""" else ""
             put(
                 sourcePath(authorityHelper),
                 template("LegacyEntityAuthority")
                     .replace("@PACKAGE@", authorityHelper.substringBeforeLast('.'))
-                    .replace("@OVERRIDE_INTERFACE@", overrideInterface)
+                    .replace("@OVERRIDE_INTERFACE@", overrideInterface + nativeOverride)
                     .replace("@OVERRIDE_BRANCH@", overrideBranch)
+                    .replace("@NATIVE_CONTROL_ENTRY@", nativeEntry)
             )
         }
     }
@@ -216,6 +236,12 @@ internal class Neo2612EntityAiContracts(
                 "$TARGET_PLAYER_SHA256) while retaining project overrides/super dispatch and native Mob/ArmorStand behavior. This is " +
                 "not a public rename or normal-tick approximation; native mixin weaving remains a separate runtime gate."
         ))
+        if (localControlOverrides.any { it.nativeFallback != null }) add(ReportNote(
+            "Legacy entity control override",
+            "A project override with a proven Entity super fallback retains its body and runs the inherited source query at the original return site. " +
+                "The generated Entity mixin dispatches the target local authority query only for implementing entities. " +
+                "The target's separate client-authority query retains its native implementation."
+        ))
         if (localControlOverrides.isNotEmpty()) add(ReportNote(
             "Project entity local control",
             "The constant-true legacy override keeps its source entry point. The target client authority hook calls it for packet and motion handling. " +
@@ -232,12 +258,16 @@ internal class Neo2612EntityAiContracts(
                     inherits(resolvedOwner, FLYING_NAVIGATION) && method.parameters.single().type.resolve().describe() == "boolean" ->
                     refuse("Project FlyingPathNavigation#setCanPassDoors overrides need a separate target hook", method)
                 method.nameAsString == "isControlledByLocalInstance" && method.parameters.isEmpty() && inherits(resolvedOwner, ENTITY) -> {
-                    val guard = when {
-                        supportsAlwaysLocalControl(owner, method, resolvedOwner) -> null
-                        else -> guardedSuperLocalControl(owner, method, resolvedOwner)
-                            ?: throw IllegalArgumentException("Project Entity#isControlledByLocalInstance override needs a separate target authority bridge: ${resolvedOwner.qualifiedName}")
+                    if (supportsAlwaysLocalControl(owner, method, resolvedOwner)) {
+                        localControlOverrides += LocalControlOverride(unit, owner, method)
+                    } else {
+                        val guard = guardedSuperLocalControl(owner, method, resolvedOwner)
+                        val fallback = if (guard == null) nativeControlFallback(owner, method) else null
+                        require(guard != null || fallback != null) {
+                            "Project Entity#isControlledByLocalInstance override needs a separate target authority bridge: ${resolvedOwner.qualifiedName}"
+                        }
+                        localControlOverrides += LocalControlOverride(unit, owner, method, guard, fallback)
                     }
-                    localControlOverrides += LocalControlOverride(unit, owner, method, guard)
                 }
                 method.nameAsString == "selector" && method.parameters.size == 1 &&
                     inherits(resolvedOwner, TARGETING_CONDITIONS) && isPredicate(method.parameters.single().type.resolve()) ->
@@ -309,15 +339,37 @@ internal class Neo2612EntityAiContracts(
         return if (noSubclasses) guard else null
     }
 
+    /** A direct native fallback can run the old virtual query without reentering the project override. */
+    private fun nativeControlFallback(owner: ClassOrInterfaceDeclaration, method: MethodDeclaration): MethodCallExpr? {
+        if (!method.isPublic || method.isStatic || method.typeAsString != "boolean") return null
+        val parent = owner.extendedTypes.singleOrNull() ?: return null
+        val nativeParent = runCatching { parent.resolve().asReferenceType().qualifiedName }.getOrNull()
+        if (nativeParent !in setOf(ENTITY, "net.minecraft.world.entity.Mob")) return null
+        val reserved = setOf("isLocalInstanceAuthoritative", "isLocalClientAuthoritative", "isClientAuthoritative",
+            "canSimulateMovement", "modporter\$isControlledByLocalInstance")
+        if (owner.methods.any { it.nameAsString in reserved && it.parameters.isEmpty() }) return null
+        val statements = method.body.orElse(null)?.statements ?: return null
+        if (statements.size < 2) return null
+        val terminal = statements.last() as? ReturnStmt ?: return null
+        val call = terminal.expression.orElse(null) as? MethodCallExpr ?: return null
+        val receiver = call.scope.orElse(null) as? SuperExpr ?: return null
+        if (receiver.typeName.isPresent || call.nameAsString != "isControlledByLocalInstance" || call.arguments.isNotEmpty()) return null
+        val bound = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return null
+        return call.takeIf { legacyMethod(it.nameAsString, bound) }
+    }
+
     private fun transportLocalControlOverride(candidate: LocalControlOverride, needsAuthorityBridge: Boolean) {
         val method = candidate.method
         method.annotations.filter { it.nameAsString in setOf("Override", "java.lang.Override") }.toList().forEach { it.remove() }
         if (needsAuthorityBridge) {
-            candidate.type.addImplementedType("$authorityHelper.Override")
+            val contract = if (candidate.nativeFallback == null) "Override" else "NativeOverride"
+            candidate.type.addImplementedType("$authorityHelper.$contract")
             candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
                 "@Override public boolean modporter\$isControlledByLocalInstance() { return this.isControlledByLocalInstance(); }"))
         }
-        if (candidate.guard == null) {
+        if (candidate.nativeFallback != null) {
+            check(candidate.nativeFallback.replace(StaticJavaParser.parseExpression("$authorityHelper.nativeControl(this)")))
+        } else if (candidate.guard == null) {
             // ClientPacketListener and LocalPlayer use isLocalInstanceAuthoritative in 26.1.2 where they asked the
             // source isControlledByLocalInstance. Entity.java:3506-3526 splits that check across client and server.
             candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
@@ -483,7 +535,7 @@ internal class Neo2612EntityAiContracts(
                 name == "isControlledByLocalInstance" && legacyMethod(name, resolved) -> {
                     require(call.arguments.isEmpty()) { "Legacy Entity#isControlledByLocalInstance needs no arguments: $call" }
                     if (call.scope.orElse(null) is SuperExpr &&
-                        localControlOverrides.any { it.guard != null && it.method.isAncestorOf(call) }
+                        localControlOverrides.any { it.nativeFallback === call || it.guard != null && it.method.isAncestorOf(call) }
                     ) {
                         continue
                     }
