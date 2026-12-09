@@ -163,7 +163,6 @@ class Neo2612ApiTypesPass(
 ) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
-    private val fluidStorage = Neo2612FluidStorage()
     init { general.bindMixins(mixins) }
     private val delta = loadDelta().also {
         require(it.from == context.source.platform && it.to == context.target.platform && it.targetLoaderVersion == context.target.loaderVersion)
@@ -494,6 +493,7 @@ class Neo2612ApiTypesPass(
         // Project call sites for constant-argument proofs; a method reference hides its arguments.
         val callsByName by lazy { sourceUnits.values.flatMap { it.second.findAll(MethodCallExpr::class.java) }.groupBy { it.nameAsString } }
         val projectUnits by lazy { sourceUnits.values.map { it.second } }
+        val fluidStorage = Neo2612FluidStorage(projectUnits)
         val projectDeclaredTypes by lazy { Neo2612LibraryApiSurfaces.projectDeclaredTypes(projectUnits) }
         val clientReflection by lazy { Neo2612ClientBoundaries.ReflectionSites(projectUnits) }
         val methodReferences by lazy { sourceUnits.values.flatMap { it.second.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java) }.map { it.identifier }.toSet() }
@@ -1382,7 +1382,7 @@ class Neo2612ApiTypesPass(
                     actions += simpleContainers.plan(unit, types())
                     actions += transfers.plan(project, unit)
                     actions += Neo2612Resolution.memoized {
-                        fluidStorage.plan(project, unit, types(), reprintExpressions, projectUnits)
+                        fluidStorage.plan(project, unit, types(), reprintExpressions)
                     }
                     actions += storage.plan(project, unit, reprintExpressions, types())
                     actions += outlines.plan(project, unit)

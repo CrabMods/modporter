@@ -10,9 +10,11 @@ import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
 import java.nio.file.Path
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /** Source FluidTank ownership, quantity-independent filters and transactional capability boundaries. */
-internal class Neo2612FluidStorage {
+internal class Neo2612FluidStorage(private val projectUnits: List<CompilationUnit>) {
     private var used = false
     private var tankUsed = false
     private var itemPresenceUsed = false
@@ -23,6 +25,13 @@ internal class Neo2612FluidStorage {
     private val storage = "net.neoforged.neoforge.fluids.capability.templates.FluidTank"
     private val stack = "net.neoforged.neoforge.fluids.FluidStack"
     private val capability = "net.neoforged.neoforge.capabilities.Capabilities.FluidHandler"
+    private val projectUnitIdentities by lazy {
+        Collections.newSetFromMap(IdentityHashMap<CompilationUnit, Boolean>()).apply { addAll(projectUnits) }
+    }
+    private val projectTypeNames by lazy {
+        projectUnits.asSequence().flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java).asSequence() }
+            .mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
+    }
     private fun pkg(project: Path) = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.transfer"
     private fun storageOwner(name: String, types: TypeSolver): Boolean = name == storage || runCatching {
         types.solveType(name).allAncestors.any { it.qualifiedName == storage }
@@ -300,7 +309,7 @@ internal class Neo2612FluidStorage {
         predicate(lambda.getParameter(0), value, types)
     }
 
-    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, reprints: MutableList<Expression>, projectUnits: List<CompilationUnit>): List<() -> Unit> {
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, reprints: MutableList<Expression>): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         val helper = "${pkg(project)}.LegacyFluidTank"
         val bridge = "${pkg(project)}.LegacyFluidHandler"
@@ -325,14 +334,11 @@ internal class Neo2612FluidStorage {
             worldFloodUsed = true
         }
         if (unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == storage }) { used = true;tankUsed = true }
-        // The parser snapshots are stable across planning for every unit in this source set.
-        val projectTypeNames = projectUnits.flatMap { u -> u.findAll(ClassOrInterfaceDeclaration::class.java) }
-            .mapNotNull { it.fullyQualifiedName.orElse(null) }.toSet()
         fun projectNode(node: Node?): Boolean {
             if (node == null) return false
             val cu = node.findCompilationUnit().orElse(null) ?: return false
             // The API pass parses text snapshots, whose nodes need not carry a CompilationUnit.Storage.
-            if (projectUnits.any { it === cu }) return true
+            if (cu in projectUnitIdentities) return true
             val path = cu.storage.orElse(null)?.path
             if (path != null) return path.toAbsolutePath().normalize().startsWith(project.toAbsolutePath().normalize())
             val owner = (node as? ClassOrInterfaceDeclaration) ?: node.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
