@@ -324,8 +324,8 @@
         "zh": "美术受 `ASSETS_LICENSE.txt` 保护，不对外分发移植成品。"
       },
       "playerAccessNote": {
-        "en": "No public build · Self-build locally via ModPorter (user responsible for license compliance)",
-        "zh": "不分发成品 · 可用 ModPorter 本地自建（自行遵守上游协议并自负合规责任）"
+        "en": "No redistributed build · Local research & study only",
+        "zh": "不分发成品，仅本地研究学习使用"
       },
       "outreach": {
         "status": {
@@ -439,8 +439,8 @@
         "zh": "CC BY-NC-ND 3.0 禁止衍生分发，上游另有 1.20 开发分支。"
       },
       "playerAccessNote": {
-        "en": "No public build · Self-build locally via ModPorter (user responsible for license compliance)",
-        "zh": "不分发成品 · 可用 ModPorter 本地自建（自行遵守上游协议并自负合规责任）"
+        "en": "No redistributed build · Local research & study only",
+        "zh": "不分发成品，仅本地研究学习使用"
       },
       "outreach": {
         "status": {
@@ -531,8 +531,8 @@
         "zh": "无（美术 ARR）"
       },
       "playerNote": {
-        "en": "Official 1.21.1 released; higher targets not redistributed (self-build locally at your own responsibility).",
-        "zh": "官方已支持 1.21.1；更高版本不分发成品，可本地自建并自负合规与兼容责任。"
+        "en": "Official 1.21.1 released; higher targets not redistributed (local research & study only).",
+        "zh": "官方已支持 1.21.1；更高版本不分发成品，仅本地研究学习使用。"
       },
       "playerAccess": [
         {
@@ -633,8 +633,8 @@
         "zh": "无（美术 ARR）"
       },
       "playerNote": {
-        "en": "Official 1.21.1 released & 26.x in dev; no redistributed build (self-build locally at your own responsibility).",
-        "zh": "官方已发 1.21.1 并推进 26.x；不分发成品，可本地自建并自负合规与兼容责任。"
+        "en": "Official 1.21.1 released & 26.x in dev; no redistributed build (local research & study only).",
+        "zh": "官方已发 1.21.1 并推进 26.x；不分发成品，仅本地研究学习使用。"
       },
       "playerAccess": [
         {
@@ -734,8 +734,8 @@
         "zh": "无（美术 ARR）"
       },
       "playerNote": {
-        "en": "Official 1.21.1 on Modrinth; higher targets not redistributed (self-build locally at your own responsibility).",
-        "zh": "官方 1.21.1 已上 Modrinth；更高版本不分发成品，可本地自建并自负合规与兼容责任。"
+        "en": "Official 1.21.1 on Modrinth; higher targets not redistributed (local research & study only).",
+        "zh": "官方 1.21.1 已上 Modrinth；更高版本不分发成品，仅本地研究学习使用。"
       },
       "playerAccess": [
         {
