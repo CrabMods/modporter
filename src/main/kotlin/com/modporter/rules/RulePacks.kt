@@ -5,6 +5,7 @@ import com.modporter.mapping.MappingDatabase
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.legacy.Forge1201ToNeo1211Rules
+import com.modporter.rules.legacy.Forge1710To189BlockCallbacksPass
 import com.modporter.rules.legacy.Forge1710To189FmlPass
 import com.modporter.rules.legacy.Forge1710To189GradleBuildPass
 import com.modporter.rules.legacy.Forge1710To189TileEntitiesPass
@@ -45,7 +46,8 @@ object RulePacks {
             "forge1710-forge189" -> listOf(
                 Forge1710To189WindmillApiPass(options.legacyApiInputs), Forge1710To189GradleBuildPass(),
                 Forge1710To189FmlPass(),
-                Forge1710To189WorldPositionsPass(), Forge1710To189TileEntitiesPass()
+                Forge1710To189WorldPositionsPass(), Forge1710To189TileEntitiesPass(),
+                Forge1710To189BlockCallbacksPass()
             )
             else -> {
                 val providers = ServiceLoader.load(RulePackProvider::class.java).filter { it.id == id }.toList()
