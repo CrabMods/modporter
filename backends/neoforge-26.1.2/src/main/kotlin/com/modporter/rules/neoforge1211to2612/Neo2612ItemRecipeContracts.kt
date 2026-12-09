@@ -1269,8 +1269,23 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                     continue
                 }
                 val description: () -> Expression = if (dynamic != null) ({ dynamic.initial(invocation, index) }) else if (returned != null) ({ returned.clone() }) else {
-                    require(target.declaringType().qualifiedName == BLOCK_ITEM && parameters == listOf(BLOCK, ITEM_PROPERTIES) &&
-                        idempotent(invocation.getArgument(0))) { "BlockItem description would evaluate its block operand twice: $invocation" }
+                    require(target.declaringType().qualifiedName == BLOCK_ITEM && parameters == listOf(BLOCK, ITEM_PROPERTIES)) {
+                        "BlockItem description needs the vanilla block and properties operands: $invocation"
+                    }
+                    if (!idempotent(invocation.getArgument(0))) {
+                        val name = fresh(unit, "modporterBlock")
+                        actions += {
+                            // Java 25 allows argument preparation before super without touching the new instance.
+                            // The source evaluates the block before the properties, including any exceptions.
+                            val declaration = VariableDeclarationExpr(
+                                VariableDeclarator(StaticJavaParser.parseType(BLOCK), name, invocation.getArgument(0).clone())
+                            ).setFinal(true)
+                            val position = constructor.body.statements.indexOf(invocation)
+                            check(position >= 0) { "BlockItem super call left its constructor" }
+                            constructor.body.addStatement(position, com.github.javaparser.ast.stmt.ExpressionStmt(declaration))
+                            invocation.setArgument(0, NameExpr(name))
+                        }
+                    }
                     ({ MethodCallExpr(invocation.getArgument(0).clone(), "getDescriptionId") })
                 }
                 actions += { invocation.setArgument(index, described(invocation.getArgument(index), description())) }
