@@ -397,6 +397,37 @@ class Neo2612ClientBoundaryContractsTest {
         }
     }
 
+    @Test fun `a client class owns all calls to an interface method with a LocalPlayer parameter`() {
+        val source = temp.resolve("client-interface").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("client-api")
+        clientApi(api)
+        put(api, "net/minecraft/client/player/LocalPlayer.java",
+            "package net.minecraft.client.player; public class LocalPlayer {}")
+        val fixture = """
+            package example;
+            import net.minecraft.client.player.LocalPlayer;
+            import net.neoforged.api.distmarker.*;
+            interface Handler {
+                @OnlyIn(Dist.CLIENT) int update(LocalPlayer player);
+                default int serverMethod() { return 3; }
+            }
+            @OnlyIn(Dist.CLIENT)
+            class ClientCaller {
+                int run(Handler handler, LocalPlayer player) { return handler.update(player); }
+            }
+        """.trimIndent()
+        val file = put(source, "src/main/java/example/Handler.java", fixture)
+        val accepted = runPass(api, source)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        assertContains(file.readText(), "int update(LocalPlayer player);")
+        val unsafe = fixture.replace("@OnlyIn(Dist.CLIENT)\nclass ClientCaller", "class ClientCaller")
+        file.writeText(unsafe)
+        val rejected = runPass(api, source)
+        assertTrue(rejected.errors.any { "OnlyIn method without a body" in it }, rejected.errors.joinToString())
+        assertEquals(unsafe, file.readText())
+    }
+
     /**
      * 1.21.1 FML stripped these methods from the class bytes on the server before verification; 26.1.2 keeps and verifies
      * every method. The ported class must verify on a server without client classes (as the 26.1.2 server jar ships

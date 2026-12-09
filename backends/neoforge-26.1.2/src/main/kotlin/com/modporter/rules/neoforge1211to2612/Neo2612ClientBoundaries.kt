@@ -307,28 +307,35 @@ internal object Neo2612ClientBoundaries {
         }
     }.getOrDefault(false)
 
-    /** Keep the abstract signature when only the client can link any project reference to it. */
+    /** Keep abstract client dispatch where all calls stay on the client and no common consumer resolves the descriptor. */
     private fun abstractClientDispatch(method: MethodDeclaration, units: Collection<CompilationUnit>,
                                        reflection: ReflectionSites, changingTypes: Set<String>, project: java.nio.file.Path?): Boolean {
         val owner = method.parentNode.orElse(null) as? TypeDeclaration<*> ?: return false
-        val descriptor = listOf(method.type) + method.parameters.map { it.type } + method.thrownExceptions
+        val clientInterface = (owner as? ClassOrInterfaceDeclaration)?.isInterface == true
+        val descriptor = listOf(method.type) + method.parameters.map { it.type }.filterNot { type ->
+            clientInterface && runCatching { type.resolve().describe() }.getOrNull() == "net.minecraft.client.player.LocalPlayer"
+        } + method.thrownExceptions
         if (descriptor.any { type -> runCatching { serverAbsent(type.resolve()) }.getOrDefault(true) } ||
             reflection.exposure(owner) != null ||
             (serverPath(method, units, reflection) as? Missing)?.error != "java.lang.NoSuchMethodError") return false
         val signature = method.resolve().qualifiedSignature
         // A non-annotated caller inside a JEI IRecipeCategory#getTooltipStrings runs only from a client JEI plugin.
         val assemblyTooltip = (owner as? ClassOrInterfaceDeclaration)?.isInterface == true && method.nameAsString == "getDescriptionForAssembly"
+        fun annotatedClient(annotated: com.github.javaparser.ast.nodeTypes.NodeWithAnnotations<*>): Boolean =
+            annotated.annotations.any { annotation ->
+                annotation.name.identifier == "OnlyIn" && annotation.resolve().qualifiedName == "net.neoforged.api.distmarker.OnlyIn" &&
+                    annotationMarksClient(annotation)
+            }
         fun clientOnly(site: Node): Boolean = generateSequence(site.parentNode.orElse(null)) { it.parentNode.orElse(null) }.any { enclosing ->
             when (enclosing) {
                 is IfStmt -> enclosing.thenStmt.isAncestorOf(site) && physicalClientGuard(enclosing.condition)
-                is MethodDeclaration -> enclosing.annotations.any { annotation -> annotation.name.identifier == "OnlyIn" &&
-                    annotation.resolve().qualifiedName == "net.neoforged.api.distmarker.OnlyIn" && annotationMarksClient(annotation) } ||
+                is MethodDeclaration -> annotatedClient(enclosing) ||
                     assemblyTooltip && enclosing.nameAsString == "getTooltipStrings" &&
                     (enclosing.parentNode.orElse(null) as? TypeDeclaration<*>)?.let { decl ->
                         runCatching { decl.resolve().allAncestors.any { it.qualifiedName == "mezz.jei.api.recipe.category.IRecipeCategory" } }
                             .getOrDefault(false)
                     } == true
-                is TypeDeclaration<*> -> enclosing.resolve().allAncestors.any {
+                is TypeDeclaration<*> -> annotatedClient(enclosing) || enclosing.resolve().allAncestors.any {
                     it.qualifiedName.startsWith("net.minecraft.client.") && it.qualifiedName !in changingTypes
                 }
                 else -> false
