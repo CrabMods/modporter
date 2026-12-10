@@ -52,7 +52,19 @@ class VersionedMigrationTest {
         val chain = MigrationRoutes.planner.plan(forge, next)
         assertEquals(2, chain.steps.size)
         assertFailsWith<IllegalArgumentException> { chain.requireExecutable() }
-        assertFailsWith<IllegalArgumentException> { MigrationRoutes.planner.plan(next, forge) }
+        val backport = MigrationRoutes.planner.plan(next, forge)
+        assertEquals(
+            listOf("neoforge-26.1.2-to-neoforge-1.21.1", "neoforge-1.21.1-to-forge-1.20.1"),
+            backport.steps.map { it.id }
+        )
+        assertEquals(listOf(next, neo), backport.steps.map { it.source })
+        assertEquals(listOf(neo, forge), backport.steps.map { it.target })
+        for (step in backport.steps) {
+            assertEquals(RouteStatus.PLANNED, step.status)
+            val single = MigrationRoutes.planner.plan(step.source, step.target)
+            assertFailsWith<IllegalArgumentException> { MigrationEngine.context(single, allowExperimental = true) }
+        }
+        assertFailsWith<IllegalArgumentException> { backport.requireExecutable(allowExperimental = true) }
         assertFailsWith<IllegalArgumentException> { MigrationRoutes.planner.plan(neo, neo) }
     }
 
