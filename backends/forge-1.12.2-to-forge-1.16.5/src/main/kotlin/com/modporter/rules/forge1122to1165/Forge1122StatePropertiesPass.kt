@@ -3,6 +3,7 @@ package com.modporter.rules.forge1122to1165
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -73,10 +74,24 @@ internal class Forge1122StatePropertiesPass(
 
                 // Work on original source facts. FQNs are resolved, never inferred from a simple name.
                 val imports = unit.imports.filter { !it.isStatic && !it.isAsterisk && TYPES.containsKey(it.nameAsString) }
+                val importedOldSimple = imports.map { it.nameAsString.substringAfterLast('.') }.toSet()
+                val unresolvedNativeTypes = mutableListOf<ClassOrInterfaceType>()
                 val types = unit.findAll(ClassOrInterfaceType::class.java).mapNotNull { node ->
                     val old = runCatching { node.resolve().asReferenceType().qualifiedName }.getOrNull()
-                        ?: return@mapNotNull null
+                    if (old == null) {
+                        // An explicit old import/spelling is evidence of a dependency edge, not proof of ownership.
+                        if (node.nameWithScope in TYPES || (!node.scope.isPresent && node.nameAsString in importedOldSimple)) {
+                            unresolvedNativeTypes += node
+                        }
+                        return@mapNotNull null
+                    }
                     TYPES[old]?.let { Triple(node, old, it) }
+                }
+                if (unresolvedNativeTypes.isNotEmpty()) {
+                    unresolvedNativeTypes.forEach { type ->
+                        skipped += "$file:${type.begin.map { it.line }.orElse(0)} unresolved native type dependency: $type"
+                    }
+                    continue
                 }
                 val fields = unit.findAll(FieldAccessExpr::class.java).mapNotNull { field ->
                     if (field.nameAsString != "OPEN") return@mapNotNull null
@@ -96,34 +111,47 @@ internal class Forge1122StatePropertiesPass(
                 val declared = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet()
                 val targets = (types.map { it.third } + imports.mapNotNull { TYPES[it.nameAsString] } +
                     fields.map { "net.minecraft.block.TrapDoorBlock" }).toSet()
-                val collision = targets.any { fqn ->
+                val qualify = targets.filterTo(mutableSetOf()) { fqn ->
                     val simple = fqn.substringAfterLast('.')
                     simple in declared || occupied.any { it != fqn && it.substringAfterLast('.') == simple }
                 }
-                if (collision) {
-                    errors += "$file: a target native type collides with an authored or imported type"
+                if (qualify.isNotEmpty() && ("net" in declared || occupied.any { it.substringAfterLast('.') == "net" })) {
+                    skipped += "$file: native target qualification conflicts with a source type named net"
                     continue
                 }
+                if (types.any { (node, old, _) -> node.scope.isPresent && node.nameWithScope != old }) {
+                    skipped += "$file: unsupported resolved native qualified type syntax"
+                    continue
+                }
+
                 LexicalPreservingPrinter.setup(unit)
-                for ((node, old, new) in types) {
-                    if (node.scope.isPresent && node.nameWithScope != old) {
-                        errors += "$file: unsupported qualified native type $node"
-                        continue
+                // Children first so replacing a generic parent does not discard an already planned child.
+                for ((node, old, new) in types.asReversed()) {
+                    val fullyQualified = node.scope.isPresent || new in qualify
+                    if (!fullyQualified && imports.none { it.nameAsString == old } && new !in occupied) {
+                        unit.addImport(new) // Original use resolved through a wildcard.
                     }
-                    if (node.scope.isPresent) {
-                        node.setScope(StaticJavaParser.parseClassOrInterfaceType(new.substringBeforeLast('.')))
-                    } else if (imports.none { it.nameAsString == old } && new !in occupied) {
-                        // A source wildcard supplied this symbol. Add an explicit target import.
-                        unit.addImport(new)
+                    val spelling = if (fullyQualified) new else new.substringAfterLast('.')
+                    val replacement = StaticJavaParser.parseClassOrInterfaceType(spelling)
+                    node.typeArguments.ifPresent { arguments ->
+                        val cloned = NodeList<com.github.javaparser.ast.type.Type>()
+                        arguments.forEach { cloned.add(it.clone()) }
+                        replacement.setTypeArguments(cloned)
                     }
-                    node.setName(new.substringAfterLast('.'))
+                    val annotations = NodeList<com.github.javaparser.ast.expr.AnnotationExpr>()
+                    node.annotations.forEach { annotations.add(it.clone()) }
+                    replacement.setAnnotations(annotations)
+                    check(node.replace(replacement)) { "Could not replace resolved native type $old in $file" }
                 }
                 imports.forEach { i ->
                     val new = TYPES.getValue(i.nameAsString)
-                    if (new in occupied) i.remove() else i.setName(new)
+                    if (new in qualify || new in occupied) i.remove() else i.setName(new)
                 }
                 for ((field, name) in fields) {
-                    field.setScope(if ('.' in name) StaticJavaParser.parseExpression(name) else NameExpr(name))
+                    val spelling = if ("net.minecraft.block.TrapDoorBlock" in qualify) {
+                        "net.minecraft.block.TrapDoorBlock"
+                    } else name
+                    field.setScope(if ('.' in spelling) StaticJavaParser.parseExpression(spelling) else NameExpr(spelling))
                 }
                 for ((call, replacement) in calls.edits) changes += Change(
                     file, call.begin.map { it.line }.orElse(0), "Resolved native block state API",
