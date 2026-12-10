@@ -1229,6 +1229,7 @@ class Neo2612ApiTypesPass(
                     reprintExpressions += bakedModels.reprints(unit)
                     actions += generalActions
                     actions += Neo2612PropertyContracts.plan(unit, types())
+                    actions += Neo2612ExactCustomModelData.plan(unit, types())
                     actions += Neo2612Registrations.plan(unit, constructorIds, types(), projectUnits)
                     actions += Neo2612LibraryFactoryIdentities.plan(unit)
                     actions += Neo2612LibraryLifecycleStacks.plan(project, unit)
@@ -2086,6 +2087,7 @@ class Neo2612ApiTypesPass(
                     "net.minecraft.nbt.TagParser", "parseTag",
                     // Neo2612ItemRecipeContracts
                     "net.minecraft.world.item.crafting.RecipeHolder", "net.minecraft.world.item.ItemStack",
+                    Neo2612ExactCustomModelData.OWNER,
                     "net.minecraft.world.item.crafting.CraftingRecipe",
                     "net.neoforged.neoforge.common.loot.LootModifier", "net.minecraft.world.food.FoodProperties",
                     "net.minecraft.world.item.crafting.Ingredient",
