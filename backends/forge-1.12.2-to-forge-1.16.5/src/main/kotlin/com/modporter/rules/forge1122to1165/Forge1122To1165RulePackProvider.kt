@@ -13,7 +13,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
         require(context.route.id == "forge-1.12.2-to-forge-1.16.5" && context.allowExperimental)
         return listOf(Forge1122LegacyConfigOwnershipPass(), Forge1122StatePropertiesPass(), Forge1122NbtCompoundPass(), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(), Forge1122TextureCompatibilityPass())
     }
-    override val optInPortStages = setOf("config-owner-bootstrap")
+    override val optInPortStages = setOf("config-owner-bootstrap", "config-on-save")
 
     override fun createOptInPortStage(context: MigrationContext, request: OptInPortStage): List<Pass> {
         require(context.route.id == "forge-1.12.2-to-forge-1.16.5" && context.allowExperimental &&
@@ -21,6 +21,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
         require(context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
             "Config owner startup proof matches Forge 36.2.42 on Java 8 only"
         }
-        return listOf(Forge1165ConfigOwnerBootstrapStage(request.input,request.output))
+        return listOf(if (request.id == "config-on-save") Forge1165ConfigOnSaveStage(request.input,request.output)
+            else Forge1165ConfigOwnerBootstrapStage(request.input,request.output))
     }
 }

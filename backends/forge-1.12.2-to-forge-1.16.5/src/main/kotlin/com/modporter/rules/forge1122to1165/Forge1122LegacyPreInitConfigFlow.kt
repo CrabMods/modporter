@@ -25,7 +25,8 @@ import java.util.HexFormat
 /** Observes a narrow direct legacy config-owner slice; keeps all author callbacks opaque and unmodified. */
 internal class Forge1122LegacyPreInitConfigFlow(private val oldJar: String) {
     data class Flow(val file: String, val sha256: String, val line: Int, val modId: String,
-                    val owner: String, val processor: String, val configType: String, val listener: String)
+                    val owner: String, val processor: String, val configType: String, val listener: String,
+                    val onSave: Forge1122ConfigOnSaveListener.Evidence? = null)
 
     fun observe(module: Path): List<Flow> {
         val source = module.toRealPath().resolve("src/main/java")
@@ -47,7 +48,10 @@ internal class Forge1122LegacyPreInitConfigFlow(private val oldJar: String) {
             val path=source.relativize(file).toString()
             val digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(before))
             for (method in unit.findAll(MethodDeclaration::class.java)) {
-                runCatching { flow(method,path,digest) }.getOrNull()?.let(observed::add)
+                runCatching { flow(method,path,digest) }.getOrNull()?.let { f ->
+                    val save = runCatching { Forge1122ConfigOnSaveListener.observe(source,solver,f.listener) }.getOrNull()
+                    observed.add(f.copy(onSave=save))
+                }
             }
             require(Files.readAllBytes(file).contentEquals(before)) { "Legacy owner source changed during observation" }
         } }
