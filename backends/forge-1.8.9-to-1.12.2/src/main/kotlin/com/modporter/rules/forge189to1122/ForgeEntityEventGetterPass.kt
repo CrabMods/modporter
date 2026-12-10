@@ -214,6 +214,7 @@ internal class ForgeEntityEventGetterPass : Pass {
         // Both old and target inheritance were checked for each listed receiver. No suffix/leaf heuristics.
         val events = mapOf(
             "EntityEvent" to entity,
+            "EntityEvent.EntityConstructing" to entity,
             "EntityJoinWorldEvent" to (entity + ("world" to Getter("getWorld", "Lnet/minecraft/world/World;"))),
             "EntityTravelToDimensionEvent" to entity,
             "living.LivingEvent" to living,
@@ -225,7 +226,10 @@ internal class ForgeEntityEventGetterPass : Pass {
             "living.LivingSetAttackTargetEvent" to living,
             "living.LivingDropsEvent" to drops,
             "player.PlayerEvent" to player,
-            "player.PlayerEvent.Clone" to (player + ("original" to Getter("getOriginal", "Lnet/minecraft/entity/player/EntityPlayer;"))),
+            "player.PlayerEvent.Clone" to (player + mapOf(
+                "original" to Getter("getOriginal", "Lnet/minecraft/entity/player/EntityPlayer;"),
+                "wasDeath" to Getter("isWasDeath", "Z")
+            )),
             "player.PlayerDropsEvent" to (drops + ("entityPlayer" to playerField)),
             "player.ArrowLooseEvent" to player,
             "player.ArrowNockEvent" to player,

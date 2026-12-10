@@ -40,6 +40,35 @@ class ForgeEntityEventGetterPassTest {
     }
 
     @Test
+    fun `constructing owner and clone death accessor preserve typed callbacks in independent namespaces`() {
+        val create = handler("storage.birth", "EntityConstructing", "net.minecraftforge.event.entity.EntityEvent.EntityConstructing",
+            "Object actor = evt.entity; register(actor);\n// do not move old entity property registration")
+        val clone = handler("travel.restore", "PlayerEvent.Clone", "net.minecraftforge.event.entity.player.PlayerEvent",
+            "if (evt.wasDeath) copy(evt.original, evt.entityPlayer);")
+        val a = put(temp.resolve("first"), "Handlers.java", create)
+        val b = put(temp.resolve("second"), "Handlers.java", clone)
+        assertEquals(4, pass.analyze(temp).changeCount)
+        assertEquals(4, pass.apply(temp).changeCount)
+        assertEquals(create.replace("evt.entity;", "evt.getEntity();"), Files.readString(a))
+        assertEquals(clone.replace("evt.wasDeath", "evt.isWasDeath()").replace("evt.original", "evt.getOriginal()")
+            .replace("evt.entityPlayer", "evt.getEntityPlayer()"), Files.readString(b))
+        assertEquals(0, pass.apply(temp).changeCount)
+    }
+
+    @Test
+    fun `clone accessor moves only verified native fields and never writes`() {
+        val foreign = handler("separate.foreign", "Clone", "another.PlayerEvent.Clone",
+            "boolean keep = evt.wasDeath; Object owner = evt.original;")
+        val write = handler("state.invalid", "Clone", "net.minecraftforge.event.entity.player.PlayerEvent.Clone",
+            "evt.wasDeath = true;")
+        val a = put(temp.resolve("foreign"), "Handlers.java", foreign)
+        val b = put(temp.resolve("bad"), "Handlers.java", write)
+        assertEquals(0, pass.apply(temp).changeCount)
+        assertEquals(foreign, Files.readString(a))
+        assertEquals(write, Files.readString(b))
+    }
+
+    @Test
     fun `unrelated doubtful or already valid event usages remain byte identical`() {
         val join = "net.minecraftforge.event.entity.EntityJoinWorldEvent"
         val cases = listOf(
