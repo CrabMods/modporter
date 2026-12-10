@@ -1,0 +1,58 @@
+diff --git a/common/common-customobject/src/main/java/com/pg85/otg/customobject/bo4/BO4Config.java b/common/common-customobject/src/main/java/com/pg85/otg/customobject/bo4/BO4Config.java
+--- a/common/common-customobject/src/main/java/com/pg85/otg/customobject/bo4/BO4Config.java
++++ b/common/common-customobject/src/main/java/com/pg85/otg/customobject/bo4/BO4Config.java
+@@ -1238,7 +1238,7 @@
+ 		this.doReplaceBlocks = readSettings(BO4Settings.DO_REPLACE_BLOCKS, logger, materialReader, manager);
+ 
+ 		String fixedRotation = readSettings(BO4Settings.FIXED_ROTATION, logger, materialReader, manager);
+-		this.fixedRotation = fixedRotation == null || fixedRotation.trim().length() == 0 ? null : Rotation.FromString(fixedRotation);
++		this.fixedRotation = Rotation.getRotation(fixedRotation);
+ 
+ 		// Read the resources
+ 		readResources(logger, materialReader, manager);
+@@ -1633,7 +1633,7 @@
+ 				if(bo4DataVersion > 2)
+ 				{
+ 					String rotationString = StreamHelper.readStringFromBuffer(bufferDecompressed);
+-					this.fixedRotation = rotationString == null ? null : Rotation.FromString(rotationString);
++					this.fixedRotation = Rotation.getRotation(rotationString);
+ 				}
+ 				int minimumSizeTop = bufferDecompressed.getInt();
+ 				int minimumSizeBottom = bufferDecompressed.getInt();
+diff --git a/common/common-util/src/main/java/com/pg85/otg/util/bo3/Rotation.java b/common/common-util/src/main/java/com/pg85/otg/util/bo3/Rotation.java
+--- a/common/common-util/src/main/java/com/pg85/otg/util/bo3/Rotation.java
++++ b/common/common-util/src/main/java/com/pg85/otg/util/bo3/Rotation.java
+@@ -103,14 +103,17 @@
+ 
+ 	public static Rotation getRotation(String string) throws InvalidConfigException
+ 	{
++		if(string == null || string.trim().isEmpty())
++		{
++			return null;
++		}
++
+ 		Rotation rotation = null;
+ 		// Try to parse it as a number
+ 		try
+ 		{
+ 			rotation = getRotation(Integer.parseInt(string));
+-		} catch (NumberFormatException e)
+-		{
+-		}
++		} catch (NumberFormatException e) { }
+ 
+ 		if (rotation != null)
+ 		{
+@@ -120,10 +123,8 @@
+ 		// Try to parse it as a String
+ 		try
+ 		{
+-			rotation = Rotation.valueOf(string.toUpperCase());
+-		} catch (IllegalArgumentException e)
+-		{
+-		}
++			rotation = Rotation.valueOf(string.trim().toUpperCase());
++		} catch (IllegalArgumentException e) { }
+ 
+ 		if (rotation != null)
+ 		{
