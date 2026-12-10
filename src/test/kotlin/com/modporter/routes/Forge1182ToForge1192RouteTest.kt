@@ -648,6 +648,41 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun provenNativeTemplatePredicatesPreserveForwardingAndRejectUnknownRandomUse() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import java.util.Random;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.levelgen.structure.templatesystem.TagMatchTest;
+            class Example extends TagMatchTest {
+                @Override public boolean test(BlockState state, Random random) {
+                    return super.test(state, random);
+                }
+            }
+        """.trimIndent()
+        val path = java(workspace, "native-template-test", original)
+        val project = workspace.resolve("native-template-test")
+        assertEquals(1, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(path))
+        assertEquals(1, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(original.replace("Random random", "net.minecraft.util.RandomSource random"), Files.readString(path))
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        for (input in listOf(
+            original.replace("net.minecraft.world.level.levelgen.structure.templatesystem.TagMatchTest", "user.TagMatchTest"),
+            original.replace("TagMatchTest", "RandomBlockMatchTest"),
+            original.replace("super.test(state, random)", "custom.test(state, random)"),
+            original.replace("return super.test", "use(random); return super.test"),
+            original.replace("super.test(state, random)", "random.nextBoolean()"),
+            original.replace("super.test(state, random)", "super.test(state, new Random())"),
+        )) {
+            Files.writeString(path, input)
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            assertEquals(input, Files.readString(path))
+        }
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)

@@ -10,10 +10,12 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
@@ -43,6 +45,8 @@ internal class BlockTickRandomSource : Pass {
         "BlockPos" to "net.minecraft.core.BlockPos",
         "Random" to "java.util.Random",
     )
+    private val ruleTestPackage = "net.minecraft.world.level.levelgen.structure.templatesystem"
+    private val noDrawRuleTests = setOf("TagMatchTest", "BlockMatchTest", "BlockStateMatchTest")
     private val placement = "net.minecraft.world.level.levelgen.placement"
     private val placementTypes = mapOf(
         "PlacementContext" to "$placement.PlacementContext",
@@ -73,7 +77,8 @@ internal class BlockTickRandomSource : Pass {
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                 val source = Files.readString(file)
-                if ("java.util.Random" !in source || ("animateTick" !in source && "getRandom" !in source && "shouldPlace" !in source)) continue
+                if ("java.util.Random" !in source || ("animateTick" !in source && "getRandom" !in source &&
+                        "shouldPlace" !in source && ruleTestPackage !in source)) continue
                 val parsed = parser.parse(source)
                 if (!parsed.isSuccessful || Regex("\\r(?!\\n)").containsMatchIn(source)) {
                     skipped += "${project.relativize(file)}: cannot resolve callback in invalid or unsupported Java"
@@ -190,18 +195,36 @@ internal class BlockTickRandomSource : Pass {
                         base == "PlacementFilter" && exactImport(base, "$placement.PlacementFilter") &&
                         (method.isProtected || method.isPublic) && method.typeAsString == "boolean" &&
                         method.annotations.any { it.nameAsString == "Override" }
-                    if (!animation && !filter) continue
-                    val parameter = method.parameters[if (filter) 1 else 3]
+                    val ruleTest = method.nameAsString == "test" && types == listOf("BlockState", "Random") &&
+                        exactImport("BlockState", signature.getValue("BlockState")) && base in noDrawRuleTests &&
+                        exactImport(base, "$ruleTestPackage.$base") && method.isPublic && method.typeAsString == "boolean" &&
+                        method.annotations.any { it.nameAsString == "Override" }
+                    if (!animation && !filter && !ruleTest) continue
+                    val parameter = method.parameters[if (filter || ruleTest) 1 else 3]
                     val rnd = parameter.nameAsString
+                    val forwarding = if (ruleTest) {
+                        val returned = (body.statements.singleOrNull() as? ReturnStmt)?.expression?.orElse(null) as? MethodCallExpr
+                        val receiver = returned?.scope?.orElse(null) as? SuperExpr
+                        receiver != null && receiver.typeName.isEmpty && returned.nameAsString == "test" &&
+                            returned.typeArguments.isEmpty && returned.arguments.size == 2 &&
+                            returned.arguments.zip(method.parameters).all { (arg, bound) ->
+                                (arg as? NameExpr)?.nameAsString == bound.nameAsString
+                            }
+                    } else false
+                    val usesOnlyProvenOperations = if (ruleTest) forwarding else stableDraws(body, rnd)
                     val compatible = !method.isStatic &&
                         parameter.annotations.isEmpty() && !parameter.isVarArgs &&
                         declaration.methods.none { it !== method && it.nameAsString == method.nameAsString } &&
-                        locals.none { it.nameAsString == rnd } && stableDraws(body, rnd)
+                        locals.none { it.nameAsString == rnd } && usesOnlyProvenOperations
                     if (!compatible) {
                         skipped += "${project.relativize(file)}: ambiguous or unsupported native callback random usage"
                         continue
                     }
-                    val rule = if (filter) "forge-placement-filter-random-source" else "forge-block-animate-tick-random-source"
+                    val rule = when {
+                        ruleTest -> "forge-native-no-draw-rule-test"
+                        filter -> "forge-placement-filter-random-source"
+                        else -> "forge-block-animate-tick-random-source"
+                    }
                     record(parameter.type, rule, "Use target native ${method.nameAsString} random type")
                 }
                 if (apply && edits.isNotEmpty()) {

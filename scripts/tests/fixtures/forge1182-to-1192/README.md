@@ -152,3 +152,16 @@ normalized body of each actual native formula. The original CLI output can be
 compiled with the matching author access-transformer overlay and normal
 Mixin annotation processor to generate the new refmap. Neither native
 bytecode inspection nor refmap generation proves a live Mixin launch.
+
+### Native template predicate forwarding
+
+The RuleTest callback changes only its last parameter class. This route admits
+a direct, unchanged forwarding override only for the three pinned no-draw
+native parents: tag match, block match and block-state identity. Their real
+old/new bodies ignore the random parameter and preserve the same predicate
+operation. A different parent, sided effects, direct draws, and custom
+forwarding stay unchanged. This rule does not migrate any biome membership,
+template data, or world generation settings.
+
+`compare_template_predicates.py <old-javap> <target-javap>` checks all three
+operations against old publisher-pinned and exact target class bodies.
