@@ -24,6 +24,8 @@ internal object Forge1165NativeNbtListAbi {
         Contract(COMPOUND, "getByte", listOf(STRING), "byte"),
         Contract(LIST, "getCompound", listOf("int"), COMPOUND),
         Contract(LIST, "size", emptyList(), "int"),
+        Contract(LIST, "add", listOf("int", "net.minecraft.nbt.INBT"), "void"),
+        Contract(COMPOUND, "put", listOf(STRING, "net.minecraft.nbt.INBT"), "net.minecraft.nbt.INBT"),
     )
     private val pins = setOf(
         "4989630b3ab57165bfcec6acd7a0a39cf716b2e13601fd4ee74b22a2a8cc24d8",
@@ -50,6 +52,11 @@ internal object Forge1165NativeNbtListAbi {
                     it.numberOfParams == params.size && it.returnType.describe() == result &&
                     params.indices.all { index -> it.getParam(index).type.describe() == params[index] }
             }) { "Exact public target NBT method not observed: $owner.$name(${params.joinToString()})" }
+        }
+        for (owner in listOf(LIST, COMPOUND)) {
+            require(solver.solveType(owner).constructors.any { ctor ->
+                ctor.numberOfParams == 0 && ctor.accessSpecifier() == AccessSpecifier.PUBLIC
+            }) { "Exact public no-arg target NBT constructor not observed: $owner" }
         }
         return true
     }
