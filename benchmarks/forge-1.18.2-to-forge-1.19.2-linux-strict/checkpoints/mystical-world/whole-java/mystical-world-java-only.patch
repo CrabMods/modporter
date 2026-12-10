@@ -1,0 +1,1950 @@
+--- a/src/main/java/mysticmods/mysticalworld/MysticalWorld.java
++++ b/src/main/java/mysticmods/mysticalworld/MysticalWorld.java
+@@ -60,7 +60,7 @@
+     ModTags.load();
+     ModLoot.register(modBus);
+     ModFeatures.register(modBus);
+-    ModStructures.load();
++    ModStructures.register(modBus);
+ 
+     DTIntegration.INSTANCE.load();
+   }
+--- a/src/main/java/mysticmods/mysticalworld/blocks/CharredLogBlock.java
++++ b/src/main/java/mysticmods/mysticalworld/blocks/CharredLogBlock.java
+@@ -1,10 +1,7 @@
+ package mysticmods.mysticalworld.blocks;
+ 
+ import mysticmods.mysticalworld.init.ModBlocks;
+-import net.minecraft.core.BlockPos;
+-import net.minecraft.world.entity.player.Player;
+-import net.minecraft.world.item.ItemStack;
+-import net.minecraft.world.level.Level;
++import net.minecraft.world.item.context.UseOnContext;
+ import net.minecraft.world.level.block.RotatedPillarBlock;
+ import net.minecraft.world.level.block.state.BlockState;
+ import net.minecraftforge.common.ToolAction;
+@@ -23,7 +20,7 @@
+   @SuppressWarnings("removal")
+   @Nullable
+   @Override
+-  public BlockState getToolModifiedState(BlockState state, Level world, BlockPos pos, Player player, ItemStack stack, ToolAction toolAction) {
++  public BlockState getToolModifiedState(BlockState state, UseOnContext context, ToolAction toolAction, boolean simulate) {
+     if (toolAction == ToolActions.AXE_SCRAPE) {
+       if (wood) {
+         return ModBlocks.STRIPPED_CHARRED_WOOD.get().defaultBlockState().setValue(AXIS, state.getValue(AXIS));
+@@ -31,6 +28,6 @@
+         return ModBlocks.STRIPPED_CHARRED_LOG.get().defaultBlockState().setValue(AXIS, state.getValue(AXIS));
+       }
+     }
+-    return super.getToolModifiedState(state, world, pos, player, stack, toolAction);
++    return super.getToolModifiedState(state, context, toolAction, simulate);
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/blocks/OakAppleBlock.java
++++ b/src/main/java/mysticmods/mysticalworld/blocks/OakAppleBlock.java
+@@ -21,7 +21,7 @@
+ import noobanidus.libs.noobutil.util.VoxelUtil;
+ 
+ import javax.annotation.Nullable;
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ 
+ public class OakAppleBlock extends BaseBlocks.CropsBlock {
+   public static final IntegerProperty AGE = BlockStateProperties.AGE_3;
+@@ -71,7 +71,7 @@
+   }
+ 
+   @Override
+-  public void randomTick(BlockState state, ServerLevel worldIn, BlockPos pos, Random random) {
++  public void randomTick(BlockState state, ServerLevel worldIn, BlockPos pos, RandomSource random) {
+     if (worldIn.isClientSide) {
+       return;
+     }
+@@ -139,7 +139,7 @@
+   }
+ 
+   @Override
+-  public boolean isBonemealSuccess(Level worldIn, Random rand, BlockPos pos, BlockState state) {
++  public boolean isBonemealSuccess(Level worldIn, RandomSource rand, BlockPos pos, BlockState state) {
+     return false;
+   }
+ 
+--- a/src/main/java/mysticmods/mysticalworld/blocks/PetrifiedFlowerBlock.java
++++ b/src/main/java/mysticmods/mysticalworld/blocks/PetrifiedFlowerBlock.java
+@@ -20,7 +20,7 @@
+ import net.minecraftforge.api.distmarker.OnlyIn;
+ import net.minecraftforge.common.Tags;
+ 
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ 
+ @SuppressWarnings("deprecation")
+ public class PetrifiedFlowerBlock extends FlowerBlock {
+@@ -35,7 +35,7 @@
+ 
+   @Override
+   @OnlyIn(Dist.CLIENT)
+-  public void animateTick(BlockState stateIn, Level worldIn, BlockPos pos, Random rand) {
++  public void animateTick(BlockState stateIn, Level worldIn, BlockPos pos, RandomSource rand) {
+     VoxelShape voxelshape = this.getShape(stateIn, worldIn, pos, CollisionContext.empty());
+     Vec3 vector3d = voxelshape.bounds().getCenter();
+     double d0 = (double) pos.getX() + vector3d.x;
+--- a/src/main/java/mysticmods/mysticalworld/capability/PlayerShoulderCapability.java
++++ b/src/main/java/mysticmods/mysticalworld/capability/PlayerShoulderCapability.java
+@@ -65,7 +65,7 @@
+   @Override
+   @Nullable
+   public EntityType<?> getEntityType(ResourceLocation registryName) {
+-    return ForgeRegistries.ENTITIES.getValue(registryName);
++    return ForgeRegistries.ENTITY_TYPES.getValue(registryName);
+   }
+ 
+   @Override
+@@ -86,7 +86,7 @@
+     this.animalSerialized = new CompoundTag();
+     entity.save(this.animalSerialized);
+     this.shouldered = true;
+-    this.registryName = entity.getType().getRegistryName();
++    this.registryName = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
+   }
+ 
+   @Override
+--- a/src/main/java/mysticmods/mysticalworld/client/render/EnderminiRenderer.java
++++ b/src/main/java/mysticmods/mysticalworld/client/render/EnderminiRenderer.java
+@@ -19,7 +19,6 @@
+ import net.minecraft.world.entity.LivingEntity;
+ import net.minecraft.world.level.block.state.BlockState;
+ import net.minecraft.world.phys.Vec3;
+-import net.minecraftforge.client.model.data.EmptyModelData;
+ 
+ import javax.annotation.Nonnull;
+ import java.util.Random;
+@@ -78,7 +77,7 @@
+         pMatrixStack.translate(0.25D, 0.1875D, 0.25D);
+         pMatrixStack.scale(-0.5F, -0.5F, 0.5F);
+         pMatrixStack.mulPose(Vector3f.YP.rotationDegrees(90.0F));
+-        Minecraft.getInstance().getBlockRenderer().renderSingleBlock(blockstate, pMatrixStack, pBuffer, pPackedLight, OverlayTexture.NO_OVERLAY, EmptyModelData.INSTANCE);
++        Minecraft.getInstance().getBlockRenderer().renderSingleBlock(blockstate, pMatrixStack, pBuffer, pPackedLight, OverlayTexture.NO_OVERLAY);
+         pMatrixStack.popPose();
+       }
+     }
+--- a/src/main/java/mysticmods/mysticalworld/config/ClamConfig.java
++++ b/src/main/java/mysticmods/mysticalworld/config/ClamConfig.java
+@@ -1,7 +1,7 @@
+ package mysticmods.mysticalworld.config;
+ 
+ import net.minecraft.world.entity.MobCategory;
+-import net.minecraftforge.common.BiomeDictionary;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
+ import net.minecraftforge.common.ForgeConfigSpec;
+ 
+ import java.util.List;
+@@ -16,7 +16,7 @@
+   private final int defaultInitialAge;
+ 
+   public ClamConfig(String name, int chance, int min, int max, List<String> biomes, int enderChance, int initialAge, int maxAge) {
+-    super(name, chance, min, max, biomes, BiomeDictionary.Type.OVERWORLD);
++    super(name, chance, min, max, biomes, LegacyBiomeType.OVERWORLD);
+     this.defaultEnderChance = enderChance;
+     this.defaultInitialAge = initialAge;
+     this.defaultMaxAge = maxAge;
+--- a/src/main/java/mysticmods/mysticalworld/config/ConfigManager.java
++++ b/src/main/java/mysticmods/mysticalworld/config/ConfigManager.java
+@@ -7,7 +7,7 @@
+ import mysticmods.mysticalworld.init.ModMaterials;
+ import net.minecraft.resources.ResourceKey;
+ import net.minecraft.world.level.Level;
+-import net.minecraftforge.common.BiomeDictionary;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
+ import net.minecraftforge.common.ForgeConfigSpec;
+ import net.minecraftforge.eventbus.api.SubscribeEvent;
+ import net.minecraftforge.fml.common.Mod;
+@@ -97,11 +97,11 @@
+ 
+     COMMON_BUILDER.pop();
+     COMMON_BUILDER.comment("Feature Spawn Configuration").push("feature_spawns");
+-    DEAD_TREE_CONFIG = new TreeConfig(0.02, Arrays.asList(BiomeDictionary.Type.SAVANNA, BiomeDictionary.Type.DEAD, BiomeDictionary.Type.FOREST, BiomeDictionary.Type.SANDY, BiomeDictionary.Type.WASTELAND), Arrays.asList(BiomeDictionary.Type.NETHER, BiomeDictionary.Type.END), defaultDimensions);
++    DEAD_TREE_CONFIG = new TreeConfig(0.02, Arrays.asList(LegacyBiomeType.SAVANNA, LegacyBiomeType.DEAD, LegacyBiomeType.FOREST, LegacyBiomeType.SANDY, LegacyBiomeType.WASTELAND), Arrays.asList(LegacyBiomeType.NETHER, LegacyBiomeType.END), defaultDimensions);
+     DEAD_TREE_CONFIG.apply(COMMON_BUILDER);
+-    STONEPETAL_CONFIG = new StonepetalConfig(1, 7, Arrays.asList(BiomeDictionary.Type.MOUNTAIN), Arrays.asList(BiomeDictionary.Type.NETHER, BiomeDictionary.Type.END), defaultDimensions);
++    STONEPETAL_CONFIG = new StonepetalConfig(1, 7, Arrays.asList(LegacyBiomeType.MOUNTAIN), Arrays.asList(LegacyBiomeType.NETHER, LegacyBiomeType.END), defaultDimensions);
+     STONEPETAL_CONFIG.apply(COMMON_BUILDER);
+-    WILD_AUBERGINE = new WildAubergineConfig(1, 20, Arrays.asList(BiomeDictionary.Type.PLAINS, BiomeDictionary.Type.FOREST, BiomeDictionary.Type.LUSH, BiomeDictionary.Type.HILLS, BiomeDictionary.Type.JUNGLE), Arrays.asList(BiomeDictionary.Type.NETHER, BiomeDictionary.Type.END), defaultDimensions);
++    WILD_AUBERGINE = new WildAubergineConfig(1, 20, Arrays.asList(LegacyBiomeType.PLAINS, LegacyBiomeType.FOREST, LegacyBiomeType.LUSH, LegacyBiomeType.HILLS, LegacyBiomeType.JUNGLE), Arrays.asList(LegacyBiomeType.NETHER, LegacyBiomeType.END), defaultDimensions);
+     WILD_AUBERGINE.apply(COMMON_BUILDER);
+     SEED_INJECTION = COMMON_BUILDER.comment("Whether or not the aubergine loot table is injected into the grass seed table (default: false in favor of wild aubergine)").define("seed_injection", false);
+     LOOT_INJECTION = COMMON_BUILDER.comment("Whether or not loot should be injected to Vanilla tables").define("loot_injection", true);
+@@ -120,9 +120,9 @@
+     FENNEC_CONFIG = new MobConfig("Fennec", 4, 1, 3, Arrays.asList("sandy", "hot", "mesa", "savanna"));
+     BEETLE_CONFIG = new MobConfig("Beetle", 5, 2, 4, Arrays.asList("swamp", "jungle", "forest", "plains"));
+     FROG_CONFIG = new MobConfig("Frog", 6, 2, 4, Arrays.asList("swamp", "jungle", "beach", "river"));
+-    ENDERMINI_CONFIG = new MobConfig("Endermini", 2, 1, 2, Collections.singletonList("end"), BiomeDictionary.Type.END);
++    ENDERMINI_CONFIG = new MobConfig("Endermini", 2, 1, 2, Collections.singletonList("end"), LegacyBiomeType.END);
+     OWL_CONFIG = new MobConfig("Owl", 9, 1, 3, Arrays.asList("taiga", "extreme_hills", "forest", "icy"));
+-    LAVA_CAT_CONFIG = new MobConfig("Lava Cat", 2, 1, 1, Collections.singletonList("nether"), BiomeDictionary.Type.NETHER);
++    LAVA_CAT_CONFIG = new MobConfig("Lava Cat", 2, 1, 1, Collections.singletonList("nether"), LegacyBiomeType.NETHER);
+     SILKWORM_CONFIG = new SilkwormConfig(true, 65, 1, 68);
+     DUCK_CONFIG = new MobConfig("Duck", 5, 1, 4, Arrays.asList("wet", "swamp", "river", "beach"));
+     HAT_CONFIG = new HatConfig();
+--- a/src/main/java/mysticmods/mysticalworld/config/FeatureConfig.java
++++ b/src/main/java/mysticmods/mysticalworld/config/FeatureConfig.java
+@@ -2,8 +2,8 @@
+ 
+ import net.minecraft.world.level.levelgen.GenerationStep;
+ import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+-import net.minecraft.world.level.levelgen.feature.ConfiguredStructureFeature;
+-import net.minecraftforge.common.BiomeDictionary;
++import net.minecraft.world.level.levelgen.structure.Structure;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
+ import net.minecraftforge.common.ForgeConfigSpec;
+ 
+ import javax.annotation.Nullable;
+@@ -14,15 +14,15 @@
+ import java.util.stream.Stream;
+ 
+ public abstract class FeatureConfig extends AbstractConfig {
+-  protected List<BiomeDictionary.Type> biomes;
+-  protected List<BiomeDictionary.Type> biomeRestrictions;
++  protected List<LegacyBiomeType> biomes;
++  protected List<LegacyBiomeType> biomeRestrictions;
+ 
+   protected ForgeConfigSpec.ConfigValue<String> configBiomes;
+   protected ForgeConfigSpec.ConfigValue<String> configBiomeRestrictions;
+ 
+-  protected Supplier<ConfiguredStructureFeature<?, ?>> structure = null;
++  protected Supplier<Structure> structure = null;
+ 
+-  public FeatureConfig(List<BiomeDictionary.Type> biomeTypes, List<BiomeDictionary.Type> biomeRestrictions) {
++  public FeatureConfig(List<LegacyBiomeType> biomeTypes, List<LegacyBiomeType> biomeRestrictions) {
+     super();
+     this.biomes = biomeTypes;
+     this.biomeRestrictions = biomeRestrictions;
+@@ -34,22 +34,22 @@
+ 
+   public abstract GenerationStep.Decoration getStage();
+ 
+-  private Set<BiomeDictionary.Type> storedBiomes = null;
+-  private Set<BiomeDictionary.Type> storedRestrictions = null;
++  private Set<LegacyBiomeType> storedBiomes = null;
++  private Set<LegacyBiomeType> storedRestrictions = null;
+ 
+   public abstract boolean shouldSpawn();
+ 
+-  public Set<BiomeDictionary.Type> getBiomes() {
++  public Set<LegacyBiomeType> getBiomes() {
+     if (storedBiomes == null) {
+-      storedBiomes = Stream.of(configBiomes.get().split(",")).map(BiomeDictionary.Type::getType).collect(Collectors.toSet());
++      storedBiomes = Stream.of(configBiomes.get().split(",")).map(LegacyBiomeType::getType).collect(Collectors.toSet());
+     }
+ 
+     return storedBiomes;
+   }
+ 
+-  public Set<BiomeDictionary.Type> getBiomeRestrictions() {
++  public Set<LegacyBiomeType> getBiomeRestrictions() {
+     if (storedRestrictions == null) {
+-      storedRestrictions = Stream.of(configBiomeRestrictions.get().split(",")).map(BiomeDictionary.Type::getType).collect(Collectors.toSet());
++      storedRestrictions = Stream.of(configBiomeRestrictions.get().split(",")).map(LegacyBiomeType::getType).collect(Collectors.toSet());
+     }
+ 
+     return storedRestrictions;
+--- a/src/main/java/mysticmods/mysticalworld/config/HellSproutConfig.java
++++ b/src/main/java/mysticmods/mysticalworld/config/HellSproutConfig.java
+@@ -1,6 +1,6 @@
+ package mysticmods.mysticalworld.config;
+ 
+-import net.minecraftforge.common.BiomeDictionary;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
+ import net.minecraftforge.common.ForgeConfigSpec;
+ 
+ import java.util.List;
+@@ -11,7 +11,7 @@
+   protected ForgeConfigSpec.IntValue configGrowChance;
+ 
+   public HellSproutConfig(String name, int chance, int min, int max, List<String> biomes, int growChance) {
+-    super(name, chance, min, max, biomes, BiomeDictionary.Type.NETHER);
++    super(name, chance, min, max, biomes, LegacyBiomeType.NETHER);
+     this.growChance = growChance;
+   }
+ 
+--- a/src/main/java/mysticmods/mysticalworld/config/MobConfig.java
++++ b/src/main/java/mysticmods/mysticalworld/config/MobConfig.java
+@@ -1,7 +1,7 @@
+ package mysticmods.mysticalworld.config;
+ 
+ import net.minecraft.world.entity.MobCategory;
+-import net.minecraftforge.common.BiomeDictionary;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
+ import net.minecraftforge.common.ForgeConfigSpec;
+ 
+ import java.util.List;
+@@ -15,7 +15,7 @@
+   protected int min;
+   protected int max;
+   protected List<String> biomes;
+-  protected BiomeDictionary.Type restriction;
++  protected LegacyBiomeType restriction;
+ 
+   protected ForgeConfigSpec.IntValue configChance;
+   protected ForgeConfigSpec.IntValue configMin;
+@@ -23,14 +23,14 @@
+   protected ForgeConfigSpec.ConfigValue<String> configBiomes;
+ 
+   public MobConfig(String name, int chance, int min, int max, List<String> biomes) {
+-    this(name, chance, min, max, biomes, BiomeDictionary.Type.OVERWORLD);
++    this(name, chance, min, max, biomes, LegacyBiomeType.OVERWORLD);
+   }
+ 
+   public MobCategory getClassification() {
+     return MobCategory.CREATURE;
+   }
+ 
+-  public MobConfig(String name, int chance, int min, int max, List<String> biomes, BiomeDictionary.Type restriction) {
++  public MobConfig(String name, int chance, int min, int max, List<String> biomes, LegacyBiomeType restriction) {
+     super();
+     this.name = name;
+     this.chance = chance;
+@@ -40,7 +40,7 @@
+     this.restriction = restriction;
+   }
+ 
+-  public BiomeDictionary.Type getRestriction() {
++  public LegacyBiomeType getRestriction() {
+     return restriction;
+   }
+ 
+@@ -56,11 +56,11 @@
+     return configMax.get();
+   }
+ 
+-  private List<BiomeDictionary.Type> cachedBiomes = null;
++  private List<LegacyBiomeType> cachedBiomes = null;
+ 
+-  public List<BiomeDictionary.Type> getBiomes() {
++  public List<LegacyBiomeType> getBiomes() {
+     if (cachedBiomes == null) {
+-      cachedBiomes = Stream.of(configBiomes.get().split(",")).map(BiomeDictionary.Type::getType).collect(Collectors.toList());
++      cachedBiomes = Stream.of(configBiomes.get().split(",")).map(LegacyBiomeType::getType).collect(Collectors.toList());
+     }
+     return cachedBiomes;
+   }
+--- a/src/main/java/mysticmods/mysticalworld/config/StonepetalConfig.java
++++ b/src/main/java/mysticmods/mysticalworld/config/StonepetalConfig.java
+@@ -5,7 +5,7 @@
+ import net.minecraft.resources.ResourceLocation;
+ import net.minecraft.world.level.Level;
+ import net.minecraft.world.level.levelgen.GenerationStep;
+-import net.minecraftforge.common.BiomeDictionary;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
+ import net.minecraftforge.common.ForgeConfigSpec;
+ 
+ import java.util.List;
+@@ -21,7 +21,7 @@
+   private ForgeConfigSpec.IntValue configTries;
+   private ForgeConfigSpec.ConfigValue<List<? extends String>> configDimensions;
+ 
+-  public StonepetalConfig(int repeats, int tries, List<BiomeDictionary.Type> biomeTypes, List<BiomeDictionary.Type> biomeRestrictions, List<ResourceKey<Level>> dimensions) {
++  public StonepetalConfig(int repeats, int tries, List<LegacyBiomeType> biomeTypes, List<LegacyBiomeType> biomeRestrictions, List<ResourceKey<Level>> dimensions) {
+     super(biomeTypes, biomeRestrictions);
+     this.tries = tries;
+     this.repeats = repeats;
+--- a/src/main/java/mysticmods/mysticalworld/config/TreeConfig.java
++++ b/src/main/java/mysticmods/mysticalworld/config/TreeConfig.java
+@@ -5,7 +5,7 @@
+ import net.minecraft.resources.ResourceLocation;
+ import net.minecraft.world.level.Level;
+ import net.minecraft.world.level.levelgen.GenerationStep;
+-import net.minecraftforge.common.BiomeDictionary;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
+ import net.minecraftforge.common.ForgeConfigSpec;
+ 
+ import java.util.List;
+@@ -19,7 +19,7 @@
+   private ForgeConfigSpec.DoubleValue configChance;
+   private ForgeConfigSpec.ConfigValue<List<? extends String>> configDimensions;
+ 
+-  public TreeConfig(double chance, List<BiomeDictionary.Type> biomeTypes, List<BiomeDictionary.Type> biomeRestrictions, List<ResourceKey<Level>> dimensions) {
++  public TreeConfig(double chance, List<LegacyBiomeType> biomeTypes, List<LegacyBiomeType> biomeRestrictions, List<ResourceKey<Level>> dimensions) {
+     super(biomeTypes, biomeRestrictions);
+     this.chance = chance;
+     this.dimensions = dimensions;
+--- a/src/main/java/mysticmods/mysticalworld/config/WildAubergineConfig.java
++++ b/src/main/java/mysticmods/mysticalworld/config/WildAubergineConfig.java
+@@ -5,7 +5,7 @@
+ import net.minecraft.resources.ResourceLocation;
+ import net.minecraft.world.level.Level;
+ import net.minecraft.world.level.levelgen.GenerationStep;
+-import net.minecraftforge.common.BiomeDictionary;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
+ import net.minecraftforge.common.ForgeConfigSpec;
+ 
+ import java.util.List;
+@@ -21,7 +21,7 @@
+   private ForgeConfigSpec.IntValue configTries;
+   private ForgeConfigSpec.ConfigValue<List<? extends String>> configDimensions;
+ 
+-  public WildAubergineConfig(int repeats, int tries, List<BiomeDictionary.Type> biomeTypes, List<BiomeDictionary.Type> biomeRestrictions, List<ResourceKey<Level>> dimensions) {
++  public WildAubergineConfig(int repeats, int tries, List<LegacyBiomeType> biomeTypes, List<LegacyBiomeType> biomeRestrictions, List<ResourceKey<Level>> dimensions) {
+     super(biomeTypes, biomeRestrictions);
+     this.tries = tries;
+     this.repeats = repeats;
+--- a/src/main/java/mysticmods/mysticalworld/effects/WakefulEffect.java
++++ b/src/main/java/mysticmods/mysticalworld/effects/WakefulEffect.java
+@@ -1,10 +1,9 @@
+ package mysticmods.mysticalworld.effects;
+ 
+ import net.minecraft.ChatFormatting;
+-import net.minecraft.Util;
+ import net.minecraft.network.chat.Style;
+ import net.minecraft.network.chat.TextColor;
+-import net.minecraft.network.chat.TranslatableComponent;
++import net.minecraft.network.chat.Component;
+ import net.minecraft.stats.Stats;
+ import net.minecraft.world.effect.InstantenousMobEffect;
+ import net.minecraft.world.effect.MobEffectCategory;
+@@ -21,7 +20,7 @@
+     if (entity instanceof Player) {
+       Player player = (Player) entity;
+       player.resetStat(Stats.CUSTOM.get(Stats.TIME_SINCE_REST));
+-      player.sendMessage(new TranslatableComponent("message.dandelion_cordial").setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.YELLOW))), Util.NIL_UUID);
++      player.sendSystemMessage(Component.translatable("message.dandelion_cordial").setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.YELLOW))));
+     }
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/entity/BeetleEntity.java
++++ b/src/main/java/mysticmods/mysticalworld/entity/BeetleEntity.java
+@@ -9,7 +9,7 @@
+ import mysticmods.mysticalworld.network.ShoulderRide;
+ import net.minecraft.ChatFormatting;
+ import net.minecraft.network.chat.Style;
+-import net.minecraft.network.chat.TranslatableComponent;
++import net.minecraft.network.chat.Component;
+ import net.minecraft.server.level.ServerLevel;
+ import net.minecraft.world.InteractionHand;
+ import net.minecraft.world.InteractionResult;
+@@ -88,7 +88,7 @@
+               this.discard();
+               return InteractionResult.SUCCESS;
+             } else {
+-              player.displayClientMessage(new TranslatableComponent("message.shoulder.occupied").setStyle(Style.EMPTY.withColor(ChatFormatting.GREEN).withBold(true)), true);
++              player.displayClientMessage(Component.translatable("message.shoulder.occupied").setStyle(Style.EMPTY.withColor(ChatFormatting.GREEN).withBold(true)), true);
+             }
+           }
+         } else if (this.isFood(itemstack) && this.getHealth() < this.getMaxHealth()) {
+--- a/src/main/java/mysticmods/mysticalworld/entity/ClamEntity.java
++++ b/src/main/java/mysticmods/mysticalworld/entity/ClamEntity.java
+@@ -27,7 +27,7 @@
+ import net.minecraft.world.level.block.Blocks;
+ 
+ import javax.annotation.Nullable;
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ 
+ public class ClamEntity extends WaterAnimal {
+   public static final EntityDataAccessor<Boolean> isEnder = SynchedEntityData.defineId(ClamEntity.class, EntityDataSerializers.BOOLEAN);
+@@ -169,7 +169,7 @@
+     return new ItemStack(ModItems.CLAM_BUCKET.get());
+   }
+ 
+-  public static boolean checkClamSpawnRules(EntityType<? extends ClamEntity> p_223363_0_, LevelAccessor p_223363_1_, MobSpawnType p_223363_2_, BlockPos p_223363_3_, Random p_223363_4_) {
++  public static boolean checkClamSpawnRules(EntityType<? extends ClamEntity> p_223363_0_, LevelAccessor p_223363_1_, MobSpawnType p_223363_2_, BlockPos p_223363_3_, RandomSource p_223363_4_) {
+     return p_223363_1_.getBlockState(p_223363_3_).is(Blocks.WATER) && p_223363_1_.getBlockState(p_223363_3_.above()).is(Blocks.WATER);
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/entity/EnderminiEntity.java
++++ b/src/main/java/mysticmods/mysticalworld/entity/EnderminiEntity.java
+@@ -51,7 +51,7 @@
+ import javax.annotation.Nullable;
+ import java.util.EnumSet;
+ import java.util.Optional;
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ import java.util.Set;
+ 
+ // TODO: Resynchronize this with EnderMan
+@@ -391,7 +391,7 @@
+   }
+ 
+   public static boolean checkMonsterSpawnRules(EntityType<EnderminiEntity> pType, ServerLevelAccessor pLevel, MobSpawnType
+-      pReason, BlockPos pPos, Random pRandom) {
++      pReason, BlockPos pPos, RandomSource pRandom) {
+     return checkMobSpawnRules(pType, pLevel, pReason, pPos, pRandom);
+   }
+ 
+@@ -509,7 +509,7 @@
+      */
+     @Override
+     public void tick() {
+-      Random random = this.enderman.getRandom();
++      RandomSource random = this.enderman.getRandom();
+       Level world = this.enderman.level;
+       int i = Mth.floor(this.enderman.getX() - 1.0D + random.nextDouble() * 2.0D);
+       int j = Mth.floor(this.enderman.getY() + random.nextDouble() * 2.0D);
+@@ -591,7 +591,7 @@
+      */
+     @Override
+     public void tick() {
+-      Random random = this.enderman.getRandom();
++      RandomSource random = this.enderman.getRandom();
+       Level world = this.enderman.level;
+       int i = Mth.floor(this.enderman.getX() - 2.0D + random.nextDouble() * 4.0D);
+       int j = Mth.floor(this.enderman.getY() + random.nextDouble() * 3.0D);
+--- a/src/main/java/mysticmods/mysticalworld/entity/HellSproutEntity.java
++++ b/src/main/java/mysticmods/mysticalworld/entity/HellSproutEntity.java
+@@ -27,7 +27,7 @@
+ import net.minecraftforge.event.ForgeEventFactory;
+ 
+ import javax.annotation.Nullable;
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ 
+ public class HellSproutEntity extends Animal {
+   public static ItemStack netherWart = new ItemStack(Items.NETHER_WART);
+@@ -121,7 +121,7 @@
+ 
+     @Override
+     public void start() {
+-      Random random = getRandom();
++      RandomSource random = getRandom();
+       BlockPos pos = new BlockPos(getX(), Math.round(getY()), getZ());
+       BlockState netherCrop = Blocks.NETHER_WART.defaultBlockState().setValue(NetherWartBlock.AGE, random.nextInt(3) + random.nextInt(5) == 0 ? 1 : 0);
+ 
+--- a/src/main/java/mysticmods/mysticalworld/entity/LavaCatEntity.java
++++ b/src/main/java/mysticmods/mysticalworld/entity/LavaCatEntity.java
+@@ -7,7 +7,6 @@
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.nbt.CompoundTag;
+ import net.minecraft.network.chat.Component;
+-import net.minecraft.network.chat.TranslatableComponent;
+ import net.minecraft.network.syncher.EntityDataAccessor;
+ import net.minecraft.network.syncher.EntityDataSerializers;
+ import net.minecraft.network.syncher.SynchedEntityData;
+@@ -40,7 +39,7 @@
+ import net.minecraft.world.level.LevelAccessor;
+ 
+ import javax.annotation.Nullable;
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ import java.util.UUID;
+ 
+ @SuppressWarnings({"Duplicates", "NullableProblems", "unused"})
+@@ -69,7 +68,7 @@
+     this.targetSelector.addGoal(3, new HurtByTargetGoal(this));
+   }
+ 
+-  public static boolean placement(EntityType<? extends Animal> pAnimal, LevelAccessor worldIn, MobSpawnType reason, BlockPos blockpos, Random pRandom) {
++  public static boolean placement(EntityType<? extends Animal> pAnimal, LevelAccessor worldIn, MobSpawnType reason, BlockPos blockpos, RandomSource pRandom) {
+     return worldIn.getBlockState(blockpos.below()).is(MWTags.Blocks.SUPPORTS_LAVA_CAT_SPAWN);
+   }
+ 
+@@ -346,9 +345,9 @@
+       return super.getName();
+     } else {
+       if (this.getIsLava()) {
+-        return new TranslatableComponent("mysticalworld.entity.lava_cat");
++        return Component.translatable("mysticalworld.entity.lava_cat");
+       } else {
+-        return new TranslatableComponent("mysticalworld.entity.obsidian_cat");
++        return Component.translatable("mysticalworld.entity.obsidian_cat");
+       }
+     }
+   }
+--- a/src/main/java/mysticmods/mysticalworld/entity/OwlEntity.java
++++ b/src/main/java/mysticmods/mysticalworld/entity/OwlEntity.java
+@@ -33,7 +33,7 @@
+ 
+ import javax.annotation.Nonnull;
+ import javax.annotation.Nullable;
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ 
+ @SuppressWarnings("NullableProblems")
+ public class OwlEntity extends TamableAnimal implements FlyingAnimal {
+@@ -108,7 +108,7 @@
+     return stack.is(MWTags.Items.OWL_FOOD);
+   }
+ 
+-  public static boolean placement(EntityType<? extends Animal> pAnimal, LevelAccessor worldIn, MobSpawnType reason, BlockPos blockpos, Random pRandom) {
++  public static boolean placement(EntityType<? extends Animal> pAnimal, LevelAccessor worldIn, MobSpawnType reason, BlockPos blockpos, RandomSource pRandom) {
+     BlockState down = worldIn.getBlockState(blockpos.below());
+     Block block = down.getBlock();
+     return block instanceof LeavesBlock || block == net.minecraft.world.level.block.Blocks.GRASS || (block instanceof RotatedPillarBlock && down.getMaterial() == Material.WOOD) || block == Blocks.AIR && worldIn.getMaxLocalRawBrightness(blockpos) > 8;
+@@ -171,7 +171,7 @@
+     return getPitch(this.random);
+   }
+ 
+-  private static float getPitch(Random random) {
++  private static float getPitch(RandomSource random) {
+     return (random.nextFloat() - random.nextFloat()) * 0.2F + 1.0F;
+   }
+ 
+--- a/src/main/java/mysticmods/mysticalworld/events/forge/CapabilityHandler.java
++++ b/src/main/java/mysticmods/mysticalworld/events/forge/CapabilityHandler.java
+@@ -14,7 +14,7 @@
+ import net.minecraft.nbt.Tag;
+ import net.minecraft.network.chat.Style;
+ import net.minecraft.network.chat.TextColor;
+-import net.minecraft.network.chat.TranslatableComponent;
++import net.minecraft.network.chat.Component;
+ import net.minecraft.server.MinecraftServer;
+ import net.minecraft.server.level.ServerPlayer;
+ import net.minecraft.sounds.SoundSource;
+@@ -36,10 +36,10 @@
+ 
+   @SubscribeEvent
+   public static void onPlayerJoin(PlayerEvent.PlayerLoggedInEvent event) {
+-    ServerPlayer player = (ServerPlayer) event.getPlayer();
++    ServerPlayer player = (ServerPlayer) event.getEntity();
+     player.getCapability(Capabilities.PLAYER_SHOULDER).ifPresent((cap) -> {
+       if (cap.isShouldered()) {
+-        ShoulderRide message = new ShoulderRide(event.getPlayer(), cap);
++        ShoulderRide message = new ShoulderRide(event.getEntity(), cap);
+         Networking.send(PacketDistributor.ALL.noArg(), message);
+         try {
+           PlayerShoulderCapability.setLeftShoulder.invokeExact((Player) player, cap.generateShoulderNBT());
+@@ -52,7 +52,7 @@
+     for (ServerPlayer other : server.getPlayerList().getPlayers()) {
+       other.getCapability(Capabilities.PLAYER_SHOULDER).ifPresent((cap) -> {
+         if (cap.isShouldered()) {
+-          ShoulderRide message = new ShoulderRide(event.getPlayer(), cap);
++          ShoulderRide message = new ShoulderRide(event.getEntity(), cap);
+           Networking.sendTo(message, player);
+           try {
+             PlayerShoulderCapability.setLeftShoulder.invokeExact((Player) other, cap.generateShoulderNBT());
+@@ -81,17 +81,17 @@
+       if (event.getTarget().getType() == EntityType.SQUID || event.getTarget().getType() == EntityType.GLOW_SQUID) {
+         event.setCanceled(true);
+         event.setCancellationResult(InteractionResult.SUCCESS);
+-        if (!event.getWorld().isClientSide) {
++        if (!event.getLevel().isClientSide) {
+           event.getTarget().getCapability(Capabilities.ANIMAL_COOLDOWN).ifPresent(cap -> {
+             if (cap.hasExpired()) {
+               cap.setCooldown(20 * 15);
+-              event.getWorld().playLocalSound(player.getX(), player.getY(), player.getZ(), ModSounds.SQUID_MILK.get(), SoundSource.PLAYERS, 0.5F, event.getWorld().random.nextFloat() * 0.25F + 0.6F, true);
++              event.getLevel().playLocalSound(player.getX(), player.getY(), player.getZ(), ModSounds.SQUID_MILK.get(), SoundSource.PLAYERS, 0.5F, event.getLevel().random.nextFloat() * 0.25F + 0.6F, true);
+               if (!player.isCreative()) {
+                 heldItem.shrink(1);
+               }
+               player.getInventory().add(new ItemStack(ModItems.INK_BOTTLE.get()));
+             } else {
+-              player.displayClientMessage(new TranslatableComponent("message.squid.cooldown").setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.BLUE)).withBold(true)), true);
++              player.displayClientMessage(Component.translatable("message.squid.cooldown").setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.BLUE)).withBold(true)), true);
+             }
+           });
+         }
+--- a/src/main/java/mysticmods/mysticalworld/events/forge/DamageHandler.java
++++ b/src/main/java/mysticmods/mysticalworld/events/forge/DamageHandler.java
+@@ -16,7 +16,7 @@
+   @SubscribeEvent
+   public static void onAttackDamage(LivingDamageEvent event) {
+     DamageSource source = event.getSource();
+-    LivingEntity target = event.getEntityLiving();
++    LivingEntity target = event.getEntity();
+     if (target.isInvertedHealAndHarm()) {
+       if (source != null) {
+         Entity trueAttacker = source.getEntity();
+--- a/src/main/java/mysticmods/mysticalworld/events/forge/ShoulderHandler.java
++++ b/src/main/java/mysticmods/mysticalworld/events/forge/ShoulderHandler.java
+@@ -26,8 +26,8 @@
+ public class ShoulderHandler {
+   @SubscribeEvent
+   public static void onRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
+-    Player player = event.getPlayer();
+-    Level world = event.getWorld();
++    Player player = event.getEntity();
++    Level world = event.getLevel();
+     if (!world.isEmptyBlock(event.getPos().above())) {
+       return;
+     }
+@@ -62,7 +62,7 @@
+ 
+   @SubscribeEvent
+   public static void onDeath(LivingDeathEvent event) {
+-    LivingEntity living = event.getEntityLiving();
++    LivingEntity living = event.getEntity();
+     if (living instanceof Player player) {
+       Level world = player.level;
+       LazyOptional<IPlayerShoulderCapability> laycap = player.getCapability(Capabilities.PLAYER_SHOULDER, null);
+--- a/src/main/java/mysticmods/mysticalworld/events/forge/global/LootModifiersHandler.java
++++ b/src/main/java/mysticmods/mysticalworld/events/forge/global/LootModifiersHandler.java
+@@ -4,8 +4,9 @@
+ import mysticmods.mysticalworld.loot.modifiers.AddLootTableModifier;
+ import mysticmods.mysticalworld.loot.modifiers.GrassDropModifier;
+ import mysticmods.mysticalworld.loot.modifiers.SilkwormEggModifier;
+-import net.minecraftforge.common.loot.GlobalLootModifierSerializer;
+-import net.minecraftforge.event.RegistryEvent;
++import net.minecraft.resources.ResourceLocation;
++import net.minecraftforge.registries.ForgeRegistries;
++import net.minecraftforge.registries.RegisterEvent;
+ import net.minecraftforge.eventbus.api.SubscribeEvent;
+ import net.minecraftforge.fml.common.Mod;
+ 
+@@ -15,9 +16,11 @@
+ @Mod.EventBusSubscriber(modid = MysticalWorld.MODID, bus = Mod.EventBusSubscriber.Bus.MOD)
+ public class LootModifiersHandler {
+   @SubscribeEvent
+-  public static void registerModifiers(RegistryEvent.Register<GlobalLootModifierSerializer<?>> event) {
+-    event.getRegistry().register(new GrassDropModifier.Serializer().setRegistryName(MysticalWorld.MODID, "aubergine_seed_drops"));
+-    event.getRegistry().register(new SilkwormEggModifier.Serializer().setRegistryName(MysticalWorld.MODID, "silkworm_egg_drops"));
+-    event.getRegistry().register(new AddLootTableModifier.Serializer().setRegistryName(MysticalWorld.MODID, "add_loot_table"));
++  public static void registerModifiers(RegisterEvent event) {
++    event.register(ForgeRegistries.Keys.GLOBAL_LOOT_MODIFIER_SERIALIZERS, helper -> {
++      helper.register(new ResourceLocation(MysticalWorld.MODID, "aubergine_seed_drops"), GrassDropModifier.CODEC);
++      helper.register(new ResourceLocation(MysticalWorld.MODID, "silkworm_egg_drops"), SilkwormEggModifier.CODEC);
++      helper.register(new ResourceLocation(MysticalWorld.MODID, "add_loot_table"), AddLootTableModifier.CODEC);
++    });
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/events/forge/mappings/Remaps.java
++++ b/src/main/java/mysticmods/mysticalworld/events/forge/mappings/Remaps.java
+@@ -7,7 +7,7 @@
+ import net.minecraft.world.item.Items;
+ import net.minecraft.world.level.block.Block;
+ import net.minecraft.world.level.block.Blocks;
+-import net.minecraftforge.event.RegistryEvent;
++import net.minecraftforge.registries.MissingMappingsEvent;
+ import net.minecraftforge.eventbus.api.SubscribeEvent;
+ import net.minecraftforge.fml.common.Mod;
+ import net.minecraftforge.registries.ForgeRegistries;
+@@ -72,54 +72,54 @@
+   }
+ 
+   @SubscribeEvent
+-  public static void remapItemEvent(RegistryEvent.MissingMappings<Item> event) {
+-    for (RegistryEvent.MissingMappings.Mapping<Item> mapping : event.getAllMappings()) {
+-      ResourceLocation remap = remappedItems.get(mapping.key);
++  public static void remapItemEvent(MissingMappingsEvent event) {
++    for (MissingMappingsEvent.Mapping<Item> mapping : event.getAllMappings(ForgeRegistries.Keys.ITEMS)) {
++      ResourceLocation remap = remappedItems.get(mapping.getKey());
+       if (remap != null && remap.equals(IGNORE)) {
+         mapping.ignore();
+       } else if (remap != null) {
+         Item remapped = ForgeRegistries.ITEMS.getValue(remap);
+         if (remapped == null || remapped == Items.AIR) {
+-          MysticalWorld.LOG.error("Attempted remapping is invalid: " + mapping.key + " is remapped to " + remap + " but that item doesn't exist!");
++          MysticalWorld.LOG.error("Attempted remapping is invalid: " + mapping.getKey() + " is remapped to " + remap + " but that item doesn't exist!");
+         } else {
+           mapping.remap(remapped);
+-          MysticalWorld.LOG.info("Remapped item: " + mapping.key + " to " + remap);
++          MysticalWorld.LOG.info("Remapped item: " + mapping.getKey() + " to " + remap);
+         }
+       }
+     }
+   }
+ 
+   @SubscribeEvent
+-  public static void remapBlockEvent(RegistryEvent.MissingMappings<Block> event) {
+-    for (RegistryEvent.MissingMappings.Mapping<Block> mapping : event.getAllMappings()) {
+-      ResourceLocation remap = remappedBlocks.get(mapping.key);
++  public static void remapBlockEvent(MissingMappingsEvent event) {
++    for (MissingMappingsEvent.Mapping<Block> mapping : event.getAllMappings(ForgeRegistries.Keys.BLOCKS)) {
++      ResourceLocation remap = remappedBlocks.get(mapping.getKey());
+       if (remap != null && remap.equals(IGNORE)) {
+         mapping.ignore();
+       } else if (remap != null) {
+         Block remapped = ForgeRegistries.BLOCKS.getValue(remap);
+         if (remapped == null || remapped == Blocks.AIR) {
+-          MysticalWorld.LOG.error("Attempted remapping is invalid: " + mapping.key + " is remapped to " + remap + " but that block doesn't exist!");
++          MysticalWorld.LOG.error("Attempted remapping is invalid: " + mapping.getKey() + " is remapped to " + remap + " but that block doesn't exist!");
+         } else {
+           mapping.remap(remapped);
+-          MysticalWorld.LOG.info("Remapped block: " + mapping.key + " to " + remap);
++          MysticalWorld.LOG.info("Remapped block: " + mapping.getKey() + " to " + remap);
+         }
+       }
+     }
+   }
+ 
+   @SubscribeEvent
+-  public static void remapEntityEvent(RegistryEvent.MissingMappings<EntityType<?>> event) {
+-    for (RegistryEvent.MissingMappings.Mapping<EntityType<?>> mapping : event.getAllMappings()) {
+-      ResourceLocation remap = remappedEntities.get(mapping.key);
++  public static void remapEntityEvent(MissingMappingsEvent event) {
++    for (MissingMappingsEvent.Mapping<EntityType<?>> mapping : event.getAllMappings(ForgeRegistries.Keys.ENTITY_TYPES)) {
++      ResourceLocation remap = remappedEntities.get(mapping.getKey());
+       if (remap != null && remap.equals(IGNORE)) {
+         mapping.ignore();
+       } else if (remap != null) {
+-        EntityType<?> remapped = ForgeRegistries.ENTITIES.getValue(remap);
++        EntityType<?> remapped = ForgeRegistries.ENTITY_TYPES.getValue(remap);
+         if (remapped == null) {
+-          MysticalWorld.LOG.error("Attempted remapping is invalid: " + mapping.key + " is remapped to " + remap + " but that entity doesn't exist!");
++          MysticalWorld.LOG.error("Attempted remapping is invalid: " + mapping.getKey() + " is remapped to " + remap + " but that entity doesn't exist!");
+         } else {
+           mapping.remap(remapped);
+-          MysticalWorld.LOG.info("Remapped entity: " + mapping.key + " to " + remap);
++          MysticalWorld.LOG.info("Remapped entity: " + mapping.getKey() + " to " + remap);
+         }
+       }
+     }
+--- a/src/main/java/mysticmods/mysticalworld/events/mod/CommonSetup.java
++++ b/src/main/java/mysticmods/mysticalworld/events/mod/CommonSetup.java
+@@ -6,13 +6,13 @@
+ import mysticmods.mysticalworld.potions.PotionRecipes;
+ import net.minecraft.world.entity.animal.Chicken;
+ import net.minecraft.world.item.crafting.Ingredient;
+-import net.minecraft.world.item.crafting.RecipeSerializer;
+ import net.minecraft.world.level.block.Blocks;
+ import net.minecraft.world.level.block.FireBlock;
+ import net.minecraft.world.level.block.FlowerPotBlock;
+ import net.minecraftforge.common.PlantType;
+ import net.minecraftforge.common.crafting.CompoundIngredient;
+-import net.minecraftforge.event.RegistryEvent;
++import net.minecraftforge.registries.ForgeRegistries;
++import net.minecraftforge.registries.RegisterEvent;
+ import net.minecraftforge.eventbus.api.SubscribeEvent;
+ import net.minecraftforge.fml.common.Mod;
+ import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+@@ -62,7 +62,8 @@
+   }
+ 
+   @SubscribeEvent
+-  public static void registerRecipes(RegistryEvent.Register<RecipeSerializer<?>> event) {
++  public static void registerRecipes(RegisterEvent event) {
++    if (!event.getRegistryKey().equals(ForgeRegistries.Keys.RECIPE_SERIALIZERS)) return;
+     UniqueShapelessRecipe.setStoredSerializer(ModRecipes.UNIQUE_SHAPELESS_RECIPE.get());
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/events/mod/DataSetup.java
++++ b/src/main/java/mysticmods/mysticalworld/events/mod/DataSetup.java
+@@ -8,7 +8,7 @@
+ import mysticmods.mysticalworld.integration.DTIntegration;
+ import net.minecraftforge.eventbus.api.SubscribeEvent;
+ import net.minecraftforge.fml.common.Mod;
+-import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
++import net.minecraftforge.data.event.GatherDataEvent;
+ import noobanidus.libs.noobutil.recipe.UniqueShapelessRecipe;
+ 
+ @Mod.EventBusSubscriber(modid = MysticalWorld.MODID, bus = Mod.EventBusSubscriber.Bus.MOD)
+@@ -17,9 +17,9 @@
+   public static void onDataGen(GatherDataEvent event) {
+     if (event.includeServer()) {
+       UniqueShapelessRecipe.setStoredSerializer(ModRecipes.UNIQUE_SHAPELESS_RECIPE.get());
+-      event.getGenerator().addProvider(new LootTableGenerator(event.getGenerator()));
+-      event.getGenerator().addProvider(new PotionTagGenerator(event.getGenerator(), event.getExistingFileHelper()));
+-      event.getGenerator().addProvider(new BiomeTagGenerator(event.getGenerator(), event.getExistingFileHelper()));
++      event.getGenerator().addProvider(true, new LootTableGenerator(event.getGenerator()));
++      event.getGenerator().addProvider(true, new PotionTagGenerator(event.getGenerator(), event.getExistingFileHelper()));
++      event.getGenerator().addProvider(true, new BiomeTagGenerator(event.getGenerator(), event.getExistingFileHelper()));
+       DTIntegration.INSTANCE.gatherData(event);
+     }
+   }
+--- a/src/main/java/mysticmods/mysticalworld/init/ModBlocks.java
++++ b/src/main/java/mysticmods/mysticalworld/init/ModBlocks.java
+@@ -42,7 +42,6 @@
+ import net.minecraft.world.level.storage.loot.providers.number.UniformGenerator;
+ import net.minecraftforge.client.model.generators.ConfiguredModel;
+ import net.minecraftforge.common.Tags;
+-import net.minecraftforge.registries.IForgeRegistryEntry;
+ import net.minecraftforge.server.ServerLifecycleHooks;
+ import noobanidus.libs.noobutil.block.BaseBlocks;
+ import noobanidus.libs.noobutil.block.WaterloggedBlock;
+@@ -51,7 +50,6 @@
+ import noobanidus.libs.noobutil.ingredient.ExcludingIngredient;
+ import noobanidus.libs.noobutil.loot.condition.LootConditions;
+ 
+-import java.util.Objects;
+ import java.util.function.Supplier;
+ 
+ @SuppressWarnings({"unused", "WeakerAccess"})
+@@ -69,17 +67,13 @@
+   private static final NonNullUnaryOperator<Block.Properties> ORE_PROPERTIES = o -> BlockBehaviour.Properties.copy(Blocks.IRON_ORE);
+   private static final NonNullUnaryOperator<Block.Properties> DEEPSLATE_ORE_PROPERTIES = o -> BlockBehaviour.Properties.copy(Blocks.DEEPSLATE_IRON_ORE);
+ 
+-  private static <T extends IForgeRegistryEntry<?>> String boneName(T block) {
+-    String[] init = Objects.requireNonNull(block.getRegistryName()).getPath().split("_");
++  private static String boneName(ResourceLocation id) {
++    String[] init = id.getPath().split("_");
+     return init[0] + "_" + init[1] + init[2];
+   }
+ 
+   public static <T extends Item> void boneModel(DataGenContext<Item, T> ctx, RegistrateItemModelProvider p) {
+-    p.withExistingParent(name(ctx.getEntry()), new ResourceLocation(MysticalWorld.MODID, "block/" + boneName(ctx.get())));
+-  }
+-
+-  private static <T extends IForgeRegistryEntry<?>> String name(T block) {
+-    return Objects.requireNonNull(block.getRegistryName()).getPath();
++    p.withExistingParent(ctx.getId().getPath(), new ResourceLocation(MysticalWorld.MODID, "block/" + boneName(ctx.getId())));
+   }
+ 
+   public static NonNullFunction<Block.Properties, StairBlock> stairsBlock(RegistryEntry<? extends Block> block) {
+@@ -164,7 +158,7 @@
+     return (ctx, p) -> ctx.add(p, RegistrateBlockLootTables.createOreDrop(p, drops.get()));
+   }
+ 
+-  public static BlockEntry<OreBlock> GRANITE_QUARTZ_ORE = MysticalWorld.REGISTRATE.block("granite_quartz_ore", (p) -> new OreBlock(p, UniformInt.of(2, 5)))
++  public static BlockEntry<DropExperienceBlock> GRANITE_QUARTZ_ORE = MysticalWorld.REGISTRATE.block("granite_quartz_ore", (p) -> new DropExperienceBlock(p, UniformInt.of(2, 5)))
+       .properties(ORE_PROPERTIES)
+       .item()
+       .model(ItemModelGenerator::itemModel)
+@@ -175,7 +169,7 @@
+       .loot(oreLoot(() -> Items.QUARTZ))
+       .register();
+ 
+-  public static BlockEntry<OreBlock> TIN_ORE = MysticalWorld.REGISTRATE.block("tin_ore", OreBlock::new)
++  public static BlockEntry<DropExperienceBlock> TIN_ORE = MysticalWorld.REGISTRATE.block("tin_ore", DropExperienceBlock::new)
+       .properties(ORE_PROPERTIES)
+       .item()
+       .model(ItemModelGenerator::itemModel)
+@@ -186,7 +180,7 @@
+       .loot(oreLoot(ModItems.RAW_TIN))
+       .register();
+ 
+-  public static BlockEntry<OreBlock> DEEPSLATE_TIN_ORE = MysticalWorld.REGISTRATE.block("deepslate_tin_ore", OreBlock::new)
++  public static BlockEntry<DropExperienceBlock> DEEPSLATE_TIN_ORE = MysticalWorld.REGISTRATE.block("deepslate_tin_ore", DropExperienceBlock::new)
+       .properties(DEEPSLATE_ORE_PROPERTIES)
+       .item()
+       .model(ItemModelGenerator::itemModel)
+@@ -197,7 +191,7 @@
+       .loot(oreLoot(ModItems.RAW_TIN))
+       .register();
+ 
+-  public static BlockEntry<OreBlock> LEAD_ORE = MysticalWorld.REGISTRATE.block("lead_ore", OreBlock::new)
++  public static BlockEntry<DropExperienceBlock> LEAD_ORE = MysticalWorld.REGISTRATE.block("lead_ore", DropExperienceBlock::new)
+       .properties(ORE_PROPERTIES)
+       .item()
+       .model(ItemModelGenerator::itemModel)
+@@ -208,7 +202,7 @@
+       .loot(oreLoot(ModItems.RAW_LEAD))
+       .register();
+ 
+-  public static BlockEntry<OreBlock> DEEPSLATE_LEAD_ORE = MysticalWorld.REGISTRATE.block("deepslate_lead_ore", OreBlock::new)
++  public static BlockEntry<DropExperienceBlock> DEEPSLATE_LEAD_ORE = MysticalWorld.REGISTRATE.block("deepslate_lead_ore", DropExperienceBlock::new)
+       .properties(DEEPSLATE_ORE_PROPERTIES)
+       .item()
+       .model(ItemModelGenerator::itemModel)
+@@ -219,7 +213,7 @@
+       .loot(oreLoot(ModItems.RAW_LEAD))
+       .register();
+ 
+-  public static BlockEntry<OreBlock> SILVER_ORE = MysticalWorld.REGISTRATE.block("silver_ore", OreBlock::new)
++  public static BlockEntry<DropExperienceBlock> SILVER_ORE = MysticalWorld.REGISTRATE.block("silver_ore", DropExperienceBlock::new)
+       .properties(ORE_PROPERTIES)
+       .item()
+       .model(ItemModelGenerator::itemModel)
+@@ -230,7 +224,7 @@
+       .loot(oreLoot(ModItems.RAW_SILVER))
+       .register();
+ 
+-  public static BlockEntry<OreBlock> DEEPSLATE_SILVER_ORE = MysticalWorld.REGISTRATE.block("deepslate_silver_ore", OreBlock::new)
++  public static BlockEntry<DropExperienceBlock> DEEPSLATE_SILVER_ORE = MysticalWorld.REGISTRATE.block("deepslate_silver_ore", DropExperienceBlock::new)
+       .properties(DEEPSLATE_ORE_PROPERTIES)
+       .item()
+       .model(ItemModelGenerator::itemModel)
+@@ -241,7 +235,7 @@
+       .loot(oreLoot(ModItems.RAW_SILVER))
+       .register();
+ 
+-  public static BlockEntry<OreBlock> SAPPHIRE_ORE = MysticalWorld.REGISTRATE.block("sapphire_ore", (p) -> new OreBlock(p, UniformInt.of(3, 7)))
++  public static BlockEntry<DropExperienceBlock> SAPPHIRE_ORE = MysticalWorld.REGISTRATE.block("sapphire_ore", (p) -> new DropExperienceBlock(p, UniformInt.of(3, 7)))
+       .properties(ORE_PROPERTIES)
+       .item()
+       .model(ItemModelGenerator::itemModel)
+@@ -252,7 +246,7 @@
+       .loot(oreLoot(ModItems.SAPPHIRE_GEM))
+       .register();
+ 
+-  public static BlockEntry<OreBlock> DEEPSLATE_SAPPHIRE_ORE = MysticalWorld.REGISTRATE.block("deepslate_sapphire_ore", (p) -> new OreBlock(p, UniformInt.of(3, 7)))
++  public static BlockEntry<DropExperienceBlock> DEEPSLATE_SAPPHIRE_ORE = MysticalWorld.REGISTRATE.block("deepslate_sapphire_ore", (p) -> new DropExperienceBlock(p, UniformInt.of(3, 7)))
+       .properties(DEEPSLATE_ORE_PROPERTIES)
+       .item()
+       .model(ItemModelGenerator::itemModel)
+@@ -557,7 +551,7 @@
+   public static BlockEntry<CharredLogBlock> CHARRED_WOOD = MysticalWorld.REGISTRATE.block("charred_wood", (o) -> new CharredLogBlock(o, true))
+       .properties(WOOD_PROPS)
+       .tag(BlockTags.LOGS)
+-      .blockstate((ctx, p) -> p.simpleBlock(ctx.getEntry(), p.models().cubeAll(ctx.getEntry().getRegistryName().getPath(), p.blockTexture(ModBlocks.CHARRED_LOG.get()))))
++      .blockstate((ctx, p) -> p.simpleBlock(ctx.getEntry(), p.models().cubeAll(ctx.getId().getPath(), p.blockTexture(ModBlocks.CHARRED_LOG.get()))))
+       .item()
+       .tag(ItemTags.LOGS)
+       .model(ItemModelGenerator::itemModel)
+@@ -583,7 +577,7 @@
+   public static BlockEntry<RotatedPillarBlock> STRIPPED_CHARRED_WOOD = MysticalWorld.REGISTRATE.log("stripped_charred_wood")
+       .properties(WOOD_PROPS)
+       .tag(BlockTags.LOGS)
+-      .blockstate((ctx, p) -> p.simpleBlock(ctx.getEntry(), p.models().cubeAll(Objects.requireNonNull(ctx.getEntry().getRegistryName()).getPath(), p.blockTexture(ModBlocks.STRIPPED_CHARRED_LOG.get()))))
++      .blockstate((ctx, p) -> p.simpleBlock(ctx.getEntry(), p.models().cubeAll(ctx.getId().getPath(), p.blockTexture(ModBlocks.STRIPPED_CHARRED_LOG.get()))))
+       .item()
+       .tag(ItemTags.LOGS)
+       .model(ItemModelGenerator::itemModel)
+--- a/src/main/java/mysticmods/mysticalworld/init/ModEffects.java
++++ b/src/main/java/mysticmods/mysticalworld/init/ModEffects.java
+@@ -10,7 +10,7 @@
+ import net.minecraft.world.effect.MobEffectCategory;
+ import net.minecraft.world.effect.MobEffectInstance;
+ import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+-import net.minecraft.world.item.alchemy.Potion;
++import net.minecraftforge.registries.ForgeRegistries;
+ 
+ public class ModEffects {
+   public static final RegistryEntry<WakefulEffect> WAKEFUL = MysticalWorld.REGISTRATE.effect("wakeful", WakefulEffect::new).register();
+@@ -19,7 +19,7 @@
+       .lang("Serendipity")
+       .register();
+ 
+-  public static final RegistryEntry<SupplierPotion> SERENDIPITY_POTION = MysticalWorld.REGISTRATE.simple("serendipity", Potion.class, () -> new SupplierPotion(() -> new MobEffectInstance(ModEffects.SERENDIPITY.get(), 2 * 20 * 60, 2)));
++  public static final RegistryEntry<SupplierPotion> SERENDIPITY_POTION = MysticalWorld.REGISTRATE.simple("serendipity", ForgeRegistries.Keys.POTIONS, () -> new SupplierPotion(() -> new MobEffectInstance(ModEffects.SERENDIPITY.get(), 2 * 20 * 60, 2)));
+ 
+   public static void load() {
+   }
+--- a/src/main/java/mysticmods/mysticalworld/init/ModEntities.java
++++ b/src/main/java/mysticmods/mysticalworld/init/ModEntities.java
+@@ -33,9 +33,9 @@
+ import net.minecraft.world.level.storage.loot.predicates.LootItemRandomChanceCondition;
+ import net.minecraft.world.level.storage.loot.providers.number.ConstantValue;
+ import net.minecraft.world.level.storage.loot.providers.number.UniformGenerator;
+-import net.minecraftforge.common.BiomeDictionary;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
+ import net.minecraftforge.event.entity.EntityAttributeCreationEvent;
+-import net.minecraftforge.event.world.BiomeLoadingEvent;
++import net.minecraftforge.common.world.ModifiableBiomeInfo;
+ import net.minecraftforge.eventbus.api.SubscribeEvent;
+ import net.minecraftforge.fml.common.Mod;
+ 
+@@ -316,21 +316,13 @@
+     configMap.put(ModEntities.CLAM, ConfigManager.CLAM_CONFIG);
+   }
+ 
+-  public static void registerEntity(BiomeLoadingEvent event, Set<BiomeDictionary.Type> types) {
++  public static void registerEntity(ModifiableBiomeInfo.BiomeInfo.Builder builder, Set<LegacyBiomeType> types, LegacyBiomeType historicalRealm) {
+     for (Map.Entry<RegistryEntry<? extends EntityType<?>>, MobConfig> entry : configMap.entrySet()) {
+       MobConfig conf = entry.getValue();
+-      if (conf.shouldRegister()) {
+-        Set<BiomeDictionary.Type> types2 = new HashSet<>(types);
+-        types2.retainAll(conf.getBiomes());
+-        if (!types2.isEmpty()) {
+-          if (conf.getRestriction() == BiomeDictionary.Type.NETHER && event.getCategory() == Biome.BiomeCategory.NETHER) {
+-            event.getSpawns().getSpawner(conf.getClassification()).add(new MobSpawnSettings.SpawnerData(entry.getKey().get(), conf.getChance(), conf.getMin(), conf.getMax()));
+-          } else if (conf.getRestriction() == BiomeDictionary.Type.OVERWORLD && event.getCategory() != Biome.BiomeCategory.NETHER && event.getCategory() != Biome.BiomeCategory.THEEND) {
+-            event.getSpawns().getSpawner(conf.getClassification()).add(new MobSpawnSettings.SpawnerData(entry.getKey().get(), conf.getChance(), conf.getMin(), conf.getMax()));
+-          } else if (conf.getRestriction() == BiomeDictionary.Type.END && event.getCategory() == Biome.BiomeCategory.THEEND) {
+-            event.getSpawns().getSpawner(conf.getClassification()).add(new MobSpawnSettings.SpawnerData(entry.getKey().get(), conf.getChance(), conf.getMin(), conf.getMax()));
+-          }
+-        }
++      if (conf.shouldRegister() && historicalRealm != null && conf.getRestriction() == historicalRealm
++          && !Collections.disjoint(types, conf.getBiomes())) {
++        builder.getMobSpawnSettings().addSpawn(conf.getClassification(),
++            new MobSpawnSettings.SpawnerData(entry.getKey().get(), conf.getChance(), conf.getMin(), conf.getMax()));
+       }
+     }
+   }
+--- a/src/main/java/mysticmods/mysticalworld/init/ModFeatures.java
++++ b/src/main/java/mysticmods/mysticalworld/init/ModFeatures.java
+@@ -32,8 +32,9 @@
+ import net.minecraft.world.level.levelgen.placement.*;
+ import net.minecraft.world.level.levelgen.structure.templatesystem.RuleTest;
+ import net.minecraft.world.level.levelgen.structure.templatesystem.RuleTestType;
+-import net.minecraftforge.common.BiomeDictionary;
+-import net.minecraftforge.event.world.BiomeLoadingEvent;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
++import net.minecraftforge.common.world.ModifiableBiomeInfo;
++import mysticmods.mysticalworld.worldgen.ConfiguredWorldgenModifier;
+ import net.minecraftforge.eventbus.api.IEventBus;
+ import net.minecraftforge.eventbus.api.SubscribeEvent;
+ import net.minecraftforge.fml.ModList;
+@@ -68,7 +69,7 @@
+ 
+   private static final RegistryObject<ConfiguredFeature<?, ?>> CONFIGURED_STONEPETAL = CONFIGURED_FEATURES.register("stonepetal", () -> new ConfiguredFeature<>(Feature.SIMPLE_BLOCK, new SimpleBlockConfiguration(BlockStateProvider.simple(ModBlocks.STONEPETAL.getDefaultState()))));
+ 
+-  private static final RegistryObject<PlacedFeature> STONEPETAL = PLACED_FEATURES.register("stonepetal", () -> new PlacedFeature(CONFIGURED_STONEPETAL.getHolder().get(), List.of(BlockPredicateFilter.forPredicate(BlockPredicate.allOf(BlockPredicate.replaceable(), BlockPredicate.matchesBlock(Blocks.STONE, new BlockPos(0, -1, 0)))))));
++  private static final RegistryObject<PlacedFeature> STONEPETAL = PLACED_FEATURES.register("stonepetal", () -> new PlacedFeature(CONFIGURED_STONEPETAL.getHolder().get(), List.of(BlockPredicateFilter.forPredicate(BlockPredicate.allOf(BlockPredicate.replaceable(), BlockPredicate.matchesBlocks(new BlockPos(0, -1, 0), Blocks.STONE))))));
+ 
+   private static final RegistryObject<ConfiguredFeature<?, ?>> CONFIGURED_STONEPETAL_PATCH = CONFIGURED_FEATURES.register("stonepetal_patch", () -> new ConfiguredFeature<>(Feature.RANDOM_PATCH, new RandomPatchConfiguration(ConfigManager.STONEPETAL_CONFIG.getTries(), 3, 4, STONEPETAL.getHolder().get())));
+ 
+@@ -110,13 +111,14 @@
+     PLACEMENT_MODIFIERS.register(bus);
+     RULE_TESTS.register(bus);
+     FEATURES.register(bus);
++    ConfiguredWorldgenModifier.register(bus, MysticalWorld.MODID);
+   }
+ 
+-  private static void tryPlaceFeature(BiomeLoadingEvent event, Set<BiomeDictionary.Type> types, FeatureConfig config, RegistryObject<PlacedFeature> feature) {
++  private static void tryPlaceFeature(ModifiableBiomeInfo.BiomeInfo.Builder builder, Set<LegacyBiomeType> types, FeatureConfig config, RegistryObject<PlacedFeature> feature) {
+     if (!config.shouldSpawn()) {
+       return;
+     }
+-    for (BiomeDictionary.Type rest : config.getBiomeRestrictions()) {
++    for (LegacyBiomeType rest : config.getBiomeRestrictions()) {
+       if (types.contains(rest)) {
+         return;
+       }
+@@ -125,8 +127,8 @@
+     if (config.getBiomes().isEmpty()) {
+       place = true;
+     } else {
+-      Set<BiomeDictionary.Type> biomeTypes = config.getBiomes();
+-      for (BiomeDictionary.Type poss : biomeTypes) {
++      Set<LegacyBiomeType> biomeTypes = config.getBiomes();
++      for (LegacyBiomeType poss : biomeTypes) {
+         if (types.contains(poss)) {
+           place = true;
+           break;
+@@ -137,14 +139,13 @@
+       return;
+     }
+     if (config.isFeature()) {
+-      event.getGeneration().getFeatures(config.getStage()).add(feature.getHolder().get());
++      builder.getGenerationSettings().addFeature(config.getStage(), feature.getHolder().orElseThrow());
+     }
+   }
+ 
+   public static List<Holder<PlacedFeature>> ORE_FEATURES = null;
+ 
+-  @SubscribeEvent
+-  public static void onBiomeLoad(BiomeLoadingEvent event) {
++  public static void applyBiomeGeneration(ModifiableBiomeInfo.BiomeInfo.Builder builder, boolean named, Set<LegacyBiomeType> types, LegacyBiomeType realm) {
+     if (ORE_FEATURES == null) {
+       ORE_FEATURES = new ArrayList<>();
+       if (ConfigManager.TIN_ORE.shouldGenerate()) {
+@@ -163,16 +164,14 @@
+         ORE_FEATURES.add(GRANITE_QUARTZ_ORE.getHolder().get());
+       }
+     }
+-    event.getGeneration().getFeatures(GenerationStep.Decoration.UNDERGROUND_ORES).addAll(ORE_FEATURES);
+-    if (event.getName() != null) {
+-      ResourceKey<Biome> key = ResourceKey.create(Registry.BIOME_REGISTRY, event.getName());
+-      Set<BiomeDictionary.Type> types = BiomeDictionary.getTypes(key);
+-      ModEntities.registerEntity(event, types);
++    for (Holder<PlacedFeature> ore : ORE_FEATURES) builder.getGenerationSettings().addFeature(GenerationStep.Decoration.UNDERGROUND_ORES, ore);
++    if (named) {
++      ModEntities.registerEntity(builder, types, realm);
+       if (!ModList.get().isLoaded("dynamictrees")) {
+-        tryPlaceFeature(event, types, ConfigManager.DEAD_TREE_CONFIG, CHARRED_TREE);
++        tryPlaceFeature(builder, types, ConfigManager.DEAD_TREE_CONFIG, CHARRED_TREE);
+       }
+-      tryPlaceFeature(event, types, ConfigManager.STONEPETAL_CONFIG, STONEPETAL_PATCH);
+-      tryPlaceFeature(event, types, ConfigManager.WILD_AUBERGINE, WILD_AUBERGINE_PATCH);
++      tryPlaceFeature(builder, types, ConfigManager.STONEPETAL_CONFIG, STONEPETAL_PATCH);
++      tryPlaceFeature(builder, types, ConfigManager.WILD_AUBERGINE, WILD_AUBERGINE_PATCH);
+     }
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/init/ModItems.java
++++ b/src/main/java/mysticmods/mysticalworld/init/ModItems.java
+@@ -1,4 +1,6 @@
+ package mysticmods.mysticalworld.init;
++
++import net.minecraftforge.registries.ForgeRegistries;
+ 
+ import com.tterrag.registrate.providers.DataGenContext;
+ import com.tterrag.registrate.providers.RegistrateItemModelProvider;
+@@ -42,7 +44,7 @@
+       .register();
+ 
+   public static RegistryEntry<Item> CARAPACE = MysticalWorld.REGISTRATE.item("carapace", Item::new)
+-      .recipe((ctx, p) -> MysticalWorld.RECIPES.dye(ModItems.CARAPACE, Items.BLUE_DYE.delegate, 1, 2, p))
++      .recipe((ctx, p) -> MysticalWorld.RECIPES.dye(ModItems.CARAPACE, () -> ForgeRegistries.ITEMS.getDelegateOrThrow(Items.BLUE_DYE).value(), 1, 2, p))
+       .tag(MWTags.Items.CARAPACE)
+       .register();
+ 
+@@ -408,7 +410,7 @@
+ 
+   public static RegistryEntry<Item> INK_BOTTLE = MysticalWorld.REGISTRATE.item("ink_bottle", Item::new)
+       .properties(o -> o.craftRemainder(Items.GLASS_BOTTLE))
+-      .recipe((ctx, p) -> MysticalWorld.RECIPES.dye(ModItems.INK_BOTTLE, Items.BLACK_DYE.delegate, 1, 2, p))
++      .recipe((ctx, p) -> MysticalWorld.RECIPES.dye(ModItems.INK_BOTTLE, () -> ForgeRegistries.ITEMS.getDelegateOrThrow(Items.BLACK_DYE).value(), 1, 2, p))
+       .register();
+ 
+   public static RegistryEntry<Item> TANNIN_VIAL = MysticalWorld.REGISTRATE.item("tannin_vial", Item::new)
+--- a/src/main/java/mysticmods/mysticalworld/init/ModLoot.java
++++ b/src/main/java/mysticmods/mysticalworld/init/ModLoot.java
+@@ -5,11 +5,11 @@
+ import mysticmods.mysticalworld.loot.functions.RandomPotionFunction;
+ import net.minecraft.core.Registry;
+ import net.minecraft.resources.ResourceLocation;
+-import net.minecraft.world.item.crafting.RecipeSerializer;
+ import net.minecraft.world.level.storage.loot.functions.LootItemFunctionType;
+ import net.minecraft.world.level.storage.loot.predicates.LootItemConditionType;
+ import net.minecraftforge.common.crafting.CraftingHelper;
+-import net.minecraftforge.event.RegistryEvent;
++import net.minecraftforge.registries.ForgeRegistries;
++import net.minecraftforge.registries.RegisterEvent;
+ import net.minecraftforge.eventbus.api.IEventBus;
+ import net.minecraftforge.eventbus.api.SubscribeEvent;
+ import net.minecraftforge.fml.common.Mod;
+@@ -37,7 +37,8 @@
+   }
+ 
+   @SubscribeEvent
+-  public static void registerRecipes(RegistryEvent.Register<RecipeSerializer<?>> event) {
++  public static void registerRecipes(RegisterEvent event) {
++    if (!event.getRegistryKey().equals(ForgeRegistries.Keys.RECIPE_SERIALIZERS)) return;
+     CraftingHelper.register(new ResourceLocation(MysticalWorld.MODID, "excluding_ingredient"), ExcludingIngredient.Serializer.INSTANCE);
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/init/ModModifiers.java
++++ b/src/main/java/mysticmods/mysticalworld/init/ModModifiers.java
+@@ -8,15 +8,16 @@
+ import net.minecraftforge.event.entity.EntityAttributeModificationEvent;
+ import net.minecraftforge.eventbus.api.SubscribeEvent;
+ import net.minecraftforge.fml.common.Mod;
++import net.minecraftforge.registries.ForgeRegistries;
+ 
+ import static mysticmods.mysticalworld.MysticalWorld.REGISTRATE;
+ 
+ @Mod.EventBusSubscriber(modid = MysticalWorld.MODID, bus = Mod.EventBusSubscriber.Bus.MOD)
+ public class ModModifiers {
+-  public static final RegistryEntry<Attribute> BLESSED = REGISTRATE.simple("blessed", Attribute.class, () -> new RangedAttribute("mysticalworld.blessed", 0D, 0D, 10D).setSyncable(true));
+-  public static final RegistryEntry<Attribute> SMITE = REGISTRATE.simple("smite", Attribute.class, () -> new RangedAttribute("mysticalworld.smite", 0D, 0D, 5D).setSyncable(true));
+-  public static final RegistryEntry<Attribute> SERENDIPITY = REGISTRATE.simple("serendipity", Attribute.class, () -> new RangedAttribute("mysticalworld.serendipity", 0D, 0D, 10D).setSyncable(true));
+-  public static final RegistryEntry<Attribute> CARAPAX = REGISTRATE.simple("carapax", Attribute.class, () -> new RangedAttribute("mysticalworld.carapax", 0D, 0D, 10D).setSyncable(true));
++  public static final RegistryEntry<Attribute> BLESSED = REGISTRATE.simple("blessed", ForgeRegistries.Keys.ATTRIBUTES, () -> new RangedAttribute("mysticalworld.blessed", 0D, 0D, 10D).setSyncable(true));
++  public static final RegistryEntry<Attribute> SMITE = REGISTRATE.simple("smite", ForgeRegistries.Keys.ATTRIBUTES, () -> new RangedAttribute("mysticalworld.smite", 0D, 0D, 5D).setSyncable(true));
++  public static final RegistryEntry<Attribute> SERENDIPITY = REGISTRATE.simple("serendipity", ForgeRegistries.Keys.ATTRIBUTES, () -> new RangedAttribute("mysticalworld.serendipity", 0D, 0D, 10D).setSyncable(true));
++  public static final RegistryEntry<Attribute> CARAPAX = REGISTRATE.simple("carapax", ForgeRegistries.Keys.ATTRIBUTES, () -> new RangedAttribute("mysticalworld.carapax", 0D, 0D, 10D).setSyncable(true));
+ 
+   public static void load() {
+   }
+--- a/src/main/java/mysticmods/mysticalworld/init/ModStructures.java
++++ b/src/main/java/mysticmods/mysticalworld/init/ModStructures.java
+@@ -1,16 +1,29 @@
+ package mysticmods.mysticalworld.init;
+ 
+-import com.tterrag.registrate.util.entry.RegistryEntry;
++import com.mojang.serialization.Codec;
+ import mysticmods.mysticalworld.MysticalWorld;
+ import mysticmods.mysticalworld.world.MWStructure;
+-import net.minecraft.world.level.levelgen.feature.StructureFeature;
++import net.minecraft.core.Registry;
++import net.minecraft.world.level.levelgen.structure.StructureType;
++import net.minecraftforge.eventbus.api.IEventBus;
++import net.minecraftforge.registries.DeferredRegister;
++import net.minecraftforge.registries.RegistryObject;
+ 
+-public class ModStructures {
+-  public static final RegistryEntry<StructureFeature<?>> BARROW_STRUCTURE = MysticalWorld.REGISTRATE.simple("barrow", StructureFeature.class, MWStructure::new);
+-  public static final RegistryEntry<StructureFeature<?>> SAND_HUT_STRUCTURE = MysticalWorld.REGISTRATE.simple("sand_hut", StructureFeature.class, MWStructure::new);
+-  public static final RegistryEntry<StructureFeature<?>> RUINED_HUT_STRUCTURE = MysticalWorld.REGISTRATE.simple("ruined_hut", StructureFeature.class, MWStructure::new);
+-  public static final RegistryEntry<StructureFeature<?>> HUT_STRUCTURE = MysticalWorld.REGISTRATE.simple("hut", StructureFeature.class, MWStructure::new);
++public final class ModStructures {
++  private static final DeferredRegister<StructureType<?>> TYPES =
++      DeferredRegister.create(Registry.STRUCTURE_TYPES.key(), MysticalWorld.MODID);
+ 
+-  public static void load() {
++  public static final RegistryObject<StructureType<MWStructure>> BARROW_STRUCTURE = registerType("barrow");
++  public static final RegistryObject<StructureType<MWStructure>> SAND_HUT_STRUCTURE = registerType("sand_hut");
++  public static final RegistryObject<StructureType<MWStructure>> RUINED_HUT_STRUCTURE = registerType("ruined_hut");
++  public static final RegistryObject<StructureType<MWStructure>> HUT_STRUCTURE = registerType("hut");
++
++  private static RegistryObject<StructureType<MWStructure>> registerType(String name) {
++    return TYPES.register(name, () -> new StructureType<>() {
++      private final Codec<MWStructure> codec = MWStructure.codec(() -> this);
++      @Override public Codec<MWStructure> codec() { return codec; }
++    });
+   }
++
++  public static void register(IEventBus bus) { TYPES.register(bus); }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/integration/DTIntegration.java
++++ b/src/main/java/mysticmods/mysticalworld/integration/DTIntegration.java
+@@ -4,7 +4,7 @@
+ import com.ferreusveritas.dynamictrees.api.registry.RegistryHandler;
+ import mysticmods.mysticalworld.MysticalWorld;
+ import net.minecraftforge.fml.ModList;
+-import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
++import net.minecraftforge.data.event.GatherDataEvent;
+ 
+ public class DTIntegration {
+ 
+--- a/src/main/java/mysticmods/mysticalworld/integration/patchouli/api/AnimalSpawnInfo.java
++++ b/src/main/java/mysticmods/mysticalworld/integration/patchouli/api/AnimalSpawnInfo.java
+@@ -3,7 +3,7 @@
+ import mysticmods.mysticalworld.config.ConfigManager;
+ import mysticmods.mysticalworld.config.MobConfig;
+ import net.minecraft.world.item.ItemStack;
+-import net.minecraftforge.common.BiomeDictionary;
++import mysticmods.mysticalworld.worldgen.LegacyBiomeType;
+ import org.apache.commons.lang3.text.WordUtils;
+ import vazkii.patchouli.api.IComponentProcessor;
+ import vazkii.patchouli.api.IVariable;
+@@ -54,7 +54,7 @@
+         return IVariable.wrap("The End");
+       } else {
+         StringJoiner joiner = new StringJoiner(", ");
+-        for (BiomeDictionary.Type biomeName : animal.getBiomes()) {
++        for (LegacyBiomeType biomeName : animal.getBiomes()) {
+           // TODO: Localise according to 1.12
+           // TODO: How do in 1.18?
+           if (biomeName != null) {
+--- a/src/main/java/mysticmods/mysticalworld/items/AntlerHatItem.java
++++ b/src/main/java/mysticmods/mysticalworld/items/AntlerHatItem.java
+@@ -18,7 +18,7 @@
+ import net.minecraft.world.entity.player.Player;
+ import net.minecraft.world.item.ItemStack;
+ import net.minecraft.world.level.Level;
+-import net.minecraftforge.client.IItemRenderProperties;
++import net.minecraftforge.client.extensions.common.IClientItemExtensions;
+ import noobanidus.libs.noobutil.material.MaterialType;
+ 
+ import javax.annotation.Nullable;
+@@ -73,11 +73,11 @@
+   }
+ 
+   @Override
+-  public void initializeClient(Consumer<IItemRenderProperties> consumer) {
+-    consumer.accept(new IItemRenderProperties() {
++  public void initializeClient(Consumer<IClientItemExtensions> consumer) {
++    consumer.accept(new IClientItemExtensions() {
+       @Nullable
+       @Override
+-      public HumanoidModel<?> getArmorModel(LivingEntity entityLiving, ItemStack itemStack, EquipmentSlot armorSlot, HumanoidModel<?> _default) {
++      public HumanoidModel<?> getHumanoidArmorModel(LivingEntity entityLiving, ItemStack itemStack, EquipmentSlot armorSlot, HumanoidModel<?> _default) {
+         return ArmorModel.getModel(itemStack);
+       }
+     });
+--- a/src/main/java/mysticmods/mysticalworld/items/BeetleArmorItem.java
++++ b/src/main/java/mysticmods/mysticalworld/items/BeetleArmorItem.java
+@@ -9,7 +9,7 @@
+ import net.minecraft.world.entity.EquipmentSlot;
+ import net.minecraft.world.entity.LivingEntity;
+ import net.minecraft.world.item.ItemStack;
+-import net.minecraftforge.client.IItemRenderProperties;
++import net.minecraftforge.client.extensions.common.IClientItemExtensions;
+ 
+ import javax.annotation.Nullable;
+ import java.util.function.Consumer;
+@@ -26,11 +26,11 @@
+   }
+ 
+   @Override
+-  public void initializeClient(Consumer<IItemRenderProperties> consumer) {
+-    consumer.accept(new IItemRenderProperties() {
++  public void initializeClient(Consumer<IClientItemExtensions> consumer) {
++    consumer.accept(new IClientItemExtensions() {
+       @Nullable
+       @Override
+-      public HumanoidModel<?> getArmorModel(LivingEntity entityLiving, ItemStack itemStack, EquipmentSlot armorSlot, HumanoidModel<?> _default) {
++      public HumanoidModel<?> getHumanoidArmorModel(LivingEntity entityLiving, ItemStack itemStack, EquipmentSlot armorSlot, HumanoidModel<?> _default) {
+         return ArmorModel.getModel(itemStack);
+       }
+     });
+--- a/src/main/java/mysticmods/mysticalworld/items/GuideItem.java
++++ b/src/main/java/mysticmods/mysticalworld/items/GuideItem.java
+@@ -3,7 +3,6 @@
+ import mysticmods.mysticalworld.MysticalWorld;
+ import net.minecraft.ChatFormatting;
+ import net.minecraft.network.chat.Component;
+-import net.minecraft.network.chat.TranslatableComponent;
+ import net.minecraft.resources.ResourceLocation;
+ import net.minecraft.server.level.ServerPlayer;
+ import net.minecraft.sounds.SoundEvent;
+@@ -37,7 +36,7 @@
+   @Override
+   public Component getName(ItemStack stack) {
+     Book book = getBook();
+-    return (book != null ? new TranslatableComponent(book.name) : super.getName(stack));
++    return (book != null ? Component.translatable(book.name) : super.getName(stack));
+   }
+ 
+   @Override
+--- a/src/main/java/mysticmods/mysticalworld/items/PearleporterItem.java
++++ b/src/main/java/mysticmods/mysticalworld/items/PearleporterItem.java
+@@ -11,8 +11,6 @@
+ import net.minecraft.ChatFormatting;
+ import net.minecraft.network.chat.Component;
+ import net.minecraft.network.chat.Style;
+-import net.minecraft.network.chat.TextComponent;
+-import net.minecraft.network.chat.TranslatableComponent;
+ import net.minecraft.sounds.SoundSource;
+ import net.minecraft.world.InteractionHand;
+ import net.minecraft.world.InteractionResult;
+@@ -104,7 +102,7 @@
+       }
+     } else {
+       int diff = ConfigManager.CLAM_CONFIG.getMaxAge() - clam.getEntityData().get(ClamEntity.age) / 20;
+-      playerIn.displayClientMessage(new TranslatableComponent("mysticalworld.item.pearleporter_immature", diff).setStyle(Style.EMPTY.withColor(ChatFormatting.DARK_PURPLE)), true);
++      playerIn.displayClientMessage(Component.translatable("mysticalworld.item.pearleporter_immature", diff).setStyle(Style.EMPTY.withColor(ChatFormatting.DARK_PURPLE)), true);
+     }
+ 
+     return InteractionResult.SUCCESS;
+@@ -115,7 +113,7 @@
+   public void appendHoverText(ItemStack pStack, @Nullable Level pLevel, List<Component> pTooltip, TooltipFlag pFlag) {
+     super.appendHoverText(pStack, pLevel, pTooltip, pFlag);
+ 
+-    pTooltip.add(new TextComponent(""));
+-    pTooltip.add(new TranslatableComponent("mysticalworld.item.pearleporter").setStyle(Style.EMPTY.withBold(true)));
++    pTooltip.add(Component.literal(""));
++    pTooltip.add(Component.translatable("mysticalworld.item.pearleporter").setStyle(Style.EMPTY.withBold(true)));
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/items/TooltipDrinkItem.java
++++ b/src/main/java/mysticmods/mysticalworld/items/TooltipDrinkItem.java
+@@ -25,7 +25,7 @@
+   public void appendHoverText(ItemStack stack, @Nullable Level worldIn, List<Component> tooltip, TooltipFlag flagIn) {
+     super.appendHoverText(stack, worldIn, tooltip, flagIn);
+ 
+-    tooltip.add(new TextComponent(""));
+-    tooltip.add(new TranslatableComponent(translationKey).setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.YELLOW))));
++    tooltip.add(Component.literal(""));
++    tooltip.add(Component.translatable(translationKey).setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.YELLOW))));
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/items/TooltipItem.java
++++ b/src/main/java/mysticmods/mysticalworld/items/TooltipItem.java
+@@ -26,7 +26,7 @@
+   public void appendHoverText(ItemStack stack, @Nullable Level worldIn, List<Component> tooltip, TooltipFlag flagIn) {
+     super.appendHoverText(stack, worldIn, tooltip, flagIn);
+ 
+-    tooltip.add(new TextComponent(""));
+-    tooltip.add(new TranslatableComponent(translationKey).setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.YELLOW))));
++    tooltip.add(Component.literal(""));
++    tooltip.add(Component.translatable(translationKey).setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.YELLOW))));
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/loot/functions/RandomPotionFunction.java
++++ b/src/main/java/mysticmods/mysticalworld/loot/functions/RandomPotionFunction.java
+@@ -20,7 +20,7 @@
+ 
+ import java.util.HashSet;
+ import java.util.List;
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ import java.util.Set;
+ 
+ public class RandomPotionFunction extends LootItemConditionalFunction {
+@@ -37,7 +37,7 @@
+   }
+ 
+   public ItemStack run(ItemStack stack, LootContext context) {
+-    Random random = context.getRandom();
++    RandomSource random = context.getRandom();
+ 
+     Set<Potion> blacklisted = new HashSet<>();
+     Registry.POTION.getTagOrEmpty(getIgnoreTag()).forEach(o -> blacklisted.add(o.value()));
+--- a/src/main/java/mysticmods/mysticalworld/loot/modifiers/AddLootTableModifier.java
++++ b/src/main/java/mysticmods/mysticalworld/loot/modifiers/AddLootTableModifier.java
+@@ -1,18 +1,17 @@
+ package mysticmods.mysticalworld.loot.modifiers;
+ 
+-import com.google.gson.JsonObject;
+ import mysticmods.mysticalworld.config.ConfigManager;
+ import net.minecraft.resources.ResourceLocation;
+-import net.minecraft.util.GsonHelper;
++import com.mojang.serialization.Codec;
++import com.mojang.serialization.codecs.RecordCodecBuilder;
++import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+ import net.minecraft.world.item.ItemStack;
+ import net.minecraft.world.level.storage.loot.LootContext;
+ import net.minecraft.world.level.storage.loot.LootTable;
+ import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+-import net.minecraftforge.common.loot.GlobalLootModifierSerializer;
+ import net.minecraftforge.common.loot.LootModifier;
+ import org.jetbrains.annotations.NotNull;
+ 
+-import java.util.List;
+ 
+ // Credit to Commoble, copied from:
+ // https://github.com/vectorwing/FarmersDelight/blob/4471a928c13a018c6a488b40482e22baf8b14096/src/main/java/vectorwing/farmersdelight/common/loot/modifier/AddLootTableModifier.java
+@@ -27,7 +26,7 @@
+   @SuppressWarnings("deprecation")
+   @NotNull
+   @Override
+-  protected List<ItemStack> doApply(List<ItemStack> generatedLoot, LootContext context) {
++  protected ObjectArrayList<ItemStack> doApply(ObjectArrayList<ItemStack> generatedLoot, LootContext context) {
+     if (ConfigManager.LOOT_INJECTION.get()) {
+       LootTable extra = context.getLootTable(lootTable);
+       extra.getRandomItems(context, generatedLoot::add);
+@@ -35,17 +34,12 @@
+     return generatedLoot;
+   }
+ 
+-  public static class Serializer extends GlobalLootModifierSerializer<AddLootTableModifier> {
+-    @Override
+-    public AddLootTableModifier read(ResourceLocation location, JsonObject object, LootItemCondition[] ailootcondition)  {
+-    return new AddLootTableModifier(ailootcondition, new ResourceLocation(GsonHelper.getAsString(object, "table")));
+-    }
++  public static final Codec<AddLootTableModifier> CODEC = RecordCodecBuilder.create(instance -> codecStart(instance)
++      .and(ResourceLocation.CODEC.fieldOf("table").forGetter(value -> value.lootTable))
++      .apply(instance, AddLootTableModifier::new));
+ 
+-    @Override
+-    public JsonObject write(AddLootTableModifier instance) {
+-      JsonObject object = this.makeConditions(instance.conditions);
+-      object.addProperty("table", instance.lootTable.toString());
+-      return object;
+-    }
++  @Override
++  public Codec<AddLootTableModifier> codec() {
++    return CODEC;
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/loot/modifiers/GrassDropModifier.java
++++ b/src/main/java/mysticmods/mysticalworld/loot/modifiers/GrassDropModifier.java
+@@ -1,17 +1,16 @@
+ package mysticmods.mysticalworld.loot.modifiers;
+ 
+-import com.google.gson.JsonObject;
+ import mysticmods.mysticalworld.config.ConfigManager;
+ import mysticmods.mysticalworld.init.ModItems;
+-import net.minecraft.resources.ResourceLocation;
++import com.mojang.serialization.Codec;
++import com.mojang.serialization.codecs.RecordCodecBuilder;
++import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+ import net.minecraft.world.item.ItemStack;
+ import net.minecraft.world.level.storage.loot.LootContext;
+ import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+-import net.minecraftforge.common.loot.GlobalLootModifierSerializer;
+ import net.minecraftforge.common.loot.LootModifier;
+ 
+ import javax.annotation.Nonnull;
+-import java.util.List;
+ 
+ public class GrassDropModifier extends LootModifier {
+   public GrassDropModifier(LootItemCondition[] conditionsIn) {
+@@ -20,23 +19,17 @@
+ 
+   @Nonnull
+   @Override
+-  protected List<ItemStack> doApply(List<ItemStack> generatedLoot, LootContext context) {
++  protected ObjectArrayList<ItemStack> doApply(ObjectArrayList<ItemStack> generatedLoot, LootContext context) {
+     if (ConfigManager.SEED_INJECTION.get()) {
+       generatedLoot.add(new ItemStack(ModItems.AUBERGINE_SEEDS.get()));
+     }
+     return generatedLoot;
+   }
+ 
+-  public static class Serializer extends GlobalLootModifierSerializer<GrassDropModifier> {
++  public static final Codec<GrassDropModifier> CODEC = RecordCodecBuilder.create(instance -> codecStart(instance).apply(instance, GrassDropModifier::new));
+ 
+-    @Override
+-    public GrassDropModifier read(ResourceLocation location, JsonObject object, LootItemCondition[] ailootcondition) {
+-      return new GrassDropModifier(ailootcondition);
+-    }
+-
+-    @Override
+-    public JsonObject write(GrassDropModifier instance) {
+-      return null;
+-    }
++  @Override
++  public Codec<GrassDropModifier> codec() {
++    return CODEC;
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/loot/modifiers/SilkwormEggModifier.java
++++ b/src/main/java/mysticmods/mysticalworld/loot/modifiers/SilkwormEggModifier.java
+@@ -1,19 +1,18 @@
+ package mysticmods.mysticalworld.loot.modifiers;
+ 
+-import com.google.gson.JsonObject;
+ import mysticmods.mysticalworld.config.ConfigManager;
+ import mysticmods.mysticalworld.init.ModItems;
+-import net.minecraft.resources.ResourceLocation;
++import com.mojang.serialization.Codec;
++import com.mojang.serialization.codecs.RecordCodecBuilder;
++import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+ import net.minecraft.world.item.ItemStack;
+ import net.minecraft.world.level.storage.loot.LootContext;
+ import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
+ import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+ import net.minecraftforge.common.Tags;
+-import net.minecraftforge.common.loot.GlobalLootModifierSerializer;
+ import net.minecraftforge.common.loot.LootModifier;
+ import org.jetbrains.annotations.NotNull;
+ 
+-import java.util.List;
+ 
+ public class SilkwormEggModifier extends LootModifier {
+   protected SilkwormEggModifier(LootItemCondition[] conditionsIn) {
+@@ -22,7 +21,7 @@
+ 
+   @NotNull
+   @Override
+-  protected List<ItemStack> doApply(List<ItemStack> generatedLoot, LootContext context) {
++  protected ObjectArrayList<ItemStack> doApply(ObjectArrayList<ItemStack> generatedLoot, LootContext context) {
+     if (ConfigManager.SILKWORM_CONFIG.getLeafDropsEnabled()) {
+       if (context.getLevel().random.nextInt(ConfigManager.SILKWORM_CONFIG.getLeafDropChance()) == 0) {
+         ItemStack tool = context.getParamOrNull(LootContextParams.TOOL);
+@@ -34,15 +33,10 @@
+     return generatedLoot;
+   }
+ 
+-  public static class Serializer extends GlobalLootModifierSerializer<SilkwormEggModifier> {
+-    @Override
+-    public SilkwormEggModifier read(ResourceLocation location, JsonObject object, LootItemCondition[] ailootcondition) {
+-      return new SilkwormEggModifier(ailootcondition);
+-    }
++  public static final Codec<SilkwormEggModifier> CODEC = RecordCodecBuilder.create(instance -> codecStart(instance).apply(instance, SilkwormEggModifier::new));
+ 
+-    @Override
+-    public JsonObject write(SilkwormEggModifier instance) {
+-      return null;
+-    }
++  @Override
++  public Codec<SilkwormEggModifier> codec() {
++    return CODEC;
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/mixins/MixinApplyBonusCount.java
++++ b/src/main/java/mysticmods/mysticalworld/mixins/MixinApplyBonusCount.java
+@@ -18,7 +18,7 @@
+ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+ import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
+ 
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ 
+ @Mixin(ApplyBonusCount.class)
+ public class MixinApplyBonusCount {
+@@ -37,8 +37,8 @@
+     }
+   }
+ 
+-  @Redirect(method = "run", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/storage/loot/functions/ApplyBonusCount$Formula;calculateNewCount(Ljava/util/Random;II)I"))
+-  protected int redirectCount(ApplyBonusCount.Formula iFormula, Random random, int i, int i1) {
++  @Redirect(method = "run", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/storage/loot/functions/ApplyBonusCount$Formula;calculateNewCount(Lnet/minecraft/util/RandomSource;II)I"))
++  protected int redirectCount(ApplyBonusCount.Formula iFormula, RandomSource random, int i, int i1) {
+     if (this.serendipityValue != -1) {
+       return iFormula.calculateNewCount(random, i, i1 + this.serendipityValue);
+     } else {
+--- a/src/main/java/mysticmods/mysticalworld/recipe/AbstractCookingRecipeSerializer.java
++++ b/src/main/java/mysticmods/mysticalworld/recipe/AbstractCookingRecipeSerializer.java
+@@ -12,10 +12,9 @@
+ import net.minecraft.world.item.crafting.RecipeSerializer;
+ import net.minecraft.world.item.crafting.ShapedRecipe;
+ import net.minecraftforge.registries.ForgeRegistries;
+-import net.minecraftforge.registries.ForgeRegistryEntry;
+ 
+ @SuppressWarnings("ALL")
+-public abstract class AbstractCookingRecipeSerializer<T extends AbstractCookingRecipe> extends ForgeRegistryEntry<RecipeSerializer<?>> implements RecipeSerializer<T> {
++public abstract class AbstractCookingRecipeSerializer<T extends AbstractCookingRecipe> implements RecipeSerializer<T> {
+   protected final int defaultCookTime;
+   protected final IFactory<T> serializer;
+ 
+--- a/src/main/java/mysticmods/mysticalworld/recipe/IDamageRecipe.java
++++ b/src/main/java/mysticmods/mysticalworld/recipe/IDamageRecipe.java
+@@ -42,7 +42,7 @@
+ 
+       if (damageIngredient.test(current)) {
+         current = current.copy();
+-        if (current.hurt(damageAmount, MathUtil.rand, null)) {
++        if (current.hurt(damageAmount, new SharedRandomSource(MathUtil.rand), null)) {
+           current.setCount(0);
+         }
+         if (!current.isEmpty()) {
+--- a/src/main/java/mysticmods/mysticalworld/recipe/ShapedDamageRecipe.java
++++ b/src/main/java/mysticmods/mysticalworld/recipe/ShapedDamageRecipe.java
+@@ -11,7 +11,6 @@
+ import net.minecraft.world.item.crafting.Ingredient;
+ import net.minecraft.world.item.crafting.RecipeSerializer;
+ import net.minecraft.world.item.crafting.ShapedRecipe;
+-import net.minecraftforge.registries.ForgeRegistryEntry;
+ 
+ @SuppressWarnings("NullableProblems")
+ public class ShapedDamageRecipe extends ShapedRecipe implements IDamageRecipe {
+@@ -35,7 +34,7 @@
+     return new ShapedDamageRecipe(recipe.getId(), recipe.getGroup(), recipe.getRecipeWidth(), recipe.getRecipeHeight(), recipe.getIngredients(), recipe.getResultItem(), damageItem, damageAmount);
+   }
+ 
+-  public static class Serializer extends ForgeRegistryEntry<RecipeSerializer<?>> implements RecipeSerializer<ShapedDamageRecipe> {
++  public static class Serializer implements RecipeSerializer<ShapedDamageRecipe> {
+ 
+     @Override
+     public ShapedDamageRecipe fromJson(ResourceLocation recipeId, JsonObject json) {
+--- a/src/main/java/mysticmods/mysticalworld/recipe/ShapelessDamageRecipe.java
++++ b/src/main/java/mysticmods/mysticalworld/recipe/ShapelessDamageRecipe.java
+@@ -11,7 +11,6 @@
+ import net.minecraft.world.item.crafting.Ingredient;
+ import net.minecraft.world.item.crafting.RecipeSerializer;
+ import net.minecraft.world.item.crafting.ShapelessRecipe;
+-import net.minecraftforge.registries.ForgeRegistryEntry;
+ 
+ public class ShapelessDamageRecipe extends ShapelessRecipe implements IDamageRecipe {
+   private final Ingredient damageItem;
+@@ -34,7 +33,7 @@
+     return new ShapelessDamageRecipe(recipe.getId(), recipe.getGroup(), recipe.getResultItem(), recipe.getIngredients(), damageItem, damageAmount);
+   }
+ 
+-  public static class Serializer extends ForgeRegistryEntry<RecipeSerializer<?>> implements RecipeSerializer<ShapelessDamageRecipe> {
++  public static class Serializer implements RecipeSerializer<ShapelessDamageRecipe> {
+ 
+     @Override
+     public ShapelessDamageRecipe fromJson(ResourceLocation recipeId, JsonObject json) {
+--- /dev/null
++++ b/src/main/java/mysticmods/mysticalworld/recipe/SharedRandomSource.java
+@@ -0,0 +1,23 @@
++package mysticmods.mysticalworld.recipe;
++
++import java.util.Objects;
++import java.util.Random;
++import net.minecraft.util.RandomSource;
++import net.minecraft.world.level.levelgen.LegacyRandomSource;
++import net.minecraft.world.level.levelgen.PositionalRandomFactory;
++
++// Retains the original shared Random stream for the durability roll.
++final class SharedRandomSource implements RandomSource {
++    private final Random random;
++    SharedRandomSource(Random random) { this.random = Objects.requireNonNull(random); }
++    @Override public RandomSource fork() { return RandomSource.create(random.nextLong()); }
++    @Override public PositionalRandomFactory forkPositional() { return new LegacyRandomSource.LegacyPositionalRandomFactory(random.nextLong()); }
++    @Override public void setSeed(long seed) { random.setSeed(seed); }
++    @Override public int nextInt() { return random.nextInt(); }
++    @Override public int nextInt(int bound) { return random.nextInt(bound); }
++    @Override public long nextLong() { return random.nextLong(); }
++    @Override public boolean nextBoolean() { return random.nextBoolean(); }
++    @Override public float nextFloat() { return random.nextFloat(); }
++    @Override public double nextDouble() { return random.nextDouble(); }
++    @Override public double nextGaussian() { return random.nextGaussian(); }
++}
+--- a/src/main/java/mysticmods/mysticalworld/world/DebugOreFeature.java
++++ b/src/main/java/mysticmods/mysticalworld/world/DebugOreFeature.java
+@@ -15,7 +15,7 @@
+ import net.minecraft.world.level.levelgen.feature.configurations.OreConfiguration;
+ 
+ import java.util.BitSet;
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ import java.util.function.Function;
+ 
+ public class DebugOreFeature extends OreFeature {
+@@ -24,7 +24,7 @@
+   }
+ 
+   public boolean place(FeaturePlaceContext<OreConfiguration> pContext) {
+-    Random random = pContext.random();
++    RandomSource random = pContext.random();
+     BlockPos blockpos = pContext.origin();
+     WorldGenLevel worldgenlevel = pContext.level();
+     OreConfiguration oreconfiguration = pContext.config();
+@@ -55,7 +55,7 @@
+     return false;
+   }
+ 
+-  protected boolean doPlace(WorldGenLevel pLevel, Random pRandom, OreConfiguration pConfig, double pMinX, double pMaxX, double pMinZ, double pMaxZ, double pMinY, double pMaxY, int pX, int pY, int pZ, int pWidth, int pHeight) {
++  protected boolean doPlace(WorldGenLevel pLevel, RandomSource pRandom, OreConfiguration pConfig, double pMinX, double pMaxX, double pMinZ, double pMaxZ, double pMinY, double pMaxY, int pX, int pY, int pZ, int pWidth, int pHeight) {
+     int i = 0;
+     BitSet bitset = new BitSet(pWidth * pHeight * pWidth);
+     BlockPos.MutableBlockPos blockpos$mutableblockpos = new BlockPos.MutableBlockPos();
+@@ -164,7 +164,7 @@
+     return i > 0;
+   }
+ 
+-  public static boolean canPlaceOre(BlockState pState, Function<BlockPos, BlockState> pAdjacentStateAccessor, Random pRandom, OreConfiguration pConfig, OreConfiguration.TargetBlockState pTargetState, BlockPos.MutableBlockPos pMatablePos) {
++  public static boolean canPlaceOre(BlockState pState, Function<BlockPos, BlockState> pAdjacentStateAccessor, RandomSource pRandom, OreConfiguration pConfig, OreConfiguration.TargetBlockState pTargetState, BlockPos.MutableBlockPos pMatablePos) {
+     if (!pTargetState.target.test(pState, pRandom)) {
+       return false;
+     } else if (shouldSkipAirCheck(pRandom, pConfig.discardChanceOnAirExposure)) {
+@@ -174,7 +174,7 @@
+     }
+   }
+ 
+-  protected static boolean shouldSkipAirCheck(Random pRandom, float pChance) {
++  protected static boolean shouldSkipAirCheck(RandomSource pRandom, float pChance) {
+     if (pChance <= 0.0F) {
+       return true;
+     } else if (pChance >= 1.0F) {
+--- a/src/main/java/mysticmods/mysticalworld/world/DebugPlacement.java
++++ b/src/main/java/mysticmods/mysticalworld/world/DebugPlacement.java
+@@ -7,7 +7,7 @@
+ import net.minecraft.world.level.levelgen.placement.PlacementFilter;
+ import net.minecraft.world.level.levelgen.placement.PlacementModifierType;
+ 
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ 
+ public class DebugPlacement extends PlacementFilter {
+   private static final DebugPlacement INSTANCE = new DebugPlacement();
+@@ -17,7 +17,7 @@
+   }
+ 
+   @Override
+-  protected boolean shouldPlace(PlacementContext p_191835_, Random p_191836_, BlockPos p_191837_) {
++  protected boolean shouldPlace(PlacementContext p_191835_, RandomSource p_191836_, BlockPos p_191837_) {
+     return true;
+   }
+ 
+--- a/src/main/java/mysticmods/mysticalworld/world/DimensionPlacement.java
++++ b/src/main/java/mysticmods/mysticalworld/world/DimensionPlacement.java
+@@ -13,7 +13,7 @@
+ import net.minecraft.world.level.levelgen.placement.PlacementFilter;
+ import net.minecraft.world.level.levelgen.placement.PlacementModifierType;
+ 
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ import java.util.Set;
+ import java.util.stream.Collectors;
+ 
+@@ -32,7 +32,7 @@
+   }
+ 
+   @Override
+-  protected boolean shouldPlace(PlacementContext p_191835_, Random p_191836_, BlockPos p_191837_) {
++  protected boolean shouldPlace(PlacementContext p_191835_, RandomSource p_191836_, BlockPos p_191837_) {
+     ServerLevel level = p_191835_.getLevel().getLevel();
+     return dimensions.contains(level.dimension());
+   }
+--- a/src/main/java/mysticmods/mysticalworld/world/GraniteTest.java
++++ b/src/main/java/mysticmods/mysticalworld/world/GraniteTest.java
+@@ -9,7 +9,7 @@
+ import net.minecraft.world.level.levelgen.structure.templatesystem.RuleTestType;
+ import net.minecraft.world.level.levelgen.structure.templatesystem.TagMatchTest;
+ 
+-import java.util.Random;
++import net.minecraft.util.RandomSource;
+ 
+ public class GraniteTest extends TagMatchTest {
+   private static final GraniteTest INSTANCE = new GraniteTest();
+@@ -20,7 +20,7 @@
+   }
+ 
+   @Override
+-  public boolean test(BlockState pState, Random pRandom) {
++  public boolean test(BlockState pState, RandomSource pRandom) {
+     return super.test(pState, pRandom);
+   }
+ 
+--- a/src/main/java/mysticmods/mysticalworld/world/MWStructure.java
++++ b/src/main/java/mysticmods/mysticalworld/world/MWStructure.java
+@@ -1,42 +1,46 @@
+ package mysticmods.mysticalworld.world;
+ 
++import com.mojang.serialization.Codec;
++import com.mojang.serialization.codecs.RecordCodecBuilder;
++import java.util.Optional;
++import java.util.function.Supplier;
+ import net.minecraft.core.BlockPos;
+-import net.minecraft.world.level.levelgen.GenerationStep;
++import net.minecraft.core.Holder;
+ import net.minecraft.world.level.levelgen.Heightmap;
+-import net.minecraft.world.level.levelgen.feature.StructureFeature;
+-import net.minecraft.world.level.levelgen.feature.configurations.JigsawConfiguration;
+-import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
+-import net.minecraft.world.level.levelgen.structure.PostPlacementProcessor;
+-import net.minecraft.world.level.levelgen.structure.pieces.PieceGenerator;
+-import net.minecraft.world.level.levelgen.structure.pieces.PieceGeneratorSupplier;
++import net.minecraft.world.level.levelgen.structure.Structure;
++import net.minecraft.world.level.levelgen.structure.StructureType;
+ import net.minecraft.world.level.levelgen.structure.pools.JigsawPlacement;
+-import org.jetbrains.annotations.NotNull;
++import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
+ 
+-import java.util.Optional;
++public final class MWStructure extends Structure {
++  private final Holder<StructureTemplatePool> startPool;
++  private final int size;
++  private final Supplier<StructureType<MWStructure>> type;
+ 
+-public class MWStructure extends StructureFeature<JigsawConfiguration> {
+-
+-  public MWStructure() {
+-    super(JigsawConfiguration.CODEC, MWStructure::createPiecesGenerator, PostPlacementProcessor.NONE);
++  private MWStructure(StructureSettings settings, Holder<StructureTemplatePool> startPool, int size,
++                      Supplier<StructureType<MWStructure>> type) {
++    super(settings);
++    this.startPool = startPool;
++    this.size = size;
++    this.type = type;
+   }
+ 
+-  @Override
+-  public GenerationStep.Decoration step() {
+-    return GenerationStep.Decoration.SURFACE_STRUCTURES;
++  public static Codec<MWStructure> codec(Supplier<StructureType<MWStructure>> type) {
++    return RecordCodecBuilder.create(i -> i.group(
++        settingsCodec(i),
++        StructureTemplatePool.CODEC.fieldOf("start_pool").forGetter(s -> s.startPool),
++        Codec.intRange(0, 7).fieldOf("size").forGetter(s -> s.size)
++    ).apply(i, (settings, pool, size) -> new MWStructure(settings, pool, size, type)));
+   }
+ 
+-  @NotNull
+-  public static Optional<PieceGenerator<JigsawConfiguration>> createPiecesGenerator(PieceGeneratorSupplier.Context<JigsawConfiguration> context) {
+-    BlockPos position = context.chunkPos().getMiddleBlockPosition(0);
+-    int maxY = context.chunkGenerator().getFirstFreeHeight(position.getX(), position.getZ(), Heightmap.Types.WORLD_SURFACE_WG, context.heightAccessor());
+-    position = position.above(maxY);
++  @Override public Optional<GenerationStub> findGenerationPoint(GenerationContext context) {
++    BlockPos base = context.chunkPos().getMiddleBlockPosition(0);
++    int topY = context.chunkGenerator().getFirstFreeHeight(base.getX(), base.getZ(),
++        Heightmap.Types.WORLD_SURFACE_WG, context.heightAccessor(), context.randomState());
++    // Keep the old center-Y selection, with neither expansion hack nor secondary height projection.
++    return JigsawPlacement.addPieces(context, startPool, Optional.empty(), size, base.above(topY),
++        false, Optional.empty(), 80);
++  }
+ 
+-    return JigsawPlacement.addPieces(
+-        context,
+-        PoolElementStructurePiece::new,
+-        position,
+-        false,
+-        false
+-    );
+-  }
++  @Override public StructureType<MWStructure> type() { return type.get(); }
+ }
+--- /dev/null
++++ b/src/main/java/mysticmods/mysticalworld/worldgen/ConfiguredWorldgenModifier.java
+@@ -0,0 +1,52 @@
++package mysticmods.mysticalworld.worldgen;
++
++import com.mojang.serialization.Codec;
++import com.mojang.serialization.codecs.RecordCodecBuilder;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import java.util.stream.Collectors;
++import mysticmods.mysticalworld.init.ModFeatures;
++import net.minecraft.core.Holder;
++import net.minecraft.resources.ResourceLocation;
++import net.minecraft.world.level.biome.Biome;
++import net.minecraftforge.common.world.BiomeModifier;
++import net.minecraftforge.common.world.ModifiableBiomeInfo;
++import net.minecraftforge.eventbus.api.IEventBus;
++import net.minecraftforge.registries.DeferredRegister;
++import net.minecraftforge.registries.ForgeRegistries;
++
++/** Explicit legacy biome membership and realm input; nothing is inferred from type/tag spelling. */
++public record ConfiguredWorldgenModifier(
++    Map<ResourceLocation, List<String>> membership, Map<ResourceLocation, String> realms) implements BiomeModifier {
++  public static final Codec<ConfiguredWorldgenModifier> CODEC = RecordCodecBuilder.create(i -> i.group(
++      Codec.unboundedMap(ResourceLocation.CODEC, Codec.STRING.listOf()).fieldOf("membership").forGetter(ConfiguredWorldgenModifier::membership),
++      Codec.unboundedMap(ResourceLocation.CODEC, Codec.STRING).fieldOf("realms").forGetter(ConfiguredWorldgenModifier::realms)
++  ).apply(i, ConfiguredWorldgenModifier::new));
++
++  public ConfiguredWorldgenModifier {
++    membership = Map.copyOf(membership);
++    realms = Map.copyOf(realms);
++    if (!realms.values().stream().allMatch(Set.of("NETHER", "END", "OVERWORLD")::contains))
++      throw new IllegalArgumentException("Unknown historical biome realm");
++  }
++
++  @Override
++  public void modify(Holder<Biome> biome, Phase phase, ModifiableBiomeInfo.BiomeInfo.Builder builder) {
++    if (phase != Phase.ADD) return;
++    var id = biome.unwrapKey().map(key -> key.location()).orElse(null);
++    Set<LegacyBiomeType> types = id == null ? Set.of() : membership.getOrDefault(id, List.of())
++        .stream().map(LegacyBiomeType::getType).collect(Collectors.toUnmodifiableSet());
++    LegacyBiomeType realm = id != null && realms.containsKey(id) ? LegacyBiomeType.getType(realms.get(id)) : null;
++    ModFeatures.applyBiomeGeneration(builder, id != null, types, realm);
++  }
++
++  @Override
++  public Codec<ConfiguredWorldgenModifier> codec() { return CODEC; }
++
++  public static void register(IEventBus bus, String namespace) {
++    DeferredRegister<Codec<? extends BiomeModifier>> codecs = DeferredRegister.create(ForgeRegistries.Keys.BIOME_MODIFIER_SERIALIZERS, namespace);
++    codecs.register("configured_worldgen", () -> CODEC);
++    codecs.register(bus);
++  }
++}
+--- /dev/null
++++ b/src/main/java/mysticmods/mysticalworld/worldgen/LegacyBiomeType.java
+@@ -0,0 +1,20 @@
++package mysticmods.mysticalworld.worldgen;
++
++import java.util.Locale;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.ConcurrentMap;
++
++/** Names from the historical user configuration; unknown names stay representable. */
++public final class LegacyBiomeType {
++  private static final ConcurrentMap<String, LegacyBiomeType> BY_NAME = new ConcurrentHashMap<>();
++  public static final LegacyBiomeType END = getType("END"), NETHER = getType("NETHER"), OVERWORLD = getType("OVERWORLD"),
++      SAVANNA = getType("SAVANNA"), DEAD = getType("DEAD"), FOREST = getType("FOREST"), SANDY = getType("SANDY"),
++      WASTELAND = getType("WASTELAND"), MOUNTAIN = getType("MOUNTAIN"), PLAINS = getType("PLAINS"), LUSH = getType("LUSH"),
++      HILLS = getType("HILLS"), JUNGLE = getType("JUNGLE");
++  private final String name;
++  private LegacyBiomeType(String name) { this.name = name; }
++  public static LegacyBiomeType getType(String raw) {
++    return BY_NAME.computeIfAbsent(raw.toUpperCase(Locale.ENGLISH), LegacyBiomeType::new);
++  }
++  public String getName() { return name; }
++}
