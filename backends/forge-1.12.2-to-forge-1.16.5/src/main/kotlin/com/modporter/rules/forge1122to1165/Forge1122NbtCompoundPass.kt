@@ -5,6 +5,7 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
@@ -29,7 +30,8 @@ import java.nio.file.Path
  */
 internal class Forge1122NbtCompoundPass(
     private val sdk: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV),
-    private val dependencyManifest: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV)
+    private val dependencyManifest: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
+    private val targetAbi: String? = System.getenv(Forge1165NativeEntityReceiver.TARGET_ABI_ENV)
 ) : ProjectScopedPass {
     override val name = "Forge 1.12.2 typed NBT compound access"
     override val order = 86
@@ -55,6 +57,7 @@ internal class Forge1122NbtCompoundPass(
             solver.add(ReflectionTypeSolver())
             val parser = JavaParser(ParserConfiguration().setCharacterEncoding(UTF_8)
                 .setSymbolResolver(JavaSymbolSolver(solver)))
+            val target = lazy { targetAbi?.let { Forge1165NativeNbtListAbi.verify(it) } == true }
             val files = Files.walk(sources).use { paths -> paths.filter {
                 Files.isRegularFile(it, NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java")
             }.sorted().toList() }
@@ -67,7 +70,10 @@ internal class Forge1122NbtCompoundPass(
                 }
                 val unit = parsed.result.get()
                 val packageName = unit.packageDeclaration.map { it.nameAsString }.orElse("")
-                if (unit.types.any { "$packageName.${it.nameAsString}" in types }) {
+                if (unit.types.any {
+                        val fqn = "$packageName.${it.nameAsString}"
+                        fqn in types || (targetAbi != null && (fqn == OLD_LIST || fqn == TARGET_LIST || fqn in types.values))
+                    }) {
                     errors += "$file: authored declaration shadows a native NBT owner"
                     continue
                 }
@@ -103,7 +109,45 @@ internal class Forge1122NbtCompoundPass(
                     skipped += "$file: qualified target compound type collides with an authored type named net"
                     continue
                 }
+                val joint = if (unit.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java)
+                        .any { it.nameAsString == "getTagList" && it.arguments.size == 2 }) {
+                    Forge1122ClosedNbtListReads.inspect(unit, plan, typeEdits.map { it.first })
+                } else null
+                joint?.refused?.forEach { skipped += "$file:$it" }
+                val accepted = joint?.takeIf { it.calls.isNotEmpty() && target.value }
+                if (joint != null && joint.calls.isNotEmpty() && accepted == null)
+                    skipped += "$file: closed NBT list read held: authenticated target ABI not supplied"
+
+                // Choosing a new simple import is safe only when this compilation unit has no
+                // existing identifier of that spelling, wildcard/ordinary imports notwithstanding.
+                val listTypes = accepted?.types.orEmpty().filter { it.targetFqn == TARGET_LIST }
+                val allNames = if (listTypes.isEmpty()) emptyList() else unit.findAll(SimpleName::class.java)
+                val listCollision = allNames.any { it.identifier == "ListNBT" } ||
+                    unit.imports.any { it.nameAsString.substringAfterLast('.') == "ListNBT" }
+                val safeList = accepted?.takeUnless { listCollision }
+                if (accepted != null && safeList == null)
+                    skipped += "$file: closed NBT list read held: target ListNBT spelling is already used"
+                val confirmedListTypes = if (safeList == null) emptyList() else listTypes
+                val retainOldListImport = allNames.any { name ->
+                    name.identifier == "NBTTagList" && confirmedListTypes.none { it.source.name === name }
+                }
                 LexicalPreservingPrinter.setup(unit)
+                if (safeList != null) {
+                    for ((node, _) in confirmedListTypes) {
+                        changes += Change(file, node.begin.map { it.line }.orElse(0), "Closed native NBT list local",
+                            node.nameAsString, "ListNBT", Confidence.HIGH, Forge1122NbtListReads.RULE)
+                        check(node.replace(StaticJavaParser.parseClassOrInterfaceType("ListNBT")))
+                    }
+                    unit.addImport(TARGET_LIST)
+                    if (!retainOldListImport) unit.imports.filter {
+                        !it.isStatic && !it.isAsterisk && it.nameAsString == OLD_LIST
+                    }.forEach { it.remove() }
+                    for ((call, replacement) in safeList.calls) {
+                        changes += Change(file, call.begin.map { it.line }.orElse(0), "Closed native NBT list read",
+                            call.nameAsString, replacement, Confidence.HIGH, Forge1122NbtListReads.RULE)
+                        call.setName(replacement)
+                    }
+                }
                 for ((node, from, target) in typeEdits.asReversed()) {
                     val useQualified = node.scope.isPresent || target in qualify
                     val replacement = StaticJavaParser.parseClassOrInterfaceType(if (useQualified) target else target.substringAfterLast('.'))
@@ -127,7 +171,12 @@ internal class Forge1122NbtCompoundPass(
                         replacement, Confidence.HIGH, NbtCompoundCalls.RULE)
                     call.setName(replacement)
                 }
-                output += file to LexicalPreservingPrinter.print(unit)
+                val rendered = LexicalPreservingPrinter.print(unit)
+                if (safeList != null)
+                    check(JavaParser(ParserConfiguration().setCharacterEncoding(UTF_8)).parse(rendered).isSuccessful) {
+                        "Closed native NBT list lexical output is not valid Java: $file"
+                    }
+                output += file to rendered
             }
             dependencies.forEach { it.verify() }
             if (write && errors.isEmpty()) output.forEach { (path, value) -> Files.writeString(path, value, UTF_8) }
@@ -138,6 +187,8 @@ internal class Forge1122NbtCompoundPass(
     }
 
     companion object {
+        private const val OLD_LIST = "net.minecraft.nbt.NBTTagList"
+        private const val TARGET_LIST = "net.minecraft.nbt.ListNBT"
         private val types = mapOf(
             NbtCompoundCalls.OWNER to "net.minecraft.nbt.CompoundNBT",
             "net.minecraft.nbt.NBTBase" to "net.minecraft.nbt.INBT",
