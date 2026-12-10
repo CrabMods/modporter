@@ -658,6 +658,48 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun nativeCropTickKeepsOneDirectPositiveBoundedDrawAndRefusesOtherRngUses() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val opts = PipelineOptions(offline = true)
+        val source = """
+            package demo;
+            import net.minecraft.world.level.block.CropBlock;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.core.BlockPos;
+            import java.util.Random;
+            public class Crop extends CropBlock {
+               @Override public void randomTick(BlockState state, ServerLevel level, BlockPos pos, Random entropy) {
+                   if (!level.isClientSide && entropy.nextInt(5) == 0) apply(state);
+               }
+            }
+        """.trimIndent()
+        val file = java(workspace, "crop-tick", source)
+        val project = workspace.resolve("crop-tick")
+        assertEquals(1, MigrationEngine.run(project, context, opts, dryRun = true).totalChanges)
+        assertEquals(source, Files.readString(file))
+        assertEquals(1, MigrationEngine.run(project, context, opts).totalChanges)
+        assertEquals(source.replace("Random entropy", "net.minecraft.util.RandomSource entropy"), Files.readString(file))
+        assertEquals(0, MigrationEngine.run(project, context, opts).totalChanges)
+        for (input in listOf(
+            source.replace("nextInt(5)", "nextInt()"),
+            source.replace("nextInt(5)", "nextInt(0)"),
+            source.replace("nextInt(5)", "nextInt(amount())"),
+            source.replace("nextInt(5)", "nextInt(5) + entropy.nextInt(5)"),
+            source.replace("nextInt(5)", "nextGaussian()"),
+            source.replace("entropy.nextInt(5) == 0", "predicate(entropy)"),
+            source.replace("entropy.nextInt(5) == 0", "predicate(() -> entropy.nextInt(5))"),
+            source.replace("extends CropBlock", "extends UnprovenBlock"),
+            source.replace("randomTick(", "otherTick("),
+            source.replace("import net.minecraft.world.level.block.CropBlock", "import other.CropBlock"),
+        )) {
+            Files.writeString(file, input)
+            assertEquals(0, MigrationEngine.run(project, context, opts).totalChanges)
+            assertEquals(input, Files.readString(file))
+        }
+    }
+
+    @Test
     fun entityGoalRandomKeepsTheSameReceiverAndAdmittedDrawsOnly() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
