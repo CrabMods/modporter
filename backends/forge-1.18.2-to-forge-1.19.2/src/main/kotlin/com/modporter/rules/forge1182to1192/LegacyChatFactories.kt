@@ -55,6 +55,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         if (!Files.isDirectory(sourceRoot, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
 
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        val sourceAncestry = if (supported == null) SourceClassAncestry.fromProperty() else null
         val skipped = mutableListOf<String>()
         val changes = mutableListOf<Change>()
         Files.walk(sourceRoot).use { files ->
@@ -64,7 +65,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                 if (apis.none { it.sourceType in source } && (supported != null ||
                     "$chatPackage.*" !in source || apis.none { it.simpleName in source })) continue
                 try {
-                    val migration = plan(file, source, sourceRoot, parser) ?: continue
+                    val migration = plan(file, source, sourceRoot, parser, sourceAncestry) ?: continue
                     if (apply) Files.writeString(file, migration.source)
                     changes.addAll(migration.changes)
                 } catch (e: Refusal) {
@@ -75,7 +76,9 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         return PassResult(name, changes, skipped = skipped)
     }
 
-    private fun plan(file: Path, source: String, sourceRoot: Path, parser: JavaParser): Result? {
+    private fun plan(
+        file: Path, source: String, sourceRoot: Path, parser: JavaParser, ancestry: SourceClassAncestry?,
+    ): Result? {
         if (Regex("\r(?!\n)").containsMatchIn(source)) refuse("unsupported line ending")
         val parsed = parser.parse(source)
         if (!parsed.isSuccessful) refuse("cannot resolve constructors in invalid Java")
@@ -89,7 +92,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         val wildcard = supported == null && imports.count { !it.isStatic && it.isAsterisk } == 1 &&
             imports.any { !it.isStatic && it.isAsterisk && it.nameAsString == chatPackage } &&
             imports.none { it.isStatic && it.isAsterisk } &&
-            canResolveNativeWildcard(file, sourceRoot, unit, parser)
+            canResolveNativeWildcard(file, sourceRoot, unit, parser, ancestry)
         val inferred = if (!wildcard) emptyList() else apis.filter { api ->
             api !in byImport && imports.none { !it.isAsterisk && it.name.identifier == api.simpleName } &&
                 unit.findAll(ObjectCreationExpr::class.java).any { it.type.nameWithScope == api.simpleName }
@@ -164,7 +167,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
      * have none of the three relevant nested names on these exact profiles.
      */
     private fun canResolveNativeWildcard(
-        file: Path, root: Path, unit: CompilationUnit, parser: JavaParser,
+        file: Path, root: Path, unit: CompilationUnit, parser: JavaParser, ancestry: SourceClassAncestry?,
     ): Boolean {
         val from = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
         if (from == chatPackage || from == "java.lang" || root.resolve(from.replace('.', '/')) != file.parent)
@@ -174,14 +177,31 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         if (unit.findAll(TypeDeclaration::class.java).any {
                 it.nameAsString in possibleShadows || it !is ClassOrInterfaceDeclaration
             } || unit.findAll(TypeParameter::class.java).any { it.nameAsString in possibleShadows }) return false
-        if (unit.findAll(ClassOrInterfaceDeclaration::class.java).any { type ->
-                type.implementedTypes.isNotEmpty() || type.extendedTypes.any { base ->
-                    base.nameWithScope != "net.minecraft.world.item.Item" &&
-                        (base.nameWithScope != "Item" || unit.imports.none {
-                            !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.world.item.Item"
-                        })
-                }
-            } || unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return false
+        val nativeItem = "net.minecraft.world.item.Item"
+        val parents = unit.findAll(ClassOrInterfaceDeclaration::class.java)
+        if (parents.any { it.implementedTypes.isNotEmpty() } ||
+            unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return false
+        for (type in parents) for (base in type.extendedTypes) {
+            val name = base.nameWithScope
+            if (name == nativeItem || name == "Item" && unit.imports.any {
+                    !it.isStatic && !it.isAsterisk && it.nameAsString == nativeItem
+                }) continue
+            if (ancestry == null || parents.size != 1 || !type.isTopLevelType) return false
+            val first = name.substringBefore('.')
+            if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == first } ||
+                unit.findAll(TypeParameter::class.java).any { it.nameAsString == first }) return false
+            val imp = unit.imports.singleOrNull {
+                !it.isAsterisk && !it.isStatic && it.name.identifier == first
+            } ?: return false
+            if (!ancestry.hasNoMemberTypeShadow(
+                    imp.nameAsString + name.removePrefix(first), dangerous,
+                    setOf(nativeItem, "java.lang.Object"),
+                    { pkg ->
+                        val dir = root.resolve(pkg.replace('.', '/'))
+                        Files.isDirectory(dir, NOFOLLOW_LINKS) || Files.isSymbolicLink(dir)
+                    },
+                )) return false
+        }
         return Files.list(file.parent).use { candidates ->
             candidates.filter { it.fileName.toString().endsWith(".java") }.allMatch { peer ->
                 if (!Files.isRegularFile(peer, NOFOLLOW_LINKS)) return@allMatch false

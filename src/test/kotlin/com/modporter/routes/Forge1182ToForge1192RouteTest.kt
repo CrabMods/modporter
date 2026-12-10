@@ -549,6 +549,74 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun externalChatParentRequiresExactJarAndNoInheritedMemberShadow() {
+        val property = "modporter.forge1182.sourceClasspathManifest"
+        val backup = System.getProperty(property)
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val project = workspace.resolve("dependency-chat")
+        val original = """
+            package demo;
+            import dependencies.Outer;
+            import net.minecraft.network.chat.*;
+            class Tooltip extends Outer.Middle {
+                Component plain() { return new TextComponent("example"); }
+            }
+        """.trimIndent()
+        val converted = original.replace("new TextComponent(", "Component.literal(")
+        val file = java(workspace, "dependency-chat", original)
+        val manifest = workspace.resolve("source-classpath.tsv")
+        fun library(name: String, parentMembers: String): Path {
+            val source = Files.createDirectories(workspace.resolve(name).resolve("src")).resolve("Outer.java")
+            val compiled = Files.createDirectories(workspace.resolve(name).resolve("classes"))
+            Files.writeString(source, """
+                package dependencies;
+                public class Outer {
+                    public interface MemberSource { $parentMembers }
+                    public static class Middle implements MemberSource { }
+                }
+            """.trimIndent())
+            assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(
+                null, null, null, "-proc:none", "-d", compiled.toString(), source.toString(),
+            ))
+            val jar = workspace.resolve(name).resolve("fixture.jar")
+            java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
+                Files.walk(compiled).use { files -> files.filter(Files::isRegularFile).sorted().forEach {
+                    out.putNextEntry(java.util.jar.JarEntry(compiled.relativize(it).toString().replace('\\', '/')))
+                    Files.copy(it, out)
+                    out.closeEntry()
+                } }
+            }
+            return jar
+        }
+        fun row(path: Path): String = java.util.HexFormat.of().formatHex(
+            java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)),
+        ) + "\t" + path
+        try {
+            System.clearProperty(property)
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            System.setProperty(property, manifest.toString())
+            val clean = library("clean", "")
+            Files.writeString(manifest, row(clean))
+            assertEquals(1, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+            assertEquals(original, Files.readString(file))
+            assertEquals(1, MigrationEngine.run(project, context, options).totalChanges)
+            assertEquals(converted, Files.readString(file))
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            val shadow = library("shadow", "class TextComponent {}")
+            val duplicate = library("duplicate", "")
+            for (input in listOf(row(shadow), "0".repeat(64) + "\t" + clean, row(clean) + "\n" + row(duplicate))) {
+                Files.writeString(file, original)
+                Files.writeString(manifest, input)
+                assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+                assertEquals(original, Files.readString(file))
+            }
+        } finally {
+            if (backup == null) System.clearProperty(property) else System.setProperty(property, backup)
+        }
+    }
+
+    @Test
     fun entityGoalRandomKeepsTheSameReceiverAndAdmittedDrawsOnly() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
