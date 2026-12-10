@@ -1,0 +1,3 @@
+# Mystical World native registry follow-up
+
+Apply `native-registry-v2.patch` after the earlier authored Java-only checkpoint (same MIT notice). The change resolves previously registered placed-feature IDs from the current native datapack registry and rejects unknown/direct/aliased holders, preserving the authored config-sensitive ordering rather than reusing holders across worlds. Whole selected source compilation and repeated class-only native remapping passed. Complete historical realm data, distributable art scope, full mod JAR and native game are still unverified. This is benchmark source, not a production ModPorter special case.

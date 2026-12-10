@@ -1,0 +1,165 @@
+--- a/src/main/java/mysticmods/mysticalworld/worldgen/ConfiguredWorldgenModifier.java
++++ b/src/main/java/mysticmods/mysticalworld/worldgen/ConfiguredWorldgenModifier.java
+@@ -1,15 +1,18 @@
+ package mysticmods.mysticalworld.worldgen;
+ 
+ import com.mojang.serialization.Codec;
++import com.mojang.serialization.DataResult;
+ import com.mojang.serialization.codecs.RecordCodecBuilder;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Set;
+ import java.util.stream.Collectors;
+ import mysticmods.mysticalworld.init.ModFeatures;
++import mysticmods.mysticalworld.MysticalWorld;
+ import net.minecraft.core.Holder;
+ import net.minecraft.resources.ResourceLocation;
+ import net.minecraft.world.level.biome.Biome;
++import net.minecraft.world.level.levelgen.placement.PlacedFeature;
+ import net.minecraftforge.common.world.BiomeModifier;
+ import net.minecraftforge.common.world.ModifiableBiomeInfo;
+ import net.minecraftforge.eventbus.api.IEventBus;
+@@ -18,14 +21,35 @@
+ 
+ /** Explicit legacy biome membership and realm input; nothing is inferred from type/tag spelling. */
+ public record ConfiguredWorldgenModifier(
+-    Map<ResourceLocation, List<String>> membership, Map<ResourceLocation, String> realms) implements BiomeModifier {
++    Map<ResourceLocation, List<String>> membership, Map<ResourceLocation, String> realms,
++    Map<String, Holder<PlacedFeature>> placedFeatures) implements BiomeModifier {
++  private static final Set<String> ROLES = Set.of("tin_ore", "silver_ore", "lead_ore", "sapphire_ore",
++      "granite_quartz_ore", "charred_tree", "stonepetal_patch", "wild_aubergine_patch");
++
++  private static DataResult<Map<String, Holder<PlacedFeature>>> validateFeatures(Map<String, Holder<PlacedFeature>> inputs) {
++    if (!ROLES.equals(inputs.keySet()))
++      return DataResult.error("Missing or unknown historical placed-feature role");
++    for (var e : inputs.entrySet()) {
++      var expected = new ResourceLocation(MysticalWorld.MODID, e.getKey());
++      if (!e.getValue().unwrapKey().map(key -> key.location().equals(expected)).orElse(false))
++        return DataResult.error("Historical role requires its registered placed feature " + expected);
++    }
++    return DataResult.success(Map.copyOf(inputs));
++  }
++
++  private static final Codec<Map<String, Holder<PlacedFeature>>> FEATURE_HOLDERS =
++      Codec.unboundedMap(Codec.STRING, PlacedFeature.CODEC)
++          .flatXmap(ConfiguredWorldgenModifier::validateFeatures, ConfiguredWorldgenModifier::validateFeatures);
++
+   public static final Codec<ConfiguredWorldgenModifier> CODEC = RecordCodecBuilder.create(i -> i.group(
+       Codec.unboundedMap(ResourceLocation.CODEC, Codec.STRING.listOf()).fieldOf("membership").forGetter(ConfiguredWorldgenModifier::membership),
+-      Codec.unboundedMap(ResourceLocation.CODEC, Codec.STRING).fieldOf("realms").forGetter(ConfiguredWorldgenModifier::realms)
++      Codec.unboundedMap(ResourceLocation.CODEC, Codec.STRING).fieldOf("realms").forGetter(ConfiguredWorldgenModifier::realms),
++      FEATURE_HOLDERS.fieldOf("placed_features").forGetter(ConfiguredWorldgenModifier::placedFeatures)
+   ).apply(i, ConfiguredWorldgenModifier::new));
+ 
+   public ConfiguredWorldgenModifier {
+-    membership = Map.copyOf(membership);
++    membership = membership.entrySet().stream().collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, e -> List.copyOf(e.getValue())));
++    placedFeatures = validateFeatures(placedFeatures).getOrThrow(false, message -> {});
+     realms = Map.copyOf(realms);
+     if (!realms.values().stream().allMatch(Set.of("NETHER", "END", "OVERWORLD")::contains))
+       throw new IllegalArgumentException("Unknown historical biome realm");
+@@ -38,7 +62,7 @@
+     Set<LegacyBiomeType> types = id == null ? Set.of() : membership.getOrDefault(id, List.of())
+         .stream().map(LegacyBiomeType::getType).collect(Collectors.toUnmodifiableSet());
+     LegacyBiomeType realm = id != null && realms.containsKey(id) ? LegacyBiomeType.getType(realms.get(id)) : null;
+-    ModFeatures.applyBiomeGeneration(builder, id != null, types, realm);
++    ModFeatures.applyBiomeGeneration(builder, id != null, types, realm, placedFeatures);
+   }
+ 
+   @Override
+--- a/src/main/java/mysticmods/mysticalworld/init/ModFeatures.java
++++ b/src/main/java/mysticmods/mysticalworld/init/ModFeatures.java
+@@ -44,6 +44,7 @@
+ 
+ import java.util.ArrayList;
+ import java.util.List;
++import java.util.Map;
+ import java.util.OptionalInt;
+ import java.util.Set;
+ 
+@@ -114,7 +115,7 @@
+     ConfiguredWorldgenModifier.register(bus, MysticalWorld.MODID);
+   }
+ 
+-  private static void tryPlaceFeature(ModifiableBiomeInfo.BiomeInfo.Builder builder, Set<LegacyBiomeType> types, FeatureConfig config, RegistryObject<PlacedFeature> feature) {
++  private static void tryPlaceFeature(ModifiableBiomeInfo.BiomeInfo.Builder builder, Set<LegacyBiomeType> types, FeatureConfig config, Holder<PlacedFeature> feature) {
+     if (!config.shouldSpawn()) {
+       return;
+     }
+@@ -139,39 +140,39 @@
+       return;
+     }
+     if (config.isFeature()) {
+-      builder.getGenerationSettings().addFeature(config.getStage(), feature.getHolder().orElseThrow());
++      builder.getGenerationSettings().addFeature(config.getStage(), feature);
+     }
+   }
+ 
+-  public static List<Holder<PlacedFeature>> ORE_FEATURES = null;
++  private static List<String> activeOreRoles;
+ 
+-  public static void applyBiomeGeneration(ModifiableBiomeInfo.BiomeInfo.Builder builder, boolean named, Set<LegacyBiomeType> types, LegacyBiomeType realm) {
+-    if (ORE_FEATURES == null) {
+-      ORE_FEATURES = new ArrayList<>();
+-      if (ConfigManager.TIN_ORE.shouldGenerate()) {
+-        ORE_FEATURES.add(TIN_ORE.getHolder().get());
+-      }
+-      if (ConfigManager.SILVER_ORE.shouldGenerate()) {
+-        ORE_FEATURES.add(SILVER_ORE.getHolder().get());
+-      }
+-      if (ConfigManager.LEAD_ORE.shouldGenerate()) {
+-        ORE_FEATURES.add(LEAD_ORE.getHolder().get());
+-      }
+-      if (ConfigManager.SAPPHIRE_ORE.shouldGenerate()) {
+-        ORE_FEATURES.add(SAPPHIRE_ORE.getHolder().get());
+-      }
+-      if (ConfigManager.GRANITE_QUARTZ_ORE.shouldGenerate()) {
+-        ORE_FEATURES.add(GRANITE_QUARTZ_ORE.getHolder().get());
+-      }
++  public static synchronized void resetOreSelection() { activeOreRoles = null; }
++
++  private static synchronized List<String> oreRoles() {
++    if (activeOreRoles == null) {
++      var enabled = new ArrayList<String>();
++      if (ConfigManager.TIN_ORE.shouldGenerate()) enabled.add("tin_ore");
++      if (ConfigManager.SILVER_ORE.shouldGenerate()) enabled.add("silver_ore");
++      if (ConfigManager.LEAD_ORE.shouldGenerate()) enabled.add("lead_ore");
++      if (ConfigManager.SAPPHIRE_ORE.shouldGenerate()) enabled.add("sapphire_ore");
++      if (ConfigManager.GRANITE_QUARTZ_ORE.shouldGenerate()) enabled.add("granite_quartz_ore");
++      activeOreRoles = List.copyOf(enabled);
+     }
+-    for (Holder<PlacedFeature> ore : ORE_FEATURES) builder.getGenerationSettings().addFeature(GenerationStep.Decoration.UNDERGROUND_ORES, ore);
++    return activeOreRoles;
++  }
++
++  public static void applyBiomeGeneration(ModifiableBiomeInfo.BiomeInfo.Builder builder, boolean named,
++      Set<LegacyBiomeType> types, LegacyBiomeType realm, Map<String, Holder<PlacedFeature>> features) {
++    // The modifier's codec resolves these against the current native registry access.
++    // Never carry the deferred built-in holder across world/datapack registry snapshots.
++    var generation = builder.getGenerationSettings();
++    for (var role : oreRoles())
++      generation.addFeature(GenerationStep.Decoration.UNDERGROUND_ORES, features.get(role));
+     if (named) {
+       ModEntities.registerEntity(builder, types, realm);
+-      if (!ModList.get().isLoaded("dynamictrees")) {
+-        tryPlaceFeature(builder, types, ConfigManager.DEAD_TREE_CONFIG, CHARRED_TREE);
+-      }
+-      tryPlaceFeature(builder, types, ConfigManager.STONEPETAL_CONFIG, STONEPETAL_PATCH);
+-      tryPlaceFeature(builder, types, ConfigManager.WILD_AUBERGINE, WILD_AUBERGINE_PATCH);
++      if (!ModList.get().isLoaded("dynamictrees")) tryPlaceFeature(builder, types, ConfigManager.DEAD_TREE_CONFIG, features.get("charred_tree"));
++      tryPlaceFeature(builder, types, ConfigManager.STONEPETAL_CONFIG, features.get("stonepetal_patch"));
++      tryPlaceFeature(builder, types, ConfigManager.WILD_AUBERGINE, features.get("wild_aubergine_patch"));
+     }
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/config/ConfigManager.java
++++ b/src/main/java/mysticmods/mysticalworld/config/ConfigManager.java
+@@ -153,7 +153,7 @@
+ 
+   public static void configReload(ModConfigEvent event) {
+     CONFIGS.forEach(AbstractConfig::reset);
+-    ModFeatures.ORE_FEATURES = null;
++    ModFeatures.resetOreSelection();
+   }
+ 
+   @SubscribeEvent
