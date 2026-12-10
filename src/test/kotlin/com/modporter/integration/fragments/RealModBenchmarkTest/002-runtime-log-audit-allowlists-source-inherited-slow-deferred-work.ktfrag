@@ -201,6 +201,17 @@
     }
 
     @Test
+    fun `runtime log audit distinguishes stock teleport ambiguity from a mod command ambiguity`(@TempDir tempDir: Path) {
+        val logFile = tempDir.resolve("command-warnings.log")
+        logFile.writeText("""
+            [12:00:00] [main/WARN] [minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]
+            [12:00:00] [main/WARN] [minecraft/Commands]: Ambiguity between arguments [mod, recipe] and [mod, reset] with inputs: [foo]
+        """.trimIndent())
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true)
+        assertTrue(audit.findings.single().contains("[mod, recipe]"), audit.findings.toString())
+    }
+
+    @Test
     fun `runtime log audit keeps texture mip warning when input dimensions differ`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         val sourceDir = tempDir.resolve("sources/example")

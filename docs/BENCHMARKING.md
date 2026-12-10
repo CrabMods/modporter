@@ -216,7 +216,11 @@ If the client reaches startup readiness but the integrated-server/world-load mar
 `MODPORTER_BENCHMARK_PROGRESS_GRACE_SECONDS` bounds the wait, terminates the process tree, and reports
 the missing world-load markers as a failure.
 
-With `MODPORTER_BENCHMARK_LOG_CLEAN=true`, runtime gates also fail on non-allowlisted `WARN` lines.
+With `MODPORTER_BENCHMARK_LOG_CLEAN=true`, runtime gates fail on unclassified
+`WARN` lines and on identified functional warnings. Provenance from the
+original mod or a loaded dependency is attached to those findings. Proven
+platform and load-time notices can pass with the existing evidence checks.
+New strict receipts require a log audit produced under this policy.
 The strict gates judge the converted mod's logic, not the host's speed: vanilla's server overload
 notice (`Can't keep up! Is the server overloaded? Running Nms or N ticks behind`, logged by
 `MinecraftServer` on the server thread) is recorded in the audit's allowed issues as a host scheduling
