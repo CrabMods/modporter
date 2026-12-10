@@ -1,0 +1,88 @@
+
+    @Test
+    fun `runtime log audit blocks external dependency sound and logger warnings with dependency evidence`(@TempDir tempDir: Path) {
+        val projectDir = tempDir.resolve("work/sakura")
+        projectDir.createDirectories()
+        projectDir.resolve("gradle.properties").writeText("mod_id=sakura\n")
+        projectDir.resolve("build.gradle").writeText("""
+            dependencies {
+                runtimeOnly "curse.maven:patchouli-306770:6164575"
+                runtimeOnly "maven.modrinth:mysterious_mountain_lib:1.0.0"
+            }
+        """.trimIndent() + "\n")
+        val logFile = tempDir.resolve("external-dependency-sounds.log")
+        logFile.writeText("""
+            [05:05:50] [main/INFO] [ne.ne.fm.lo.mo.ModDiscoverer/]:
+                 Mod List:
+                    Patchouli 1.21-88 (patchouli)
+                    Mysterious Mountain Lib 1.0.0 (mysterious_mountain_lib)
+                    Sakura 0.0NONE (sakura)
+            [06:14:12] [Render thread/WARN] [patchouli/]: Could not locate JEI keybindings, lookups in books may not work
+            [06:14:13] [Worker-Main-3/WARN] [minecraft/SoundManager]: File mmlib:sounds/presented_by_zaia.ogg does not exist, cannot add it to event mysterious_mountain_lib:presented_by_zaia
+            [06:14:14] [Render thread/ERROR] [minecraft/SoundEngine]: Missing subtitle translation{key='mmlib.sound.presented_by_zaia', args=[]} for sound event: mysterious_mountain_lib:presented_by_zaia
+        """.trimIndent() + "\n")
+
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
+
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
+        assertTrue(
+            audit.findings.any { it.contains("Patchouli/JEI integration warning") && it.contains("patchouli") },
+            "Expected Patchouli owner evidence, got: ${audit.findings}"
+        )
+        assertTrue(
+            audit.findings.any { it.contains("external dependency missing sound file warning") && it.contains("mysterious_mountain_lib") },
+            "Expected external sound file evidence, got: ${audit.findings}"
+        )
+        assertTrue(
+            audit.findings.any { it.contains("external dependency missing subtitle warning") && it.contains("mysterious_mountain_lib") },
+            "Expected external subtitle evidence, got: ${audit.findings}"
+        )
+    }
+
+    @Test
+    fun `runtime log audit keeps external dependency sound and logger warnings without dependency evidence`(@TempDir tempDir: Path) {
+        val projectDir = tempDir.resolve("work/sakura")
+        projectDir.createDirectories()
+        projectDir.resolve("gradle.properties").writeText("mod_id=sakura\n")
+        val logFile = tempDir.resolve("external-dependency-sounds-no-evidence.log")
+        logFile.writeText("""
+            [06:14:12] [Render thread/WARN] [patchouli/]: Could not locate JEI keybindings, lookups in books may not work
+            [06:14:13] [Worker-Main-3/WARN] [minecraft/SoundManager]: File mmlib:sounds/presented_by_zaia.ogg does not exist, cannot add it to event mysterious_mountain_lib:presented_by_zaia
+            [06:14:14] [Render thread/ERROR] [minecraft/SoundEngine]: Missing subtitle translation{key='mmlib.sound.presented_by_zaia', args=[]} for sound event: mysterious_mountain_lib:presented_by_zaia
+        """.trimIndent() + "\n")
+
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
+
+        assertTrue(
+            audit.findings.any { it.contains("Could not locate JEI keybindings") },
+            "Patchouli/JEI warning must not be allowed by static substring"
+        )
+        assertTrue(
+            audit.findings.any { it.contains("File mmlib:sounds/presented_by_zaia.ogg") },
+            "External missing sound file warning must not be allowed by static substring"
+        )
+        assertTrue(
+            audit.findings.any { it.contains("Missing subtitle translation") },
+            "External missing subtitle warning must not be allowed by static substring"
+        )
+    }
+
+    @Test
+    fun `runtime log audit blocks source inherited texture mip size`(@TempDir tempDir: Path) {
+        val projectDir = tempDir.resolve("work/example")
+        val sourceDir = tempDir.resolve("sources/example")
+        writeTextureMipEvidence(projectDir, width = 17, height = 17)
+        writeTextureMipEvidence(sourceDir, width = 17, height = 17)
+        val logFile = tempDir.resolve("texture-mip-inherited.log")
+        logFile.writeText("""
+            [06:14:12] [Worker-Main-1/WARN] [minecraft/SpriteLoader]: Texture example:block/fluids/odd_mip_overlay with size 17x17 limits mip level from 4 to 0
+        """.trimIndent() + "\n")
+
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
+
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
+        assertTrue(
+            audit.findings.any { it.contains("inherited size 17x17") },
+            "Expected texture-size evidence in blocking findings, got: ${audit.findings}"
+        )
+    }

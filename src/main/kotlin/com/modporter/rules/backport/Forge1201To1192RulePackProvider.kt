@@ -17,6 +17,8 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192GradlePins,
         Forge1192RegistryOwners,
         Forge1192CustomRecipes,
+        Forge1192LootAlternatives,
+        Forge1192LootModifierDatagen,
         Forge1192PackMetadata,
         Forge1192DataProviders,
         Forge1192EntityLevelAccess,

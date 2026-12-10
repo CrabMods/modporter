@@ -42,16 +42,17 @@ class StrictBenchmarkConfigTest {
             availableIds.isNotEmpty(),
             "Current strict default should cover every available real-mod benchmark in the manifest"
         )
-        assertTrue(
-            rows.none { columns -> columns[2].equals("local", ignoreCase = true) },
-            "Committed real-mod benchmark providers must be reproducible Git sources; use MODPORTER_BENCHMARK_SOURCE_* for local experiments"
-        )
-        assertTrue(
-            rows
-                .filterNot { columns -> columns[2].equals("missing", ignoreCase = true) }
-                .all { columns -> columns[2].equals("git", ignoreCase = true) },
-            "Every available real-mod benchmark provider must be git-backed"
-        )
+        val fullGitCommit = Regex("[0-9a-f]{40}")
+        val snapshotHash = Regex("[0-9a-f]{64}")
+        for ((id, _, provider, _, ref) in rows.filterNot { it[2] == "missing" }) {
+            val pinned = when (provider) {
+                "git" -> fullGitCommit.matches(ref)
+                "snapshot" -> id == "create" && snapshotHash.matches(ref)
+                "prepared-worldedit" -> id == "worldedit" && fullGitCommit.matches(ref)
+                else -> false
+            }
+            assertTrue(pinned, "Public regression provider $id must use a complete verified input pin")
+        }
     }
 
     @Test
