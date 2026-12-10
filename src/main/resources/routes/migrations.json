@@ -22,5 +22,16 @@
     "validationProfile": "neoforge-26.1.2",
     "status": "EXPERIMENTAL",
     "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
+  },
+  {
+    "id": "forge-1.16.5-to-forge-1.18.2",
+    "from": "forge@1.16.5",
+    "to": "forge@1.18.2",
+    "rulePacks": [
+      "forge1165-forge1182"
+    ],
+    "validationProfile": "forge-1.18.2-linux-strict",
+    "status": "EXPERIMENTAL",
+    "note": "Language-pack metadata only. Java API, build migration and native acceptance are not implemented; --experimental is required."
   }
 ]

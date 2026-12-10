@@ -1,0 +1,90 @@
+package com.modporter.rules.forge1165to1182
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.registry.PipelineOptions
+import com.modporter.routes.MigrationContext
+import com.modporter.rules.RulePackProvider
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+class Forge1165ToForge1182RulePackProvider : RulePackProvider {
+    override val id = "forge1165-forge1182"
+
+    override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
+        listOf(LanguagePackFormatPass(
+            requireNotNull(context.source.resourcePackFormat),
+            requireNotNull(context.target.resourcePackFormat)
+        ))
+}
+
+/**
+ * Both versions use the same string-to-string language JSON. Only migrate the
+ * pack format of a verifiably language-only resource root, not mixed asset/data
+ * metadata, worldgen, models, or arbitrary project resources.
+ */
+private class LanguagePackFormatPass(private val from: Int, private val to: Int) : Pass {
+    override val name = "Forge translation-only pack metadata"
+    override val order = 1
+    private val json = Json { prettyPrint = true }
+    private val namespace = Regex("[a-z0-9_.-]+")
+    private val locale = Regex("[a-z0-9_]+[.]json")
+
+    override fun analyze(projectDir: Path) = run(projectDir, false)
+    override fun apply(projectDir: Path) = run(projectDir, true)
+
+    private fun run(projectDir: Path, write: Boolean): PassResult {
+        val src = projectDir.resolve("src")
+        val main = src.resolve("main")
+        val resources = main.resolve("resources")
+        val metadata = resources.resolve("pack.mcmeta")
+        if (!Files.isRegularFile(metadata, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+        if (listOf(src, main, resources).any { Files.isSymbolicLink(it) } ||
+            Files.exists(src.resolve("generated/resources"), NOFOLLOW_LINKS) ||
+            Files.isSymbolicLink(src.resolve("generated"))) {
+            return skipped("Cannot prove a single non-generated language resource root")
+        }
+        return try {
+            val before = Files.readString(metadata)
+            val doc = json.parseToJsonElement(before) as? JsonObject ?: return skipped("Invalid pack metadata")
+            val pack = doc["pack"] as? JsonObject ?: return skipped("Missing pack metadata")
+            if (pack["pack_format"] == JsonPrimitive(to)) return PassResult(name, emptyList())
+            if (pack["pack_format"] != JsonPrimitive(from)) return skipped("Unexpected source pack format")
+            if (!languageOnly(resources, metadata)) return skipped("Resource root is not exclusively language JSON")
+            val after = json.encodeToString(
+                JsonObject.serializer(), JsonObject(doc + ("pack" to JsonObject(pack + ("pack_format" to JsonPrimitive(to)))))
+            ) + "\n"
+            if (write) Files.writeString(metadata, after)
+            PassResult(name, listOf(Change(metadata, 1, "Update language-only resource pack format",
+                before, after, Confidence.HIGH, "forge-language-pack-format")))
+        } catch (_: IllegalArgumentException) {
+            skipped("Malformed JSON left unchanged")
+        }
+    }
+
+    private fun skipped(reason: String) = PassResult(name, emptyList(), skipped = listOf(reason))
+
+    private fun languageOnly(resources: Path, metadata: Path): Boolean {
+        var found = false
+        Files.walk(resources).use { entries ->
+            for (entry in entries) {
+                if (entry == metadata || Files.isDirectory(entry, NOFOLLOW_LINKS)) continue
+                if (!Files.isRegularFile(entry, NOFOLLOW_LINKS)) return false
+                val relative = resources.relativize(entry)
+                if (relative.nameCount != 4 || relative.getName(0).toString() != "assets" ||
+                    !namespace.matches(relative.getName(1).toString()) || relative.getName(2).toString() != "lang" ||
+                    !locale.matches(relative.getName(3).toString())) return false
+                val translations = json.parseToJsonElement(Files.readString(entry)) as? JsonObject ?: return false
+                if (translations.values.any { it !is JsonPrimitive || !it.isString }) return false
+                found = true
+            }
+        }
+        return found
+    }
+}
