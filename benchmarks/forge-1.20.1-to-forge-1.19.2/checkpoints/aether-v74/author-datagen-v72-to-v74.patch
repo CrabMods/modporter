@@ -1,0 +1,35 @@
+--- a/src/main/java/com/aetherteam/aether/data/generators/AetherRecipeData.java
++++ b/src/main/java/com/aetherteam/aether/data/generators/AetherRecipeData.java
+@@ -333,7 +333,7 @@
+                 .unlockedBy("has_boat", has(ItemTags.BOATS))
+                 .save(consumer);
+ 
+-        doorBuilder(AetherBlocks.SKYROOT_DOOR.get(), Ingredient.of(AetherBlocks.SKYROOT_PLANKS.get())).unlockedBy(getHasName(AetherBlocks.SKYROOT_PLANKS.get()), has(AetherBlocks.SKYROOT_PLANKS.get())).group("wooden_door").save(consumer);
++        RecipeCategory.shaped(RecipeCategory.REDSTONE, AetherBlocks.SKYROOT_DOOR.get(), 3).define('#', AetherBlocks.SKYROOT_PLANKS.get()).pattern("##").pattern("##").pattern("##").unlockedBy(getHasName(AetherBlocks.SKYROOT_PLANKS.get()), has(AetherBlocks.SKYROOT_PLANKS.get())).group("wooden_door").save(consumer);
+         trapdoorBuilder(AetherBlocks.SKYROOT_TRAPDOOR.get(), Ingredient.of(AetherBlocks.SKYROOT_PLANKS.get())).unlockedBy(getHasName(AetherBlocks.SKYROOT_PLANKS.get()), has(AetherBlocks.SKYROOT_PLANKS.get())).group("wooden_trapdoor").save(consumer);
+         buttonBuilder(AetherBlocks.SKYROOT_BUTTON.get(), Ingredient.of(AetherBlocks.SKYROOT_PLANKS.get())).unlockedBy(getHasName(AetherBlocks.SKYROOT_PLANKS.get()), has(AetherBlocks.SKYROOT_PLANKS.get())).group("wooden_button").save(consumer);
+         buttonBuilder(AetherBlocks.HOLYSTONE_BUTTON.get(), Ingredient.of(AetherBlocks.HOLYSTONE.get())).unlockedBy(getHasName(AetherBlocks.HOLYSTONE.get()), has(AetherBlocks.HOLYSTONE.get())).save(consumer);
+--- a/src/main/java/com/aetherteam/aether/data/providers/AetherLanguageProvider.java
++++ b/src/main/java/com/aetherteam/aether/data/providers/AetherLanguageProvider.java
+@@ -36,7 +36,7 @@
+     }
+ 
+     public void addTrim(String key, String name) {
+-        this.add("trim_material." + this.id + "." + key, name);
++        this.add("trim_material." + this.id + "." + key, name + " Material");
+     }
+ 
+     public void addEffectDesc(Supplier<? extends net.minecraft.world.effect.MobEffect> effect, String name) {
+--- a/src/main/java/com/aetherteam/aether/data/providers/AetherPackMetadataData.java
++++ b/src/main/java/com/aetherteam/aether/data/providers/AetherPackMetadataData.java
+@@ -28,8 +28,8 @@
+         JsonObject contents = new JsonObject();
+         contents.add("description", Component.Serializer.toJsonTree(Component.translatable("pack.aether.mod.description")));
+         contents.addProperty("pack_format", resource);
+-        contents.addProperty("resource_pack_format", resource);
+-        contents.addProperty("data_pack_format", data);
++        contents.addProperty("forge:resource_pack_format", resource);
++        contents.addProperty("forge:data_pack_format", data);
+         var parsed = PackMetadataSection.SERIALIZER.fromJson(contents);
+         if (parsed.getPackFormat(net.minecraft.server.packs.PackType.CLIENT_RESOURCES) != resource
+                 || parsed.getPackFormat(net.minecraft.server.packs.PackType.SERVER_DATA) != data) {

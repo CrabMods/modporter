@@ -1,0 +1,3 @@
+# Aether v73–v74 authored data provider deltas
+
+The exact original Skyroot door recipe uses the genuine old target category-compatible builder, the three trim labels retain their exact original text, and pack metadata is validated using Forge’s actual namespaced fields. Full actual no-world native Forge data generation exited successfully with 20 providers and all 2,214 author asset/data paths represented. The packaged production artifact then reached mod loading but did not reach dedicated Ready due to a separately tracked runtime Mixin mapping. Source-only post-v72 checkpoint under existing author LGPL, not a migration rule or release. No art, JARs, generated data, logs or disks provided here.
