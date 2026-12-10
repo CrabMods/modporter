@@ -1,0 +1,3 @@
+# Narrow BG2 native client API checkpoint
+
+GPLv3 original-forward authored benchmark only; original terms and source are in the dedicated-diagnostic replay one directory above. This exact patch applies cleanly to the pinned reconstructed source and replaces only the unbound offhand renderer cast with the actual Forge 2859 mapped public `ItemRenderer.resetEquippedProgress(EnumHand.OFF_HAND)` API. The genuine ABI was inspected but this patch was not tested in the live graphical client. Independent draw de-duplication, sheathed rendering, shield FX and two-client acceptance remain open. The sealed stock diagnostic JAR is unchanged. No ModPorter production rule.

@@ -1,0 +1,19 @@
+--- a/src/mods/battlegear2/client/BattlegearClientTickHandeler.java
++++ b/src/mods/battlegear2/client/BattlegearClientTickHandeler.java
+@@ -6,7 +6,6 @@
+ import mods.battlegear2.api.PlayerEventChild;
+ import mods.battlegear2.api.core.BattlegearUtils;
+ import mods.battlegear2.api.core.IBattlePlayer;
+-import mods.battlegear2.api.core.IOffhandRender;
+ import mods.battlegear2.api.core.InventoryPlayerBattle;
+ import mods.battlegear2.api.quiver.QuiverArrowRegistry;
+ import mods.battlegear2.api.shield.IShield;
+@@ -253,7 +252,7 @@
+         if (result==EnumActionResult.SUCCESS && use!=null && use.swingOffhand)
+             BattlegearUtils.sendOffSwingEvent(use.event,use.offhand);
+         if (before!=player.getHeldItemOffhand().getCount() || mc.playerController.isInCreativeMode())
+-            ((IOffhandRender)mc.entityRenderer.itemRenderer).setEquippedProgress(0.0F);
++            mc.getItemRenderer().resetEquippedProgress(EnumHand.OFF_HAND);
+     }
+ 
+     @SubscribeEvent
