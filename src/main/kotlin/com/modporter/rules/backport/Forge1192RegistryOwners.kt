@@ -34,8 +34,11 @@ internal object Forge1192RegistryOwners : Pass {
     private const val oldSimple = "BuiltInRegistries"
     private const val newSimple = "Registry"
     // Verified 1.19.2 ABI: FLUID/ITEM are DefaultedRegistry, MOB_EFFECT/CUSTOM_STAT
-    // remain Registry, all keep the exact original element type.
-    private val supported = setOf("CUSTOM_STAT", "FLUID", "ITEM", "MOB_EFFECT")
+    // and SOUND_EVENT remain Registry, all keep the exact original element type.
+    private val supported = mapOf("CUSTOM_STAT" to "CUSTOM_STAT", "FLUID" to "FLUID", "ITEM" to "ITEM",
+        "MOB_EFFECT" to "MOB_EFFECT", "SOUND_EVENT" to "SOUND_EVENT", "BLOCK" to "BLOCK",
+        "PLACEMENT_MODIFIER_TYPE" to "PLACEMENT_MODIFIERS", "POS_RULE_TEST" to "POS_RULE_TEST",
+        "REGISTRY" to "REGISTRY")
     private val oldPattern = Regex("""\bBuiltInRegistries\b""")
 
     private const val sourceKeys = "net.minecraft.core.registries.Registries"
@@ -43,7 +46,8 @@ internal object Forge1192RegistryOwners : Pass {
     // The old and modern registries have the identical ResourceKey IDs and
     // element types. This bridge is only for verified TagKey.create sites,
     // not CreativeModeTab or other newly registry-backed systems.
-    private val tagKeyOwners = mapOf("ENTITY_TYPE" to "ENTITY_TYPE_REGISTRY", "FLUID" to "FLUID_REGISTRY")
+    private val tagKeyOwners = mapOf("ENTITY_TYPE" to "ENTITY_TYPE_REGISTRY", "FLUID" to "FLUID_REGISTRY",
+        "SOUND_EVENT" to "SOUND_EVENT_REGISTRY")
 
     private fun adaptTagKeyOwners(unit: CompilationUnit, file: Path): Pair<String, List<Change>>? {
         val sourceImport = unit.imports.singleOrNull {
@@ -152,6 +156,7 @@ internal object Forge1192RegistryOwners : Pass {
                         parser.parseExpression<Expression>(target).result.orElseThrow()
                     } else NameExpr(newSimple)
                     field.setScope(scope)
+                    field.setName(supported.getValue(field.nameAsString))
                     changes += Change(file, field.begin.map { it.line }.orElse(1),
                         "Retarget an actual 1.19.2 built-in registry field", src, field.toString(), Confidence.HIGH, "forge1192-registry-owner")
                 }

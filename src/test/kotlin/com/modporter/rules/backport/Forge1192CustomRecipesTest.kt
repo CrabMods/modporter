@@ -66,4 +66,60 @@ class Forge1192CustomRecipesTest {
             assertEquals(variant, bad.readText())
         }
     }
+
+    @Test fun `links a unique external Forge registration without rewriting unrelated owners`() {
+        val recipe = root.resolve("src/main/java/example/craft").createDirectories().resolve("WandRecipe.java")
+        val owner = root.resolve("src/main/java/example/setup").createDirectories().resolve("Serializers.java")
+        val recipeText = """
+            package example.craft;
+            import example.setup.Serializers;
+            import net.minecraft.core.RegistryAccess;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.inventory.CraftingContainer;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.CraftingBookCategory;
+            import net.minecraft.world.item.crafting.CustomRecipe;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            public class WandRecipe extends CustomRecipe {
+                public WandRecipe(ResourceLocation id, CraftingBookCategory category) { super(id, category); }
+                public ItemStack assemble(CraftingContainer inv, RegistryAccess access) { return inv.getItem(0).copy(); }
+                @Override public RecipeSerializer<?> getSerializer() { return Serializers.WAND.get(); }
+            }
+        """.trimIndent()
+        val ownerText = """
+            package example.setup;
+            import example.craft.WandRecipe;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            import net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegistryObject;
+            public class Serializers {
+                public static final DeferredRegister<RecipeSerializer<?>> RECIPES = DeferredRegister.create(ForgeRegistries.RECIPE_SERIALIZERS, "example");
+                public static final RegistryObject<RecipeSerializer<WandRecipe>> WAND = RECIPES.register("wand", () -> new SimpleCraftingRecipeSerializer<>(WandRecipe::new));
+            }
+        """.trimIndent()
+        recipe.writeText(recipeText)
+        for (bad in listOf(ownerText.replace("WandRecipe::new", "OtherRecipe::new"),
+            ownerText.replace("ForgeRegistries.RECIPE_SERIALIZERS", "ForgeRegistries.BLOCKS"))) {
+            owner.writeText(bad)
+            val refusal = Forge1192CustomRecipes.apply(root)
+            assertTrue(refusal.changes.isEmpty() && refusal.errors.isNotEmpty(), refusal.toString())
+            assertEquals(recipeText, recipe.readText())
+            assertEquals(bad, owner.readText())
+        }
+        owner.writeText(ownerText)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertEquals(3, preview.changes.size)
+        assertTrue(preview.errors.isEmpty(), preview.toString())
+        assertEquals(recipeText, recipe.readText())
+        assertEquals(ownerText, owner.readText())
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertContains(recipe.readText(), "public WandRecipe(ResourceLocation id)")
+        assertContains(recipe.readText(), "inv.getItem(0).copy()")
+        assertContains(recipe.readText(), "return Serializers.WAND.get()")
+        assertContains(owner.readText(), "RECIPES.register(\"wand\", () -> new SimpleRecipeSerializer<>(WandRecipe::new))")
+        val again = Forge1192CustomRecipes.apply(root)
+        assertTrue(again.changes.isEmpty() && again.errors.isEmpty(), again.toString())
+    }
 }

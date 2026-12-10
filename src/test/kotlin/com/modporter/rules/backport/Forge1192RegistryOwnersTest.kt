@@ -45,4 +45,44 @@ class Forge1192RegistryOwnersTest {
             assertEquals(original, java.readText())
         }
     }
+
+    @Test fun `preserves sound registry lookup and holder key ownership`() {
+        java.parent.createDirectories()
+        val sound = java.parent.resolve("Audio.java")
+        sound.writeText("""
+            package example;
+            import net.minecraft.core.registries.BuiltInRegistries;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.sounds.SoundEvent;
+            class Audio {
+                void read(ResourceLocation id) {
+                    SoundEvent value = BuiltInRegistries.SOUND_EVENT.get(id);
+                    BuiltInRegistries.SOUND_EVENT.getResourceKey(value)
+                        .ifPresent(key -> BuiltInRegistries.SOUND_EVENT.getHolderOrThrow(key));
+                }
+            }
+        """.trimIndent())
+        val tag = java.parent.resolve("Sounds.java")
+        tag.writeText("""
+            package example;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.sounds.SoundEvent;
+            import net.minecraft.tags.TagKey;
+            class Sounds {
+                TagKey<SoundEvent> tag(ResourceLocation id) {
+                    return TagKey.create(Registries.SOUND_EVENT, id);
+                }
+            }
+        """.trimIndent())
+        val result = Forge1192RegistryOwners.apply(dir)
+        assertTrue(result.errors.isEmpty(), result.toString())
+        assertEquals(4, result.changes.size)
+        assertContains(sound.readText(), "Registry.SOUND_EVENT.get(id)")
+        assertContains(sound.readText(), "Registry.SOUND_EVENT.getResourceKey(value)")
+        assertContains(sound.readText(), "Registry.SOUND_EVENT.getHolderOrThrow(key)")
+        assertContains(tag.readText(), "TagKey.create(Registry.SOUND_EVENT_REGISTRY, id)")
+        val second = Forge1192RegistryOwners.apply(dir)
+        assertTrue(second.errors.isEmpty() && second.changes.isEmpty(), second.toString())
+    }
 }
