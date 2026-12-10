@@ -1,0 +1,677 @@
+{
+  "classes": {
+    "xyz.brassgoggledcoders.transport.content.TransportBlocks": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.block",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.blockstate",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.loot",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrateRecipes.createLoader",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.tileEntity",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/TileEntityBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/BlockEntry;",
+        "field": "ITEM_LOADER",
+        "literal_id": "item_loader"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.block",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.blockstate",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.loot",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrateRecipes.createLoader",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.tileEntity",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/TileEntityBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/BlockEntry;",
+        "field": "FLUID_LOADER",
+        "literal_id": "fluid_loader"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.block",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.loot",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.blockstate",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrateRecipes.createLoader",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.tileEntity",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/TileEntityBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/BlockEntry;",
+        "field": "ENERGY_LOADER",
+        "literal_id": "energy_loader"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.block",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.initialProperties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.blockstate",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.loot",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrateRecipes.slab",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/BlockEntry;",
+        "field": "SCAFFOLDING_SLAB_BLOCK",
+        "literal_id": "scaffolding_slab"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.block",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.initialProperties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.blockstate",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.loot",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/BlockEntry;",
+        "field": "ELEVATOR_SWITCH_SUPPORT",
+        "literal_id": "elevator_switch_support"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.block",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.initialProperties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.blockstate",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.loot",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.item",
+          "net/minecraft/item/crafting/Ingredient.func_199804_a",
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrateRecipes.dualSlab",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.tileEntity",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/TileEntityBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/BlockEntry;",
+        "field": "MODULE_CONFIGURATOR",
+        "literal_id": "module_configurator"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.block",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.blockstate",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.loot",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.tileEntity",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/TileEntityBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/BlockEntry;",
+        "field": "BUOY",
+        "literal_id": "buoy"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.block",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/BlockEntry;",
+        "field": "DOCK",
+        "literal_id": "dock"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.container",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ContainerBuilder.build",
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.block",
+          "net/minecraft/block/material/Material.func_151565_r",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.initialProperties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.blockstate",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/BlockBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/BlockEntry;",
+        "field": "RAIL_WORKER_BENCH",
+        "literal_id": "rail_workers_bench"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportCargoModules": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.cargoModule",
+          "xyz/brassgoggledcoders/transport/registrate/builder/CargoModuleBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/CargoModuleBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "EMPTY",
+        "literal_id": "empty"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.cargoModule",
+          "xyz/brassgoggledcoders/transport/registrate/builder/CargoModuleBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/CargoModuleBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "ITEM",
+        "literal_id": "item"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.cargoModule",
+          "xyz/brassgoggledcoders/transport/registrate/builder/CargoModuleBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/CargoModuleBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "ENERGY",
+        "literal_id": "energy"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.cargoModule",
+          "xyz/brassgoggledcoders/transport/registrate/builder/CargoModuleBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/CargoModuleBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "FLUID",
+        "literal_id": "fluid"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportContainers": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.container",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ContainerBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ContainerEntry;",
+        "field": "MODULE",
+        "literal_id": "module"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.container",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ContainerBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ContainerEntry;",
+        "field": "MODULE_CONFIGURATOR",
+        "literal_id": "module_configurator"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.container",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ContainerBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "NAVIGATION_CHART",
+        "literal_id": "navigation_chart"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.container",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ContainerBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ContainerEntry;",
+        "field": "STEAM_LOCOMOTIVE",
+        "literal_id": "steam_locomotive"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.container",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ContainerBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ContainerEntry;",
+        "field": "SOLID_FUEL_MODULE",
+        "literal_id": "solid_fuel"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.container",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ContainerBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ContainerEntry;",
+        "field": "ITEM_LOADER",
+        "literal_id": "item_loader"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.container",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ContainerBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ContainerEntry;",
+        "field": "FLUID_LOADER",
+        "literal_id": "fluid_loader"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.container",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ContainerBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ContainerEntry;",
+        "field": "ENERGY_LOADER",
+        "literal_id": "energy_loader"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportEngineModules": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.engineModule",
+          "xyz/brassgoggledcoders/transport/registrate/builder/EngineModuleBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/EngineModuleBuilder.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/registrate/builder/EngineModuleBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "CREATIVE",
+        "literal_id": "creative"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.engineModule",
+          "xyz/brassgoggledcoders/transport/registrate/builder/EngineModuleBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/EngineModuleBuilder.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/registrate/builder/EngineModuleBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "SOLID_FUEL",
+        "literal_id": "solid_fuel"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.engineModule",
+          "xyz/brassgoggledcoders/transport/registrate/builder/EngineModuleBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/EngineModuleBuilder.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/registrate/builder/EngineModuleBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "BOOSTER",
+        "literal_id": "booster"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportEntities": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.entity",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "CARGO_MINECART",
+        "literal_id": "cargo_minecart"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.entity",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "MODULAR_BOAT",
+        "literal_id": "modular_boat"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ItemEntry;",
+        "field": "CARGO_MINECART_ITEM",
+        "literal_id": "cargo_minecart"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ItemEntry;",
+        "field": "MODULAR_BOAT_ITEM",
+        "literal_id": "modular_boat"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.entity",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "HULLED_BOAT",
+        "literal_id": "hulled_boat"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "STEAM_LOCOMOTIVE_ITEM",
+        "literal_id": "steam_locomotive"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.entity",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.renderer",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/EntityBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "STEAM_LOCOMOTIVE",
+        "literal_id": "steam_locomotive"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportFluids": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.fluid",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/FluidBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/FluidBuilder.removeTag",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/FluidBuilder.tag",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/FluidBuilder.bucket",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.build",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/FluidBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "STEAM",
+        "literal_id": "steam"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportHullTypes": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.hullType",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.item",
+          "java/util/Objects.requireNonNull",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.defaultRecipe",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.itemTag",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "OAK",
+        "literal_id": "oak"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.hullType",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.item",
+          "java/util/Objects.requireNonNull",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.defaultRecipe",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.itemTag",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "ACACIA",
+        "literal_id": "acacia"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.hullType",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.item",
+          "java/util/Objects.requireNonNull",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.defaultRecipe",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.itemTag",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "BIRCH",
+        "literal_id": "birch"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.hullType",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.item",
+          "java/util/Objects.requireNonNull",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.defaultRecipe",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.itemTag",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "DARK_OAK",
+        "literal_id": "dark_oak"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.hullType",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.item",
+          "java/util/Objects.requireNonNull",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.defaultRecipe",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.itemTag",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "JUNGLE",
+        "literal_id": "jungle"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.hullType",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.item",
+          "java/util/Objects.requireNonNull",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.defaultRecipe",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.itemTag",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "SPRUCE",
+        "literal_id": "spruce"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.hullType",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.item",
+          "java/util/Objects.requireNonNull",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.defaultRecipe",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.itemTag",
+          "xyz/brassgoggledcoders/transport/registrate/builder/HullTypeBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "IRON",
+        "literal_id": "iron"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportItems": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.properties",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.tag",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ItemEntry;",
+        "field": "RAIL_BREAKER",
+        "literal_id": "rail_breaker"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.tag",
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrateRecipes.railRecipes",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ItemEntry;",
+        "field": "IRON_RAIL",
+        "literal_id": "iron_rail"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.tag",
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrateRecipes.railRecipes",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.recipe",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ItemEntry;",
+        "field": "GOLD_RAIL",
+        "literal_id": "gold_rail"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.item",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.lang",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.model",
+          "xyz/brassgoggledcoders/transport/repack/registrate/builders/ItemBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/ItemEntry;",
+        "field": "NAVIGATION_CHART",
+        "literal_id": "navigation_chart"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportModuleSlots": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.moduleSlot",
+          "xyz/brassgoggledcoders/transport/registrate/builder/ModuleSlotBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/ModuleSlotBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "NONE",
+        "literal_id": "none"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.moduleSlot",
+          "xyz/brassgoggledcoders/transport/registrate/builder/ModuleSlotBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/ModuleSlotBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "CARGO",
+        "literal_id": "cargo"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.moduleSlot",
+          "xyz/brassgoggledcoders/transport/registrate/builder/ModuleSlotBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/ModuleSlotBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "BACK",
+        "literal_id": "back"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportModuleTypes": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.moduleType",
+          "xyz/brassgoggledcoders/transport/registrate/builder/ModuleTypeBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/ModuleTypeBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "ENGINE",
+        "literal_id": "engine"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.moduleType",
+          "xyz/brassgoggledcoders/transport/registrate/builder/ModuleTypeBuilder.lang",
+          "xyz/brassgoggledcoders/transport/registrate/builder/ModuleTypeBuilder.register"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "CARGO",
+        "literal_id": "cargo"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportNavigationPoints": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.simple"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "CONNECTOR",
+        "literal_id": "connector"
+      },
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.simple"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "RANDOM",
+        "literal_id": "random"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportRecipes": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.simple"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "RAIL_WORKER_BENCH_SERIALIZER",
+        "literal_id": "rail_workers_bench"
+      }
+    ],
+    "xyz.brassgoggledcoders.transport.content.TransportSounds": [
+      {
+        "builder_calls": [
+          "xyz/brassgoggledcoders/transport/registrate/TransportRegistrate.simple"
+        ],
+        "descriptor": "Lxyz/brassgoggledcoders/transport/repack/registrate/util/entry/RegistryEntry;",
+        "field": "WHISTLE",
+        "literal_id": "whistle"
+      }
+    ]
+  },
+  "classes_examined": 19,
+  "classes_matched": 13,
+  "records": 52,
+  "release_sha256": "56d3e2f94deb64ce066bf528477001078d9578b3252113777969c19b764707fb",
+  "status": "STATIC_EVIDENCE_ONLY"
+}
