@@ -592,6 +592,61 @@ class Forge1182ToForge1192RouteTest {
         }
     }
 
+    @Test
+    fun oreExperienceUsesOneLegacyBlockRandomRatherThanTheCallerRandom() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            package demo;
+            import net.minecraft.world.level.block.OreBlock;
+            class Demo {
+                Holder<OreBlock> typed;
+                Object factory = OreBlock::new;
+                Object zero = new OreBlock(properties);
+                Object bounded = new OreBlock(properties, range);
+            }
+        """.trimIndent()
+        val file = java(workspace, "ore-random", original)
+        val root = workspace.resolve("ore-random")
+        val helper = root.resolve("src/main/java/com/modporter/compat/forge1192/LegacyOreBlock.java")
+        assertEquals(5, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(false, Files.exists(helper))
+        assertEquals(original, Files.readString(file))
+        assertEquals(5, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("net.minecraft.world.level.block.OreBlock", "com.modporter.compat.forge1192.LegacyOreBlock")
+            .replace("Holder<OreBlock>", "Holder<LegacyOreBlock>")
+            .replace("OreBlock::new", "LegacyOreBlock::new")
+            .replace("new OreBlock(", "new LegacyOreBlock("), Files.readString(file))
+        val source = Files.readString(helper)
+        assertEquals(true, source.contains("Random legacyExperienceRandom = new Random()"))
+        assertEquals(true, source.contains("this(properties, UniformInt.of(0, 0));"))
+        assertEquals(true, source.contains("if (silkTouch != 0) return 0;"))
+        assertEquals(true, source.contains("legacyExperienceRandom.nextInt(legacyRange.getMaxValue() - min + 1)"))
+        assertEquals(false, source.contains("callerRandom.next"))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, negative) in listOf(
+            original.replace("class Demo {", "class Demo extends OreBlock {"),
+            original.replace("class Demo {", "class Demo { Object concrete = OreBlock.class;"),
+            original.replace("new OreBlock(properties, range)", "new OreBlock(properties, range) {}"),
+            original.replace("class Demo {", """class Demo { String reflection = "net.minecraft.world.level.block.OreBlock";"""),
+        ).withIndex()) {
+            val key = "ore-random-negative-$i"
+            val other = java(workspace, key, negative)
+            val refusal = MigrationEngine.run(workspace.resolve(key), context, options)
+            assertEquals(0, refusal.totalChanges, key)
+            assertEquals(1, refusal.totalSkipped, key)
+            assertEquals(negative, Files.readString(other), key)
+        }
+        val collision = java(workspace, "ore-helper-collision", original)
+        val collisionRoot = workspace.resolve("ore-helper-collision")
+        val arbitrary = collisionRoot.resolve("src/main/java/com/modporter/compat/forge1192/LegacyOreBlock.java")
+        Files.createDirectories(arbitrary.parent)
+        Files.writeString(arbitrary, "// Existing user file")
+        assertEquals(0, MigrationEngine.run(collisionRoot, context, options).totalChanges)
+        assertEquals("// Existing user file", Files.readString(arbitrary))
+        assertEquals(original, Files.readString(collision))
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)

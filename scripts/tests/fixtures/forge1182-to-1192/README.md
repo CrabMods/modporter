@@ -68,3 +68,10 @@ legacy writer that always returned null remains explicitly decode-only.
 `NativeLegacyLootCodecParity.java` compares real target DFU/Gson resource
 identifier decoding and canonical encoding; it does not launch Forge or
 execute live loot-table registration.
+
+`ExactPerBlockOreXp.java` scopes seeded per-instance legacy experience
+sampling against actual Java Random and target Forge Mth. Both old
+constructors used UniformInt, including an experience draw for a default
+zero range, whereas Silk Touch skipped the draw. The fixture verifies
+two-block and caller RNG isolation. It does not launch a block break or
+assert seed-for-seed parity across the two entire game engines.
