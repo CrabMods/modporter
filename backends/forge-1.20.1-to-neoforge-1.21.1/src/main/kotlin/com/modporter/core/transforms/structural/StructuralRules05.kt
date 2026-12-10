@@ -2275,7 +2275,10 @@ internal fun StructuralRefactorPass.maskJavaComments(source: String): String {
     return result.toString()
 }
 
-internal fun StructuralRefactorPass.maskJavaCommentsAndLiterals(source: String): String {
+internal fun StructuralRefactorPass.maskJavaCommentsAndLiterals(source: String): String =
+    sourceAnalysis?.executableSource?.getOrPut(source) { maskStructuralJava(source) } ?: maskStructuralJava(source)
+
+private fun maskStructuralJava(source: String): String {
     val result = StringBuilder(source.length)
     var index = 0
     var inLineComment = false
