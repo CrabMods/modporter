@@ -1,0 +1,50 @@
+import org.apache.tools.ant.filters.ReplaceTokens
+
+buildscript {
+    repositories {
+        if (System.getProperty('modporter.maven1122')) maven { url uri(System.getProperty('modporter.maven1122')) }
+        maven { url 'https://maven.minecraftforge.net' }
+        mavenCentral()
+    }
+    dependencies {
+        // ForgeGradle sees the authentic Gradle 4.9 distribution's own API.
+        // The repackaged Maven compile API is redundant in this native launcher.
+        classpath('net.minecraftforge.gradle:ForgeGradle:3.0.197') {
+            exclude group: 'dev.gradleplugins', module: 'gradle-api'
+        }
+        classpath 'net.minecraftforge:artifactural:1.0.13'
+    }
+    configurations.classpath.resolutionStrategy.force 'net.minecraftforge:artifactural:1.0.13'
+}
+apply plugin: 'net.minecraftforge.gradle'
+apply plugin: 'java'
+group = 'karob.bigtrees'
+version = '0.2-1.12.2'
+archivesBaseName = 'bigtrees'
+sourceCompatibility = targetCompatibility = '1.8'
+minecraft {
+    mappings channel: 'snapshot', version: '20171003-1.12'
+}
+repositories {
+    if (System.getProperty('modporter.maven1122')) maven { url uri(System.getProperty('modporter.maven1122')) }
+    maven { url 'https://maven.minecraftforge.net' }
+    mavenCentral()
+}
+dependencies { minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2859' }
+
+task prepareVersionedJava(type: Sync) {
+    inputs.property 'originalVersion', '0.2'
+    from('src/main/java') {
+        filesMatching('**/Constants.java') { filter { String line -> line.replace('GRADLE:VERSION', '0.2') } }
+    }
+    into "$buildDir/versioned-source"
+}
+sourceSets.main.java.srcDirs = ["$buildDir/versioned-source"]
+compileJava.dependsOn prepareVersionedJava
+tasks.withType(JavaCompile) { options.encoding = 'UTF-8' }
+processResources {
+    inputs.property 'version', '0.2'
+    inputs.property 'mcversion', '1.12.2'
+    filesMatching('mcmod.info') { expand(version: '0.2', mcversion: '1.12.2') }
+}
+jar.finalizedBy('reobfJar')
