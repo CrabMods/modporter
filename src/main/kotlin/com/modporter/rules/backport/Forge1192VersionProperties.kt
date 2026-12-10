@@ -2,7 +2,7 @@ package com.modporter.rules.backport
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PlannedChangesAwarePass
 import com.modporter.core.pipeline.PassResult
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -15,7 +15,7 @@ import kotlin.io.path.writeText
  * Narrow Forge→Forge version-property rule. It deliberately does not update
  * dependency pins, mod IDs, arbitrary mentions of 1.20.1, or unsupported mapping channels.
  */
-internal object Forge1192VersionProperties : Pass {
+internal object Forge1192VersionProperties : PlannedChangesAwarePass {
     override val name = "Forge 1.19.2 version properties"
     override val order = 10
     override val migratesBuildRoot = true
@@ -35,13 +35,14 @@ internal object Forge1192VersionProperties : Pass {
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
+    override fun analyze(projectDir: Path, precedingResults: List<PassResult>) = run(projectDir, false, precedingResults)
 
-    private fun run(projectDir: Path, write: Boolean): PassResult {
+    private fun run(projectDir: Path, write: Boolean, prior: List<PassResult> = emptyList()): PassResult {
         val file = projectDir.resolve("gradle.properties")
         fun reject(reason: String) = PassResult(name, emptyList(), errors = listOf(reason))
         if (!file.exists(LinkOption.NOFOLLOW_LINKS)) return reject("No literal Forge version properties were found")
         if (!file.isRegularFile(LinkOption.NOFOLLOW_LINKS)) return reject("gradle.properties is not a regular file")
-        val content = file.readText()
+        val content = Forge1192HistoricalBuildDispatch.preview(file,prior)
         // Java properties permits escaped keys/line continuations/alternate delimiters.
         // Reject those when they could shadow one of the exact assignments we intend to rewrite.
         val suspicious = content.lineSequence().map(String::trim).filterNot {

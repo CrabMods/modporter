@@ -31,7 +31,7 @@
       "forge1201-forge1192"
     ],
     "validationProfile": "forge-1.19.2-strict11",
-    "status": "PLANNED",
-    "note": "Development-only. Forge-native compilation and the complete all11 strict gate are not yet verified."
+    "status": "EXPERIMENTAL",
+    "note": "Opt-in development route. Full Forge-native Linux strict acceptance is unverified; --experimental is required."
   }
 ]

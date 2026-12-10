@@ -2,8 +2,9 @@ package com.modporter.rules.backport
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PlannedChangesAwarePass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.rules.backport.dependencies.JeiGradleSourceRoles
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import kotlin.io.path.exists
@@ -12,7 +13,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /** Audited declarative ForgeGradle/optional-library forms. Unknown pin families fail closed. */
-internal object Forge1192GradlePins : Pass {
+internal object Forge1192GradlePins : PlannedChangesAwarePass {
     override val name = "Forge 1.19.2 Gradle pins"
     override val order = 13
     override val migratesBuildRoot = true
@@ -25,8 +26,9 @@ internal object Forge1192GradlePins : Pass {
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
+    override fun analyze(projectDir: Path, precedingResults: List<PassResult>) = run(projectDir, false, precedingResults)
 
-    private fun run(dir: Path, write: Boolean): PassResult {
+    private fun run(dir: Path, write: Boolean, prior: List<PassResult> = emptyList()): PassResult {
         fun fail(msg: String) = PassResult(name, emptyList(), errors = listOf(msg))
         val build = dir.resolve("build.gradle")
         val props = dir.resolve("gradle.properties")
@@ -50,7 +52,7 @@ internal object Forge1192GradlePins : Pass {
             outputs[file] = out.toString()
         }
 
-        val g = build.readText()
+        val g = Forge1192HistoricalBuildDispatch.preview(build,prior)
         val fg = plugin.findAll(g).toList().singleOrNull() ?: return fail("Ambiguous ForgeGradle plugin pin")
         val literal = requireNotNull(fg.groups[3])
         if (literal.value !in setOf("[6.0,6.2)", targetPlugin)) return fail("Unreviewed ForgeGradle plugin pin")
@@ -60,7 +62,7 @@ internal object Forge1192GradlePins : Pass {
         plan(build, g, listOf(Triple(literal.range, targetPlugin, "gradle-plugin")) +
             old.map { Triple(it.range, "", "gradle-legacy-classpath") })
 
-        val p = props.readText()
+        val p = Forge1192HistoricalBuildDispatch.preview(props,prior)
         val edits = mutableListOf<Triple<IntRange, String, String>>()
         for ((key, pair) in policy) {
             val lines = Regex("""(?m)^\s*${Regex.escape(key)}(?:[ \t]*[=:]|[ \t]+|\r?$)""").findAll(p).toList()
@@ -69,7 +71,8 @@ internal object Forge1192GradlePins : Pass {
             val v = value.singleOrNull()?.groups?.get(1) ?: continue
             if (v.value != pair.first && v.value != pair.second) return fail("Unreviewed ${key} dependency pin")
             val hasUse = when (key) {
-                "jei_version" -> g.contains("mezz.jei:jei-\${mcversion}-") && g.contains("\${jei_version}")
+                "jei_version" -> g.contains("mezz.jei:jei-\${mcversion}-") && g.contains("\${jei_version}") ||
+                    v.value == pair.second && JeiGradleSourceRoles.isExactTarget(g,p)
                 else -> g.contains("vazkii.botania") && g.contains("\${project.botania}")
             }
             if (!hasUse) return fail("The audited ${key} coordinate consumers were not found")

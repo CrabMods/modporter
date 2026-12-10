@@ -10,6 +10,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
     override val id = "forge1201-forge1192"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> = listOf(
+        Forge1192HistoricalBuildDispatch,
         Forge1192VersionProperties,
         Forge1192Metadata,
         Forge1192CreativeTabMembership,
@@ -19,6 +20,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192DataProviders,
         Forge1192EntityLevelAccess,
         Forge1192ParticleSpriteProviders,
-        Forge1192BlockPosContaining
+        Forge1192BlockPosContaining,
+        Forge1192SharedEffectResources
     )
 }
