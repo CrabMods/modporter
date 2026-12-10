@@ -82,6 +82,8 @@ internal class Forge1122NbtCompoundPass(
                 val authored = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet()
                 val unresolved = mutableListOf<ClassOrInterfaceType>()
                 val typeEdits = unit.findAll(ClassOrInterfaceType::class.java).mapNotNull { type ->
+                    // Java has no type-import aliases. Other terminal names cannot bind either native owner.
+                    if (type.nameAsString !in nativeCompoundSimpleNames) return@mapNotNull null
                     val from = runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull()
                     if (from == null) {
                         if (type.nameWithScope in types || (!type.scope.isPresent && type.nameAsString in importedSimple)) unresolved += type
@@ -140,5 +142,6 @@ internal class Forge1122NbtCompoundPass(
             NbtCompoundCalls.OWNER to "net.minecraft.nbt.CompoundNBT",
             "net.minecraft.nbt.NBTBase" to "net.minecraft.nbt.INBT",
         )
+        private val nativeCompoundSimpleNames = types.keys.map { it.substringAfterLast('.') }.toSet()
     }
 }
