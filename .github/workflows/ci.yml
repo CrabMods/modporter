@@ -65,8 +65,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Prepare verified build dependencies
-        uses: CrabMods/modporter-dependencies@bcdaa7978f213ddfe5069525cd56d7b434a711bd
+        uses: CrabMods/modporter-dependencies@c7baec8cf2e958f923afd045641d7eb7c86a09f5
         with:
+          pipeline: neoforge-1.21.1-to-26.1.2
           wrapper: gradle/wrapper/gradle-wrapper.properties
           central: ${{ inputs.use-central-mirror && 'google' || 'auto' }}
 
