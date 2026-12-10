@@ -51,6 +51,36 @@ class NeoBackportDeveloperTest {
         Files.list(root).use { assertTrue(it.noneMatch { p -> p.fileName.toString().startsWith(".modporter-backport-development-") }) }
     }
 
+    @Test fun `plain pack documentation stays inert but no other extension can pass`() {
+        createSource()
+        val path = source.resolve("src/main/resources/pack.mcmeta")
+        val layout = """"description":"example","min_format":[84,0],"max_format":[101,1]"""
+        for ((extra, issue) in listOf(
+            """"_comment":"keep the author's note",""" to null,
+            """"_comment":{},""" to "simple pack documentation",
+            """"_comment":false,""" to "simple pack documentation",
+            """"_comment":"one","_comment":"two",""" to "duplicate JSON member",
+            """"extra":"not documentation",""" to "unknown native pack metadata shape"
+        )) {
+            val raw = """{"pack":{${extra}${layout}}}"""
+            Files.writeString(path, raw)
+            val (message, failure) = runCli(arguments() + listOf("--dry-run", "--developer-backport"))
+            if (issue == null) {
+                assertEquals(null, failure, message)
+                assertTrue("SOURCE_PREVIEW_NOT_BUILT" in message, message)
+                assertTrue("backport-standard-pack-envelope" in message, message)
+                val translated = NeoBackportRecipeIngredients.packMetadata(raw, 84, 0, 101, 1, 34, 48)
+                val parsed = com.google.gson.JsonParser.parseString(translated).asJsonObject.getAsJsonObject("pack")
+                assertEquals("keep the author's note", parsed.get("_comment").asString)
+            } else {
+                assertTrue(failure != null, message)
+                assertTrue("SOURCE_BLOCKED_NOT_BUILT" in message && issue in message, message)
+            }
+            assertFalse(Files.exists(candidate))
+            assertEquals(raw, Files.readString(path))
+        }
+    }
+
     private fun runCli(args: List<String>): Pair<String, UsageError?> {
         val original = System.out
         val captured = ByteArrayOutputStream()

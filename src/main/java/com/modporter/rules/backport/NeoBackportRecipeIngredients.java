@@ -209,7 +209,12 @@ final class NeoBackportRecipeIngredients {
         var root = readObject(before, "pack metadata");
         require(root.keySet().equals(Set.of("pack")), "pack filters, overlays or other ownership need a dedicated proof");
         var pack = obj(root.get("pack"), "pack");
-        require(pack.keySet().equals(Set.of("description", "min_format", "max_format")), "unknown native pack metadata shape");
+        var keys = pack.keySet();
+        require(keys.equals(Set.of("description", "min_format", "max_format")) ||
+            keys.equals(Set.of("description", "min_format", "max_format", "_comment")), "unknown native pack metadata shape");
+        // NeoForge 1.21.1's mod-pack codec reads only description, pack_format and supported_formats.
+        // Retain a literal authored documentation field exactly as a decoded string; no other extension is admitted.
+        if (keys.contains("_comment")) text(pack.get("_comment"), "simple pack documentation");
         text(pack.get("description"), "simple pack description");
         require(formatMatches(pack.get("min_format"), sourceResources, sourceResourcesMinor) &&
             formatMatches(pack.get("max_format"), sourceData, sourceDataMinor), "pack format does not bind source platform");
