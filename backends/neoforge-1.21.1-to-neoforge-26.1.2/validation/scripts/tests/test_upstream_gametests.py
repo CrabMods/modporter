@@ -164,6 +164,30 @@ class UpstreamGameTestEnumerationTests(unittest.TestCase):
         self.assertTrue(result['refused'], result)
         self.assertIn('overflows int', ' '.join(result['reasons']))
 
+    def test_java_decimal_literals_with_underscores_preserve_exact_test_inventory(self):
+        for expression in ('24_000', '24__000', '(24_0_00)', '2 * 12_000'):
+            with self.subTest(expression=expression):
+                authored = TESTS.replace('timeoutTicks = 40', f'timeoutTicks = {expression}')
+                result = self.enumerate(self.base(authored))
+                self.assertFalse(result['refused'], result['reasons'])
+                self.assertEqual([(t['id'], t['required'], t['timeoutTicks']) for t in result['tests']], [
+                    ('example:asserts', True, 100),
+                    ('example:examplegametests.prefixed', True, 100),
+                    ('example:light', False, 2000),
+                    ('example:places_thing', True, 24000),
+                ])
+                self.assertEqual([t['id'] for t in result['manualOnlyTests']], ['example:runs'])
+
+    def test_separator_tokens_outside_decimal_grammar_fail_closed(self):
+        for expression in ('_24_000', '24_000_', '24_000_L', '24_ 000', '24_.0',
+                           '0_24000', '02_4000', '0x24_000', '２４_０００'):
+            with self.subTest(expression=expression):
+                authored = TESTS.replace('timeoutTicks = 40', f'timeoutTicks = {expression}')
+                result = self.enumerate(self.base(authored))
+                self.assertTrue(result['refused'], result)
+                self.assertNotIn('example:places_thing', [t['id'] for t in result['tests']])
+                self.assertIn('constant', ' '.join(result['reasons']))
+
     def test_runtime_computed_or_unbound_tests_are_refused(self):
         variants = {
             'generator': TESTS.replace('private ExampleGameTests() {}',

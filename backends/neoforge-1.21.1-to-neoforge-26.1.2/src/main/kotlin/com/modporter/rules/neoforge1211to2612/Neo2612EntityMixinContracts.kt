@@ -29,15 +29,18 @@ import java.util.IdentityHashMap
  */
 internal class Neo2612EntityMixinContracts(
     private val project: Path,
-    units: List<CompilationUnit>,
+    private val units: List<CompilationUnit>,
     private val mixins: Neo2612GeneratedMixins,
-    private val skipSkyhook: Boolean = false
+    private val skipSkyhook: Boolean = false,
+    internal val avatarModelFlow: Neo2612AvatarModelFlow? = null
 ) {
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private val notes = linkedSetOf<ReportNote>()
     private var fluidUsed = false
     private var baseTickLavaUsed = false
     private var setupAnimUsed = false
+    private var playerJumpPlanned = false
+    private val jumpHelpers = linkedMapOf<Path, String>()
 
     private val supportOwner by lazy { Neo2612ModMetadata.supportOwner(project) }
     private val modId by lazy { Neo2612ModMetadata.modIdOrNull(project) ?: supportOwner }
@@ -89,6 +92,19 @@ internal class Neo2612EntityMixinContracts(
         (values(member(annotation, "method")) + values(member(annotation, "value")))
             .mapNotNull { (it as? StringLiteralExpr)?.asString() }
 
+    /** Normalize only a selector owned by the observed vanilla target; another explicit owner stays foreign. */
+    private fun memberSelector(owner: String, selector: String): String =
+        selector.removePrefix("L${owner.replace('.', '/')};")
+
+    /** The bridge passes the same CallbackInfo to the original method; its injection options must survive. */
+    private fun retainedInjectionOptions(annotation: AnnotationExpr, where: String): String {
+        val pairs = (annotation as? NormalAnnotationExpr)?.pairs.orEmpty()
+        require(pairs.all { it.nameAsString in setOf(
+            "method", "value", "at", "cancellable", "require", "expect", "allow", "remap", "id", "order"
+        ) }) { "@Inject $where has options that require separate target transport" }
+        return pairs.filterNot { it.nameAsString in setOf("method", "value", "at") }.joinToString("") { ", $it" }
+    }
+
     private fun isUnqualifiedThis(expression: Expression): Boolean = expression is ThisExpr && expression.typeName.isEmpty
 
     init {
@@ -106,6 +122,12 @@ internal class Neo2612EntityMixinContracts(
                 if (HUMANOID_MODEL in targets) planHumanoidSetupAnim(unit, type, avatarState = false)
                 if (PLAYER_MODEL in targets) planHumanoidSetupAnim(unit, type, avatarState = true)
                 if (PLAYER_RENDERER in targets) planPlayerSetupRotations(unit, type)
+                if (LIVING_ENTITY_RENDERER in targets) planLivingNameVisibility(unit, type, mixin)
+                if (PLAYER in targets) planPlayerJump(unit, type)
+                if (PLAYER in targets) Neo2612PlayerAttackSprint().plan(unit, type, mixin)?.let { plan ->
+                    add(unit, plan.apply)
+                    notes += plan.note
+                }
             }
             if (!baseTickLavaUsed && overridesEntityLavaHurt(unit)) {
                 baseTickLavaUsed = true
@@ -339,16 +361,22 @@ internal class Neo2612EntityMixinContracts(
 
     private fun planHumanoidSetupAnim(unit: CompilationUnit, type: ClassOrInterfaceDeclaration, avatarState: Boolean = false) {
         if (skipSkyhook && isSkyhookHumanoidMixin(type)) return
+        val owner = if (avatarState) PLAYER_MODEL else HUMANOID_MODEL
+        val legacyDescriptor = Regex("""setupAnim\(L[^;]+;FFFFF\)V""")
+        fun sourceHook(selector: String): Boolean {
+            val normalized = memberSelector(owner, selector)
+            return normalized == "setupAnim" || normalized == "setupAnim*" || legacyDescriptor.matches(normalized)
+        }
 
         val matches = mutableListOf<Triple<MethodDeclaration, AnnotationExpr, String>>()
         for (method in type.methods) {
             for (annotation in method.annotations) {
                 if (qualified(annotation) != INJECT) continue
                 val targets = injectTargets(annotation)
-                if (targets.none { target ->
-                        target == "setupAnim" || target == "setupAnim*" || Regex("""setupAnim\(L[^;]+;FFFFF\)V""").matches(target)
-                    }) continue
+                if (targets.none(::sourceHook)) continue
                 val where = "${type.nameAsString}#${method.nameAsString}"
+                require(targets.all(::sourceHook)) { "@Inject $where mixes setupAnim with another target" }
+                retainedInjectionOptions(annotation, where)
                 val point = atPoint(annotation, where)
                 val paramTypes = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() }
                 require(!method.isStatic && method.type.isVoidType && method.body.isPresent &&
@@ -380,6 +408,11 @@ internal class Neo2612EntityMixinContracts(
         }
         if (matches.isEmpty()) return
 
+        if (avatarState) {
+            planRemovedPlayerModelEar(unit, type)
+            val head = matches.filter { it.third == "HEAD" }
+            if (head.size == 1) avatarModelFlow?.bind(unit, type, head.single().first)
+        }
         require(supportOwner != null && modId != null) {
             "HumanoidModel#setupAnim mixin transport needs a mod id and support package: ${type.nameAsString}"
         }
@@ -398,7 +431,12 @@ internal class Neo2612EntityMixinContracts(
                 else "net.minecraft.client.renderer.entity.state.HumanoidRenderState"
             val targetStateDesc = if (avatarState) "Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;"
                 else "Lnet/minecraft/client/renderer/entity/state/HumanoidRenderState;"
+            val options = retainedInjectionOptions(annotation, where)
+            val takesFrame = avatarState && avatarModelFlow?.takesState(method) == true
+            val frameArgument = if (takesFrame) ", modporterState" else ""
             add(unit) {
+                if (takesFrame) method.addParameter(
+                    StaticJavaParser.parseType(Neo2612AvatarModelFlow.AVATAR_STATE), Neo2612AvatarModelFlow.STATE_NAME)
                 if (avatarState) {
                     type.annotations.firstOrNull {
                         it.nameAsString.substringAfterLast('.') == "Mixin" && qualified(it) == MIXIN
@@ -425,7 +463,7 @@ internal class Neo2612EntityMixinContracts(
                 type.addMember(StaticJavaParser.parseBodyDeclaration(
                     "@org.spongepowered.asm.mixin.injection.Inject(" +
                         "method = \"setupAnim($targetStateDesc)V\", " +
-                        "at = @org.spongepowered.asm.mixin.injection.At(\"$point\"))" +
+                        "at = @org.spongepowered.asm.mixin.injection.At(\"$point\")$options)" +
                         "private void $bridgeName(" +
                         "$targetStateType modporterState, " +
                         "org.spongepowered.asm.mixin.injection.callback.CallbackInfo modporterCi) { " +
@@ -433,10 +471,55 @@ internal class Neo2612EntityMixinContracts(
                         "if (!(modporterLiving instanceof $rawEntityType)) return; " +
                         "this.${method.nameAsString}(($castEntityType) modporterLiving, " +
                         "modporterState.walkAnimationPos, modporterState.walkAnimationSpeed, " +
-                        "modporterState.ageInTicks, modporterState.yRot, modporterState.xRot, modporterCi); }"
+                        "modporterState.ageInTicks, modporterState.yRot, modporterState.xRot, modporterCi$frameArgument); }"
                 ))
             }
         }
+    }
+
+    /** The old vanilla model declared a private ear part; the native 26.1.2 player-model hierarchy has no such slot. */
+    private fun planRemovedPlayerModelEar(unit: CompilationUnit, type: ClassOrInterfaceDeclaration) {
+        val candidates = type.fields.filter { field ->
+            field.variables.any { it.nameAsString == "ear" } && field.annotations.any { qualified(it) == SHADOW }
+        }
+        if (candidates.isEmpty()) return
+
+        val where = type.fullyQualifiedName.orElse(type.nameAsString)
+        val targetHierarchy = Neo2612AccessTransformers.targetHierarchy(TARGET_PLAYER_MODEL)
+        // If the pinned SDK provides the slot, this rule must not drop it.
+        if (targetHierarchy.any { Neo2612AccessTransformers.targetMembers('F', it, "ear").isNotEmpty() }) return
+        val field = candidates.singleOrNull()
+        require(field != null && field.variables.size == 1 && field.variables.single().initializer.isEmpty &&
+            field.isPrivate && !field.isStatic && field.annotations.size == 2 &&
+            field.annotations.all { it.isMarkerAnnotationExpr } &&
+            field.annotations.map(::qualified).toSet() == setOf(SHADOW, FINAL_MIXIN) &&
+            runCatching { field.elementType.resolve().describe() }.getOrNull() == MODEL_PART &&
+            unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { sourceType ->
+                sourceType.nameAsString == "PlayerModel" && runCatching {
+                    val owner = sourceType.resolve().asReferenceType().typeDeclaration.orElseThrow()
+                    owner.qualifiedName == PLAYER_MODEL && owner.allFields.any {
+                        it.name == "ear" && it.declaringType().qualifiedName == PLAYER_MODEL &&
+                            !it.isStatic && it.type.describe() == MODEL_PART
+                    }
+                }.getOrDefault(false)
+            }) {
+            "Cannot discard unfamiliar @Shadow $where#ear without a 26.1.2 player-model slot"
+        }
+        // Fail closed on even an ambiguous identifier or reflection string anywhere in the project's Java.
+        val earWord = Regex("""(?<![\p{javaJavaIdentifierPart}])ear(?![\p{javaJavaIdentifierPart}])""")
+        require(units.none { source ->
+            source.findAll(NameExpr::class.java).any { it.nameAsString == "ear" } ||
+                source.findAll(FieldAccessExpr::class.java).any { it.nameAsString == "ear" } ||
+                source.findAll(StringLiteralExpr::class.java).any { earWord.containsMatchIn(it.asString()) } ||
+                source.imports.any { it.isStatic && it.nameAsString.endsWith(".ear") } ||
+                source.findAll(MethodCallExpr::class.java).any { it.nameAsString in FIELD_REFLECTION_METHODS } ||
+                source.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java)
+                    .any { it.identifier in FIELD_REFLECTION_METHODS }
+        }) { "Cannot discard referenced @Shadow $where#ear without a 26.1.2 player-model slot" }
+
+        notes += ReportNote("Unused player model ear shadow retired",
+            "$where#ear names no field in the 26.1.2 player-model hierarchy and has no project Java references.")
+        add(unit) { field.remove() }
     }
 
     private fun planPlayerSetupRotations(unit: CompilationUnit, type: ClassOrInterfaceDeclaration) {
@@ -448,17 +531,21 @@ internal class Neo2612EntityMixinContracts(
             }
         }
         if (hasHandInjectors) return
+        val legacyDescriptor = Regex("""setupRotations\(L[^;]+;Lcom/mojang/blaze3d/vertex/PoseStack;FFF+F?\)V""")
+        fun sourceHook(selector: String): Boolean {
+            val normalized = memberSelector(PLAYER_RENDERER, selector)
+            return normalized == "setupRotations" || normalized == "setupRotations*" || legacyDescriptor.matches(normalized)
+        }
 
         val matches = mutableListOf<Triple<MethodDeclaration, AnnotationExpr, String>>()
         for (method in type.methods) {
             for (annotation in method.annotations) {
                 if (qualified(annotation) != INJECT) continue
                 val targets = injectTargets(annotation)
-                if (targets.none { t ->
-                        t == "setupRotations" || t == "setupRotations*" || Regex("""setupRotations\(L[^;]+;Lcom/mojang/blaze3d/vertex/PoseStack;FFF+F?\)V""").matches(t)
-                    }
-                ) continue
+                if (targets.none(::sourceHook)) continue
                 val where = "${type.nameAsString}#${method.nameAsString}"
+                require(targets.all(::sourceHook)) { "@Inject $where mixes setupRotations with another target" }
+                retainedInjectionOptions(annotation, where)
                 val point = atPoint(annotation, where)
                 val paramTypes = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() }
                 val validArity6 = method.parameters.size == 6 &&
@@ -485,15 +572,43 @@ internal class Neo2612EntityMixinContracts(
         if (matches.isEmpty()) return
 
         val whereType = type.fullyQualifiedName.orElse(type.nameAsString)
+        val framePartialTick = Neo2612AccessTransformers.targetHierarchy(AVATAR_RENDER_STATE)
+            .flatMap { owner -> Neo2612AccessTransformers.targetMembers('F', owner, "partialTick").map { owner to it } }
+            .singleOrNull()
+        require(framePartialTick != null && framePartialTick.first == ENTITY_RENDER_STATE &&
+            framePartialTick.second.let { it.descriptor == "F" && it.access == "public" }) {
+            "@Inject $whereType#setupRotations requires the 26.1.2 public float EntityRenderState.partialTick"
+        }
         require(supportOwner != null && modId != null) {
             "PlayerRenderer#setupRotations mixin transport needs a mod id and support package: $whereType"
         }
         setupAnimUsed = true
         val helperExpr = setupAnimHelper
+        val mixinAnnotation = type.annotations.single { qualified(it) == MIXIN }
+        val sourceTarget = values(member(mixinAnnotation, "value")).singleOrNull() as? ClassExpr
+        require(sourceTarget != null && runCatching { sourceTarget.type.resolve().describe() }.getOrNull() == PLAYER_RENDERER &&
+            values(member(mixinAnnotation, "targets")).isEmpty()) {
+            "$whereType#setupRotations needs one literal source PlayerRenderer mixin target"
+        }
+        val retargeted = mixinAnnotation.clone()
+        val targetLiteral = values(member(retargeted, "value")).single() as ClassExpr
+        targetLiteral.setType(StaticJavaParser.parseClassOrInterfaceType(AVATAR_RENDERER))
+        val printedTarget = retargeted.toString()
         val methodUsesSuper = type.methods.any { m -> m.findAll(com.github.javaparser.ast.expr.SuperExpr::class.java).isNotEmpty() }
         val dropExtendsAndCtor = !methodUsesSuper &&
             type.extendedTypes.any { it.nameAsString == "LivingEntityRenderer" } &&
             type.constructors.all { c -> c.body.statements.all { it is com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt } }
+
+        add(unit) {
+            // A change within the class literal does not update the 3.28.2 lexical printer; replace the full annotation.
+            check(mixinAnnotation.replace(StaticJavaParser.parseAnnotation(printedTarget))) {
+                "Cannot reprint the validated AvatarRenderer mixin target: $whereType"
+            }
+            if (dropExtendsAndCtor) {
+                type.constructors.toList().forEach { it.remove() }
+                type.extendedTypes.removeIf { it.nameAsString == "LivingEntityRenderer" }
+            }
+        }
 
         for ((method, annotation, point) in matches) {
             val where = "${type.nameAsString}#${method.nameAsString}"
@@ -504,20 +619,8 @@ internal class Neo2612EntityMixinContracts(
                 "PlayerRenderer setupRotations retargeted",
                 "$where: 1.21.1 PlayerRenderer#setupRotations migrates to AvatarRenderer#setupRotations(AvatarRenderState, PoseStack, float, float)V."
             )
+            val options = retainedInjectionOptions(annotation, where)
             add(unit) {
-                if (dropExtendsAndCtor) {
-                    type.constructors.toList().forEach { it.remove() }
-                    type.extendedTypes.removeIf { it.nameAsString == "LivingEntityRenderer" }
-                }
-                type.annotations.firstOrNull {
-                    it.nameAsString.substringAfterLast('.') == "Mixin" && qualified(it) == MIXIN
-                }?.let { mixinAnn ->
-                    values(member(mixinAnn, "value")).filterIsInstance<ClassExpr>().forEach { cls ->
-                        if (cls.type.asString().substringAfterLast('.') == "PlayerRenderer") {
-                            cls.setType(StaticJavaParser.parseClassOrInterfaceType(AVATAR_RENDERER))
-                        }
-                    }
-                }
                 annotation.remove()
                 method.addMarkerAnnotation("org.spongepowered.asm.mixin.Unique")
                 val bridgeName = freshMethodName(type, "modporter\$setupRotations_${method.nameAsString}")
@@ -525,7 +628,7 @@ internal class Neo2612EntityMixinContracts(
                 type.addMember(StaticJavaParser.parseBodyDeclaration(
                     "@org.spongepowered.asm.mixin.injection.Inject(" +
                         "method = \"setupRotations(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;FF)V\", " +
-                        "at = @org.spongepowered.asm.mixin.injection.At(\"$point\"))" +
+                        "at = @org.spongepowered.asm.mixin.injection.At(\"$point\")$options)" +
                         "private void $bridgeName(" +
                         "$AVATAR_RENDER_STATE modporterState, " +
                         "$POSE_STACK modporterPose, " +
@@ -535,7 +638,7 @@ internal class Neo2612EntityMixinContracts(
                         "net.minecraft.world.entity.LivingEntity modporterLiving = modporterState.getRenderData($helperExpr.ENTITY_KEY); " +
                         "if (!(modporterLiving instanceof $rawEntityType)) return; " +
                         "this.${method.nameAsString}(($castEntityType) modporterLiving, modporterPose, modporterState.ageInTicks, modporterBodyRot, " +
-                        "net.minecraft.client.Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false)$scaleArg, modporterCi); }"
+                        "modporterState.partialTick$scaleArg, modporterCi); }"
                 ))
                 unit.imports.removeIf { imp ->
                     !imp.isStatic && imp.nameAsString in setOf(
@@ -550,6 +653,282 @@ internal class Neo2612EntityMixinContracts(
         }
     }
 
+    /** A default-priority, deny-only source hook independent of its legacy renderer receiver. */
+    private fun planLivingNameVisibility(unit: CompilationUnit, type: ClassOrInterfaceDeclaration, mixin: AnnotationExpr) {
+        val sourceDesc = "shouldShowName(Lnet/minecraft/world/entity/LivingEntity;)Z"
+        val candidates = type.methods.flatMap { method -> method.annotations.filter { annotation ->
+            qualified(annotation) == INJECT && injectTargets(annotation).map { memberSelector(LIVING_ENTITY_RENDERER, it) }
+                .any { it in setOf("shouldShowName", "shouldShowName*", sourceDesc) }
+        }.map { method to it } }
+        if (candidates.isEmpty()) return
+        val fqn = type.fullyQualifiedName.orElseThrow()
+        fun demand(ok: Boolean, message: String) = require(ok) { "$fqn#shouldShowName: $message" }
+        demand(type.isPublic && type.isAbstract && !type.isInterface && candidates.size == 1 &&
+            unit.types.singleOrNull() === type && type.annotations.singleOrNull() === mixin &&
+            type.methods.size == 1 && type.constructors.size == 1 && type.members.size == 2,
+            "the old mixin has other responsibilities")
+        val sourceOwner = (values(member(mixin, "value")).singleOrNull() as? ClassExpr)?.type
+        demand(runCatching { sourceOwner?.resolve()?.describe() }.getOrNull() == LIVING_ENTITY_RENDERER &&
+            values(member(mixin, "targets")).isEmpty() &&
+            ((mixin as? NormalAnnotationExpr)?.pairs?.all { it.nameAsString == "value" } ?: true),
+            "the source must target a single default-priority LivingEntityRenderer")
+        val ctor = type.constructors.single()
+        val ctx = ctor.parameters.singleOrNull()
+        val forwarding = ctor.body.statements.singleOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+        val argument = forwarding?.arguments?.singleOrNull() as? NameExpr
+        demand(type.extendedTypes.singleOrNull()?.nameAsString == "EntityRenderer" &&
+            type.implementedTypes.singleOrNull()?.nameAsString == "RenderLayerParent" &&
+            ctx?.type?.asString() == "EntityRendererProvider.Context" && forwarding != null && !forwarding.isThis &&
+            argument != null && runCatching { argument.resolve().toAst().orElse(null) === ctx }.getOrDefault(false) &&
+            ctor.annotations.isEmpty() && ctor.thrownExceptions.isEmpty(), "constructor is not a pure legacy renderer forwarding shell")
+        val (original, inject) = candidates.single()
+        val options = (inject as? NormalAnnotationExpr)?.pairs.orEmpty()
+        demand(original.annotations.singleOrNull() === inject && original.parameters.size == 2 && !original.isStatic &&
+            original.type.isVoidType && original.body.isPresent && original.thrownExceptions.isEmpty() &&
+            original.typeParameters.isEmpty() && original.parameters.all { it.annotations.isEmpty() && !it.isVarArgs } &&
+            options.map { it.nameAsString }.toSet() == setOf("method", "at", "cancellable") &&
+            (member(inject, "cancellable") as? com.github.javaparser.ast.expr.BooleanLiteralExpr)?.value == true &&
+            injectTargets(inject).map { memberSelector(LIVING_ENTITY_RENDERER, it) }.singleOrNull() == sourceDesc &&
+            atPoint(inject, fqn) == "HEAD", "only the exact, default cancellable HEAD is supported")
+        val entity = original.getParameter(0)
+        val callback = original.getParameter(1)
+        val entityType = runCatching { entity.type.resolve().erasure().describe() }.getOrNull()
+        val callbackType = runCatching { callback.type.resolve().describe() }.getOrNull()
+        demand(entityType == LIVING_ENTITY && callbackType == "$CALLBACK_INFO_RETURNABLE<java.lang.Boolean>",
+            "source callback signature does not bind LivingEntity and CallbackInfoReturnable<Boolean>")
+        val body = original.body.orElseThrow()
+        demand(body.findAll(ThisExpr::class.java).isEmpty() &&
+            body.findAll(com.github.javaparser.ast.expr.SuperExpr::class.java).isEmpty() &&
+            body.findAll(com.github.javaparser.ast.expr.LambdaExpr::class.java).isEmpty() &&
+            body.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).isEmpty() &&
+            body.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).isEmpty() &&
+            body.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
+                .none { bound -> type.typeParameters.any { it.nameAsString == bound.nameAsString } } &&
+            body.findAll(MethodCallExpr::class.java).all { it.scope.isPresent },
+            "the veto body depends on a receiver, captures, or erased generic")
+        val locals = body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).map { it.nameAsString }.toSet()
+        demand(body.findAll(NameExpr::class.java).all { name ->
+            if (name.nameAsString in locals || name.nameAsString in setOf(entity.nameAsString, callback.nameAsString)) {
+                val declaration = runCatching { name.resolve().toAst().orElse(null) }.getOrNull()
+                declaration === entity || declaration === callback ||
+                    declaration is com.github.javaparser.ast.expr.VariableDeclarationExpr && body.isAncestorOf(declaration)
+            } else {
+                val call = name.parentNode.orElse(null) as? MethodCallExpr
+                val import = unit.imports.singleOrNull { imp ->
+                    !imp.isStatic && !imp.isAsterisk && imp.nameAsString.substringAfterLast('.') == name.nameAsString
+                }
+                import != null && call != null && call.scope.orElse(null) === name && runCatching {
+                    val method = call.resolve()
+                    method.isStatic && method.declaringType().qualifiedName == import.nameAsString
+                }.getOrDefault(false)
+            }
+        }, "the veto would read a legacy instance member or an unbound receiver")
+        val callbackUses = body.findAll(NameExpr::class.java).filter { it.nameAsString == callback.nameAsString }
+        demand(callbackUses.isNotEmpty() && callbackUses.all { use ->
+            val call = use.parentNode.orElse(null) as? MethodCallExpr
+            val literal = call?.arguments?.singleOrNull() as? com.github.javaparser.ast.expr.BooleanLiteralExpr
+            call != null && call.scope.orElse(null) === use && call.nameAsString == "setReturnValue" &&
+                literal?.value == false && runCatching { use.resolve().toAst().orElse(null) === callback }.getOrDefault(false)
+        }, "the callback may only set the literal false and cannot escape")
+        val simpleName = type.nameAsString
+        demand(units.none { candidate ->
+            candidate.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { it.nameAsString == simpleName } ||
+                candidate.findAll(NameExpr::class.java).any { it.nameAsString == simpleName } ||
+                candidate.findAll(StringLiteralExpr::class.java).any { it.asString() in setOf(fqn, simpleName) } ||
+                candidate.imports.any { it.nameAsString == fqn || it.nameAsString.startsWith("$fqn.") }
+        }, "the former mixin has an outside source reference")
+        fun bound(owner: String, argument: String) = Neo2612AccessTransformers.targetMembers('M', owner, "shouldShowName")
+            .any { it.descriptor == "(L${argument.replace('.', '/')};D)Z" && it.access == "protected" }
+        demand(bound(LIVING_ENTITY_RENDERER, LIVING_ENTITY) && bound(AVATAR_RENDERER, AVATAR),
+            "exact target renderer signatures could not be verified")
+        demand(mixins.retireMainRegistration(project, fqn), "the old mixin is not registered in the main project")
+
+        val helper = "$fqn.${original.nameAsString}"
+        fun addBridge(owner: String, bridge: String, argument: String, sourceSha: String, inner: Boolean) {
+            val guard = if (inner) "if ((Object) this instanceof $AVATAR_RENDERER<?>) return;" else ""
+            val target = "shouldShowName(L${argument.replace('.', '/')};D)Z"
+            val source = """
+                package @PACKAGE@;
+
+                @org.spongepowered.asm.mixin.Mixin($owner.class)
+                public abstract class $bridge {
+                    @org.spongepowered.asm.mixin.injection.Inject(method = "$target",
+                        at = @org.spongepowered.asm.mixin.injection.At("HEAD"), cancellable = true, require = 1)
+                    private void modporter${'$'}vetoName($argument entity, double distance,
+                        $CALLBACK_INFO_RETURNABLE<Boolean> callback) {
+                        $guard
+                        $helper(entity, callback);
+                    }
+                }
+            """.trimIndent()
+            mixins.register(project, Neo2612GeneratedMixins.Mixin(bridge, source, owner, owner.replace('.', '/') + ".java",
+                sourceSha, Neo2612GeneratedMixins.Side.CLIENT, family = "legacy LivingEntityRenderer nameplate veto"))
+        }
+        addBridge(LIVING_ENTITY_RENDERER, "LegacyLivingNameVisibilityMixin", LIVING_ENTITY, LIVING_ENTITY_RENDERER_SHA256, true)
+        addBridge(AVATAR_RENDERER, "LegacyAvatarNameVisibilityMixin", AVATAR, AVATAR_RENDERER_SHA256, false)
+        notes += ReportNote("Living renderer nameplate veto retargeted",
+            "$fqn: original literal-false veto runs once at the avatar or non-avatar living name decision. " +
+                "An explicit NeoForge CanRender value still bypasses the decision.")
+        add(unit) {
+            check(mixin.remove())
+            check(inject.remove())
+            check(ctor.remove())
+            type.extendedTypes.clear()
+            type.implementedTypes.clear()
+            type.typeParameters.clear()
+            type.setModifiers(com.github.javaparser.ast.Modifier.Keyword.PUBLIC, com.github.javaparser.ast.Modifier.Keyword.FINAL)
+            original.setModifiers(com.github.javaparser.ast.Modifier.Keyword.PUBLIC, com.github.javaparser.ast.Modifier.Keyword.STATIC)
+            entity.setType(StaticJavaParser.parseType(LIVING_ENTITY))
+            type.addMember(StaticJavaParser.parseBodyDeclaration("private $simpleName() {}"))
+            val retiredImports = setOf(MIXIN, INJECT, "org.spongepowered.asm.mixin.injection.At", LIVING_ENTITY_RENDERER,
+                "net.minecraft.client.renderer.entity.EntityRenderer", "net.minecraft.client.renderer.entity.EntityRendererProvider",
+                "net.minecraft.client.renderer.entity.RenderLayerParent", "net.minecraft.client.model.EntityModel", LIVING_ENTITY)
+            unit.imports.removeIf { imp ->
+                !imp.isStatic && imp.nameAsString in retiredImports &&
+                    unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
+                        .none { it.nameAsString == imp.nameAsString.substringAfterLast('.') && it.scope.isEmpty }
+            }
+        }
+    }
+
+    /**
+     * 1.21.1 Player#jumpFromGround called LivingEntity then awarded the jump statistic and exhausted food.
+     * In .126 the equivalent outer work belongs to ServerPlayer; all other Player receivers enter LivingEntity.
+     * Thus a cancellation must happen before the new outer server method and only once on either route.
+     */
+    private fun planPlayerJump(unit: CompilationUnit, type: ClassOrInterfaceDeclaration) {
+        fun legacyJump(s: String) = memberSelector(PLAYER, s) in setOf("jumpFromGround", "jumpFromGround()V")
+        val hooks = type.methods.flatMap { method ->
+            method.annotations.filter { qualified(it) == INJECT && injectTargets(it).any(::legacyJump) }.map { method to it }
+        }
+        if (hooks.isEmpty()) return
+        val fqn = type.fullyQualifiedName.orElseThrow()
+        fun demand(ok: Boolean, why: String) = require(ok) { "$fqn#jumpFromGround: $why" }
+        demand(hooks.size == 1 && unit.types.singleOrNull() === type && type.isPublic && type.isAbstract &&
+            type.annotations.size == 1 && type.fields.isEmpty() && type.extendedTypes.size == 1 &&
+            type.implementedTypes.isEmpty() && type.typeParameters.isEmpty(), "expected a single unrelated-hook-compatible Player mixin")
+        val mixin = type.annotations.single()
+        val target = (values(member(mixin, "value")).singleOrNull() as? ClassExpr)?.type
+        demand(qualified(mixin) == MIXIN && runCatching { target?.resolve()?.describe() }.getOrNull() == PLAYER &&
+            values(member(mixin, "targets")).isEmpty() && ((mixin as? NormalAnnotationExpr)?.pairs?.all { it.nameAsString == "value" } ?: true),
+            "mixed or overridden-priority mixin targets need separate transport")
+        // Keep the original Player mixin and its other handlers. Update only its constructor shell.
+        val superType = type.extendedTypes.single()
+        val ctor = type.constructors.singleOrNull()
+        val forward = ctor?.body?.statements?.singleOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+        demand(runCatching { superType.resolve().describe() }.getOrNull() == LIVING_ENTITY &&
+            ctor != null && ctor.parameters.size == 2 && forward != null && !forward.isThis &&
+            forward.arguments.size == 2 && forward.arguments.zip(ctor.parameters).all { (arg, param) ->
+                arg is NameExpr && runCatching { arg.resolve().toAst().orElse(null) === param }.getOrDefault(false)
+            } && type.findAll(com.github.javaparser.ast.expr.SuperExpr::class.java).isEmpty(),
+            "legacy superclass needs more than a pure constructor rebind")
+        val modelConstructor = "(Lnet/minecraft/world/entity/EntityType;Lnet/minecraft/world/level/Level;)V"
+        demand(Neo2612AccessTransformers.targetHierarchy(PLAYER).contains(AVATAR) &&
+            Neo2612AccessTransformers.targetMembers('M', AVATAR, "<init>").any { it.descriptor == modelConstructor &&
+                it.access in setOf("public", "protected") }, "target Player superclass constructor could not be proved")
+        val (method, injection) = hooks.single()
+        val options = (injection as? NormalAnnotationExpr)?.pairs.orEmpty()
+        val callback = method.parameters.singleOrNull()
+        demand(!method.isStatic && method.type.isVoidType && method.body.isPresent && method.typeParameters.isEmpty() &&
+            method.annotations.singleOrNull() === injection && method.thrownExceptions.isEmpty() &&
+            callback != null && runCatching { callback.type.resolve().describe() }.getOrNull() == CALLBACK_INFO &&
+            options.map { it.nameAsString }.toSet() == setOf("method", "at", "cancellable") &&
+            (member(injection, "cancellable") as? com.github.javaparser.ast.expr.BooleanLiteralExpr)?.value == true &&
+            injectTargets(injection).singleOrNull()?.let(::legacyJump) == true && atPoint(injection, fqn) == "HEAD",
+            "only the default-priority cancellable source HEAD is supported")
+        val ci = requireNotNull(callback)
+        val body = method.body.orElseThrow()
+        val self = body.findAll(ThisExpr::class.java).singleOrNull()
+        val upcast = self?.parentNode?.orElse(null) as? com.github.javaparser.ast.expr.CastExpr
+        val downcast = upcast?.parentNode?.orElse(null) as? com.github.javaparser.ast.expr.CastExpr
+        demand(self != null && self.typeName.isEmpty && upcast != null && downcast != null &&
+            runCatching { upcast.type.resolve().describe() }.getOrNull() == "java.lang.Object" &&
+            runCatching { downcast.type.resolve().describe() }.getOrNull() == PLAYER &&
+            body.findAll(com.github.javaparser.ast.expr.SuperExpr::class.java).isEmpty() &&
+            body.findAll(com.github.javaparser.ast.expr.LambdaExpr::class.java).isEmpty() &&
+            body.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).isEmpty() &&
+            body.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).isEmpty(),
+            "the only legacy receiver escape may be the native Player self-cast")
+        val selfCast = requireNotNull(downcast)
+        val receiverName = "modporterJumpPlayer"
+        demand(body.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).none { it.identifier == receiverName },
+            "the transported Player receiver name is already used")
+        val locals = body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).map { it.nameAsString }.toSet()
+        demand(body.findAll(NameExpr::class.java).all { name ->
+            if (name.nameAsString in locals + ci.nameAsString) {
+                val declaration = runCatching { name.resolve().toAst().orElse(null) }.getOrNull()
+                declaration === ci || declaration is com.github.javaparser.ast.expr.VariableDeclarationExpr && body.isAncestorOf(declaration)
+            } else {
+                val call = name.parentNode.orElse(null) as? MethodCallExpr
+                val imported = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == name.nameAsString }
+                call != null && call.scope.orElse(null) === name && imported != null && runCatching {
+                    val bound = call.resolve()
+                    bound.isStatic && bound.declaringType().qualifiedName == imported.nameAsString
+                }.getOrDefault(false)
+            }
+        } && body.findAll(MethodCallExpr::class.java).all { it.scope.isPresent }, "veto reads a legacy receiver or unresolved declaration")
+        val callbacks = body.findAll(NameExpr::class.java).filter { it.nameAsString == ci.nameAsString }
+        demand(callbacks.isNotEmpty() && callbacks.all { use ->
+            val candidate = use.parentNode.orElse(null) as? MethodCallExpr
+            candidate != null && candidate.scope.orElse(null) === use && candidate.nameAsString == "cancel" && candidate.arguments.isEmpty() &&
+                runCatching { use.resolve().toAst().orElse(null) === ci }.getOrDefault(false)
+        }, "the callback may only execute cancel(), never otherwise escape or observe it")
+        val helper = "modporter${'$'}legacyJumpVeto"
+        demand(units.none { it.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).any { decl -> decl.nameAsString == "LegacyPlayerJumpVeto" } },
+            "generated helper name is already present")
+        demand(supportOwner != null && modId != null, "a generated support owner is required")
+        val supportPkg = "com.modporter.generated.${requireNotNull(supportOwner)}.v2612.entity"
+        val helperOwner = "$supportPkg.LegacyPlayerJumpVeto"
+        val matchingMethod = "jumpFromGround()V"
+        fun present(owner: String) = Neo2612AccessTransformers.targetMembers('M', owner, "jumpFromGround")
+            .any { it.descriptor == "()V" && it.access == "public" }
+        demand(!present(PLAYER) && !present(AVATAR) && present(LIVING_ENTITY) && present(SERVER_PLAYER),
+            "exact target jump split not bound")
+        demand(!playerJumpPlanned, "multiple Player jump mixins require an exact inter-handler ordering proof")
+        playerJumpPlanned = true
+        fun register(owner: String, mixinName: String, guard: String, sha: String) {
+            val source = """
+                package @PACKAGE@;
+                @org.spongepowered.asm.mixin.Mixin($owner.class)
+                public abstract class $mixinName {
+                    @org.spongepowered.asm.mixin.injection.Inject(method = "$matchingMethod",
+                        at = @org.spongepowered.asm.mixin.injection.At("HEAD"), cancellable = true, require = 1)
+                    private void modporter${'$'}playerJump($CALLBACK_INFO callback) {
+                        $guard
+                        $helperOwner.$helper(player, callback);
+                    }
+                }
+            """.trimIndent()
+            mixins.register(project, Neo2612GeneratedMixins.Mixin(mixinName, source, owner, owner.replace('.', '/') + ".java",
+                sha, Neo2612GeneratedMixins.Side.COMMON, family = "legacy Player jump cancellation"))
+        }
+        register(LIVING_ENTITY, "LegacyLivingPlayerJumpMixin",
+            "if (!((Object) this instanceof $PLAYER player) || player instanceof $SERVER_PLAYER) return;", LIVING_ENTITY_SHA256)
+        register(SERVER_PLAYER, "LegacyServerPlayerJumpMixin", "$PLAYER player = ($PLAYER) (Object) this;", SERVER_PLAYER_SHA256)
+        notes += ReportNote("Legacy Player jump retargeted",
+            "$fqn: original hook runs before motion on the inherited route, and before motion, stat and exhaustion on ServerPlayer. " +
+                "The inner Living hook is skipped for ServerPlayer.")
+        add(unit) {
+            check(superType.replace(StaticJavaParser.parseClassOrInterfaceType(AVATAR)))
+            check(selfCast.replace(NameExpr(receiverName)))
+            val latest = body.toString()
+            val imports = unit.imports.filter {
+                !it.isAsterisk && !it.isStatic && body.findAll(com.github.javaparser.ast.expr.SimpleName::class.java)
+                    .any { use -> use.identifier == it.nameAsString.substringAfterLast('.') }
+            }.map { it.toString().trim() }
+            val helperSource = """
+                package $supportPkg;
+                ${imports.joinToString("\n")}
+                public final class LegacyPlayerJumpVeto {
+                    private LegacyPlayerJumpVeto() {}
+                    public static void $helper($PLAYER $receiverName, $CALLBACK_INFO ${ci.nameAsString}) $latest
+                }
+            """.trimIndent()
+            jumpHelpers[project.resolve("src/main/java/${supportPkg.replace('.', '/')}/LegacyPlayerJumpVeto.java")] = helperSource
+            check(method.remove())
+        }
+    }
+
     private fun freshMethodName(type: ClassOrInterfaceDeclaration, base: String): String {
         val existing = type.methods.map { it.nameAsString }.toSet()
         if (base !in existing) return base
@@ -561,6 +940,7 @@ internal class Neo2612EntityMixinContracts(
     fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()
 
     fun generated(): Map<Path, String> = buildMap {
+        putAll(jumpHelpers)
         if (fluidUsed) {
             put(
                 project.resolve("src/main/java/${fluidPkg.replace('.', '/')}/LegacyEntityFluidInteractionAccess.java"),
@@ -601,6 +981,16 @@ internal class Neo2612EntityMixinContracts(
         private const val MIXIN = "org.spongepowered.asm.mixin.Mixin"
         private const val INJECT = "org.spongepowered.asm.mixin.injection.Inject"
         private const val SHADOW = "org.spongepowered.asm.mixin.Shadow"
+        private const val FINAL_MIXIN = "org.spongepowered.asm.mixin.Final"
+        private const val MODEL_PART = "net.minecraft.client.model.geom.ModelPart"
+        private val FIELD_REFLECTION_METHODS = setOf("getDeclaredField", "getDeclaredFields", "getField", "getFields",
+            "findVarHandle", "findStaticVarHandle", "findGetter", "findSetter", "findStaticGetter", "findStaticSetter")
+        private const val CALLBACK_INFO_RETURNABLE = "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable"
+        private const val PLAYER = "net.minecraft.world.entity.player.Player"
+        private const val SERVER_PLAYER = "net.minecraft.server.level.ServerPlayer"
+        /** SHA-256 of the .126 patched ServerPlayer.java, also pinned by Neo2612LegacyClock. */
+        private const val SERVER_PLAYER_SHA256 = "844e9db374d792e6a832204419f25c92040a32ad62aa0b979b6c5568ea605955"
+        private const val AVATAR = "net.minecraft.world.entity.Avatar"
         private const val CALLBACK_INFO = "org.spongepowered.asm.mixin.injection.callback.CallbackInfo"
         private const val ENTITY = "net.minecraft.world.entity.Entity"
         private const val LAVA_FLUID = "net.minecraft.world.level.material.LavaFluid"
@@ -611,8 +1001,11 @@ internal class Neo2612EntityMixinContracts(
         private const val PLAYER_MODEL = "net.minecraft.client.model.PlayerModel"
         private const val TARGET_PLAYER_MODEL = "net.minecraft.client.model.player.PlayerModel"
         private const val PLAYER_RENDERER = "net.minecraft.client.renderer.entity.player.PlayerRenderer"
+        /** sha256 of net/minecraft/client/renderer/entity/player/AvatarRenderer.java in minecraft-patched-26.1.2.126-sources.jar. */
+        private const val AVATAR_RENDERER_SHA256 = "2cb94bed47c1d4ee83e4213e0adebab20eb0b61de031f91317f7183eaf66f7ee"
         private const val AVATAR_RENDERER = "net.minecraft.client.renderer.entity.player.AvatarRenderer"
         private const val AVATAR_RENDER_STATE = "net.minecraft.client.renderer.entity.state.AvatarRenderState"
+        private const val ENTITY_RENDER_STATE = "net.minecraft.client.renderer.entity.state.EntityRenderState"
         private const val POSE_STACK = "com.mojang.blaze3d.vertex.PoseStack"
         private const val ENTITY_RENDERER_PROVIDER = "net.minecraft.client.renderer.entity.EntityRendererProvider"
         private const val ENTITY_FLUID_INTERACTION = "net.minecraft.world.entity.EntityFluidInteraction"
@@ -621,6 +1014,7 @@ internal class Neo2612EntityMixinContracts(
         private const val ENTITY_FLUID_INTERACTION_SHA256 = "374c7f5a789a17e8e2a14577c51c3836678626984b917c1f10c97eeabfed2e76"
         /** sha256 of net/minecraft/world/entity/Entity.java in minecraft-patched-26.1.2.126-sources.jar. */
         private const val ENTITY_SHA256 = "f03d8ba41fc253b97855aea7f39e058e003c76eabd22df41229d95f0c3b7e1cd"
+        private const val LIVING_ENTITY_SHA256 = "5d7c1918f6471c88535d518b1406330f3f11be6a75678b83052ff5cd5c714357"
         /** sha256 of net/minecraft/world/level/material/LavaFluid.java in minecraft-patched-26.1.2.126-sources.jar. */
         private const val LAVA_FLUID_SHA256 = "7715476314b064e524bb1eba1199cc938736a85d8adbb89a099881bbeddaebf4"
         /** sha256 of net/minecraft/world/level/block/LavaCauldronBlock.java in minecraft-patched-26.1.2.126-sources.jar. */

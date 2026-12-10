@@ -55,7 +55,9 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                              private val mixins: Neo2612GeneratedMixins? = null,
                              /** The resolved 1.21.1 modules: library client contracts (Curios) are keyed by their coordinates. */
                              modules: List<com.modporter.platforms.neoforge.ResolvedSourceModule> = emptyList(),
-                             private val blockCameraOrientations: Set<MethodCallExpr> = emptySet()) {
+                             private val blockCameraOrientations: Set<MethodCallExpr> = emptySet(),
+                             private val nativeAvatarModelClaims: Set<Node> = emptySet(),
+                             private val nativeAvatarModelUnit: (CompilationUnit) -> Boolean = { false }) {
     companion object {
         const val DISPATCHER = "net.minecraft.client.renderer.entity.EntityRenderDispatcher"
         const val MODEL_PART = "net.minecraft.client.model.geom.ModelPart"
@@ -794,6 +796,8 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                     Neo2612GeneratedMixins.Side.CLIENT, family = "first-person hand mixins"))
             }
         }
+        // A native-avatar identity claim is bound before first planning (not a late permissive rebind).
+        claimedNodes += nativeAvatarModelClaims
         // The layer target sites are re-expressed whole by the vanilla layer adapter (their renderer types included).
         claimedNodes += vanillaLayers.claims
         claimedNodes += legacyHandRenderers.claims
@@ -1231,6 +1235,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         // A static factory call (PigModel.createBodyLayer) names its model through the import or qualified name only.
         val masked = com.modporter.platforms.SourceMask.mask(unit.toString())
         for ((vanilla, generated) in VANILLA_MODELS + MODEL_SUPPORT) {
+            if (vanilla == Neo2612AvatarModelFlow.PLAYER_MODEL && nativeAvatarModelUnit(unit)) continue
             if (unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == vanilla } || masked.contains(vanilla)) {
                 models = true
                 vanillaModels += generated
