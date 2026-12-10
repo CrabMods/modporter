@@ -91,7 +91,33 @@ class PortCommand : CliktCommand(
     )
         .flag(default = false)
 
+    private val developerBackport by option("--developer-backport",
+        help = "Explicit incomplete H1 developer lane; writes only a built candidate, not a strict pass").flag()
+    private val javaHome by option("--java-home", help = "Full Java 21 JDK for --developer-backport")
+        .path(mustExist = true, canBeFile = false)
+
+    private fun runDeveloperBackport() {
+        if (from != "neoforge@26.1.2" || to != "neoforge@1.21.1" || experimental || pipelineId != null ||
+            portCatalog != null || addToolCredit || report != null || minConfidence != "low") {
+            throw UsageError("--developer-backport requires explicit --from neoforge@26.1.2 --to neoforge@1.21.1; " +
+                "do not combine with --experimental, --pipeline, --port-catalog, --add-tool-credit, --report or a confidence filter")
+        }
+        if (!dryRun && !offline) throw UsageError("Developer backport currently requires explicit --offline")
+        val output = out ?: throw UsageError("--developer-backport requires a fresh explicit --out")
+        val outcome = migrationUsage {
+            com.modporter.rules.backport.NeoBackportDeveloper.execute(
+                com.modporter.rules.backport.NeoBackportDeveloper.Request(src, output, javaHome, dryRun)
+            )
+        }
+        echo(outcome.text())
+        if (!outcome.built && outcome.status != "SOURCE_PREVIEW_NOT_BUILT") {
+            throw UsageError("Developer backport did not produce a built candidate; see the scope/build report above.")
+        }
+    }
+
     override fun run() {
+        if (developerBackport) return runDeveloperBackport()
+        if (javaHome != null) throw UsageError("--java-home requires --developer-backport")
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)

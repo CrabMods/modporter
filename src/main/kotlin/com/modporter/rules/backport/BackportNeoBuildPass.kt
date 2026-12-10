@@ -11,7 +11,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /** Exact ModDevGradle bootstrap pins; SDK/API migration and strict validation are separate. */
-internal class BackportNeoBuildPass : Pass {
+internal class BackportNeoBuildPass(private val changeWrapper: Boolean = true) : Pass {
     override val name = "Backport NeoForge build bootstrap to 1.21.1"
     override val order = 1
     override val migratesBuildRoot = true
@@ -50,7 +50,7 @@ internal class BackportNeoBuildPass : Pass {
                 changePin(changePin(before, listOf("minecraft_version", "minecraftVersion", "mc_version"), "26.1.2", "1.21.1"),
                     listOf("neo_forge_version", "neoforge_version", "neo_version", "neoForgeVersion"), "26.1.2.126", "21.1.230")
             }
-            edit(project.resolve("gradle/wrapper/gradle-wrapper.properties")) { before ->
+            if (changeWrapper) edit(project.resolve("gradle/wrapper/gradle-wrapper.properties")) { before ->
                 val url = Regex("""(?m)^(distributionUrl[ \t]*=[ \t]*https\\?:/{2}services\.gradle\.org/distributions/gradle-)9\.2\.1(-bin\.zip[ \t]*)(?=\r?$)""")
                 require(url.findAll(before).count() == 1) { "Gradle 9.2.1 official binary wrapper pin missing or ambiguous" }
                 val migrated = url.replace(before) { it.groupValues[1] + "8.14.4" + it.groupValues[2] }

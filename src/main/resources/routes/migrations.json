@@ -26,10 +26,10 @@
   {
     "id": "neoforge-26.1.2-to-neoforge-1.21.1",
     "to": "neoforge@1.21.1",
-    "rulePacks": [],
+    "rulePacks": ["neoforge2612-neoforge1211"],
     "validationProfile": "backport-neoforge-1.21.1-strict11",
     "status": "PLANNED",
-    "note": "Backport semantic rules and strict runtime acceptance are not complete.",
+    "note": "Explicit H1 developer entry: port --developer-backport. Incomplete source forms block publication; strict acceptance and general route support are not complete.",
     "from": "neoforge@26.1.2"
   },
   {

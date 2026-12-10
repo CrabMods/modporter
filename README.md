@@ -24,6 +24,17 @@ mod-specific behavior and testing.
 (`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`), validated end-to-end on
 ConstructionWand.*
 
+### Incomplete developer backport: NeoForge 26.1.2 to NeoForge 1.21.1
+
+The developer command uses a private staged copy and runs the target Gradle wrapper offline for fully covered inputs. Provide a fresh output path and a full JDK 21. A reported missing transformation, dependency or Gradle failure is not a built candidate. Covered dry runs show proposed changes and do not publish anything.
+
+```sh
+modporter port --developer-backport --from neoforge@26.1.2 --to neoforge@1.21.1 \
+  --src /path/to/source --out /path/to/new-output --java-home /path/to/jdk-21 --offline
+```
+
+Only an ordinary build with a newly produced NeoForge mod JAR publishes the isolated output. A successful developer build is not dedicated-server, client, GameTest, or strict acceptance, and cannot feed the planned second hop by itself. Run this only with a trusted source project and a private work directory.
+
 ## Quick Start
 
 ### 1. Download & Verify `v0.5.3`

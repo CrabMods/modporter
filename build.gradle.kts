@@ -27,6 +27,7 @@ dependencies {
 
     // JSON serialization for mapping rules
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.2")
+    implementation("com.google.code.gson:gson:2.10.1")
 
     // Coroutines for parallel processing
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3")
