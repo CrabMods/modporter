@@ -61,7 +61,10 @@ internal object NeoBackportDeveloper {
         require(inspection.resolve(route.source) == route.source)
         val context = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target), inspection.evidence)
         val details = sourceProfile(context.source, context.target).toMutableList()
-        val stage = Files.createTempDirectory(parent, ".modporter-backport-development-")
+        // Preserve the input directory name for Gradle builds that infer rootProject.name.
+        // Keep its parent private and on the same filesystem for atomic publication.
+        val workspace = Files.createTempDirectory(parent, ".modporter-backport-development-")
+        val stage = workspace.resolve(root.fileName)
         var retain = false
         var active: Process? = null
         try {
@@ -163,8 +166,8 @@ internal object NeoBackportDeveloper {
             active?.let { if (it.isAlive) stop(it) }
             return Outcome("DEV_EXECUTION_FAILED_NOT_BUILT", details + (err.message ?: err::class.java.simpleName))
         } finally {
-            if (!retain && Files.exists(stage, NOFOLLOW_LINKS)) {
-                Files.walk(stage).use { children -> children.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+            if (!retain && Files.exists(workspace, NOFOLLOW_LINKS)) {
+                Files.walk(workspace).use { children -> children.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
             }
         }
     }
