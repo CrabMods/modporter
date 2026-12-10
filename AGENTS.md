@@ -17,9 +17,9 @@
 
 ## Build dependencies
 
-- Reuse the [shared dependency setup](https://github.com/CrabMods/modporter-dependencies/blob/d26640e1758e2fe2f673a1687d47bf1b42f7e780/README.md) at the SHA pinned by CI. Set the build's isolated `GRADLE_USER_HOME` to the same home passed to `prepare`.
+- Reuse the [shared dependency setup](https://github.com/CrabMods/modporter-dependencies/blob/af2d66687f3e85954f3c1cd21dd70cd788c8ab35/README.md) at the SHA pinned by CI. Set the build's isolated `GRADLE_USER_HOME` to the same home passed to `prepare`.
 - For a real source or generated mod project, pass its exact `gradle/wrapper/gradle-wrapper.properties` as `--wrapper` to the shared bootstrap. Keep the project's Gradle and Java versions and record any unresolved coordinate or URL.
-- This branch uses the [dependency profile for this branch](https://github.com/CrabMods/modporter-dependencies/tree/d26640e1758e2fe2f673a1687d47bf1b42f7e780/pipelines/neoforge-26.1.2-to-forge-1.20.1). Add `--pipeline neoforge-26.1.2-to-forge-1.20.1` when preparing the wrapper. Use the same profile with `fetch` to obtain its pinned archives.
+- This branch uses the [dependency profile for this branch](https://github.com/CrabMods/modporter-dependencies/tree/af2d66687f3e85954f3c1cd21dd70cd788c8ab35/pipelines/neoforge-26.1.2-to-forge-1.20.1). Add `--pipeline neoforge-26.1.2-to-forge-1.20.1` when preparing the wrapper. Use the same profile with `fetch` to obtain its pinned archives.
 
 ## Task artifact cleanup
 

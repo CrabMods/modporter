@@ -65,7 +65,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Prepare verified build dependencies
-        uses: CrabMods/modporter-dependencies@d26640e1758e2fe2f673a1687d47bf1b42f7e780
+        uses: CrabMods/modporter-dependencies@af2d66687f3e85954f3c1cd21dd70cd788c8ab35
         with:
           pipeline: neoforge-26.1.2-to-forge-1.20.1
           wrapper: gradle/wrapper/gradle-wrapper.properties
