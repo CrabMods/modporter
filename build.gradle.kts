@@ -185,8 +185,17 @@ tasks.register<Test>("strictRealModBenchmark") {
     }
 }
 
+val forge1201ToNeo1211 = layout.projectDirectory.dir("backends/forge-1.20.1-to-neoforge-1.21.1")
+
 kotlin {
     jvmToolchain(17)
+    sourceSets.named("main") {
+        kotlin.srcDir(forge1201ToNeo1211.dir("src/main/kotlin"))
+    }
+}
+
+sourceSets.named("main") {
+    resources.srcDir(forge1201ToNeo1211.dir("src/main/resources"))
 }
 
 tasks.processResources {

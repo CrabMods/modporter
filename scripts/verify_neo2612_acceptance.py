@@ -1004,11 +1004,13 @@ LICENSE_CARRY_OVER_RULE = "modporter.inherited-no-root-license.v1"
 LICENSE_CARRY_OVER_NOTE = "inherited: upstream has no root license file; declared license carried unchanged"
 MODS_TOML_SOURCES = ("src/main/resources/META-INF/neoforge.mods.toml", "src/main/templates/META-INF/neoforge.mods.toml")
 SHIPPED_RESOURCE_ROOTS = ("src/main/resources", "src/generated/resources")
-RELOCATED_CLASS_CHECK = Path(__file__).resolve().parents[1] / "backends/neoforge-26.1.2/validation/scripts/RelocatedClassCheck.java"
-DATAGEN_APPLICABILITY = Path(__file__).resolve().parents[1] / "backends/neoforge-26.1.2/validation/scripts/datagen_applicability.py"
-DATAGEN_LOG_AUDIT = Path(__file__).resolve().parents[1] / "backends/neoforge-26.1.2/validation/scripts/datagen_log_audit.py"
-DATAGEN_EQUIVALENCE = Path(__file__).resolve().parents[1] / "backends/neoforge-26.1.2/validation/scripts/datagen_equivalence.py"
-AIR_LOOT_TEMPLATE = Path(__file__).resolve().parents[1] / "backends/neoforge-26.1.2/src/main/resources/rules/neoforge1211to2612/LegacyAirLootItem.java.template"
+ROUTE_ROOT = Path(__file__).resolve().parents[1] / "backends/neoforge-1.21.1-to-neoforge-26.1.2"
+VALIDATION_SCRIPTS = ROUTE_ROOT / "validation/scripts"
+RELOCATED_CLASS_CHECK = VALIDATION_SCRIPTS / "RelocatedClassCheck.java"
+DATAGEN_APPLICABILITY = VALIDATION_SCRIPTS / "datagen_applicability.py"
+DATAGEN_LOG_AUDIT = VALIDATION_SCRIPTS / "datagen_log_audit.py"
+DATAGEN_EQUIVALENCE = VALIDATION_SCRIPTS / "datagen_equivalence.py"
+AIR_LOOT_TEMPLATE = ROUTE_ROOT / "src/main/resources/rules/neoforge1211to2612/LegacyAirLootItem.java.template"
 TRIM_PATTERN_BINDINGS = AIR_LOOT_TEMPLATE.parent / "vanilla-trim-patterns.json"
 # Generated replicas of 1.21.1 library datagen helpers (Neo2612LibraryDatagen; with datagen-contracts.json): a candidate
 # holding one is judged by its output.

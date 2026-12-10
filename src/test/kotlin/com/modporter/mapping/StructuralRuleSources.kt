@@ -7,6 +7,9 @@ import kotlin.io.path.name
 import kotlin.io.path.readText
 import kotlin.streams.asSequence
 
+internal const val FORGE_ROUTE_ROOT = "backends/forge-1.20.1-to-neoforge-1.21.1"
+internal const val FORGE_ROUTE_MAIN = "$FORGE_ROUTE_ROOT/src/main"
+
 /**
  * The structural migration rules as one member-style listing, in pipeline order.
  *
@@ -18,7 +21,7 @@ import kotlin.streams.asSequence
  * generated Java text the guards compare literally.
  */
 object StructuralRuleSources {
-    private val packageDir: Path = Path.of("src/main/kotlin/com/modporter/core/transforms/structural").toAbsolutePath()
+    private val packageDir: Path = Path.of("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/structural").toAbsolutePath()
     private val passFile: Path = packageDir.resolve("StructuralRefactorPass.kt")
     private val extensionDeclaration = Regex("""^internal fun (<[^>]+>\s+)?(?:StructuralRefactorPass\.)?""")
     private val topLevelDeclaration = Regex("""^internal (val|var|data class|class|enum class|object|sealed class|interface)\b""")

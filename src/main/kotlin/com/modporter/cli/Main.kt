@@ -63,9 +63,6 @@ class PortCommand : CliktCommand(
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
-    private val legacyApiInputs by option("--legacy-api-inputs", help = "Locally staged, SHA-pinned legacy target API sources")
-        .path(mustExist = true, canBeFile = false)
-
     private val dryRun by option("--dry-run", help = "Preview changes without modifying files")
         .flag(default = false)
 
@@ -124,8 +121,7 @@ class PortCommand : CliktCommand(
             offline = offline,
             resolveDeps = resolveDeps,
             addToolCredit = addToolCredit,
-            portCandidates = candidates,
-            legacyApiInputs = legacyApiInputs
+            portCandidates = candidates
         )
 
         echo("===========================================")
@@ -180,9 +176,6 @@ class AnalyzeCommand : CliktCommand(
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
-    private val legacyApiInputs by option("--legacy-api-inputs", help = "Locally staged, SHA-pinned legacy target API sources")
-        .path(mustExist = true, canBeFile = false)
-
     private val report by option("--report", help = "Write report to file")
         .path()
 
@@ -192,7 +185,7 @@ class AnalyzeCommand : CliktCommand(
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         echo("Analyzing mod at: $src (route: ${context.route.id})")
-        val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates, legacyApiInputs = legacyApiInputs), dryRun = true)
+        val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates), dryRun = true)
         echo(result.summary())
 
         val reportPath = report

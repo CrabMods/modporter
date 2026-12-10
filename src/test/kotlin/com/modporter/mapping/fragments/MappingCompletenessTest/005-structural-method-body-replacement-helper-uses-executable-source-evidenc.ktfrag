@@ -902,7 +902,7 @@
             "literal minecraft mod id elvis fallback" to "?: $quotedMinecraftStringLiteral"
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -937,7 +937,7 @@
             "legacy first metadata mod id reader" to "private fun readFirstModId"
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -965,7 +965,7 @@
             "generated fuel fallback asset name" to "nitrogen_fuel_fuel"
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->

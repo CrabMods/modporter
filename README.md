@@ -8,7 +8,7 @@ transports convert projects across explicit routes so developers can focus on
 mod-specific behavior and testing.
 
 **[Download v0.5.3](https://github.com/CrabMods/modporter/releases/tag/v0.5.3)** ·
-**[Interactive Showcase](https://crabmods.github.io/modporter/)** ·
+**[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
 **[0.5.1 Benchmark JSON](docs/strict-0.5.1.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
 **[Report Rule Issue](https://github.com/CrabMods/modporter/issues)**
@@ -100,7 +100,7 @@ NeoForge conditions.
 | Mod | Pinned Source Input | `1.20.1 -> 1.21.1` | `1.21.1 -> 26.1.2` Exact-JAR Lanes | Highlighted Verification |
 | --- | --- | --- | --- | --- |
 | **ConstructionWand** | `Theta-Dev/ConstructionWand@bc64f11a` | Passed (`1/1` GameTest) | Server · GameTest · Client | End-to-end two-hop `1.20.1 -> 1.21.1 -> 26.1.2` |
-| **InstantWorldMirror** | `CrabMods/InstantWorldMirror@eeeafdb6` | Passed (`51/51` GameTests) | Server · GameTest · Client | Custom portals, rendering & chunk mirrors |
+| **InstantWorldMirror** | `CrabMods/InstantWorldMirror@eeeafdb6` | Passed (`51/51` GameTests) | Server · GameTest · Client | Two-hop run through a ModPorter-generated 1.21.1 project |
 | **HotBath** | `CrabMods/hotBath@7d284519` | Passed (`1/1` GameTest) | Server · GameTest · Client | Custom fluids, particles & block entities |
 | **ShowerCore** | `CrabMods/ShowerCore@2f17206e` | Passed (`155/155` GameTests) | Server · GameTest · Client | 155-case GameTest suite |
 | **Sakura Mod** | `0999312/Sakura_mod@0201301e` | Passed (`1/1` GameTest) | Server · GameTest · Client | `263/263` datagen equivalence vs `1.21.1` |
@@ -138,9 +138,11 @@ Public candidate repositories are published only when a mod's complete license
 
 ## Architecture & Building from Source
 
+The [backend directories](backends) are named for the full source-to-target route.
+
 - **Versioned route engine**: `inspect`, `routes`, `plan`, and `port` bind each
   run to explicit source/target platform profiles ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
-- **Frontend isolation**: `backends/neoforge-26.1.2` compiles independently
+- **Frontend isolation**: `backends/neoforge-1.21.1-to-neoforge-26.1.2` compiles independently
   with relocated `JavaParser 3.28.2`, Javassist, and Guava so legacy Java 21
   parsing remains isolated.
 - **Owner-resolved AST rules**: Transformations resolve receiver/owner types

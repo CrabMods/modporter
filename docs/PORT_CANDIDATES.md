@@ -62,7 +62,7 @@ before adding its own target entry.
 
 ## NeoForge 26.1.2 candidates
 
-The validation project of `backends/neoforge-26.1.2` gives each candidate its
+The validation project of `backends/neoforge-1.21.1-to-neoforge-26.1.2` gives each candidate its
 artifact-specific gate, publishes it and resolves it for dependents:
 
 - A mod library (for example MMLib, `mysterious_mountain_lib`) goes through
