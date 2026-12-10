@@ -5464,14 +5464,7 @@ internal fun StructuralRefactorPass.migrateLegacyTickEventSource(
     if (needsEntityTickImport) {
         result = addImportIfMissing(result, "net.neoforged.neoforge.event.tick.EntityTickEvent")
     }
-    if (!Regex("""(?<![\w$.])LivingTickEvent(?![\w$])""").containsMatchIn(result.replace(Regex("""(?m)^import .*$"""), ""))) {
-        result = removeImport(result, "net.neoforged.neoforge.event.entity.living.LivingEvent.LivingTickEvent")
-        result = removeImport(result, "net.minecraftforge.event.entity.living.LivingEvent.LivingTickEvent")
-    }
-    if (!result.contains("LivingEvent.")) {
-        result = removeImport(result, "net.neoforged.neoforge.event.entity.living.LivingEvent")
-        result = removeImport(result, "net.minecraftforge.event.entity.living.LivingEvent")
-    }
+    result = LegacyLivingTickImports.cleanup(result)
 
     result = guardMigratedLivingTickEntityHandlers(result, migratedEntityTickHandlers)
 
