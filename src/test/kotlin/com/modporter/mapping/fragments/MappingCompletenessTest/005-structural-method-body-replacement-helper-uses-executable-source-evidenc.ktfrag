@@ -553,9 +553,10 @@
 
         assertTrue(
             body.contains("val executableCode = maskJavaCommentsAndLiterals(source)") &&
-                body.contains("""executableCode.contains("Mth.sin(")""") &&
-                body.contains("""executableCode.contains("Mth.cos(")""") &&
-                body.contains("val methodPattern = Regex(\"\"\"(?m)^[ \\t]*") &&
+                body.contains("""executableCode.lastIndexOf("Mth.sin(")""") &&
+                body.contains("""executableCode.lastIndexOf("Mth.cos(")""") &&
+                body.contains("val methodPattern = Regex(\"\"\"(?m)^") &&
+                body.contains("while (cursor <= lastCall)") &&
                 body.contains("methodPattern.find(executableCode, cursor)") &&
                 body.contains("findMatchingBrace(executableCode, openBrace)") &&
                 body.contains("val methodExecutableText = executableCode.substring(methodRange)") &&

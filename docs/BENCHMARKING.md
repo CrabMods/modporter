@@ -5,10 +5,12 @@ The benchmark manifest is `src/test/resources/benchmarks/real-mods.tsv`.
 
 ## Recorded input scope
 
-The strict milestone covers the exact source revisions listed in the README.
-Create's recorded run uses an unchanged source snapshot through
-`MODPORTER_BENCHMARK_SOURCE_CREATE`; its SHA-256 is
+The default public regression manifest locks the source revisions in the
+accepted v0.5.1 matrix. Git fetches use the complete commit. Create requires
+the original source snapshot through `MODPORTER_BENCHMARK_SOURCE_CREATE`
+or `-CreateSource` on the Strict wrapper. The runner verifies its SHA-256
 `d6a7482014bf52793ea6d949019142a0c8337e5496f6f282411fb752a85324e9`.
+A missing or changed snapshot blocks the case.
 
 WorldEdit's recorded input is the Forge-only project with its core and retained
 libraries. It is derived from official commit
@@ -19,18 +21,18 @@ not a result for the complete Bukkit/Fabric/Sponge/CLI monorepo.
 from the official repository while preserving its GPLv3 license. It refuses
 to overwrite an existing directory whose state does not match.
 
-The public strict entry point prepares this input automatically:
+The public Strict wrapper and direct benchmark tasks can prepare or reuse
+the verified Forge-only tree automatically:
 
 ```powershell
-./scripts/run_strict_benchmarks.ps1 -KeepWork
-# To reproduce the recorded Create source snapshot:
 ./scripts/run_strict_benchmarks.ps1 -CreateSource /path/to/original-create -KeepWork
+# Run a subset without the Create source snapshot.
+./scripts/run_strict_benchmarks.ps1 -Cases hotbath,showercore -KeepWork
 ```
 
-The wrapper sets `MODPORTER_BENCHMARK_SOURCE_WORLDEDIT` to the verified input.
-Direct Gradle invocations for this milestone need the same override. The
-manifest's upstream WorldEdit URL identifies the source of that preparation;
-passing a raw full-monorepo checkout is a different input.
+The wrapper verifies and sets `MODPORTER_BENCHMARK_SOURCE_WORLDEDIT` for the
+prepared checkout. A caller supplying its own prepared checkout must pass
+the same tree verification.
 
 ## Source Providers
 
@@ -44,25 +46,86 @@ Provider types:
 
 | Provider | Meaning |
 |----------|---------|
-| `git` | Clone `location` at `ref` into a temporary source directory. |
-| `local` | Copy a local source directory from `location`; reserved for private experiments and environment overrides, not the committed release manifest. |
-| `missing` | Known benchmark target without a configured source provider yet; skipped unless strict mode is enabled. |
+| `git` | Fetch the full commit in `ref` and verify that exact checkout. |
+| `snapshot` | Verify the local source snapshot against the SHA-256 in `ref`. |
+| `prepared-worldedit` | Verify the Forge-only tree derived from the full upstream commit in `ref`. |
+| `missing` | Entry with no configured source provider. |
 
-Committed benchmark entries that participate in the release gate must use reproducible Git
-providers. `local` sources are useful for development overrides, but they make the default strict
-gate depend on one maintainer machine and are rejected by the config tests.
+## Regression and upstream tracking
 
-The benchmark deletes fetched sources and converted outputs by default. Only reports and logs stay
-under `build/real-mod-benchmark/reports/`. Set `MODPORTER_BENCHMARK_RUN_ID` to reserve a new,
+The Forge 1.20.1 to NeoForge 1.21.1 benchmark has three entry points:
+
+| Entry point | Inputs and purpose |
+|-------------|--------------------|
+| `strictRealModBenchmark` | Public regression using the 11 recorded inputs above. |
+| `publicTrackingRealModBenchmark` | The latest source-branch commits listed in `src/test/resources/benchmarks/public-tracking.tsv`. InstantWorldMirror, HotBath, and ShowerCore track `1.20.1`. |
+| `privateRealModBenchmark` | Sources selected through an external manifest supplied by the operator. |
+
+Tracking resolves all selected inputs at the start of each run, then tests those
+exact commits. ShowerCore uses the same run's tracked HotBath revision. Public
+tracking leaves the regression pins and published benchmark snapshot unchanged.
+Promote a new regression pin after validating the new input.
+
+```powershell
+./mod-build.ps1 gradle publicTrackingRealModBenchmark --no-daemon
+./mod-build.ps1 gradle publicTrackingRealModBenchmark --no-daemon '-PmodporterBenchmarkCases=showercore'
+```
+
+Both new entry points default to the full Strict runtime on Windows. On Linux
+they default to candidate validation, which runs compilation, dedicated server,
+and GameTest with functional warning checks. Use `-PmodporterBenchmarkGate=candidate`
+to request that gate on Windows. A successful Windows Strict run already includes
+those candidate checks. The Create-specific managed data-generation receipt
+in this route requires Windows. Use `-PmodporterBenchmarkResolveOnly=true` to check input
+resolution and hashes before running conversion or Minecraft.
+
+### Private inputs
+
+Create the private TSV outside the public checkout. Use the same eight columns
+as the public manifest and set `required` to `true` for every row. Use separate
+files for fixed and tracking cases, or put both in one file with distinct IDs.
+Dependency IDs are resolved inside the selected manifest. Relative source
+paths are resolved from the manifest directory.
+
+| Private provider | `location` | `ref` |
+|------------------|--------------|-------|
+| `git` | Git URL or local repository | Full 40-character commit |
+| `snapshot` | Local directory containing the complete source project | Lowercase SHA-256 from the source snapshot inventory |
+| `git-branch` | Git URL or local repository | Source branch |
+| `snapshot-latest` | Local directory containing the complete source project | `-` |
+
+Use `.` for the snapshot subdirectory. Snapshot providers copy the source into
+the isolated run directory before conversion. Pinned snapshots must match the
+inventory hash. Each tracking snapshot records its staged inventory hash.
+`scripts/verify_strict_acceptance.py --verify-source-snapshot <dir> --sha256 <hash>`
+checks an existing pin. Running `snapshot-latest` in resolve-only mode also records
+the hash you can use to create a fixed pin.
+
+```powershell
+./mod-build.ps1 gradle privateRealModBenchmark --no-daemon '-PmodporterPrivateManifest=S:/private-benchmarks/fixed.tsv'
+./mod-build.ps1 gradle privateRealModBenchmark --no-daemon '-PmodporterPrivateManifest=S:/private-benchmarks/tracking.tsv'
+```
+
+The private task keeps its benchmark reports, logs, and Gradle test results in a
+unique `private-<uuid>` directory beside the manifest. Keep that directory and its
+source manifests in storage restricted to the authorized operators. Public tasks
+do not read the private manifest or schedule its gate. The private task leaves
+the public README and website catalog unchanged. The optional
+`MODPORTER_PRIVATE_FRAMEWORK_ROOT` build sidecar is independent of this manifest.
+
+On Linux, use `python3 -B scripts/run_gradle.py gradle` in place of
+`./mod-build.ps1 gradle` in these commands.
+
+The benchmark deletes fetched sources and converted outputs by default. Public
+tracking keeps reports and logs in its unique run directory. For the public
+regression and experimental tasks, the default is `build/real-mod-benchmark/reports/`. Set `MODPORTER_BENCHMARK_RUN_ID` to reserve a new,
 previously nonexistent root at `build/real-mod-benchmark/runs/<id>/`; the harness rejects reused
 ids so an earlier run cannot be reset or overwritten. Combine it with
 `MODPORTER_BENCHMARK_KEEP_WORK=true` when the isolated run must retain fetched sources, converted
 projects, runtime directories, and the generated client smoke save.
 
-`strictRealModBenchmark` also updates the README benchmark snapshot after a complete strict-runtime
-success over every currently available Git-backed manifest entry. The generated README block records
-the resolved Git commit hash for each source, so release documentation points at the exact upstream
-revision that passed the gate.
+Benchmark reports record the resolved Git commits or verified snapshot
+identities. The published matrix records the accepted baseline evidence.
 
 `dependencies` is a comma-separated list of other benchmark ids, or `-`. When a selected case has
 dependencies, the harness expands the run list transitively, compiles dependency cases first, builds
@@ -93,7 +156,7 @@ validates conversion structure, writes a report, then cleans the temporary work 
 
 ## Override Sources
 
-For private repos or local experiments, override a manifest entry without editing the manifest:
+For a separate local experiment, use `realModBenchmark` with an explicit source override:
 
 ```powershell
 # Use a local checkout.

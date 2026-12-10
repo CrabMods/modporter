@@ -3586,8 +3586,10 @@ internal fun StructuralRefactorPass.migrateSaddleableEquipSaddleSignature(source
 
 internal fun StructuralRefactorPass.migrateMthTrigonometryFloatArguments(source: String): String {
     val executableCode = maskJavaCommentsAndLiterals(source)
-    if (!executableCode.contains("Mth.sin(") && !executableCode.contains("Mth.cos(")) return source
-    val methodPattern = Regex("""(?m)^[ \t]*(?:@[\w.]+(?:\([^)]*\))?[ \t]+)*(?:public|protected|private)?[ \t]*(?:(?:static|final|synchronized|strictfp)[ \t]+)*(?:<[^;{}()]+>[ \t]+)?[\w<>\[\].?, \t]+[ \t]+[A-Za-z_$][\w$]*[ \t]*\([^;{}]*\)[ \t]*(?:throws[^{;]+)?\{""")
+    val lastCall = maxOf(executableCode.lastIndexOf("Mth.sin("), executableCode.lastIndexOf("Mth.cos("))
+    if (lastCall < 0) return source
+    // A line containing only horizontal whitespace cannot start a method header.
+    val methodPattern = Regex("""(?m)^(?![ \t]*+$)[ \t]*(?:@[\w.]+(?:\([^)]*\))?[ \t]+)*(?:public|protected|private)?[ \t]*(?:(?:static|final|synchronized|strictfp)[ \t]+)*(?:<[^;{}()]+>[ \t]+)?[\w<>\[\].?, \t]+[ \t]+[A-Za-z_$][\w$]*[ \t]*\([^;{}]*\)[ \t]*(?:throws[^{;]+)?\{""")
     val edits = mutableListOf<Pair<IntRange, String>>()
     fun addExecutableEdit(methodRange: IntRange, match: MatchResult, replacement: String) {
         val absoluteRange = (methodRange.first + match.range.first)..(methodRange.first + match.range.last)
@@ -3597,8 +3599,9 @@ internal fun StructuralRefactorPass.migrateMthTrigonometryFloatArguments(source:
         }
     }
     var cursor = 0
-    while (true) {
+    while (cursor <= lastCall) {
         val method = methodPattern.find(executableCode, cursor) ?: break
+        if (method.range.first > lastCall) break
         val openBrace = executableCode.indexOf('{', method.range.last - 1)
         val closeBrace = if (openBrace >= 0) findMatchingBrace(executableCode, openBrace) else -1
         if (openBrace < 0 || closeBrace < 0) {
@@ -3607,6 +3610,8 @@ internal fun StructuralRefactorPass.migrateMthTrigonometryFloatArguments(source:
         }
         val methodRange = method.range.first..closeBrace
         val methodExecutableText = executableCode.substring(methodRange)
+        cursor = closeBrace + 1
+        if (!methodExecutableText.contains("Mth.sin(") && !methodExecutableText.contains("Mth.cos(")) continue
         val doubleVariables = Regex("""\bdouble\s+([A-Za-z_$][\w$]*)\b""")
             .findAll(methodExecutableText)
             .map { it.groupValues[1] }
@@ -3641,7 +3646,6 @@ internal fun StructuralRefactorPass.migrateMthTrigonometryFloatArguments(source:
                     addExecutableEdit(methodRange, match, "Mth.cos($variable)")
                 }
         }
-        cursor = closeBrace + 1
     }
     return applyStringEdits(source, edits)
 }

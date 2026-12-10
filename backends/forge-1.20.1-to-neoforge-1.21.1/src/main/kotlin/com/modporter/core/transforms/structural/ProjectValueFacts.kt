@@ -44,18 +44,26 @@ internal data class ProjectValueFacts(
             "ItemStackHandler" to "net.neoforged.neoforge.items.ItemStackHandler",
             "PanoramaRenderer" to "net.minecraft.client.renderer.PanoramaRenderer"
         )
-        fun collect(pass: StructuralRefactorPass, files: List<Path>): ProjectValueFacts = with(pass) {
+        fun collect(pass: StructuralRefactorPass, files: List<Path>): ProjectValueFacts {
+            val sources = files.associateWith { it.readText() }.toList()
+            return pass.sourceAnalysis?.valueFactsFor(sources) { collectSnapshot(pass, sources) }
+                ?: collectSnapshot(pass, sources)
+        }
+
+        private data class SourceUnit(val text: String, val code: String, val blocks: List<JavaTypeBlock>, val pkg: String)
+
+        private fun collectSnapshot(pass: StructuralRefactorPass, sources: List<Pair<Path, String>>): ProjectValueFacts = with(pass) {
             val fields = mutableMapOf<String, MutableMap<String, String>>()
             val getters = mutableMapOf<String, MutableMap<String, String>>()
             val methods = mutableMapOf<String, MutableMap<String, MutableList<Method>>>()
             val parents = mutableMapOf<String, String>()
             val types = mutableSetOf<String>()
-            val sources = files.associateWith { it.readText() }
-            val projectTypes = mutableMapOf<String, MutableSet<String>>()
-            for ((_, text) in sources) {
+            val units = sources.map { (_, text) ->
                 val code = maskJavaCommentsAndLiterals(text)
-                val blocks = javaTypeBlocks(text, code)
-                val pkg = packageNameOf(text)
+                SourceUnit(text, code, javaTypeBlocks(text, code), packageNameOf(text))
+            }
+            val projectTypes = mutableMapOf<String, MutableSet<String>>()
+            for ((_, _, blocks, pkg) in units) {
                 for (block in blocks) {
                     val nested = blocks.filter { block.bodyStart in it.bodyStart..it.end }
                         .sortedByDescending { it.end - it.bodyStart }
@@ -66,12 +74,9 @@ internal data class ProjectValueFacts(
                     }
                 }
             }
-            for ((_, text) in sources) {
-                val code = maskJavaCommentsAndLiterals(text)
-                val blocks = javaTypeBlocks(text, code)
+            for ((text, code, blocks, pkg) in units) {
                 val directMembers = MaskedClassBodyDepthIndex(code)
                 val ownTypes = blocks.map { it.name }.toSet()
-                val pkg = packageNameOf(text)
                 val ownTypeNames = blocks.mapNotNull { block ->
                     val nested = blocks.filter { block.bodyStart in it.bodyStart..it.end }
                         .sortedByDescending { it.end - it.bodyStart }
