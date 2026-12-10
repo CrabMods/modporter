@@ -118,3 +118,12 @@ the state's registered spawn predicate, and never load the Random slot.
 `compare_spawn_delegate.py <old-javap> <target-javap>` checks those old/new
 18-instruction paths and refuses an unexpected instruction or native call.
 This is bytecode readback, not an original or target in-game spawn test.
+
+For the primary 1.18.2 source profile, a single canonical chat wildcard also
+supports the same factories when the package and enclosing ancestry cannot
+shadow the legacy constructors or Component. Preserve the wildcard itself so
+the other chat types keep their original spelling. Unknown or
+competing imports and locally declared types leave the source unchanged.
+`ExactChatFactories.java` (compile/run against `FORGE1192_CP` as above)
+checks native literal/translation payload, style and JSON round trip. It does
+not prove packet delivery, visibility, or client rendering.

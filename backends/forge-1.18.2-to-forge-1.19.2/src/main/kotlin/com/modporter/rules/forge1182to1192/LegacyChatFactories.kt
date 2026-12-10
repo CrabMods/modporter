@@ -3,8 +3,10 @@ package com.modporter.rules.forge1182to1192
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.Position
+import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
@@ -34,7 +36,8 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         Api("TextComponent", "literal", "forge-chat-literal-factory"),
         Api("TranslatableComponent", "translatable", "forge-chat-translatable-factory"),
     ).filter { supported == null || it.simpleName in supported }
-    private val component = "net.minecraft.network.chat.Component"
+    private val chatPackage = "net.minecraft.network.chat"
+    private val component = "$chatPackage.Component"
     private val stableReceivers = setOf("append", "setStyle", "withStyle")
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
@@ -58,9 +61,10 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                 val source = Files.readString(file)
-                if (apis.none { it.sourceType in source }) continue
+                if (apis.none { it.sourceType in source } && (supported != null ||
+                    "$chatPackage.*" !in source || apis.none { it.simpleName in source })) continue
                 try {
-                    val migration = plan(file, source, parser) ?: continue
+                    val migration = plan(file, source, sourceRoot, parser) ?: continue
                     if (apply) Files.writeString(file, migration.source)
                     changes.addAll(migration.changes)
                 } catch (e: Refusal) {
@@ -71,7 +75,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         return PassResult(name, changes, skipped = skipped)
     }
 
-    private fun plan(file: Path, source: String, parser: JavaParser): Result? {
+    private fun plan(file: Path, source: String, sourceRoot: Path, parser: JavaParser): Result? {
         if (Regex("\r(?!\n)").containsMatchIn(source)) refuse("unsupported line ending")
         val parsed = parser.parse(source)
         if (!parsed.isSuccessful) refuse("cannot resolve constructors in invalid Java")
@@ -82,10 +86,17 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
             if (matching.size > 1) refuse("duplicate legacy chat import")
             matching.singleOrNull()?.let { api to it }
         }.toMap()
-        // An explicit old import is the producer identity proof. Wildcard-only and
-        // fully-qualified-only cases are left for a symbol-resolved rule.
-        if (byImport.isEmpty()) return null
-        if (imports.any { imp -> imp.isStatic && byImport.keys.any { imp.nameAsString.startsWith(it.sourceType + ".") } })
+        val wildcard = supported == null && imports.count { !it.isStatic && it.isAsterisk } == 1 &&
+            imports.any { !it.isStatic && it.isAsterisk && it.nameAsString == chatPackage } &&
+            imports.none { it.isStatic && it.isAsterisk } &&
+            canResolveNativeWildcard(file, sourceRoot, unit, parser)
+        val inferred = if (!wildcard) emptyList() else apis.filter { api ->
+            api !in byImport && imports.none { !it.isAsterisk && it.name.identifier == api.simpleName } &&
+                unit.findAll(ObjectCreationExpr::class.java).any { it.type.nameWithScope == api.simpleName }
+        }
+        val active = byImport.keys + inferred
+        if (active.isEmpty()) return null
+        if (imports.any { imp -> imp.isStatic && active.any { imp.nameAsString.startsWith(it.sourceType + ".") } })
             refuse("legacy chat static member")
 
         val allNames = unit.findAll(SimpleName::class.java).filter { it.findAncestor(ImportDeclaration::class.java).isEmpty }
@@ -94,7 +105,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         if (componentImports.size != (if (canonical == null) 0 else 1))
             refuse("ambiguous Component import")
         val componentNames = allNames.filter { it.identifier == "Component" }
-        if (canonical == null && componentNames.isNotEmpty()) refuse("unresolved existing Component name")
+        if (canonical == null && !wildcard && componentNames.isNotEmpty()) refuse("unresolved existing Component name")
         if (componentNames.any { node ->
                 val parent = node.parentNode.orElse(null)
                 parent is VariableDeclarator || parent is Parameter || parent is TypeDeclaration<*> || parent is TypeParameter
@@ -102,7 +113,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
 
         val factories = mutableListOf<Edit>()
         val receipts = mutableListOf<Change>()
-        for (api in byImport.keys) {
+        for (api in active) {
             val calls = unit.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == api.simpleName }
             val acceptedNames = calls.map { it.type.name }
             if (calls.isEmpty() || allNames.any { n ->
@@ -140,11 +151,47 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
             val previous = source.substring(start, end)
             // Dropping comments attached inside an import would sever user metadata.
             if (previous.contains("/*") || previous.contains("//")) refuse("comment inside legacy chat import")
-            Edit(start, end, if (i == 0 && canonical == null) "import $component;" else "")
+            Edit(start, end, if (i == 0 && canonical == null && !wildcard) "import $component;" else "")
         }
         val result = (factories + importEdits).sortedByDescending(Edit::start)
             .fold(source) { body, edit -> body.replaceRange(edit.start, edit.end, edit.text) }
         return Result(result, receipts)
+    }
+
+    /**
+     * Narrow wildcard proof: there is one wildcard, no competing package-local
+     * symbol and no unknown enclosing ancestry. Item and its two interfaces
+     * have none of the three relevant nested names on these exact profiles.
+     */
+    private fun canResolveNativeWildcard(
+        file: Path, root: Path, unit: CompilationUnit, parser: JavaParser,
+    ): Boolean {
+        val from = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        if (from == chatPackage || from == "java.lang" || root.resolve(from.replace('.', '/')) != file.parent)
+            return false
+        val dangerous = apis.map { it.simpleName }.toSet() + "Component"
+        val possibleShadows = dangerous + "Item"
+        if (unit.findAll(TypeDeclaration::class.java).any {
+                it.nameAsString in possibleShadows || it !is ClassOrInterfaceDeclaration
+            } || unit.findAll(TypeParameter::class.java).any { it.nameAsString in possibleShadows }) return false
+        if (unit.findAll(ClassOrInterfaceDeclaration::class.java).any { type ->
+                type.implementedTypes.isNotEmpty() || type.extendedTypes.any { base ->
+                    base.nameWithScope != "net.minecraft.world.item.Item" &&
+                        (base.nameWithScope != "Item" || unit.imports.none {
+                            !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.world.item.Item"
+                        })
+                }
+            } || unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return false
+        return Files.list(file.parent).use { candidates ->
+            candidates.filter { it.fileName.toString().endsWith(".java") }.allMatch { peer ->
+                if (!Files.isRegularFile(peer, NOFOLLOW_LINKS)) return@allMatch false
+                val parsed = parser.parse(Files.readString(peer))
+                parsed.isSuccessful && parsed.result.orElseThrow().let { other ->
+                    other.packageDeclaration.orElse(null)?.nameAsString == from &&
+                        other.types.none { it.nameAsString in dangerous }
+                }
+            }
+        }
     }
 
     private fun String.offset(position: Position): Int {

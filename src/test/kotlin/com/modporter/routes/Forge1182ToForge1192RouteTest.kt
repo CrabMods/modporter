@@ -510,6 +510,45 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun canonicalSingleChatWildcardPreservesTheRestOfTheNamespaceAndRefusesShadows() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            package demo;
+            import net.minecraft.network.chat.*;
+            import net.minecraft.world.item.Item;
+            class Tooltip extends Item {
+                Component plain() { return new TextComponent("test"); }
+                Component localized() { return new TranslatableComponent("shared.key").setStyle(Style.EMPTY); }
+            }
+        """.trimIndent()
+        val file = java(workspace, "wildcard-chat", original)
+        val project = workspace.resolve("wildcard-chat")
+        assertEquals(2, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(2, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(original.replace("new TextComponent(", "Component.literal(")
+            .replace("new TranslatableComponent(", "Component.translatable("), Files.readString(file))
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        for (input in listOf(
+            original.replace("extends Item", "extends Unknown"),
+            original.replace("import net.minecraft.world.item.Item;", "import other.Item;"),
+            original.replace("import net.minecraft.world.item.Item;", "import net.minecraft.world.item.Item; import other.*;"),
+            original.replace("class Tooltip extends Item {", "class Tooltip extends Item { class Component {}"),
+            original.replace("class Tooltip extends Item {", "class Tooltip<Item> extends Item {"),
+        )) {
+            Files.writeString(file, input)
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            assertEquals(input, Files.readString(file))
+        }
+        Files.writeString(file, original)
+        val shadow = file.parent.resolve("Component.java")
+        Files.writeString(shadow, "package demo; class Component {}")
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(original, Files.readString(file))
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
