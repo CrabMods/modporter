@@ -2234,8 +2234,13 @@ class MappingCompletenessTest {
         )
 
         val offenders = maskImplementations.mapNotNull { (label, source) ->
-            val start = source.indexOf("private fun maskJavaCommentsAndLiterals")
-            if (start < 0) return@mapNotNull "$label is missing maskJavaCommentsAndLiterals"
+            val scanner = if (label == "StructuralRefactorPass") {
+                "private fun maskStructuralJava"
+            } else {
+                "private fun maskJavaCommentsAndLiterals"
+            }
+            val start = source.indexOf(scanner)
+            if (start < 0) return@mapNotNull "$label is missing $scanner"
             val end = source.indexOf("\n    private fun", start + 1).let {
                 if (it < 0) source.length else it
             }
@@ -4428,7 +4433,7 @@ class MappingCompletenessTest {
                 body.contains("source.substring(absoluteRange) != match.value") &&
                 body.contains("return applyStringEdits(source, edits)") &&
                 source.contains("val executableSource = maskJavaCommentsAndLiterals(source)") &&
-                source.contains("pattern.findAll(executableSource)") &&
+                source.contains("inclusiveMethodHeader.findAll(executableSource)") &&
                 source.contains("findMatchingBrace(executableSource, openBrace)"),
             "UseOnContext item component migration must derive context and call sites from the same executable method"
         )
@@ -5307,9 +5312,10 @@ class MappingCompletenessTest {
 
         assertTrue(
             body.contains("val executableCode = maskJavaCommentsAndLiterals(source)") &&
-                body.contains("""executableCode.contains("Mth.sin(")""") &&
-                body.contains("""executableCode.contains("Mth.cos(")""") &&
-                body.contains("val methodPattern = Regex(\"\"\"(?m)^[ \\t]*") &&
+                body.contains("""executableCode.lastIndexOf("Mth.sin(")""") &&
+                body.contains("""executableCode.lastIndexOf("Mth.cos(")""") &&
+                body.contains("val methodPattern = Regex(\"\"\"(?m)^") &&
+                body.contains("while (cursor <= lastCall)") &&
                 body.contains("methodPattern.find(executableCode, cursor)") &&
                 body.contains("findMatchingBrace(executableCode, openBrace)") &&
                 body.contains("val methodExecutableText = executableCode.substring(methodRange)") &&
@@ -11167,7 +11173,7 @@ class MappingCompletenessTest {
                 detectModIdsFromText.contains("val candidates = linkedSetOf<String>()") &&
                 detectModIdsFromText.contains("val code = maskJavaComments(text)") &&
                 detectModIdsFromText.contains("val executableCode = maskJavaCommentsAndLiterals(text)") &&
-                detectModIdsFromText.contains("val typeBlocks = javaTypeBlocks(text, executableCode)") &&
+                detectModIdsFromText.contains("javaTypeBlocks(text, executableCode)") &&
                 detectModIdsFromText.contains(".findAll(code)") &&
                 detectModIdsFromText.contains("javaTypeBlockForModAnnotation(match.range.last, typeBlocks)") &&
                 detectModIdsFromText.contains("javaStaticFinalStringConstant(code, executableCode, owner, constName, typeBlocks)") &&
