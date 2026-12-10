@@ -36,6 +36,15 @@ PRODUCER_WITNESSES = (
      (b"Random random = context.getRandom()",)),
 )
 
+PLACEMENT_WITNESSES = (
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/world/DebugPlacement.java",
+     "8e29c5a4630bd18a610e9bebbe7e28ab04a36ccab222f69f907345c350191d4b", (b"Random p_191836_,",)),
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/world/DimensionPlacement.java",
+     "7c2c3a04200d9ded1c8e65874a4fff4764b9e448a94063369068daa745f58a23", (b"Random p_191836_,",)),
+)
+
 MISSING_WITNESSES = (
     ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
      "src/main/java/mysticmods/mysticalworld/events/forge/mappings/Remaps.java",
@@ -201,7 +210,7 @@ def main():
         armor = args.kind == "armor"
         subscriber = args.kind == "subscriber"
         loot = args.kind == "loot"
-        witnesses = {"chat": WITNESSES, "random": ANIMATION_WITNESSES + PRODUCER_WITNESSES,
+        witnesses = {"chat": WITNESSES, "random": ANIMATION_WITNESSES + PRODUCER_WITNESSES + PLACEMENT_WITNESSES,
                      "missing": MISSING_WITNESSES, "registry": REGISTRY_WITNESSES, "event": EVENT_WITNESSES,
                      "datagen": DATAGEN_WITNESSES, "armor": ARMOR_WITNESSES,
                      "subscriber": SUBSCRIBER_WITNESSES, "loot": LOOT_WITNESSES}[args.kind]

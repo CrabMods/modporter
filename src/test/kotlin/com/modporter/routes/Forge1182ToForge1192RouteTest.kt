@@ -557,6 +557,41 @@ class Forge1182ToForge1192RouteTest {
         }
     }
 
+    @Test
+    fun placementRandomUsesTheSameNativeFilterAndRejectsLegacyGaussian() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import java.util.Random;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.levelgen.placement.PlacementFilter;
+            import net.minecraft.world.level.levelgen.placement.PlacementContext;
+            class Demo extends PlacementFilter {
+                @Override
+                protected boolean shouldPlace(PlacementContext context, Random rng, BlockPos position) {
+                    return rng.nextInt(3) == 0;
+                }
+            }
+        """.trimIndent()
+        val file = java(workspace, "placement-random", original)
+        val root = workspace.resolve("placement-random")
+        assertEquals(1, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("Random rng", "net.minecraft.util.RandomSource rng"), Files.readString(file))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, negative) in listOf(
+            original.replace("net.minecraft.world.level.levelgen.placement.PlacementFilter", "custom.PlacementFilter"),
+            original.replace("rng.nextInt(3)", "rng.nextGaussian()"),
+            original.replace("rng.nextInt(3)", "receiveJavaRandom(rng)"),
+        ).withIndex()) {
+            val key = "placement-random-negative-$i"
+            val other = java(workspace, key, negative)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges, key)
+            assertEquals(negative, Files.readString(other), key)
+        }
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)

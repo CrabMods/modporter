@@ -38,6 +38,12 @@ internal class BlockTickRandomSource : Pass {
         "BlockPos" to "net.minecraft.core.BlockPos",
         "Random" to "java.util.Random",
     )
+    private val placement = "net.minecraft.world.level.levelgen.placement"
+    private val placementTypes = mapOf(
+        "PlacementContext" to "$placement.PlacementContext",
+        "Random" to "java.util.Random",
+        "BlockPos" to "net.minecraft.core.BlockPos",
+    )
     // Each class below inherits vanilla Block.animateTick with this descriptor.
     private val allowedBases = setOf("Block", "BaseEntityBlock", "FlowerBlock")
     // Forge 43.5.0 LegacyRandomSource and JDK Random can diverge bitwise for nextGaussian.
@@ -62,7 +68,7 @@ internal class BlockTickRandomSource : Pass {
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                 val source = Files.readString(file)
-                if ("java.util.Random" !in source || ("animateTick" !in source && "getRandom" !in source)) continue
+                if ("java.util.Random" !in source || ("animateTick" !in source && "getRandom" !in source && "shouldPlace" !in source)) continue
                 val parsed = parser.parse(source)
                 if (!parsed.isSuccessful || Regex("\\r(?!\\n)").containsMatchIn(source)) {
                     skipped += "${project.relativize(file)}: cannot resolve callback in invalid or unsupported Java"
@@ -117,23 +123,31 @@ internal class BlockTickRandomSource : Pass {
                         }
                         record(local.type, "forge-native-get-random-source", "Use target type of the native getRandom result")
                     }
-                    if (!signature.all { (simple, qualified) -> exactImport(simple, qualified) }) continue
-                    if (method.nameAsString != "animateTick" ||
-                        method.parameters.map { it.typeAsString } != signature.keys.toList()) continue
                     val declaration = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
                     val base = declaration.extendedTypes.singleOrNull()?.nameWithScope ?: continue
-                    if (base !in allowedBases || !exactImport(base, "net.minecraft.world.level.block.$base")) continue
-                    val parameter = method.parameters.last()
+                    val types = method.parameters.map { it.typeAsString }
+                    val animation = method.nameAsString == "animateTick" && types == signature.keys.toList() &&
+                        signature.all { (simple, qualified) -> exactImport(simple, qualified) } &&
+                        base in allowedBases && exactImport(base, "net.minecraft.world.level.block.$base") &&
+                        method.isPublic && method.type.isVoidType
+                    val filter = method.nameAsString == "shouldPlace" && types == placementTypes.keys.toList() &&
+                        placementTypes.all { (simple, qualified) -> exactImport(simple, qualified) } &&
+                        base == "PlacementFilter" && exactImport(base, "$placement.PlacementFilter") &&
+                        (method.isProtected || method.isPublic) && method.typeAsString == "boolean" &&
+                        method.annotations.any { it.nameAsString == "Override" }
+                    if (!animation && !filter) continue
+                    val parameter = method.parameters[if (filter) 1 else 3]
                     val rnd = parameter.nameAsString
-                    val compatible = method.isPublic && !method.isStatic && method.type.isVoidType &&
+                    val compatible = !method.isStatic &&
                         parameter.annotations.isEmpty() && !parameter.isVarArgs &&
                         declaration.methods.none { it !== method && it.nameAsString == method.nameAsString } &&
                         locals.none { it.nameAsString == rnd } && stableDraws(body, rnd)
                     if (!compatible) {
-                        skipped += "${project.relativize(file)}: ambiguous or unsupported native animation random usage"
+                        skipped += "${project.relativize(file)}: ambiguous or unsupported native callback random usage"
                         continue
                     }
-                    record(parameter.type, "forge-block-animate-tick-random-source", "Use target native animateTick random type")
+                    val rule = if (filter) "forge-placement-filter-random-source" else "forge-block-animate-tick-random-source"
+                    record(parameter.type, rule, "Use target native ${method.nameAsString} random type")
                 }
                 if (apply && edits.isNotEmpty()) {
                     val updated = edits.sortedByDescending { it.first }.fold(source) { content, (start, end) ->

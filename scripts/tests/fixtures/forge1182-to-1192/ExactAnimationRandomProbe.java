@@ -6,6 +6,8 @@ import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.FlowerBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.levelgen.placement.PlacementContext;
+import net.minecraft.world.level.levelgen.placement.PlacementFilter;
 import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.core.BlockPos;
 public class ExactAnimationRandomProbe {
@@ -23,6 +25,8 @@ public class ExactAnimationRandomProbe {
         for (Class<?> producer : new Class<?>[]{Level.class, LootContext.class}) {
             if (producer.getMethod("getRandom").getReturnType() != RandomSource.class) throw new AssertionError(producer);
         }
+        if (PlacementFilter.class.getDeclaredMethod("shouldPlace", PlacementContext.class, RandomSource.class, BlockPos.class)
+                .getReturnType() != boolean.class) throw new AssertionError("placement filter descriptor");
         int draws = 0;
         for (long seed : new long[]{0L, -1L, 17L, 1337L, Long.MIN_VALUE, Long.MAX_VALUE}) {
             Random old = new Random(seed);
@@ -37,6 +41,6 @@ public class ExactAnimationRandomProbe {
                 draws += 6;
             }
         }
-        System.out.println("NATIVE_BLOCK_ANIMATE_TICK declared_and_inherited=4 native_producers=2 exact_legacy_draws=" + draws);
+        System.out.println("NATIVE_BLOCK_ANIMATE_TICK declared_and_inherited=4 native_producers=2 placement_descriptor=1 exact_legacy_draws=" + draws);
     }
 }
