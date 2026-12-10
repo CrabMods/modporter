@@ -1,12 +1,14 @@
 package com.modporter.rules.forge1182to1192
 
+import com.modporter.compat.biomeoccurrence.provenance.NativeBiomeProjectOptIn
+import com.modporter.compat.biomeoccurrence.provenance.NativeBiomeProjectSession
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
-import com.modporter.rules.RulePackProvider
+import com.modporter.rules.NativeBiomeProjectRulePackProvider
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -14,8 +16,17 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-class Forge1182ToForge1192RulePackProvider : RulePackProvider {
+class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider {
     override val id = "forge1182-forge1192"
+
+    override fun prepareNativeBiomeProject(
+        context: MigrationContext,
+        approval: NativeBiomeProjectOptIn
+    ): NativeBiomeProjectSession {
+        require(context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            id in context.route.rulePacks) { "This native biome scope is not authorized for the selected route" }
+        return approval.open(context.source.platform, context.target.platform)
+    }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
         listOf(PlainLanguagePackMetadata(

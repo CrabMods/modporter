@@ -12,6 +12,9 @@ plugins { java }
 group = "com.modporter.compat"
 version = "0.2.0"
 java { toolchain.languageVersion.set(JavaLanguageVersion.of(17)) }
+sourceSets.named("main") {
+    java.srcDir("../../src/main/java/com/modporter/compat/biomeoccurrence/provenance")
+}
 
 // Exact source validation classpath, in native class-loading order. No fat JAR substitution.
 val authorizedNamedArtifacts = listOf(
@@ -103,4 +106,12 @@ val codecSmoke by tasks.registering(JavaExec::class) {
     mainClass.set("com.modporter.compat.biomeoccurrence.LegacyBiomeCategorySmoke")
 }
 tasks.test { enabled = false }
-tasks.named("check") { dependsOn(codecSmoke) }
+val operatorProjectSmoke by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Checks explicit operator pins, artifacts and one-shot project evidence with tiny generated inputs"
+    dependsOn(tasks.named("testClasses"))
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(17)) })
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.modporter.compat.biomeoccurrence.provenance.NativeBiomeOperatorOptInSmoke")
+}
+tasks.named("check") { dependsOn(codecSmoke, operatorProjectSmoke) }

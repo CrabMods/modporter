@@ -33,15 +33,19 @@ object RulePacks {
         require(pack.from == context.source.platform && pack.to == context.target.platform) {
             "Rule pack $id applies only to ${pack.from} -> ${pack.to}"
         }
-        val providers = ServiceLoader.load(RulePackProvider::class.java).filter { it.id == id }.toList()
-        require(providers.size == 1) {
-            "Expected exactly one bundled implementation for rule pack $id; found ${providers.size}"
-        }
-        val provider = providers.single()
+        val provider = bundledProvider(id)
         return if (mappings != null && provider is MappedRulePackProvider) {
             provider.create(context, options, mappings)
         } else {
             provider.create(context, options)
         }
+    }
+    internal fun bundledProvider(id: String): RulePackProvider {
+        descriptor(id)
+        val providers = ServiceLoader.load(RulePackProvider::class.java).filter { it.id == id }.toList()
+        require(providers.size == 1) {
+            "Expected exactly one bundled implementation for rule pack $id; found ${providers.size}"
+        }
+        return providers.single()
     }
 }

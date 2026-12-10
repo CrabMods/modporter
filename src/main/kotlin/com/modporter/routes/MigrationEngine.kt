@@ -1,10 +1,13 @@
 package com.modporter.routes
 
+import com.modporter.compat.biomeoccurrence.provenance.NativeBiomeProjectOptIn
+import com.modporter.compat.biomeoccurrence.provenance.NativeBiomeProjectSession
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
+import com.modporter.rules.NativeBiomeProjectRulePackProvider
 import com.modporter.rules.RulePacks
 import java.nio.file.Path
 
@@ -30,4 +33,22 @@ object MigrationEngine {
         val passes = context.route.rulePacks.flatMap { RulePacks.create(it, context, options) }
         return Pipeline(passes, confidence, dryRun, "${context.source.platform} → ${context.target.platform}", context).run(project)
     }
+
+    /**
+     * Secondary acceptance phase for already measured artifacts. This never runs from port/analyze source
+     * transformation, discovers project files, installs a default issuer, or reports whole-mod acceptance.
+     */
+    fun prepareNativeBiomeProject(context: MigrationContext, approval: NativeBiomeProjectOptIn): NativeBiomeProjectSession {
+        require(context.allowExperimental) { "Native biome project acceptance requires explicit experimental opt-in" }
+        require(context.route.status == RouteStatus.AVAILABLE || context.route.status == RouteStatus.EXPERIMENTAL)
+        require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
+        val capable = context.route.rulePacks.map { id ->
+            val descriptor = RulePacks.descriptor(id)
+            require(descriptor.from == context.source.platform && descriptor.to == context.target.platform)
+            RulePacks.bundledProvider(id)
+        }.filterIsInstance<NativeBiomeProjectRulePackProvider>()
+        require(capable.size == 1) { "Expected exactly one bundled native-biome acceptance provider" }
+        return capable.single().prepareNativeBiomeProject(context, approval)
+    }
+
 }
