@@ -278,6 +278,44 @@ class Forge1182ToForge1192RouteTest {
         }
     }
 
+    @Test
+    fun nativeEventAccessorsAreBoundToTheTypedReceiver() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import net.minecraftforge.event.entity.EntityJoinWorldEvent;
+            import net.minecraftforge.event.world.BlockEvent;
+            import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+            class Demo {
+                void join(EntityJoinWorldEvent event) { use(event.getWorld()); use(custom.getWorld()); }
+                void place(BlockEvent.EntityPlaceEvent event) { use(event.getWorld()); }
+                void interact(PlayerInteractEvent.RightClickBlock event) { use(event.getWorld()); use(event.getPlayer()); }
+            }
+        """.trimIndent().replace("\n", "\r\n")
+        val file = java(workspace, "typed-event", original)
+        val root = workspace.resolve("typed-event")
+        assertEquals(6, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(6, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("EntityJoinWorldEvent", "EntityJoinLevelEvent")
+            .replace("net.minecraftforge.event.world.BlockEvent", "net.minecraftforge.event.level.BlockEvent")
+            .replace("event.getWorld()", "event.getLevel()").replace("event.getPlayer()", "event.getEntity()"),
+            Files.readString(file))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        val isolated = original.lines().filter { "join(" in it || "EntityJoinWorldEvent;" in it || "class Demo" in it || it == "}" }.joinToString("\n")
+        for ((i, negative) in listOf(
+            isolated.replace("net.minecraftforge.event.entity.EntityJoinWorldEvent", "fake.EntityJoinWorldEvent"),
+            isolated.replace("class Demo {", "class Demo { EntityJoinWorldEvent field;"),
+            isolated.replace("event.getWorld()", "event::getWorld"),
+            isolated.replace("class Demo {", "class Demo { static class EntityJoinLevelEvent {}"),
+        ).withIndex()) {
+            val key = "event-negative-$i"
+            val path = java(workspace, key, negative)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges, key)
+            assertEquals(negative, Files.readString(path), key)
+        }
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)

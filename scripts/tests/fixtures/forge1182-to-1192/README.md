@@ -33,3 +33,8 @@ The rule does **not** rewrite Random implementations used for `nextGaussian()`;
 Forge 43.5.0's LegacyRandomSource can produce different Gaussian bits even
 when the integer/long stream remains identical. This is a scoped seeded
 comparison only, not an assertion about all engines or worlds.
+
+`--kind event` pins two original repositories for typed event relocation and
+accessor changes. Compile/run `ExactEventDescriptors.java` in the same way
+to inspect the eight affected getter descriptors on actual target classes.
+This checks class linkage, not emission or delivery of the events in-game.

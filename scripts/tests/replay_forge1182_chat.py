@@ -52,6 +52,21 @@ REGISTRY_WITNESSES = (
      "ea77b6cf50ad4895733af65572334eba1ecdaa5542cbd013fa9e69e57eb75947", (b"ForgeRegistries.ENTITIES",)),
 )
 
+EVENT_WITNESSES = (
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/events/forge/ShoulderHandler.java",
+     "a017d7b36f21b3cdc4a8e8a749bd8c84c7e04bd73e687952d3ca51116a87b5d5",
+     ((b"event.getWorld()", b"event.getLevel()", 1), (b"event.getPlayer()", b"event.getEntity()", 1),
+      (b"event.getEntityLiving()", b"event.getEntity()", 1))),
+    ("goblins", "superlord9362/GoblinsAndDungeons", "170d658de3e074e52f0ad4c37f5eb7f0af0cbe8f",
+     "src/main/java/superlord/goblinsanddungeons/common/CommonEvents.java",
+     "af49198fe6b303953f2ad6b5200dedc34399988232135141454d9c37e6f8e01f",
+     ((b"import net.minecraftforge.event.entity.EntityJoinWorldEvent;", b"import net.minecraftforge.event.entity.EntityJoinLevelEvent;", 1),
+      (b"EntityJoinWorldEvent event", b"EntityJoinLevelEvent event", 2),
+      (b"net.minecraftforge.event.world.BlockEvent", b"net.minecraftforge.event.level.BlockEvent", 1),
+      (b"event.getWorld()", b"event.getLevel()", 3))),
+)
+
 def expected(source, counts):
     root = b"net.minecraft.network.chat."
     target = b"import " + root + b"Component;"
@@ -74,7 +89,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", required=True, type=pathlib.Path,
                         help="folder with one <label>-source/<original relative path> per pinned input")
-    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry"), default="chat")
+    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event"), default="chat")
     parser.add_argument("--java", required=True)
     parser.add_argument("--classpath", required=True, help="ModPorter CLI and its runtime dependencies")
     parser.add_argument("--work-dir", type=pathlib.Path, required=True)
@@ -93,8 +108,9 @@ def main():
         random_source = args.kind == "random"
         missing = args.kind == "missing"
         registry = args.kind == "registry"
+        event = args.kind == "event"
         witnesses = {"chat": WITNESSES, "random": ANIMATION_WITNESSES + PRODUCER_WITNESSES,
-                     "missing": MISSING_WITNESSES, "registry": REGISTRY_WITNESSES}[args.kind]
+                     "missing": MISSING_WITNESSES, "registry": REGISTRY_WITNESSES, "event": EVENT_WITNESSES}[args.kind]
         for i, (label, repo, ref, path, sha, rules) in enumerate(witnesses):
             witness = args.sources / f"{label}-source" / path
             before = witness.read_bytes()
@@ -107,7 +123,17 @@ def main():
             shutil.copyfile(witness, data)
             (incoming / "build.gradle").write_text(
                 'dependencies { minecraft "net.minecraftforge:forge:1.18.2-40.1.0" }\n', encoding="utf-8")
-            if missing:
+            if event:
+                expected_bytes = before
+                count = 0
+                for old, new, expected_count in rules:
+                    if before.count(old) != expected_count:
+                        raise ValueError("Authored event witness changed")
+                    expected_bytes = expected_bytes.replace(old, new)
+                    if not old.startswith(b"import "):
+                        count += expected_count
+                label_text = f"typed native event edits={count}"
+            elif missing:
                 next_event = b"net.minecraftforge.registries.MissingMappingsEvent"
                 expected_bytes = before.replace(b"import net.minecraftforge.event.RegistryEvent;", b"")
                 expected_bytes = expected_bytes.replace(b"RegistryEvent.MissingMappings.Mapping", next_event + b".Mapping")
