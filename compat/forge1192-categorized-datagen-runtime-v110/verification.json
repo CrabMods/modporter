@@ -1,0 +1,17 @@
+{
+  "runtime": "649ae5c88ec08eafcca00775467200d50aeb6a90fc5c8cb07c369b2eadd0e2b7",
+  "nativeRefmap": "ac6cf20534b00828bd862a372ae42b356578dbd0ebef83d7331188d4601fa0bc",
+  "candidateOldRuntimeUnchanged": "896f20a47b1f665ccc2b703323e9aca2ae047f53bf6cdc30975c6618a6403a67",
+  "selectorBothOrdersAndVersionConflict": "1eeb034637197f1af327fcd036e3c5ce429272de028b2250fb5c662409f797a7",
+  "stockCombined": "01cedb4f55707b16e1dc0824993c4ed16f5db747030a6bc1b365b65139ce9f8f",
+  "first": {
+    "nativeProduct": "012bf009c65db9c182f38fe599d480116a38fe764ce5b9f9ca156ce09e8161b1",
+    "serverData": "1a6d2ce4fee02e40bd95ac217a05e5119f861cb7879301a6bd0639269c6c9136",
+    "clientData": "2b617319904d734e7e0f7a38a8ea6869c1ce700f7436f4e00109d6d1c30c61b8"
+  },
+  "second": {
+    "nativeProduct": "f067a54298d5b79e2fde885400a5f12566ff803d10066bb3535e52ff5044fa40",
+    "serverData": "6a19d8a7be265ff3416003c3118521f2076786882edbe1843830882dc4489ad2",
+    "clientData": "dbb6361931b7a6cd54949810d20efc6302e7a5018d957ea746a55dd1f4920328"
+  }
+}
