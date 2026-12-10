@@ -1,7 +1,9 @@
 package com.modporter.core.pipeline
 
 import mu.KotlinLogging
+import java.nio.file.Files
 import java.nio.file.Path
+import com.modporter.platforms.ObservedGradleModuleSelection
 import java.util.concurrent.TimeUnit
 
 private val logger = KotlinLogging.logger {}
@@ -22,15 +24,41 @@ class Pipeline(
     fun run(projectDir: Path): PipelineResult =
         recordTiming("pipeline", pipelineName) { runPasses(projectDir) }
 
-    private fun runPasses(projectDir: Path): PipelineResult {
+    internal enum class ObservedPhase { MODULE, BUILD_ROOT }
+
+    /** Exact analysis scope from the native Gradle graph, not heuristic module discovery. */
+    internal fun analyzeObservedScope(
+        buildRoot: Path,
+        scope: ObservedGradleModuleSelection.Scope,
+        phase: ObservedPhase,
+        upstreamResults: List<PassResult> = emptyList(),
+    ): PipelineResult {
+        require(dryRun) { "Graph scope analysis must not apply changes" }
+        val root = buildRoot.toRealPath()
+        val moduleDir = root.resolve(scope.module.relativeDirectory).normalize()
+        require(Files.isDirectory(moduleDir) && moduleDir.toRealPath() == moduleDir &&
+                moduleDir.startsWith(root) && scope.directory == moduleDir) {
+            "Observed Gradle analysis scope no longer belongs to the authenticated build root"
+        }
+        return recordTiming("pipeline", pipelineName) { runPasses(root, moduleDir, phase, upstreamResults) }
+    }
+
+    private fun runPasses(
+        projectDir: Path,
+        observedModule: Path? = null,
+        observedPhase: ObservedPhase? = null,
+        upstreamResults: List<PassResult> = emptyList(),
+    ): PipelineResult {
         logger.info { "Starting $pipelineName pipeline on: $projectDir" }
         logger.info { "Mode: ${if (dryRun) "DRY RUN" else "APPLY"}, Min confidence: $minConfidence" }
 
-        val sortedPasses = passes.sortedBy { it.order }
+        val sortedPasses = passes.filter { pass ->
+            observedPhase == null || pass.migratesBuildRoot == (observedPhase == ObservedPhase.BUILD_ROOT)
+        }.sortedBy { it.order }
         val results = mutableListOf<PassResult>()
         var pipelineFailure: Throwable? = null
         try {
-            val modDir = GradleModLayout.modModule(projectDir)
+            val modDir = observedModule ?: GradleModLayout.modModule(projectDir)
             if (modDir != projectDir) logger.info { "Multi-project build: migrating mod module $modDir" }
             for ((index, pass) in sortedPasses.withIndex()) {
                 val passDir = if (pass.migratesBuildRoot) projectDir else modDir
@@ -44,10 +72,10 @@ class Pipeline(
 
                 val result = recordTiming("pass", pass.name) {
                     if (pass is OutcomeGatePass) {
-                        if (dryRun) pass.analyze(passDir, results.toList()) else pass.apply(passDir, results.toList())
+                        if (dryRun) pass.analyze(passDir, upstreamResults + results) else pass.apply(passDir, upstreamResults + results)
                     } else if (dryRun) {
                         if (pass is PlannedChangesAwarePass) {
-                            pass.analyze(passDir, results.toList())
+                            pass.analyze(passDir, upstreamResults + results)
                         } else {
                             pass.analyze(passDir)
                         }
@@ -82,7 +110,7 @@ class Pipeline(
                         val gateDir = if (gate.migratesBuildRoot) projectDir else modDir
                         if (!(migrationContext?.let { gate.isApplicable(gateDir, it) } ?: gate.isApplicable(gateDir))) continue
                         val outcome = recordTiming("pass", gate.name) {
-                            if (dryRun) gate.analyze(gateDir, results.toList()) else gate.apply(gateDir, results.toList())
+                            if (dryRun) gate.analyze(gateDir, upstreamResults + results) else gate.apply(gateDir, upstreamResults + results)
                         }
                         results.add(outcome.copy(changes = outcome.changes.filter { it.confidence.ordinal <= minConfidence.ordinal }))
                         logger.info { "Outcome gate '${gate.name}' after the aborted pipeline: ${outcome.notes.joinToString("; ") { it.text }}" }
@@ -101,7 +129,7 @@ class Pipeline(
             for (pass in sortedPasses.asReversed()) {
                 if (pass !is ProjectScopedPass) continue
                 try {
-                    pass.finishProject(projectDir)
+                    pass.finishProject(if (pass.migratesBuildRoot) projectDir else observedModule ?: projectDir)
                 } catch (failure: Throwable) {
                     val previous = cleanupFailure
                     if (previous == null) cleanupFailure = failure
