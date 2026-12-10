@@ -18,10 +18,13 @@ class Forge1165ToForge1182RulePackProvider : RulePackProvider {
     override val id = "forge1165-forge1182"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
-        listOf(LanguagePackFormatPass(
-            requireNotNull(context.source.resourcePackFormat),
-            requireNotNull(context.target.resourcePackFormat)
-        ))
+        listOf(
+            LanguagePackFormatPass(
+                requireNotNull(context.source.resourcePackFormat),
+                requireNotNull(context.target.resourcePackFormat)
+            ),
+            Forge1165TypedStaticCallsPass(options.namedApiInputs)
+        )
 }
 
 /**

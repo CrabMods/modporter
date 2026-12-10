@@ -867,6 +867,8 @@ def verify_lane(directory, lane, jar_sha, mod_id):
             and harness["target"]["jarSha256"] == jar_sha
             and harness["target"]["originIsExpectedRegularJar"] is True,
             f"Wrong loaded JAR: {lane}")
+    require(audit.get("runtimeWarningPolicy") == "functional-warnings-block.v1",
+            f"Runtime log audit predates the functional warning policy: {lane}")
     require(audit["passed"] is True and audit["findingCount"] == 0, f"Strict log failure: {lane}")
     dependencies = verify_pinned_dependencies(run, harness, lane)
     verify_records(harness)
@@ -973,7 +975,7 @@ def verify_lane(directory, lane, jar_sha, mod_id):
         require(harness["nativeOverworldSaveObserved"] is True
                 and harness["serverStoppedEventObserved"] is True,
                 "Server save or normal stop not observed")
-    # Report notes of the known conditions this lane's log audit allowed (platform conditions, inherited 1.21.1 defects).
+    # Report the platform and development-only conditions this lane's log audit allowed.
     notes = {}
     for allowed in audit.get("allowedConditions", []):
         note = allowed.get("note") or (allowed.get("evidence") or {}).get("note")
