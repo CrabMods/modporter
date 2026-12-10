@@ -443,20 +443,21 @@
             val fatal = runtimeFatalPatterns.any { it.containsMatchIn(line) }
             val warning = failOnWarnings && runtimeWarningPatterns.any { it.containsMatchIn(line) }
             if (fatal || warning) {
-                val allowedIssue =
-                    flywheelJarJarEvidence?.allowedIssueAt(index)
-                        ?: allowedKnownUpstreamRuntimeIssue(lines, index, evidenceCache)
-                if (allowedIssue != null) {
-                    allowedIssues.add("line ${index + 1}: $allowedIssue")
+                val issue = flywheelJarJarEvidence?.allowedIssueAt(index)
+                    ?.let { RuntimeLogIssue(it, blocksAcceptance = false) }
+                    ?: classifyRuntimeLogIssue(lines, index, evidenceCache)
+                if (issue?.blocksAcceptance == false) {
+                    allowedIssues.add("line ${index + 1}: ${issue.detail}")
                     return@forEachIndexed
                 }
                 val kind = if (fatal) "fatal" else "warning"
                 val excerpt = if (trimmed.length <= 240) trimmed else trimmed.take(119) + "..." + trimmed.takeLast(118)
-                findings.add("$kind line ${index + 1}: $excerpt")
+                val evidence = issue?.let { " (${it.detail})" }.orEmpty()
+                findings.add("$kind line ${index + 1}: $excerpt$evidence")
             }
         }
 
-        return RuntimeLogAudit(findings.take(12), summarizeAllowedRuntimeIssues(allowedIssues))
+        return RuntimeLogAudit(findings, summarizeAllowedRuntimeIssues(allowedIssues))
     }
 
     private fun summarizeAllowedRuntimeIssues(allowedIssues: List<String>): List<String> {
@@ -509,83 +510,87 @@
 
     private fun isAllowedRuntimeLogNoise(lines: List<String>, index: Int, clientShutdownStarted: Boolean): Boolean {
         val line = lines[index]
-        return allowedRuntimeLogFragments.any { line.contains(it) } ||
+        val vanillaCommandText = line.replaceFirst(vanillaCommandWarningPrefix, "")
+        return vanillaCommandText in knownVanillaCommandAmbiguities ||
+            allowedRuntimeLogFragments.any { line.contains(it) } ||
             clientShutdownStarted && line.contains("[mojang/OpenAlUtil]: Stop: Invalid name parameter.") ||
             clientShutdownStarted &&
             line.contains("[minecraft/Connection]: Exception caught in connection") &&
             lines.getOrNull(index + 1)?.contains("java.nio.channels.ClosedChannelException") == true
     }
 
-    private fun allowedKnownUpstreamRuntimeIssue(
+    private data class RuntimeLogIssue(val detail: String, val blocksAcceptance: Boolean = true)
+
+    private fun classifyRuntimeLogIssue(
         lines: List<String>,
         index: Int,
         evidenceCache: RuntimeLogEvidenceCache
-    ): String? {
+    ): RuntimeLogIssue? {
         mojangPublicKeyNetworkTimeoutEvidence(lines, index)?.let {
-            return "external Mojang public-key lookup network timeout ($it)"
+            return RuntimeLogIssue("external Mojang public-key lookup network timeout ($it)", blocksAcceptance = false)
         }
         externalDependencyMissingMixinEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency optional mixin target warning ($it)"
+            return RuntimeLogIssue("external dependency optional mixin target warning ($it)")
         }
         externalDependencyMobCategoryEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency mob-category warning ($it)"
+            return RuntimeLogIssue("external dependency mob-category warning ($it)")
         }
         externalDependencyConfigCorrectionEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency config correction warning ($it)"
+            return RuntimeLogIssue("external dependency config correction warning ($it)")
         }
         externalDependencyCreativeTabDuplicateEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency creative-tab duplicate item warning ($it)"
+            return RuntimeLogIssue("external dependency creative-tab duplicate item warning ($it)")
         }
         externalDependencyMissingModelEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency missing model warning ($it)"
+            return RuntimeLogIssue("external dependency missing model warning ($it)")
         }
         externalDependencyPatchouliJeiKeybindingEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency Patchouli/JEI integration warning ($it)"
+            return RuntimeLogIssue("external dependency Patchouli/JEI integration warning ($it)")
         }
         externalDependencyMissingSoundFileEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency missing sound file warning ($it)"
+            return RuntimeLogIssue("external dependency missing sound file warning ($it)")
         }
         externalDependencyMissingSubtitleEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency missing subtitle warning ($it)"
+            return RuntimeLogIssue("external dependency missing subtitle warning ($it)")
         }
         sourceInheritedCreativeTabDuplicateEvidence(lines, index, evidenceCache)?.let {
-            return "source-inherited creative-tab duplicate item warning ($it)"
+            return RuntimeLogIssue("source-inherited creative-tab duplicate item warning ($it)")
         }
         sourceInheritedMissingSoundEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited missing sound definition warning ($it)"
+            return RuntimeLogIssue("source-inherited missing sound definition warning ($it)")
         }
         sourceInheritedMissingSoundFileEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited missing sound file warning ($it)"
+            return RuntimeLogIssue("source-inherited missing sound file warning ($it)")
         }
         sourceInheritedMissingModelEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited missing model warning ($it)"
+            return RuntimeLogIssue("source-inherited missing model warning ($it)")
         }
         sourceInheritedMissingBlockstateVariantEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited missing blockstate variant warning ($it)"
+            return RuntimeLogIssue("source-inherited missing blockstate variant warning ($it)")
         }
         sourceInheritedMissingModelTextureEvidence(lines, index, evidenceCache)?.let {
-            return "source-inherited missing model texture warning ($it)"
+            return RuntimeLogIssue("source-inherited missing model texture warning ($it)")
         }
         sourceInheritedTextureMipEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited texture mip warning ($it)"
+            return RuntimeLogIssue("source-inherited texture mip warning ($it)")
         }
         sourceInheritedMalformedLootEntryEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited malformed loot-table entry ($it)"
+            return RuntimeLogIssue("source-inherited malformed loot-table entry ($it)")
         }
         sourceInheritedSlowDeferredWorkEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited slow deferred work warning ($it)"
+            return RuntimeLogIssue("source-inherited slow deferred work warning ($it)", blocksAcceptance = false)
         }
         externalModSlowDeferredWorkNotice(lines, index, evidenceCache)?.let {
-            return "host load-time notice, not a mod logic finding ($it)"
+            return RuntimeLogIssue("host load-time notice, not a mod logic finding ($it)", blocksAcceptance = false)
         }
         sourceInheritedGameTestServerLagEvidence(lines, index, evidenceCache)?.let {
-            return "source-inherited GameTest server lag warning ($it)"
+            return RuntimeLogIssue("source-inherited GameTest server lag warning ($it)", blocksAcceptance = false)
         }
         hostSchedulingServerLagNotice(lines[index])?.let {
-            return "host scheduling notice, not a mod logic finding ($it)"
+            return RuntimeLogIssue("host scheduling notice, not a mod logic finding ($it)", blocksAcceptance = false)
         }
         journeyMapSepiaColorModulatorEvidence(lines, index, evidenceCache)?.let {
-            return "pinned JourneyMap sepia shader metadata warning ($it)"
+            return RuntimeLogIssue("pinned JourneyMap sepia shader metadata warning ($it)")
         }
         return null
     }
