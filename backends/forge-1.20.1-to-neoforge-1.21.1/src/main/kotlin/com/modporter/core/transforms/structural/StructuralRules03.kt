@@ -24,7 +24,11 @@ import kotlin.io.path.*
 // Rules are `internal fun StructuralRefactorPass.<name>` extensions; a rule is followed by the helpers it uses.
 // Entry points called from processFiles: migrateCommonNeoForge121Apis, migrateLegacyRarityEnumExtensions, migrateLegacyRecipeBookCategoryEnumExtensions, migrateLegacyRecipeBookTypeEnumExtensions, migrateCustomRecipeBookCategoryFinders, migrateLegacyMobCategoryEnumExtensions, migrateLegacyPathTypeCreateConstants, migrateLegacyImageButtonConstructors, migrateLegacyStateSwitchingButtonTextures, migrateCuriosClientApi, migrateLegacyGrassColorModifierEnumExtensions, migrateDeferredRegisterListenerReferences, registerMissingDeferredRegisterFields.
 
-internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(projectDir: Path, dryRun: Boolean): List<Change> {
+internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
+    projectDir: Path,
+    dryRun: Boolean,
+    notes: MutableList<ReportNote> = mutableListOf()
+): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
     if (!srcDir.exists()) return changes
@@ -148,6 +152,13 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(projectDir: Pat
             exactHook(NativeDamageSourceDirectness.RULE_ID, "Use the complementary native DamageSource identity predicate") {
                 NativeDamageSourceDirectness.migrate(it) {
                     projectSourceDeclarations.declares(NativeDamageSourceDirectness.OWNER)
+                }
+            }
+            exactHook(NativeGolemCrackinessLevel.RULE_ID, "Relocate the proven stock iron golem crackiness enum") {
+                NativeGolemCrackinessLevel.migrate(it) {
+                    projectSourceDeclarations.declares(NativeGolemCrackinessLevel.OLD_OWNER) ||
+                        projectSourceDeclarations.declares(NativeGolemCrackinessLevel.TARGET_OWNER) ||
+                        projectSourceDeclarations.declares(NativeGolemCrackinessLevel.STOCK_RENDER_LAYER)
                 }
             }
             if (cachedRenderBoundsType != null) {
@@ -632,6 +643,23 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(projectDir: Pat
                 "Migrate registry receivers and generic positions from their source declarations",
                 this::migrateRegistrySourceBoundaries
             )
+
+            val scroll = LegacyGuiScrollDispatch.rewrite(text, projectSourceDeclarations)
+            if (scroll.changedLines.isNotEmpty() && notes.none { it.text == LegacyGuiScrollDispatch.POLICY }) {
+                notes.add(ReportNote("Legacy GUI scroll policy", LegacyGuiScrollDispatch.POLICY))
+            }
+            for (line in scroll.changedLines) {
+                changes.add(Change(javaFile, line, "Preserve the legacy body's projected vertical scroll",
+                    "three-argument call of a proven legacy GUI listener",
+                    "target listener with a typed zero horizontal argument",
+                    Confidence.HIGH, LegacyGuiScrollDispatch.RULE_ID))
+            }
+            for (line in scroll.unresolvedLines) {
+                val path = projectDir.relativize(javaFile).toString()
+                notes.add(ReportNote("Unresolved GUI scroll call",
+                    "${LegacyGuiScrollDispatch.RULE_ID}: $path:$line (provider, listener signature or dispatch shape not proven)"))
+            }
+            text = scroll.source
 
             val vanilla121Migrated = migrateVanilla121ApiSource(
                 text,
