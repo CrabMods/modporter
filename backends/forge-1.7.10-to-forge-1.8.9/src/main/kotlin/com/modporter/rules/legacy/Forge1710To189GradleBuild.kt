@@ -3,7 +3,7 @@ package com.modporter.rules.legacy
 import com.modporter.platforms.LegacyForgeGradleEvidence
 import com.modporter.platforms.SourceMask
 
-/** Relocate supported literal ForgeGradle Groovy DSL declarations without evaluating the input. */
+/** Relocate supported ForgeGradle Groovy DSL declarations without evaluating the input. */
 internal object Forge1710To189GradleBuild {
     const val forgeVersion = "1.8.9-11.15.1.2318-1.8.9"
     const val forgeGradleVersion = "2.1-20211118.174922-42"
@@ -14,9 +14,9 @@ internal object Forge1710To189GradleBuild {
     private val plugin = Regex("""(?m)^[ \t]*apply[ \t]+plugin[ \t]*:[ \t]*(['"])forge\1[ \t]*$""")
     private val repo = Regex("""(?m)^[ \t]*url[ \t]*=[ \t]*(['"])https?://(?:files\.minecraftforge\.net/maven|maven\.minecraftforge\.net)/?\1[ \t]*$""")
     private val minecraft = Regex("""(?m)^minecraft[ \t]*\{""")
-    private val sourceForgeVersion = Regex("""(?m)^[ \t]*version[ \t]*=[ \t]*(['"])1\.7\.10-10\.13\.\d+\.\d+(?:-1\.7\.10)?\1[ \t]*$""")
-    private val existingMappings = Regex("""(?m)^[ \t]*mappings\b""")
+    private val existingMappings = Regex("""\bmappings\b""")
     private val explicitJava = Regex("""(?m)^[ \t]*(sourceCompatibility|targetCompatibility)\b""")
+    private val javaLiteral = Regex("""(?m)^[ \t]*(sourceCompatibility|targetCompatibility)[ \t]*=[ \t]*(['"])1\.[678]\2[ \t]*$""")
 
     // FG 2.1's jar task visits each output path separately; pointing both main
     // outputs at the same directory emits duplicate classes and resources.
@@ -28,14 +28,14 @@ internal object Forge1710To189GradleBuild {
     data class Edit(val line: Int, val before: String, val after: String)
     data class Result(val source: String, val edits: List<Edit>, val unsupported: String? = null)
 
-    fun rewrite(source: String): Result {
-        val facts = LegacyForgeGradleEvidence.inspect(source)
+    fun rewrite(source: String, propertiesSource: String = ""): Result {
+        val facts = LegacyForgeGradleEvidence.inspect(source, propertiesSource)
         if (facts.minecraftVersions == setOf("1.8.9") && source.contains("ForgeGradle:$forgeGradleVersion")) {
             // Idempotence only. Evidence still comes from the strict target build, not this detection.
             return Result(source, emptyList())
         }
         fun unsupported(reason: String) = Result(source, emptyList(), reason)
-        if (facts.minecraftVersions != setOf("1.7.10")) return unsupported("No unique literal Forge 1.7.10 SDK")
+        if (facts.minecraftVersions != setOf("1.7.10")) return unsupported("No unique statically resolved Forge 1.7.10 SDK")
         val uncommented = SourceMask.mask(source, literals = false)
         val code = SourceMask.mask(source)
         val newline = if ("\r\n" in source) "\r\n" else "\n"
@@ -62,11 +62,19 @@ internal object Forge1710To189GradleBuild {
         val start = forge.range.last + 1
         val body = code.substring(start, end)
         if (existingMappings.containsMatchIn(body)) return unsupported("Existing mappings require a separate migration")
-        if (explicitJava.containsMatchIn(code)) return unsupported("Existing Java compatibility configuration requires a separate migration")
-        val sdk = guarded(sourceForgeVersion, "version", uncommented.substring(start, end), start)
-            .singleOrNull() ?: return unsupported("Unsupported minecraft version assignment")
-        val sdkPrefix = code.substring(start, sdk.first)
-        if (sdkPrefix.count { it == '{' } != sdkPrefix.count { it == '}' }) return unsupported("Non-direct minecraft version assignment")
+        val knownJava = javaLiteral.findAll(uncommented).filter {
+            val preceding = code.substring(0, it.range.first)
+            preceding.count { ch -> ch == '{' } == preceding.count { ch -> ch == '}' } &&
+                guarded(javaLiteral, it.groupValues[1]).contains(it.range)
+        }.toList()
+        if (explicitJava.findAll(code).count() != knownJava.size ||
+            knownJava.map { it.groupValues[1] }.distinct().size != knownJava.size) {
+            return unsupported("Existing Java compatibility configuration requires a separate migration")
+        }
+        val sdk = facts.sdk?.range ?: return unsupported("Unsupported or ambiguous minecraft version assignment")
+        val lineStart = source.lastIndexOf('\n', sdk.first - 1) + 1
+        val inlineSdk = source.substring(lineStart, sdk.first).isNotBlank()
+        val sdkEditRange = (if (inlineSdk) sdk.first else lineStart)..sdk.last
 
         fun replace(range: IntRange, statement: (String) -> String): Pair<IntRange, Edit> {
             val original = source.substring(range.first, range.last + 1)
@@ -81,12 +89,20 @@ internal object Forge1710To189GradleBuild {
         val changes = listOf(
             replace(dependency) { "classpath 'net.minecraftforge.gradle:ForgeGradle:$forgeGradleVersion'" },
             replace(pluginStatement) { indent ->
-                "apply plugin: 'net.minecraftforge.gradle.forge'" + newline +
-                    "${indent}sourceCompatibility = '1.8'" + newline + "${indent}targetCompatibility = '1.8'"
+                val missing = listOf("sourceCompatibility", "targetCompatibility")
+                    .filter { key -> knownJava.none { it.groupValues[1] == key } }
+                (listOf("apply plugin: 'net.minecraftforge.gradle.forge'") + missing.map { "$it = '1.8'" })
+                    .joinToString(newline + indent)
             },
             replace(repository) { "url = '$forgeRepository'" },
-            replace(sdk) { indent -> "version = '$forgeVersion'" + newline + "${indent}mappings = '$mappings'" }
-        ) + merged.map { alias ->
+            replace(sdkEditRange) { indent ->
+                val separator = if (inlineSdk) "; " else newline + indent
+                "version = '$forgeVersion'" + separator + "mappings = '$mappings'"
+            }
+        ) + knownJava.mapNotNull { current ->
+            val key = current.groupValues[1]
+            if ("1.8" in current.value) null else replace(current.range) { "$key = '1.8'" }
+        } + merged.map { alias ->
             val range = alias.range
             val line = source.take(range.first).count { it == '\n' } + 1
             range to Edit(line, source.substring(range), "")
@@ -94,7 +110,7 @@ internal object Forge1710To189GradleBuild {
         val result = changes.sortedByDescending { it.first.first }.fold(source) { output, (range, edit) ->
             output.replaceRange(range.first, range.last + 1, edit.after)
         }
-        check(LegacyForgeGradleEvidence.inspect(result).minecraftVersions == setOf("1.8.9"))
+        check(LegacyForgeGradleEvidence.inspect(result, propertiesSource).minecraftVersions == setOf("1.8.9"))
         return Result(result, changes.sortedBy { it.first.first }.map { it.second })
     }
 }

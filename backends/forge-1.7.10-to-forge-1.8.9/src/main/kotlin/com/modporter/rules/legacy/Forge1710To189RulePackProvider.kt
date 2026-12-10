@@ -14,6 +14,7 @@ class Forge1710To189RulePackProvider : RulePackProvider {
         Forge1710To189WorldPositionsPass(),
         Forge1710To189TileEntitiesPass(),
         Forge1710To189BlockCallbacksPass(),
-        Forge1710To189DirectionsPass()
+        Forge1710To189DirectionsPass(),
+        Forge1710To189VanillaMembersPass()
     )
 }

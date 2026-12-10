@@ -70,6 +70,54 @@ class Forge1710To189GradleBuildTest {
         }
     }
 
+    @Test fun resolvesStaticGradlePropertiesAndAnUnmodifiedLocalConstant() {
+        val properties = "game_release = 1.7.10\nsdk_release = 10.13.4.1492-1.7.10"
+        val basedOnProperties = old.replace("'1.7.10-10.13.2.1291'", "\"${ '$' }{game_release}-${ '$' }{sdk_release}\"")
+        val result = Forge1710To189GradleBuild.rewrite(basedOnProperties, properties)
+        assertNull(result.unsupported)
+        assertTrue("version = '${Forge1710To189GradleBuild.forgeVersion}'" in result.source)
+        assertNotNull(Forge1710To189GradleBuild.rewrite(basedOnProperties, "$properties\nsdk_release=dynamic").unsupported)
+
+        val local = old.replace("minecraft {", "def platformRelease = '1.7.10-10.13.2.1232'\nminecraft {")
+            .replace("    version = '1.7.10-10.13.2.1291'", "    version = \"${ '$' }{platformRelease}\"")
+        assertNull(Forge1710To189GradleBuild.rewrite(local).unsupported)
+        val overwritten = local.replace("minecraft {", "platformRelease = computeSdk()\nminecraft {")
+        assertNotNull(Forge1710To189GradleBuild.rewrite(overwritten).unsupported)
+    }
+
+    @Test fun resolvesAStaticPropertiesReaderAndKeepsOtherBuildDeclarations() {
+        val source = old.replace("minecraft {", """
+            ext.settingsFile = file "gradle.properties"
+            settingsFile.withReader {
+                def values = new Properties()
+                values.load(it)
+                ext.coordinates = new ConfigSlurper().parse values
+            }
+            minecraft {
+        """.trimIndent()).replace(
+            "    version = '1.7.10-10.13.2.1291'",
+            "    version = \"${ '$' }{coordinates.game.release}-${ '$' }{coordinates.game.forge}-${ '$' }{coordinates.game.release}\""
+        )
+        val properties = "game.release=1.7.10\ngame.forge=10.13.4.1614"
+        val result = Forge1710To189GradleBuild.rewrite(source, properties)
+        assertNull(result.unsupported)
+        assertTrue("version = '${Forge1710To189GradleBuild.forgeVersion}'" in result.source)
+        assertTrue("ext.coordinates = new ConfigSlurper().parse values" in result.source)
+        val otherFile = source.replace("gradle.properties", "site.properties")
+        assertNotNull(Forge1710To189GradleBuild.rewrite(otherFile, properties).unsupported)
+    }
+
+    @Test fun upgradesAnExplicitLegacyJavaPairWithoutAddingDuplicateSettings() {
+        val source = old.replace("minecraft {", "sourceCompatibility = '1.6'\ntargetCompatibility = \"1.7\"\nminecraft {")
+        val result = Forge1710To189GradleBuild.rewrite(source)
+        assertNull(result.unsupported)
+        assertEquals(1, Regex("sourceCompatibility").findAll(result.source).count())
+        assertEquals(1, Regex("targetCompatibility").findAll(result.source).count())
+        assertTrue("sourceCompatibility = '1.8'" in result.source)
+        assertTrue("targetCompatibility = '1.8'" in result.source)
+        assertTrue(Forge1710To189GradleBuild.rewrite(result.source).edits.isEmpty())
+    }
+
     @Test fun aCommentOrAmbiguousBuildIsNotAuthorizationToReplaceIt() {
         listOf(
             old.replace("    version = '1.7.10-10.13.2.1291'", "    // version = '1.7.10-10.13.2.1291'"),

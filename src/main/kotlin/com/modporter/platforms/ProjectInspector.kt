@@ -78,6 +78,10 @@ object ProjectInspector {
                 evidence += "${root.relativize(file)}: minecraft=$value"
             }
         }
+        val legacySdkVersions = linkedSetOf<String>()
+        val gradlePropertiesFile = dir.resolve("gradle.properties").takeIf { it.isRegularFile() }
+            ?: root.resolve("gradle.properties").takeIf { it.isRegularFile() }
+        val gradleProperties = gradlePropertiesFile?.readText().orEmpty()
         for (file in listOf(root.resolve("gradle.properties"), dir.resolve("gradle.properties")).distinct().filter { it.isRegularFile() }) {
             val properties = Properties().apply { file.inputStream().use { load(it) } }
             listOf("minecraft_version", "minecraftVersion", "mc_version", "mcVersion").forEach { key ->
@@ -87,7 +91,8 @@ object ProjectInspector {
         for (file in listOf("build.gradle", "build.gradle.kts").map { dir.resolve(it) }.filter { it.isRegularFile() }) {
             val raw = file.readText()
             val active = SourceMask.mask(raw, literals = false)
-            val legacyForge = LegacyForgeGradleEvidence.inspect(raw)
+            val legacyForge = LegacyForgeGradleEvidence.inspect(raw, gradleProperties)
+            if (legacyForge.sdk != null) legacySdkVersions += legacyForge.sdk.minecraft
             if (legacyForge.isLegacyForgeBuild) loader("forge", file)
             legacyForge.minecraftVersions.forEach { version(it, file) }
             Regex("""net\.(?:minecraftforge|neoforged):forge:([0-9.]+)-[0-9]""").findAll(active).forEach { version(it.groupValues[1], file) }
@@ -122,6 +127,6 @@ object ProjectInspector {
                 }
             }
         }
-        return ModuleFacts(dir, loaders, versions, evidence.distinct())
+        return ModuleFacts(dir, loaders, legacySdkVersions.ifEmpty { versions }, evidence.distinct())
     }
 }

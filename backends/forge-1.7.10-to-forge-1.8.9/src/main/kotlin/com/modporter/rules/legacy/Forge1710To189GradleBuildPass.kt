@@ -20,10 +20,11 @@ internal class Forge1710To189GradleBuildPass : ProjectScopedPass {
         val relative = Path.of("build.gradle")
         val file = project.resolve(relative)
         if (!Files.isRegularFile(file) || Files.exists(project.resolve("build.gradle.kts"))) {
-            return PassResult(name, emptyList(), listOf("Expected a single literal ForgeGradle build.gradle"))
+            return PassResult(name, emptyList(), listOf("Expected a single ForgeGradle build.gradle"))
         }
         val before = Files.readString(file)
-        val result = Forge1710To189GradleBuild.rewrite(before)
+        val props = project.resolve("gradle.properties")
+        val result = Forge1710To189GradleBuild.rewrite(before, if (Files.isRegularFile(props)) Files.readString(props) else "")
         result.unsupported?.let { return PassResult(name, emptyList(), listOf("$relative: $it")) }
         val after = result.source
         val changes = result.edits.map {
