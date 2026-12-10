@@ -384,6 +384,39 @@ def active_file(layout, tree, kind, suffix, missing):
     return matches[0]
 
 
+def owned_locale_files(tree, layout, mod_id):
+    """Admit only uniquely placed, byte-preserved public language tables."""
+    require(not layout.ambiguous, "language files need reviewed main resource roots")
+    allowed = set()
+    published = {}
+    prefixes = [(root, f"{root}/assets/{mod_id}/lang/") for root in layout.resources]
+    for path in sorted(tree):
+        folded = path.casefold()
+        for root, prefix in prefixes:
+            if not folded.startswith(prefix.casefold()):
+                continue
+            rel = path[len(root) + 1:]
+            portable = rel.casefold()
+            require(portable not in published, f"duplicate main resources output path: {rel}")
+            published[portable] = (path, prefix)
+            break
+    for path, prefix in published.values():
+        locale = path[len(prefix):]
+        require(path.startswith(prefix) and re.fullmatch(r"[a-z]{2,3}_[a-z0-9]{2,8}\.json", locale),
+                f"unsupported or nonportable language path: {path}")
+        raw = tree[path].contents
+        require(len(raw) <= 1024**2, f"{path}: language table exceeds its size limit")
+        try:
+            table = json_object(raw, path)
+        except RecursionError as err:
+            raise Refused(f"{path}: language table must be flat") from err
+        require(all(mod_id in key.split(".") and isinstance(value, str)
+                    for key, value in table.items()),
+                f"{path}: expected a flat string table with mod namespace in translation keys")
+        allowed.add(path)
+    return allowed
+
+
 def blockers(tree, facts):
     layout = source_layout(decode(tree, BUILD))
     reasons = []
@@ -498,6 +531,7 @@ public final class {owner} implements {api} {{
         packaged = active_file(layout, tree, "resources", icon,
                                "declared metadata icon missing from packaged resources")
         allowed.add(packaged)
+    allowed |= owned_locale_files(tree, layout, facts["mod"])
     if previous is not None:
         allowed.add(RECEIPT)
     unknown = sorted(set(tree) - allowed)

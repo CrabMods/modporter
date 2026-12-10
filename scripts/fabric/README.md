@@ -46,6 +46,17 @@ extra dependencies, or an unreviewed build still block conversion. As a
 rule/validator revision this changes the opt-in code fingerprint; existing
 build receipts pinned to the prior revision are not silently reinterpreted.
 
+Main resource roots may also contain ordinary author-owned translation tables
+in `assets/<mod-id>/lang/<locale>.json`. This limited portable shape requires
+a flat UTF-8 JSON object with unique keys, string values and the mod ID as a
+dot-delimited key component; files transfer byte-for-byte. Lowercase locale
+paths and a unique packaged owner are required; foreign or unreviewed paths
+still fail closed. Translation keys are global in the game: this does not
+certify exclusivity against other mods or resource packs, authorize other
+resources, or change Loader,
+Yarn, Mixin, dependency or build gates. The code fingerprint changes with
+this producer revision; external handoff pins remain version-bound.
+
 ### Unified ModPorter route
 
 Both Fabric hops are experimental whole-project routes in the main ModPorter
