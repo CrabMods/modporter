@@ -38,3 +38,9 @@ comparison only, not an assertion about all engines or worlds.
 accessor changes. Compile/run `ExactEventDescriptors.java` in the same way
 to inspect the eight affected getter descriptors on actual target classes.
 This checks class linkage, not emission or delivery of the events in-game.
+
+`--kind datagen` covers the native event relocation and preserving whether
+each old provider was scheduled. The new registration uses `true` only at
+the existing call site; an existing server/client guard is not moved,
+removed, or evaluated a second time. Compile/run `ExactDatagenDescriptors.java`
+to inspect the actual target method descriptors, not to run Forge datagen.

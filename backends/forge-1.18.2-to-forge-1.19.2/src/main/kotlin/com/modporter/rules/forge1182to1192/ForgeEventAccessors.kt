@@ -35,6 +35,8 @@ internal class ForgeEventAccessors : Pass {
     }
 
     private val apis = listOf(
+        Api("net.minecraftforge.forge.event.lifecycle.GatherDataEvent", "net.minecraftforge.data.event.GatherDataEvent",
+            setOf("GatherDataEvent"), emptyMap()),
         Api("net.minecraftforge.event.world.BlockEvent", "net.minecraftforge.event.level.BlockEvent",
             setOf("BlockEvent.EntityPlaceEvent", "BlockEvent.BreakEvent"), mapOf("getWorld" to "getLevel")),
         Api("net.minecraftforge.event.entity.EntityJoinWorldEvent", "net.minecraftforge.event.entity.EntityJoinLevelEvent",

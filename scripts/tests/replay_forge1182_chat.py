@@ -67,6 +67,23 @@ EVENT_WITNESSES = (
       (b"event.getWorld()", b"event.getLevel()", 3))),
 )
 
+DATAGEN_WITNESSES = (
+    ("mcjty", "McJty/TutorialV3", "270ff33667f209ba73d0d83d7cd4efcbb17b2c99",
+     "src/main/java/com/example/tutorialv3/datagen/DataGenerators.java",
+     "a4c73a67f96ea63c2dfceae912d66862c207e1314244d9ab06519dacf370188e",
+     ((b"net.minecraftforge.forge.event.lifecycle.GatherDataEvent", b"net.minecraftforge.data.event.GatherDataEvent", 1),
+      (b"generator.addProvider(", b"generator.addProvider(true, ", 9))),
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/events/mod/DataSetup.java",
+     "0518d0e54943571ab9bf2914a18eed6a9371332d15cd4d9ec3fcd5296a6c472c",
+     ((b"net.minecraftforge.forge.event.lifecycle.GatherDataEvent", b"net.minecraftforge.data.event.GatherDataEvent", 1),
+      (b".addProvider(new ", b".addProvider(true, new ", 3))),
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/integration/DTIntegration.java",
+     "ac27eb3d6e53776fa0071e4ff2d3457c872ddc5c42ce32238e73b3f1f8efe0fe",
+     ((b"net.minecraftforge.forge.event.lifecycle.GatherDataEvent", b"net.minecraftforge.data.event.GatherDataEvent", 1),)),
+)
+
 def expected(source, counts):
     root = b"net.minecraft.network.chat."
     target = b"import " + root + b"Component;"
@@ -89,7 +106,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", required=True, type=pathlib.Path,
                         help="folder with one <label>-source/<original relative path> per pinned input")
-    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event"), default="chat")
+    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event", "datagen"), default="chat")
     parser.add_argument("--java", required=True)
     parser.add_argument("--classpath", required=True, help="ModPorter CLI and its runtime dependencies")
     parser.add_argument("--work-dir", type=pathlib.Path, required=True)
@@ -109,8 +126,10 @@ def main():
         missing = args.kind == "missing"
         registry = args.kind == "registry"
         event = args.kind == "event"
+        datagen = args.kind == "datagen"
         witnesses = {"chat": WITNESSES, "random": ANIMATION_WITNESSES + PRODUCER_WITNESSES,
-                     "missing": MISSING_WITNESSES, "registry": REGISTRY_WITNESSES, "event": EVENT_WITNESSES}[args.kind]
+                     "missing": MISSING_WITNESSES, "registry": REGISTRY_WITNESSES, "event": EVENT_WITNESSES,
+                     "datagen": DATAGEN_WITNESSES}[args.kind]
         for i, (label, repo, ref, path, sha, rules) in enumerate(witnesses):
             witness = args.sources / f"{label}-source" / path
             before = witness.read_bytes()
@@ -123,7 +142,7 @@ def main():
             shutil.copyfile(witness, data)
             (incoming / "build.gradle").write_text(
                 'dependencies { minecraft "net.minecraftforge:forge:1.18.2-40.1.0" }\n', encoding="utf-8")
-            if event:
+            if event or datagen:
                 expected_bytes = before
                 count = 0
                 for old, new, expected_count in rules:
@@ -132,7 +151,7 @@ def main():
                     expected_bytes = expected_bytes.replace(old, new)
                     if not old.startswith(b"import "):
                         count += expected_count
-                label_text = f"typed native event edits={count}"
+                label_text = f"typed native {'datagen' if datagen else 'event'} edits={count}"
             elif missing:
                 next_event = b"net.minecraftforge.registries.MissingMappingsEvent"
                 expected_bytes = before.replace(b"import net.minecraftforge.event.RegistryEvent;", b"")

@@ -316,6 +316,43 @@ class Forge1182ToForge1192RouteTest {
         }
     }
 
+    @Test
+    fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
+            import net.minecraft.data.DataGenerator;
+            class Demo {
+                void server(GatherDataEvent event) {
+                    if (event.includeServer()) event.getGenerator().addProvider(/* keep */ build());
+                    DataGenerator alias = event.getGenerator();
+                    if (event.includeClient()) alias.addProvider(clientOnly());
+                    other.addProvider(custom());
+                }
+                void direct(DataGenerator generator) {
+                    generator.addProvider(another());
+                    generator.addProvider(false, doNotGenerate());
+                }
+            }
+        """.trimIndent().replace("    ", "\t").replace("\n", "\r\n")
+        val file = java(workspace, "data-providers", original)
+        val root = workspace.resolve("data-providers")
+        assertEquals(4, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(4, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("net.minecraftforge.forge.event.lifecycle.GatherDataEvent", "net.minecraftforge.data.event.GatherDataEvent")
+            .replace("/* keep */ build()", "/* keep */ true, build()")
+            .replace("alias.addProvider(clientOnly())", "alias.addProvider(true, clientOnly())")
+            .replace("generator.addProvider(another())", "generator.addProvider(true, another())"), Files.readString(file))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        val notNative = original.replace("net.minecraftforge.forge.event.lifecycle.GatherDataEvent", "custom.GatherDataEvent")
+            .replace("net.minecraft.data.DataGenerator", "custom.DataGenerator")
+        val shadowed = java(workspace, "data-negative", notNative)
+        assertEquals(0, MigrationEngine.run(workspace.resolve("data-negative"), context, options).totalChanges)
+        assertEquals(notNative, Files.readString(shadowed))
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)
