@@ -30,6 +30,15 @@ class Forge1710To189WindmillClientAssetsTest {
         }
     }
 
+    @Test fun rotorSpritesUseTheBuiltinForge189ItemModelParent() {
+        val rotorModels = Assets.json().filterKeys { it.startsWith("models/item/rf_rotor_") }
+        assertEquals(7, rotorModels.size)
+        for ((path, content) in rotorModels) {
+            val model = Json.parseToJsonElement(content).jsonObject
+            assertEquals("builtin/generated", model.getValue("parent").jsonPrimitive.content, path)
+        }
+    }
+
     @Test fun unknownMeshAndWrongCallbackShapesFailClosed() {
         assertFailsWith<IllegalArgumentException> { Renderer.vertices("v 0 0 0\n".toByteArray()) }
         assertFailsWith<IllegalArgumentException> {

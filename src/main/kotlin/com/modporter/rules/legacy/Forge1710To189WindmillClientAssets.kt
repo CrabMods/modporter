@@ -143,7 +143,8 @@ internal object Forge1710To189WindmillClientAssets {
             val name = "rotor$part"
             val id = "rf_rotor_${name.lowercase(java.util.Locale.ROOT)}"
             put("models/block/$id.json", """{"parent":"block/cube_all","textures":{"all":"rfwindmill:blocks/$name"}}""")
-            put("models/item/$id.json", """{"parent":"item/generated","textures":{"layer0":"rfwindmill:items/$name"}}""")
+            // In 1.8.9 the vanilla flat item model uses the built-in generated parent.
+            put("models/item/$id.json", """{"parent":"builtin/generated","textures":{"layer0":"rfwindmill:items/$name"}}""")
         }
     }.mapValues { it.value + "\n" }
 }
