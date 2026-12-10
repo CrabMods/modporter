@@ -1,0 +1,19 @@
+modLoader="javafml"
+loaderVersion="[43,44)"
+license="Apache-2.0"
+[[mods]]
+modId="modporter_legacy_biome_gate"
+version="0.2.0"
+displayName="ModPorter native historical biome gate"
+[[dependencies.modporter_legacy_biome_gate]]
+modId="forge"
+mandatory=true
+versionRange="[43.5.0]"
+ordering="NONE"
+side="BOTH"
+[[dependencies.modporter_legacy_biome_gate]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.19.2]"
+ordering="NONE"
+side="BOTH"

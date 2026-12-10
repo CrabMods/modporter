@@ -1,0 +1,6 @@
+Manifest-Version: 1.0
+FMLModType: MOD
+Implementation-Version: 0.2.0
+MixinConfigs: modporter.native_biome_gate.mixins.json
+Automatic-Module-Name: com.modporter.compat.biomeoccurrence
+
