@@ -1,0 +1,27 @@
+package com.modporter.routes
+
+import java.nio.file.Path
+import java.util.ServiceLoader
+
+/** Projects with a whole-tree, atomic backend must not go through partial Pass writes. */
+interface ProjectRouteProvider {
+    val id: String
+    fun run(context: MigrationContext, input: ProjectRouteInput): String
+}
+
+data class ProjectRouteInput(
+    val source: Path,
+    val output: Path?,
+    val sdkLock: Path,
+    val original: Path?,
+    val dryRun: Boolean,
+)
+
+object ProjectRouteProviders {
+    fun get(context: MigrationContext): ProjectRouteProvider {
+        val id = requireNotNull(context.route.projectProvider)
+        val providers = ServiceLoader.load(ProjectRouteProvider::class.java).filter { it.id == id }.toList()
+        require(providers.size == 1) { "Expected exactly one bundled project provider for $id; found ${providers.size}" }
+        return providers.single()
+    }
+}

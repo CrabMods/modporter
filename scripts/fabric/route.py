@@ -30,6 +30,7 @@ NATIVE = "net.fabricmc.fabric-loom"
 ENTRYPOINT_API = {
     "main": ("ModInitializer", "onInitialize"),
     "server": ("DedicatedServerModInitializer", "onInitializeServer"),
+    "client": ("ClientModInitializer", "onInitializeClient"),
 }
 
 
@@ -171,7 +172,20 @@ def inspect(tree):
     integrations = sorted(entrypoints)
     dependencies = doc.get("depends", {})
     require(isinstance(dependencies, dict), f"{descriptor}: dependency map must be an object")
+    layout = source_layout(build)
+    entrypoint_report = {}
+    if "client" in entrypoints:
+        witness, _ = client_initializer_fact(tree, layout, entrypoints["client"])
+        entrypoint_report["client_entrypoint"] = witness
+    layout_report = {}
+    if layout.declarations or layout.ambiguous:
+        layout_report = {"source_layout": {
+            "java_roots": list(layout.java), "resource_roots": list(layout.resources),
+            "status": "UNREVIEWED" if layout.ambiguous else "LITERAL_APPENDS_DISCOVERED",
+        }}
     return {
+        **layout_report,
+        **entrypoint_report,
         "mod": mod_id,
         "minecraft": version,
         "metadata": descriptor,
@@ -254,10 +268,128 @@ rootProject.name = '{mod_id}'
 """
 
 
+DEFAULT_ROOTS = {"java": "src/main/java", "resources": "src/main/resources"}
+ROOT_ADDITION = re.compile(
+    r"""^[ \t]*sourceSets\.main\.(java|resources)\.srcDirs[ \t]*\+=[ \t]*'([A-Za-z][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)*)'[ \t]*(?://[^\r\n]*)?(?:\r?\n|$)"""
+)
+ROOT_REFERENCE = re.compile(r"^\s*sourceSets\b(?!\s*\.\s*main\s*\.\s*output\b)")
+WIN_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", re.I)
+
+
+@dataclass(frozen=True)
+class SourceLayout:
+    java: tuple[str, ...]
+    resources: tuple[str, ...]
+    declarations: tuple[str, ...]
+    remaining_build: str
+    ambiguous: bool = False
+
+    def files(self, tree, kind, suffix):
+        return [root + "/" + suffix for root in getattr(self, kind) if root + "/" + suffix in tree]
+
+
+def source_layout(build: str) -> SourceLayout:
+    """Recognize one independent, literal, top-level append per main root.
+
+    The whole build must still match the existing reviewed template after
+    removing the matched declarations before applying a port. No general
+    Groovy is evaluated or presumed equivalent. For inspection, a complex
+    script may have an unreviewed layout even if a literal append is seen.
+    """
+    if "sourceSets" not in build:
+        return SourceLayout((DEFAULT_ROOTS["java"],), (DEFAULT_ROOTS["resources"],), (), build)
+    # Block comments and alternate Groovy string grammars are not safely
+    # distinguishable by the existing simple template tokenizer.
+    tokens = shape(build)
+    unsupported = {("/", "*"), ("*", "/"), ("$", "/")}
+    if any(pair in unsupported for pair in zip(tokens, tokens[1:])) or "'''" in build or '"""' in build:
+        return SourceLayout((DEFAULT_ROOTS["java"],), (DEFAULT_ROOTS["resources"],), (), build, True)
+    lines = build.splitlines(keepends=True)
+    additions = {}
+    keep = []
+    declarations = []
+    depth = 0
+    ambiguous = False
+    for line in lines:
+        if ROOT_REFERENCE.match(line):
+            match = ROOT_ADDITION.fullmatch(line)
+            if depth == 0 and match and match[1] not in additions:
+                kind, root = match.groups()
+                folders = root.split("/")
+                if any(WIN_DEVICE.fullmatch(p) for p in folders) or folders[0].lower() in {
+                        "build", "gradle", "run", "runs", "out"}:
+                    ambiguous = True
+                else:
+                    additions[kind] = root
+                    declarations.append(line)
+                    continue
+            else:
+                ambiguous = True
+        keep.append(line)
+        # Existing shape tokenizer treats a quoted interpolation as one token.
+        depth += sum(1 if atom == "{" else -1 if atom == "}" else 0 for atom in shape(line))
+    all_roots = [*DEFAULT_ROOTS.values(), *additions.values()]
+    for i, a in enumerate(all_roots):
+        for b in all_roots[:i]:
+            a1, b1 = a.casefold(), b.casefold()
+            if a1 == b1 or a1.startswith(b1 + "/") or b1.startswith(a1 + "/"):
+                ambiguous = True
+    if depth != 0:
+        ambiguous = True
+    return SourceLayout(
+        tuple([DEFAULT_ROOTS["java"]] + ([additions["java"]] if "java" in additions else [])),
+        tuple([DEFAULT_ROOTS["resources"]] + ([additions["resources"]] if "resources" in additions else [])),
+        tuple(declarations), "".join(keep), ambiguous,
+    )
+
+
+CLASS_NAME = re.compile(r"(?:[a-zA-Z_][a-zA-Z0-9_]*\.)+[a-zA-Z_][a-zA-Z0-9_]*")
+
+
+def client_initializer_fact(tree, layout, values):
+    if not (type(values) is list and len(values) == 1 and isinstance(values[0], str) and CLASS_NAME.fullmatch(values[0])):
+        return {"state": "UNSUPPORTED_DECLARATION"}, "client: expected one literal default-adapter initializer"
+    class_name = values[0]
+    report = {"class": class_name, "state": "AMBIGUOUS_SOURCE_LAYOUT"}
+    if layout.ambiguous:
+        return report, "client: source-root declaration remains unreviewed"
+    paths = layout.files(tree, "java", class_name.replace(".", "/") + ".java")
+    if len(paths) != 1:
+        return report | {"state": "OWNER_UNRESOLVED", "owners": paths}, "client: expected one active Java initializer owner"
+    path = paths[0]
+    report |= {"source": path, "state": "OWNER_REQUIRES_REVIEW"}
+    package, owner = class_name.rsplit(".", 1)
+    def template(modifier):
+        return f"""package {package};
+import net.fabricmc.api.ClientModInitializer;
+public {modifier}class {owner} implements ClientModInitializer {{
+    @Override
+    public void onInitializeClient() {{
+    }}
+}}
+"""
+    try:
+        actual = shape(decode(tree, path))
+    except Refused:
+        return report, "client: initializer source requires SDK-backed Java/API migration"
+    expected = [shape(template(modifier)) for modifier in ("", "final ")]
+    if actual not in expected:
+        return report, "client: initializer requires SDK-backed Java/API migration"
+    return report | {"state": "LITERAL_EMPTY_LOADER_OWNER"}, None
+
+
+def active_file(layout, tree, kind, suffix, missing):
+    matches = layout.files(tree, kind, suffix)
+    require(len(matches) == 1, missing if not matches else f"duplicate main {kind} output path: {suffix}")
+    return matches[0]
+
+
 def blockers(tree, facts):
+    layout = source_layout(decode(tree, BUILD))
     reasons = []
     for flag, detail in [
-        (facts["metadata"] != MOD_FILE, "nonstandard source set needs an explicit shipping layout"),
+        (layout.ambiguous or facts["metadata"] not in layout.files(tree, "resources", "fabric.mod.json"),
+         "nonstandard source set needs an explicit shipping layout"),
         (facts["mapping_mode"] == "yarn", "Yarn sources need verified named/official mappings and per-use checks"),
         (facts["mixin_declarations"], "Mixin targets/refmaps need route-specific native checks"),
         (facts["has_access_widener"], "access widener/class tweaker needs namespace and member validation"),
@@ -266,7 +398,13 @@ def blockers(tree, facts):
     ]:
         if flag:
             reasons.append(detail)
-    if shape(decode(tree, BUILD)) != shape(build_template(facts["minecraft"])):
+    if "client" in facts["entrypoint_kinds"]:
+        descriptor = facts["metadata"]
+        doc = json_object(tree[descriptor].contents, descriptor)
+        _, problem = client_initializer_fact(tree, layout, doc["entrypoints"]["client"])
+        if problem:
+            reasons.append(problem)
+    if shape(layout.remaining_build) != shape(build_template(facts["minecraft"])):
         reasons.append("unreviewed Gradle build shape")
     if SETTINGS not in tree or shape(decode(tree, SETTINGS)) != shape(settings_template(facts["mod"])):
         reasons.append("unreviewed Gradle settings layout")
@@ -304,11 +442,20 @@ def prepare(tree, target: str, lock_raw: bytes):
     require(wrapper_jar in tree and digest(tree[wrapper_jar].contents) == lock["wrapper_jar_sha256"],
             "existing wrapper JAR is not reviewed for this target lock")
 
-    doc = json_object(tree[MOD_FILE].contents, MOD_FILE)
+    layout = source_layout(decode(tree, BUILD))
+    require(all(root not in tree for root in (*layout.java, *layout.resources)),
+            "a declared main source root is a file")
+    meta_path = active_file(layout, tree, "resources", "fabric.mod.json", "missing active Fabric metadata")
+    doc = json_object(tree[meta_path].contents, meta_path)
     require(set(doc) <= {"schemaVersion", "id", "version", "name", "description", "authors", "contact",
                          "license", "icon", "environment", "entrypoints", "depends"}, "unreviewed Fabric metadata fields")
-    require(doc.get("environment", "*") in ("*", "server") and doc.get("version") == raw_prop["mod_version"],
-            "only literal version and common or dedicated-server environment are supported")
+    environment = doc.get("environment", "*")
+    has_client = "client" in facts["entrypoint_kinds"]
+    require(environment in (("*", "client") if has_client else ("*", "server")) and
+            doc.get("version") == raw_prop["mod_version"],
+            "literal version and compatible initializer environment required")
+    require(environment != "client" or "server" not in facts["entrypoint_kinds"],
+            "dedicated-server entrypoint cannot be declared by a client-only mod")
     depends = doc.get("depends")
     expected_depends = {"minecraft": source, "fabricloader": ">=" + raw_prop["loader_version"], "java": ">=" + str(JAVA[source])}
     require(depends == expected_depends, "source manifest dependencies need exact version and matching Java/loader")
@@ -322,9 +469,14 @@ def prepare(tree, target: str, lock_raw: bytes):
         require(isinstance(class_name, str) and re.fullmatch(r"(?:[a-zA-Z_]\w*\.)+[a-zA-Z_]\w*", class_name)
                 and class_name.isascii(), f"{kind}: expected an unambiguous fully qualified entrypoint")
         package, owner = class_name.rsplit(".", 1)
-        entrypoint = "src/main/java/" + class_name.replace(".", "/") + ".java"
+        entrypoint = active_file(layout, tree, "java", class_name.replace(".", "/") + ".java",
+                                 f"{kind}: entrypoint missing from the declared main Java roots")
         require(entrypoint not in entrypoint_paths, "one Java owner cannot stand for several initializer kinds")
         entrypoint_paths.add(entrypoint)
+        if kind == "client":
+            # The discovery/port preflight already certified this exact owner;
+            # preserve its class modifiers, method and client Loader role.
+            continue
         api, method = ENTRYPOINT_API[kind]
         # Prove this exact Loader-API grammar without guessing arbitrary Java ownership.
         require(shape(decode(tree, entrypoint)) == shape(
@@ -337,14 +489,14 @@ public final class {owner} implements {api} {{
 }}
 """), f"{kind}: initializer requires SDK-backed Java/API migration")
 
-    allowed = {BUILD, SETTINGS, PROPERTIES, WRAPPER, wrapper_jar, "gradlew", "gradlew.bat", MOD_FILE,
+    allowed = {BUILD, SETTINGS, PROPERTIES, WRAPPER, wrapper_jar, "gradlew", "gradlew.bat", meta_path,
                "LICENSE", "LICENSE.md", "README.md", ".gitignore", ".gitattributes"} | entrypoint_paths
     if "icon" in doc:
         icon = doc["icon"]
         require(isinstance(icon, str) and re.fullmatch(r"assets/[a-z0-9_-]+(?:/[a-z0-9_/-]+)?\.png", icon)
                 and all(icon.split("/")), "unreviewed metadata icon")
-        packaged = "src/main/resources/" + icon
-        require(packaged in tree, "declared metadata icon missing from packaged resources")
+        packaged = active_file(layout, tree, "resources", icon,
+                               "declared metadata icon missing from packaged resources")
         allowed.add(packaged)
     if previous is not None:
         allowed.add(RECEIPT)
@@ -385,7 +537,10 @@ public final class {owner} implements {api} {{
     wrapper_fields["distributionUrl"] = "https\\://services.gradle.org/distributions/gradle-" + lock["gradle"] + "-bin.zip"
     wrapper_fields["distributionSha256Sum"] = lock["gradle_sha256"]
     wrapper = "".join(f"{key}={value}\n" for key, value in wrapper_fields.items())
-    replacement = {BUILD: build_template(target).encode(), MOD_FILE: render_json(doc),
+    # Raw supported lines survive unchanged; defaults stay present, and no
+    # source or resource is copied/relocated between directory roots.
+    declarations = "".join(line if line.endswith("\n") else line + "\n" for line in layout.declarations)
+    replacement = {BUILD: (build_template(target) + declarations).encode(), meta_path: render_json(doc),
                    PROPERTIES: props_text.encode(), WRAPPER: wrapper.encode()}
     output = {k: v for k, v in tree.items() if k != RECEIPT}
     for path, data in replacement.items():

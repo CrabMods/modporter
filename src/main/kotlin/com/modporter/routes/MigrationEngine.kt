@@ -21,11 +21,19 @@ object MigrationEngine {
         return MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target), evidence, allowExperimental)
     }
 
+    fun runProject(context: MigrationContext, input: ProjectRouteInput): String {
+        require(context.route.status == RouteStatus.AVAILABLE ||
+            (context.allowExperimental && context.route.status == RouteStatus.EXPERIMENTAL))
+        require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
+        return ProjectRouteProviders.get(context).run(context, input)
+    }
+
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
             dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
         require(context.route.status == RouteStatus.AVAILABLE ||
             (context.allowExperimental && context.route.status == RouteStatus.EXPERIMENTAL))
         require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
+        require(context.route.projectProvider == null) { "Whole-project provider routes require runProject" }
         options.portCandidates.verifyFor(context.target.coordinate)
         val passes = context.route.rulePacks.flatMap { RulePacks.create(it, context, options) }
         return Pipeline(passes, confidence, dryRun, "${context.source.platform} → ${context.target.platform}", context).run(project)

@@ -252,13 +252,13 @@ public final class ServerStart implements DedicatedServerModInitializer {{
         self.assertIn("one Java owner cannot stand for several initializer kinds", result.stderr)
         self.assertFalse(out.exists())
 
-    def test_unsupported_client_kind_is_not_reclassified_as_server(self):
+    def test_non_client_owner_is_not_reclassified_as_server(self):
         self.put(self.src, MOD_FILE, json.dumps(self.metadata | {"environment": "client",
             "entrypoints": {"client": ["demo.Example"]}}))
         out = self.root / "wrong-lane"
         plan = self.cli("plan", target="1.21.1")
         self.assertEqual(plan.returncode, 2)
-        self.assertIn("unsupported entrypoint kinds", plan.stderr)
+        self.assertIn("client: initializer requires SDK-backed Java/API migration", plan.stderr)
         blocked = self.cli("port", out=out, target="1.21.1")
         self.assertEqual(blocked.returncode, 2)
         self.assertFalse(out.exists())

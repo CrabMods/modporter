@@ -15,6 +15,7 @@ import com.modporter.registry.PipelineOptions
 import com.modporter.registry.PipelineRegistry
 import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationEngine
+import com.modporter.routes.ProjectRouteInput
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 
@@ -62,6 +63,10 @@ class PortCommand : CliktCommand(
     private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
+    private val fabricSdkLock by option("--fabric-sdk-lock", help = "Exact SDK lock for the experimental Fabric source provider")
+        .path(mustExist = true, canBeDir = false)
+    private val original by option("--original", help = "Original 1.20.1 tree for replay on the second Fabric hop")
+        .path(mustExist = true, canBeFile = false)
 
     private val dryRun by option("--dry-run", help = "Preview changes without modifying files")
         .flag(default = false)
@@ -94,11 +99,25 @@ class PortCommand : CliktCommand(
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
-        val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
         val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val confidence = parseConfidence(minConfidence)
+        if (context.route.projectProvider != null) {
+            if (portCatalog != null || addToolCredit || confidence != Confidence.LOW || report != null) {
+                throw UsageError("The Fabric source backend does not support --port-catalog, --add-tool-credit, --min-confidence filtering, or --report; its exact JSON receipt is printed.")
+            }
+            val lock = fabricSdkLock ?: throw UsageError("This experimental Fabric route requires --fabric-sdk-lock")
+            val result = migrationUsage {
+                MigrationEngine.runProject(context, ProjectRouteInput(src, projectDir, lock, original, dryRun))
+            }
+            echo(result.trimEnd())
+            return
+        }
+        if (fabricSdkLock != null || original != null) {
+            throw UsageError("--fabric-sdk-lock and --original are only for the Fabric source provider")
+        }
+        val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
 
         if (!dryRun && confidence != Confidence.LOW) {
             throw UsageError(
@@ -182,6 +201,7 @@ class AnalyzeCommand : CliktCommand(
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
+        if (context.route.projectProvider != null) throw UsageError("Use port --dry-run with --fabric-sdk-lock for the whole-project Fabric provider")
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         echo("Analyzing mod at: $src (route: ${context.route.id})")

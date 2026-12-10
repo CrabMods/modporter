@@ -220,7 +220,8 @@ def admit_first_build(tree, lock_raw: bytes, jar_path: Path,
         require(size == archive["bytes"] and _bounded_hash(f, size) == archive["sha256"],
                 "first-hop archive bytes do not match the trusted receipt")
         _check_small_index(f, size)
-        _inspect_primary_jar(f, json_object(tree[MOD_FILE].contents, MOD_FILE))
+        metadata_path = inspect(tree)["metadata"]
+        _inspect_primary_jar(f, json_object(tree[metadata_path].contents, metadata_path))
     return {"kind": CONTRACT, "receipt_sha256": trusted_receipt_sha256,
             "jar_sha256": archive["sha256"], "jar_bytes": archive["bytes"],
             "first_hop_source_tree_sha256": expected["source_tree_sha256"],

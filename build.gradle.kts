@@ -199,6 +199,10 @@ sourceSets.named("main") {
 }
 
 tasks.processResources {
+    from("scripts") {
+        include("fabric_port.py", "fabric/__init__.py", "fabric/artifact.py", "fabric/catalog.py", "fabric/route.py")
+        into("modporter/fabric-source")
+    }
     val wrapperResourceName = "gradle-wrapper.payload"
     inputs.property("legacyResolverWrapperResourceName", wrapperResourceName)
     from("gradle/wrapper") {

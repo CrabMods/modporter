@@ -22,5 +22,25 @@
     "validationProfile": "neoforge-26.1.2",
     "status": "EXPERIMENTAL",
     "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
+  },
+  {
+    "id": "fabric-1.20.1-to-fabric-1.21.1",
+    "from": "fabric@1.20.1",
+    "to": "fabric@1.21.1",
+    "rulePacks": [],
+    "projectProvider": "fabric-source",
+    "validationProfile": "fabric-1.21.1-strict-pending",
+    "status": "EXPERIMENTAL",
+    "note": "Conservative whole-project source migration only; exact SDK lock and --experimental required. Native acceptance not verified."
+  },
+  {
+    "id": "fabric-1.21.1-to-fabric-26.1.2",
+    "from": "fabric@1.21.1",
+    "to": "fabric@26.1.2",
+    "rulePacks": [],
+    "projectProvider": "fabric-source",
+    "validationProfile": "fabric-26.1.2-strict-pending",
+    "status": "EXPERIMENTAL",
+    "note": "Conservative whole-project source migration only; exact SDK lock and --experimental required. Native acceptance not verified."
   }
 ]

@@ -34,3 +34,33 @@ Verify the lock's ZIP digest against the publisher. A successful check does not
 resolve or attest the implementation, Loader, full JDK, Minecraft or other dependencies,
 nor run Gradle/compiler/game. It does not change existing `port`, `plan`, `chain` or
 receipt contracts and does not select a different version for any original project.
+
+The source producer can also preserve a single literal top-level
+`sourceSets.main.java.srcDirs += 'relative-dir'` and/or
+`sourceSets.main.resources.srcDirs += 'relative-dir'` in the otherwise
+reviewed build template. Defaults remain active alongside the append;
+Java, metadata, and supported packaged resources stay at their original paths.
+Dynamic/replacement/overlapping roots and duplicate file ownership remain
+unsupported. Inspection can discover an append even when Yarn, Mixin,
+extra dependencies, or an unreviewed build still block conversion. As a
+rule/validator revision this changes the opt-in code fingerprint; existing
+build receipts pinned to the prior revision are not silently reinterpreted.
+
+### Unified ModPorter route
+
+Both Fabric hops are experimental whole-project routes in the main ModPorter
+CLI. They use the same bounded source producer above and require Python 3.11+
+on PATH; they do not build or launch anything:
+
+    java -jar modporter-all.jar port --experimental \
+      --src INPUT --from fabric@1.20.1 --to fabric@1.21.1 \
+      --fabric-sdk-lock SDK.json --out NEW_ONE
+
+Use the actual first output as `--src` for the second hop, pass
+`--to fabric@26.1.2` and `--original INPUT` with the same lock. Add
+`--dry-run` for no writes. The main `routes` and `plan` use the registered
+Fabric coordinates; a two-hop plan is not a single executable conversion.
+The older standalone Python interface (including `chain` and handoff options)
+remains available without changed output or receipt contracts. Unsupported
+whole-project flags (e.g. the other backends' dependency candidate catalog)
+are not silently applied. Build, GameTest and Strict are separately gated.

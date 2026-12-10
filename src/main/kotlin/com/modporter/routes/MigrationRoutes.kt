@@ -11,7 +11,8 @@ object MigrationRoutes {
         require(names.size == names.distinct().size) { "Duplicate route ID or alias" }
         routes.forEach {
             require(it.source != it.target && it.validationProfile.isNotBlank())
-            require(it.status != RouteStatus.AVAILABLE || it.rulePacks.isNotEmpty())
+            require(it.projectProvider == null || (it.projectProvider.isNotBlank() && it.rulePacks.isEmpty()))
+            require(it.status != RouteStatus.AVAILABLE || it.rulePacks.isNotEmpty() || it.projectProvider != null)
         }
     }
 

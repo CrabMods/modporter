@@ -15,7 +15,8 @@ data class MigrationRoute(
     val validationProfile: String,
     val status: RouteStatus,
     val aliases: List<String> = emptyList(),
-    val note: String = ""
+    val note: String = "",
+    val projectProvider: String? = null,
 ) {
     val source get() = PlatformCoordinate.parse(from)
     val target get() = PlatformCoordinate.parse(to)
