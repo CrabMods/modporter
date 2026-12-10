@@ -1,0 +1,3 @@
+# Mana Gear 2.2.4 source-only benchmark
+
+Original author commit `ea7b1ffa1fe9c2c0f385d69b3aa29110452e8cb5`; included LGPL-2.1. This patch changes only Terra Blade API owners and unused imports, not mana or projectile behavior. `FORGE1192_SDK_ROOT=/path/to/verified/sdk python3 native-compile.py` compiles the three original Java owners in memory with exact published Botania and Silent Gear and a provisioned Forge 43.5.0 mapped SDK. Authentic Linux compile and private native SRG remap passed. Old material JSON schema equivalence and native gameplay are unverified. No binaries, art, or dependencies included. Benchmark only, not a ModPorter production rule or Strict result.
