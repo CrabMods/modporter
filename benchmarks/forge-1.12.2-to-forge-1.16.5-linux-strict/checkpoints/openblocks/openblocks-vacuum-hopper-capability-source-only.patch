@@ -1,0 +1,15 @@
+--- a/OpenBlocks/src/main/java/openblocks/common/tileentity/TileEntityVacuumHopper.java
++++ b/OpenBlocks/src/main/java/openblocks/common/tileentity/TileEntityVacuumHopper.java
+@@ -329,10 +329,12 @@
+ 	@SuppressWarnings("unchecked")
+ 	public <T> LazyOptional<T> getCapability(Capability<T> capability, Direction facing) {
+ 		if (capability == CapabilityFluidHandler.FLUID_HANDLER_CAPABILITY) {
++			if (!tankCapability.hasHandler(facing)) return LazyOptional.empty();
+ 			return LazyOptional.of(() -> tankCapability.getHandler(facing)).cast();
+ 		}
+ 
+ 		if (capability == CapabilityItemHandler.ITEM_HANDLER_CAPABILITY) {
++			if (!itemHandlerCapability.hasHandler(facing)) return LazyOptional.empty();
+ 			return LazyOptional.of(() -> itemHandlerCapability.getHandler(facing)).cast();
+ 		}
+ 
