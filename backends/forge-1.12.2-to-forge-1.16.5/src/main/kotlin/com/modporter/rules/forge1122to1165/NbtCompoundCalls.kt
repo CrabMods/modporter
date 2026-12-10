@@ -2,6 +2,7 @@ package com.modporter.rules.forge1122to1165
 
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 
@@ -16,6 +17,18 @@ internal object NbtCompoundCalls {
         "getCompoundTag" to mapOf(listOf(STRING) to "getCompound"),
         "removeTag" to mapOf(listOf(STRING) to "remove"),
         "setTag" to mapOf(listOf(STRING, BASE) to "put"),
+        "setByteArray" to mapOf(listOf(STRING, "byte[]") to "putByteArray"),
+        "setIntArray" to mapOf(listOf(STRING, "int[]") to "putIntArray"),
+        "getInteger" to mapOf(listOf(STRING) to "getInt"),
+        "getTag" to mapOf(listOf(STRING) to "get"),
+        "getKeySet" to mapOf(emptyList<String>() to "keySet"),
+        "setByte" to mapOf(listOf(STRING, "byte") to "putByte"),
+        "setShort" to mapOf(listOf(STRING, "short") to "putShort"),
+        "setInteger" to mapOf(listOf(STRING, "int") to "putInt"),
+        "setLong" to mapOf(listOf(STRING, "long") to "putLong"),
+        "setFloat" to mapOf(listOf(STRING, "float") to "putFloat"),
+        "setDouble" to mapOf(listOf(STRING, "double") to "putDouble"),
+        "setBoolean" to mapOf(listOf(STRING, "boolean") to "putBoolean"),
     )
     data class Edit(val call: MethodCallExpr, val replacement: String)
     data class Result(val edits: List<Edit>, val refused: List<Pair<MethodCallExpr, String>>)
@@ -45,8 +58,26 @@ internal object NbtCompoundCalls {
                 refused += call to "old void setter requires an ordinary expression statement"
                 continue
             }
+            if (call.nameAsString == "setIntArray" && !provedIntArray(call.getArgument(1))) {
+                refused += call to "target array setter also accepts List; original expression not independently typed int[]"
+                continue
+            }
             edits += Edit(call, replacement)
         }
         return Result(edits, refused)
+    }
+
+    private fun provedIntArray(expr: Expression): Boolean {
+        if (expr.isEnclosedExpr) return provedIntArray(expr.asEnclosedExpr().inner)
+        // These declarations carry a type without target invocation context; no poly-expression guesses.
+        return runCatching {
+            if (expr.isMethodCallExpr) {
+                expr.asMethodCallExpr().resolve().returnType.describe() == "int[]"
+            } else {
+                (expr.isNameExpr || expr.isFieldAccessExpr || expr.isArrayAccessExpr ||
+                    expr.isArrayCreationExpr || expr.isCastExpr) &&
+                    expr.calculateResolvedType().describe() == "int[]"
+            }
+        }.getOrDefault(false)
     }
 }
