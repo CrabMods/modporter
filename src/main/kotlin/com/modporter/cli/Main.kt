@@ -15,6 +15,7 @@ import com.modporter.registry.PipelineOptions
 import com.modporter.registry.PipelineRegistry
 import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationEngine
+import com.modporter.rules.OptInPortStage
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 
@@ -63,6 +64,10 @@ class PortCommand : CliktCommand(
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
+    private val stageId by option("--stage", help = "Run only a stage explicitly supported by the selected rule pack")
+    private val stageInput by option("--stage-input", help = "Explicit input file for the selected stage")
+        .path(mustExist = true, canBeDir = false)
+
     private val dryRun by option("--dry-run", help = "Preview changes without modifying files")
         .flag(default = false)
 
@@ -94,6 +99,22 @@ class PortCommand : CliktCommand(
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
+        if (stageId == null && stageInput != null) throw UsageError("--stage-input requires --stage.")
+        val stage = stageId?.let { id ->
+            migrationUsage { MigrationEngine.requireOptInStage(context, id) }
+            if (portCatalog != null) throw UsageError("--stage cannot be combined with --port-catalog.")
+            report?.toAbsolutePath()?.normalize()?.let { destination ->
+                val parent = runCatching { destination.parent.toRealPath() }.getOrNull()
+                if (parent == null || parent != destination.parent || parent.startsWith(src.toRealPath()) ||
+                    java.nio.file.Files.exists(destination, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    throw UsageError("Use a new report file in a canonical existing directory outside the source project.")
+                }
+            }
+            val input = stageInput?.toAbsolutePath() ?: throw UsageError("--stage requires --stage-input.")
+            val destination = out?.toAbsolutePath()?.normalize() ?: throw UsageError("--stage requires --out.")
+            echo("Opt-in stage $id: original project sources will not be copied.")
+            OptInPortStage(id,input,destination)
+        }
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
         val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")
@@ -108,7 +129,7 @@ class PortCommand : CliktCommand(
             )
         }
 
-        if (!dryRun && projectDir != src) {
+        if (!dryRun && stage == null && projectDir != src) {
             val sourcePath = src.toRealPath()
             val outputPath = projectDir.toAbsolutePath().normalize()
             if (outputPath.startsWith(sourcePath)) throw UsageError("Output must not be inside the source project")
@@ -116,10 +137,10 @@ class PortCommand : CliktCommand(
             copyProject(src, projectDir)
         }
 
-        val targetDir = if (dryRun) src else projectDir
+        val targetDir = if (dryRun || stage != null) src else projectDir
         val options = PipelineOptions(
             offline = offline,
-            resolveDeps = resolveDeps,
+            resolveDeps = resolveDeps && stage == null,
             addToolCredit = addToolCredit,
             portCandidates = candidates
         )
@@ -128,15 +149,16 @@ class PortCommand : CliktCommand(
         echo("  ${AppInfo.name} v${AppInfo.version}")
         echo("  Route: ${context.route.id}")
         echo("  Source: $src")
-        echo("  Target: $targetDir")
+        echo("  Target: ${stage?.output ?: targetDir}")
         echo("  Mode: ${if (dryRun) "DRY RUN" else "APPLY"}")
         echo("  Min confidence: $confidence")
-        if (resolveDeps) echo("  Dep resolution: ${if (offline) "offline only" else "online + offline"}")
+        if (options.resolveDeps) echo("  Dep resolution: ${if (offline) "offline only" else "online + offline"}")
         if (addToolCredit) echo("  Tool credit: enabled")
         echo("===========================================")
         echo()
 
-        val result = MigrationEngine.run(targetDir, context, options, dryRun, confidence)
+        val result = if (stage == null) MigrationEngine.run(targetDir, context, options, dryRun, confidence)
+        else migrationUsage { MigrationEngine.runOptInStage(src, context, stage, dryRun, confidence) }
         echo(result.summary())
 
         val reportPath = report

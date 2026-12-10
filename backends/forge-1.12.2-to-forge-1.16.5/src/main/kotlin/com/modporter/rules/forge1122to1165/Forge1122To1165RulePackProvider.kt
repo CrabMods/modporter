@@ -3,13 +3,24 @@ package com.modporter.rules.forge1122to1165
 import com.modporter.core.pipeline.Pass
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
-import com.modporter.rules.RulePackProvider
+import com.modporter.rules.OptInPortStage
+import com.modporter.rules.OptInPortStageProvider
 
-class Forge1122To1165RulePackProvider : RulePackProvider {
+class Forge1122To1165RulePackProvider : OptInPortStageProvider {
     override val id = "forge1122-forge1165"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.route.id == "forge-1.12.2-to-forge-1.16.5" && context.allowExperimental)
-        return listOf(Forge1122StatePropertiesPass(), Forge1122NbtCompoundPass(), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(), Forge1122TextureCompatibilityPass())
+        return listOf(Forge1122LegacyConfigOwnershipPass(), Forge1122StatePropertiesPass(), Forge1122NbtCompoundPass(), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(), Forge1122TextureCompatibilityPass())
+    }
+    override val optInPortStages = setOf("config-owner-bootstrap")
+
+    override fun createOptInPortStage(context: MigrationContext, request: OptInPortStage): List<Pass> {
+        require(context.route.id == "forge-1.12.2-to-forge-1.16.5" && context.allowExperimental &&
+            request.id in optInPortStages)
+        require(context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
+            "Config owner startup proof matches Forge 36.2.42 on Java 8 only"
+        }
+        return listOf(Forge1165ConfigOwnerBootstrapStage(request.input,request.output))
     }
 }
