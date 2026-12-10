@@ -33,6 +33,11 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if (-not $IsWindows -and ($Lane -eq 'client' -or -not $IsLinux)) {
+    throw 'Use a Linux runner for server or GameTest, or a Windows runner for client validation'
+}
+$pathComparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+$directorySeparator = [IO.Path]::DirectorySeparatorChar
 
 function Write-JsonImmutable([string]$PathValue, [object]$Value) {
     if (Test-Path -LiteralPath $PathValue) {
@@ -254,7 +259,7 @@ if ($Lane -eq 'gametest') {
     $testInstanceFiles = @($sourceFiles | Where-Object {
             $_.FullName.Replace('\', '/') -match '/test_instance/' })
     $enumerator = Join-Path $PSScriptRoot 'upstream_gametests.py'
-    $python = (Get-Command python -CommandType Application -ErrorAction Stop |
+    $python = (Get-Command $(if ($IsWindows) { 'python' } else { 'python3' }) -CommandType Application -ErrorAction Stop |
         Select-Object -First 1).Source
     $acceptedArguments = @()
     if ($AcceptedGameTestLog) {
@@ -287,7 +292,7 @@ if ($Lane -eq 'gametest') {
         [IO.Path]::GetFullPath((Join-Path $originalModuleRoot ([string]$_.file).Replace('/', '\'))) })
     $inRequiredSet = {
         param($PathValue)
-        @($requiredRoots | Where-Object { $PathValue.StartsWith($_ + '\', [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+        @($requiredRoots | Where-Object { $PathValue.StartsWith($_ + $directorySeparator, $pathComparison) }).Count -gt 0
     }
     $testMarkers = @($testMarkers | Where-Object { (& $inRequiredSet $_.Path) -and $_.Path -notin $explained })
     $testInstanceFiles = @($testInstanceFiles | Where-Object { & $inRequiredSet $_.FullName })

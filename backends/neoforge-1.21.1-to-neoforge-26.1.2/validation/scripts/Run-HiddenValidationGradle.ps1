@@ -28,7 +28,7 @@ $hiddenDesktop = Join-Path $PSScriptRoot 'hidden_desktop.ps1'
 if (-not (Test-Path -LiteralPath $gradleRunner -PathType Leaf)) {
     throw "Project Gradle runner is missing: $gradleRunner"
 }
-if (-not (Test-Path -LiteralPath $hiddenDesktop -PathType Leaf)) {
+if ($IsWindows -and -not (Test-Path -LiteralPath $hiddenDesktop -PathType Leaf)) {
     throw "Hidden desktop launcher is missing: $hiddenDesktop"
 }
 
@@ -42,7 +42,7 @@ $task = if ($Lane -eq 'client') {
 } else {
     'runValidationServer'
 }
-$python = (Get-Command python -CommandType Application -ErrorAction Stop |
+$python = (Get-Command $(if ($IsWindows) { 'python' } else { 'python3' }) -CommandType Application -ErrorAction Stop |
     Select-Object -First 1).Source
 $arguments = @(
     $gradleRunner
@@ -72,6 +72,12 @@ if ($Lane -eq 'gametest') {
         # The namespace, not a wildcard, crosses the launcher; the build forms <namespace>:*.
         $arguments += "-PvalidationGameTestNamespace=$namespace"
     }
+}
+
+if ($IsLinux) {
+    if ($Lane -eq 'client') { throw 'The client lane requires a Windows renderer runner' }
+    & $python @arguments
+    exit $LASTEXITCODE
 }
 
 & $hiddenDesktop `

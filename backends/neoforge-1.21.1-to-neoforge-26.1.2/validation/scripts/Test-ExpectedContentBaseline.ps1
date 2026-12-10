@@ -304,7 +304,7 @@ $sourceModule = if ($noItemRegistrations) { [string]$manifestEvidence.noItemRegi
 # Generic static derivation (scripts/source_registrations.py) re-run over exactly the pinned files the manifest
 # records; each was verified above to equal its pinned blob in a clean pinned tree.
 function Invoke-PinnedDerivation {
-    $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $python = (Get-Command $(if ($IsWindows) { 'python' } else { 'python3' }) -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $derivationOutput = Join-Path ([IO.Path]::GetTempPath()) ("modporter-registrations-$([guid]::NewGuid().ToString('N')).json")
     $moduleArguments = if ($sourceModule) { @('--module', $sourceModule) } else { @() }
     try {

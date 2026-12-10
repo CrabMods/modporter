@@ -356,6 +356,89 @@ namespace Modporter.RuntimeInventory
 '@
 }
 
+function Get-ModporterLinuxProcessStat([int]$ProcessId) {
+    $path = "/proc/$ProcessId/stat"
+    try {
+        $stat = [IO.File]::ReadAllText($path)
+    } catch {
+        if (-not (Test-Path -LiteralPath $path)) { return $null }
+        throw
+    }
+    # comm can contain spaces or closing parentheses; the final ')' precedes the numeric fields.
+    $open = $stat.IndexOf('(')
+    $close = $stat.LastIndexOf(')')
+    if ($open -lt 0 -or $close -le $open) { throw "Malformed process stat for PID $ProcessId" }
+    $fields = $stat.Substring($close + 1).Trim() -split '\s+'
+    if ($fields.Count -lt 20) { throw "Incomplete process stat for PID $ProcessId" }
+    if ($fields[0] -in @('Z', 'X')) { return $null }
+    return [pscustomobject]@{
+        Name = $stat.Substring($open + 1, $close - $open - 1)
+        ParentProcessId = [int]$fields[1]
+        StartTicks = [long]$fields[19]
+    }
+}
+
+function Get-ModporterLinuxCommandLine([int]$ProcessId) {
+    $raw = [IO.File]::ReadAllText("/proc/$ProcessId/cmdline")
+    return (($raw.TrimEnd([char]0) -split [char]0) | ForEach-Object {
+        if ($_ -match '\s' -and $_.StartsWith('@')) {
+            '@"' + $_.Substring(1) + '"'
+        } elseif ($_ -match '\s') {
+            '"' + $_ + '"'
+        } else {
+            $_
+        }
+    }) -join ' '
+}
+
+function Get-ModporterProcessInventory {
+    param([switch]$JavaOnly)
+
+    if ($IsWindows) {
+        Get-CimInstance Win32_Process -ErrorAction Stop
+        return
+    }
+    if (-not $IsLinux) { throw 'Runtime process inventory requires Windows or Linux' }
+    foreach ($directory in [IO.Directory]::EnumerateDirectories('/proc')) {
+        $processId = 0
+        if (-not [int]::TryParse([IO.Path]::GetFileName($directory), [ref]$processId)) { continue }
+        $stat = Get-ModporterLinuxProcessStat $processId
+        if ($null -eq $stat) { continue }
+        $isJava = $stat.Name -match '^(java|javaw)$'
+        if ($JavaOnly -and -not $isJava) { continue }
+        $created = $null
+        $commandLine = $null
+        if ($JavaOnly) {
+            try {
+                $commandLine = Get-ModporterLinuxCommandLine $processId
+            } catch {
+                if (-not (Test-Path -LiteralPath $directory)) { continue }
+                throw
+            }
+        } else {
+            $process = $null
+            try {
+                $process = [Diagnostics.Process]::GetProcessById($processId)
+                $created = $process.StartTime.ToUniversalTime()
+            } catch {
+                if (-not (Test-Path -LiteralPath $directory)) { continue }
+                throw
+            } finally {
+                if ($null -ne $process) { $process.Dispose() }
+            }
+        }
+        $current = Get-ModporterLinuxProcessStat $processId
+        if ($null -eq $current -or $current.StartTicks -ne $stat.StartTicks) { continue }
+        [pscustomobject]@{
+            ProcessId = $processId
+            Name = $stat.Name
+            ParentProcessId = $stat.ParentProcessId
+            CreationDate = $created
+            CommandLine = $commandLine
+        }
+    }
+}
+
 function Get-ModporterProcessCurrentDirectory {
     [CmdletBinding()]
     param(
@@ -363,9 +446,22 @@ function Get-ModporterProcessCurrentDirectory {
         [Parameter(Mandatory)][string]$CommandLine
     )
 
-    if (-not $IsWindows) {
-        throw 'reading the current directory of another process is implemented only on Windows'
+    if ($IsLinux) {
+        $before = Get-ModporterLinuxProcessStat $ProcessId
+        if ($null -eq $before -or (Get-ModporterLinuxCommandLine $ProcessId) -cne $CommandLine) {
+            throw "The Linux process command line no longer matches the inventory: $ProcessId"
+        }
+        $directory = [IO.DirectoryInfo]::new("/proc/$ProcessId/cwd").LinkTarget
+        $after = Get-ModporterLinuxProcessStat $ProcessId
+        if ($null -eq $after -or $before.StartTicks -ne $after.StartTicks -or
+                (Get-ModporterLinuxCommandLine $ProcessId) -cne $CommandLine -or
+                [string]::IsNullOrWhiteSpace($directory) -or
+                -not [IO.Directory]::Exists($directory)) {
+            throw "The Linux process working directory could not be verified: $ProcessId"
+        }
+        return $directory
     }
+    if (-not $IsWindows) { throw 'Reading a process working directory requires Windows or Linux' }
     Initialize-ModporterProcessLaunchReader
     $launch = try {
         [Modporter.RuntimeInventory.ProcessLaunchReaderV1]::Read($ProcessId)
@@ -493,6 +589,11 @@ function Get-ModporterRuntimeProcesses {
             -CommandLine $commandLine -ProcessId $processId
         $marker = Get-ModporterMinecraftMarker `
             -CommandLine $inspectionText
+        if ($IsLinux -and $marker -and $IncludePathMarkers.Count -gt 0 -and
+                -not (Test-ModporterPathMarker -CommandLine $inspectionText -PathMarkers $IncludePathMarkers)) {
+            $cwd = Get-ModporterProcessCurrentDirectory -ProcessId $processId -CommandLine $commandLine
+            $inspectionText += "`nmodporter.nativeProcessDirectory=$cwd"
+        }
         if ([string]::IsNullOrWhiteSpace($marker) -or
                 -not (Test-ModporterPathMarker `
                     -CommandLine $inspectionText `
@@ -529,7 +630,7 @@ function Get-ModporterRuntimeInventory {
 
     $reconciled = [Collections.Generic.List[int]]::new()
     for ($observation = 0; $observation -lt 3; $observation++) {
-        $inventory = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+        $inventory = @(Get-ModporterProcessInventory -JavaOnly)
         $java = @($inventory | Where-Object {
             $_.Name -match '^(java|javaw)(?:\.exe)?$' -and
             $ExcludeProcessIds -notcontains [int]$_.ProcessId

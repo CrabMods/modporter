@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -82,6 +83,37 @@ function Get-ModporterProcessCurrentDirectory([int]$ProcessId,[string]$CommandLi
 $text=Get-ModporterJavaInspectionText -CommandLine ('java @"'+(Join-Path $PSScriptRoot 'args.txt')+'"')
 if($text -notmatch 'net.minecraft.server.Main'){throw 'absolute argument file not expanded'}
 """)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux process observation required")
+    def test_linux_relative_java_argument_file_is_bound_to_native_cwd(self):
+        with tempfile.TemporaryDirectory(prefix="modporter-linux-inventory-") as folder:
+            workspace = Path(folder)
+            (workspace / "arguments.txt").write_text("net.minecraft.server.Main\n", encoding="utf-8")
+            # Use a child fixture with the same /proc shape as Java, without starting Minecraft.
+            child_code = (
+                "import ctypes,time; "
+                "assert ctypes.CDLL(None).prctl(15, b'java', 0, 0, 0)==0; "
+                "print('READY', flush=True); time.sleep(30)"
+            )
+            with subprocess.Popen(
+                [sys.executable, "-c", child_code, "@arguments.txt"],
+                cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            ) as child:
+                try:
+                    self.assertEqual(child.stdout.readline().strip(), "READY")
+                    result = subprocess.run(
+                        [PWSH, "-NoProfile", "-File", str(INVENTORY),
+                         "-IncludePathMarkersCsv", str(workspace)],
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    receipt = json.loads(result.stdout)
+                    matches = [p for p in receipt["activeRuntimeProcesses"] if p["processId"] == child.pid]
+                    self.assertEqual(len(matches), 1, receipt)
+                    self.assertEqual(matches[0]["matchedPath"], str(workspace))
+                finally:
+                    child.terminate()
+                    child.wait(timeout=10)
 
     @unittest.skipUnless(os.name == "nt", "native Windows observation required")
     def test_changed_process_command_line_is_refused(self):

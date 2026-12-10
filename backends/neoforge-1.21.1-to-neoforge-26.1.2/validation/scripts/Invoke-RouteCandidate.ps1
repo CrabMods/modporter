@@ -21,9 +21,11 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Producer,
 
-    # Owned, read-only 1.21.1 creative save matching fixtures/client-world.manifest.json.
-    [Parameter(Mandatory = $true)]
-    [string]$PristineWorldPath,
+    # Owned, read-only 1.21.1 creative save matching fixtures/client-world.manifest.json. Strict only.
+    [string]$PristineWorldPath = '',
+
+    [ValidateSet('Candidate', 'Headless', 'Strict')]
+    [string]$Scope = 'Strict',
 
     # Gradle subproject that is the mod (for example worldedit-forge), relative to both source roots.
     [ValidatePattern('^$|^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$')]
@@ -102,6 +104,16 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if (-not $IsWindows -and -not $IsLinux) { throw 'Route validation requires Windows or Linux' }
+if ($IsLinux -and $Scope -eq 'Strict') { throw 'Use -Scope Headless on Linux; the client lane requires the Windows renderer runner' }
+if ($LibraryGate -and $Scope -ne 'Strict') { throw 'The library gate requires -Scope Strict' }
+if ($Scope -eq 'Strict' -and [string]::IsNullOrWhiteSpace($PristineWorldPath)) {
+    throw '-PristineWorldPath is required for strict client validation'
+}
+if ($IsLinux -and -not $PSBoundParameters.ContainsKey('JavaHome')) { $JavaHome = $env:JAVA_HOME }
+if ([string]::IsNullOrWhiteSpace($JavaHome)) { throw 'Specify -JavaHome or set JAVA_HOME on Linux' }
+if ($IsLinux -and -not $RuntimeGroup) { $RuntimeGroup = 'run-' + [guid]::NewGuid().ToString('N') }
+
 $validationRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $cacheArguments = @(if ($Offline) { '--offline' })
 $evidenceRoot = Join-Path $validationRoot "build\route-candidates\$RunId"
@@ -109,6 +121,8 @@ $ledgerPath = Join-Path $evidenceRoot 'route-candidate.json'
 $ledger = [ordered]@{
     schema = 'modporter.neo2612-route-candidate.v1'
     runId = $RunId
+    scope = $Scope.ToLowerInvariant()
+    runnerOs = if ($IsLinux) { 'linux' } else { 'windows' }
     offline = [bool]$Offline
     startedAtUtc = [DateTime]::UtcNow.ToString('o')
     steps = [ordered]@{}
@@ -160,14 +174,32 @@ function Invoke-HiddenProcess([string]$FilePath, [string[]]$Arguments, [string]$
     }
 }
 function Get-BuildEnvironment {
-    return @{
+    $environment = @{
         JAVA_HOME = $JavaHome
         PATH = (Join-Path $JavaHome 'bin') + [IO.Path]::PathSeparator + $env:PATH
         # English compiler and Gradle diagnostics for the candidate's own build and data run.
         JAVA_TOOL_OPTIONS = '-Duser.language=en -Duser.country=US'
-        TEMP = $env:TEMP
-        TMP = $env:TMP
     }
+    if ($env:TEMP) { $environment.TEMP = $env:TEMP }
+    if ($env:TMP) { $environment.TMP = $env:TMP }
+    return $environment
+}
+
+function Get-GradleCommand([string]$Root, [string[]]$Arguments, [switch]$UseBuildEntry) {
+    $entry = Join-Path $Root 'mod-build.ps1'
+    if ($UseBuildEntry -and (Test-Path -LiteralPath $entry -PathType Leaf)) {
+        if ($IsLinux) {
+            $runner = Join-Path $Root 'scripts/run_gradle.py'
+            return @{ executable = $python; arguments = @('-B', $runner, '--project-root', $Root, 'gradle', '--') + $Arguments }
+        }
+        $pwsh = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        return @{ executable = $pwsh; arguments = @('-NoProfile', '-File', $entry, 'gradle') + $Arguments }
+    }
+    if ($IsLinux) {
+        $sh = (Get-Command sh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        return @{ executable = $sh; arguments = @((Join-Path $Root 'gradlew')) + $Arguments }
+    }
+    return @{ executable = (Join-Path $Root 'gradlew.bat'); arguments = $Arguments }
 }
 
 . (Join-Path $PSScriptRoot 'RouteCandidateSupport.ps1')
@@ -209,11 +241,11 @@ function Invoke-DatagenControlRun([string]$Run, [string]$Task, [string]$Candidat
     $runtime = Join-Path $root 'runtime'
     $sessionReceipt = Join-Path $root 'session.json'
     $sessionLog = Join-Path $root 'session.log'
-    $command = [ordered]@{ executable = (Join-Path $project 'gradlew.bat'); arguments = @($Task,
+    $command = Get-GradleCommand $project (@($Task,
         '--init-script', (Join-Path $PSScriptRoot 'route-datagen.init.gradle'),
         '--project-prop', "modporterRuntimeDirectory=$(Get-PortablePath $runtime)",
         '--project-prop', "modporterDataRun=$Run", '--project-prop', "modporterDataMaxHeap=$MaxHeap",
-        '--console=plain', '--no-daemon') + $cacheArguments }
+        '--console=plain', '--no-daemon') + $cacheArguments )
     $saved = @{}
     $environment = Get-BuildEnvironment
     $environment.EXACT_ROUTE_COMMAND_JSON = ($command | ConvertTo-Json -Compress -Depth 5)
@@ -259,9 +291,136 @@ function Invoke-Step([string]$Name, [scriptblock]$Body) {
     return $result
 }
 
+function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$Lanes) {
+    $jarPath = [string]$NativeJar.path
+    $jarSha256 = [string]$NativeJar.sha256
+    # --- target config --------------------------------------------------------------------------------------------
+    $targetConfig = Join-Path $evidenceRoot "$modId.properties"
+    Invoke-Step 'target-config' {
+        $mods = @(Get-RequiredRuntimeMods $(if ($SourceModule) { Join-Path $InputRoot $SourceModule.Replace('/', '\') } else { $InputRoot }) $modId $sourceSet)
+        $resolution = Resolve-RouteRuntimeDependencies -Python $python -CatalogScript (Join-Path $PSScriptRoot 'port_catalog.py') `
+            -RequiredMods $mods -CandidateJar $jarPath -DependencyCatalog $DependencyCatalog -PortCatalog $PortCatalog `
+            -EvidencePrefix (Join-Path $evidenceRoot 'runtime-dependencies')
+        $dependencies = @($resolution.runtimeDependencies)
+        if ($LibraryGate) {
+            # The library under test, exactly, and its own declared external dependencies (what its POM will carry).
+            $export = Get-Content -Raw -LiteralPath ([string]$jar.export.path) | ConvertFrom-Json
+            $libraryPin = "file:$(Get-PortablePath ([string]$jar.library.path))#sha256=$([string]$jar.library.sha256)"
+            $dependencies = @($libraryPin) + @($export.dependencies | ForEach-Object { [string]$_.coordinate } |
+                Where-Object { $_ -notin $dependencies }) + $dependencies
+        }
+        $lines = @(
+            '# Written by Invoke-RouteCandidate.ps1; every value is exact for this acceptance run.'
+            "targetModId=$modId"
+            "targetJarPath=$(Get-PortablePath $jarPath)"
+            "targetJarSha256=$jarSha256"
+            "expectedContentManifestPath=$manifestRelative"
+            "expectedContentManifestSha256=$(Get-Sha256 $manifestPath)"
+            if ($PristineWorldPath) { "pristineWorldPath=$(Get-PortablePath $PristineWorldPath)" }
+            "runtimeDependencies=$(@($dependencies) -join ';')"
+        )
+        if (-not $LibraryGate -and $ArchiveRecordPath -and 'gametest' -in $Lanes) {
+            $archiveRecord = Get-Content -Raw -LiteralPath $ArchiveRecordPath | ConvertFrom-Json
+            if (($archiveRecord.PSObject.Properties.Name -contains 'gameTestResourceRoots') -and
+                    @($archiveRecord.gameTestResourceRoots).Count -gt 0) {
+                $fixtureRoot = Join-Path $evidenceRoot 'gametest-fixture-resources'
+                $fixtureData = Join-Path $fixtureRoot 'data'
+                New-Item -ItemType Directory -Path $fixtureData -Force | Out-Null
+                foreach ($resourceRoot in @($archiveRecord.gameTestResourceRoots)) {
+                    $srcData = Join-Path ([string]$resourceRoot) 'data'
+                    if (Test-Path -LiteralPath $srcData -PathType Container) {
+                        if ($IsLinux) {
+                            foreach ($child in Get-ChildItem -LiteralPath $srcData -Force) {
+                                Copy-Item -LiteralPath $child.FullName -Destination $fixtureData -Recurse -Force
+                            }
+                        } else {
+                            $roboOut = & robocopy $srcData $fixtureData /E /NFL /NDL /NJH /NJS /NP 2>&1
+                            if ($LASTEXITCODE -gt 7) {
+                                throw "Failed copying non-main GameTest fixture data ($srcData): $($roboOut -join ' ')"
+                            }
+                        }
+                    }
+                }
+                $lines += "gameTestDatapackRoot=$(Get-PortablePath $fixtureRoot)"
+            }
+        }
+        [IO.File]::WriteAllLines($targetConfig, [string[]]$lines, [Text.UTF8Encoding]::new($false))
+        [ordered]@{ config = Get-Artifact $targetConfig; requiredRuntimeMods = $mods; providedByCandidate = $resolution.providedByCandidate
+            candidateMods = $resolution.candidateMods; portCatalogResolution = $resolution.portCatalogResolution; runtimeDependencies = $dependencies }
+    } | Out-Null
+
+    # --- native lanes, one at a time, each in its own owned runtime ----------------------------------------------
+    $laneEvidence = [ordered]@{}
+    foreach ($lane in $Lanes) {
+        $result = Invoke-Step "lane-$lane" {
+            $recycled = Invoke-RecycleOwnedRuntime $lane
+            $saved = @{ JAVA_HOME = $env:JAVA_HOME; PATH = $env:PATH }
+            $env:JAVA_HOME = $JavaHome
+            $env:PATH = (Join-Path $JavaHome 'bin') + [IO.Path]::PathSeparator + $env:PATH
+            $laneStarted = [DateTime]::UtcNow
+            try {
+                $outcome = & (Join-Path $PSScriptRoot 'Invoke-Validation.ps1') -Lane $lane -TargetConfig $targetConfig -OriginalSourceRoot $OriginalSourceRoot -SourceModule $SourceModule `
+                    -AcceptedGameTestLog $AcceptedGameTestLog -AcceptedGameTestSourceRoot $AcceptedGameTestSourceRoot -AcceptedClientLog $AcceptedClientLog `
+                    -InputRoot $InputRoot -PortCatalog $PortCatalog -RuntimeGroup $RuntimeGroup -Offline:$Offline
+            } catch {
+                $attempt = @(Get-ChildItem -LiteralPath (Join-Path $validationRoot 'build\validation-evidence') -Directory -Filter "$lane-*" |
+                    Where-Object { $_.CreationTimeUtc -ge $laneStarted.AddSeconds(-1) } | Sort-Object CreationTimeUtc | Select-Object -Last 1)
+                throw "$($_.Exception.Message) (evidence: $(if ($attempt) { $attempt[0].FullName } else { 'none' }))"
+            } finally {
+                $env:JAVA_HOME = $saved.JAVA_HOME
+                $env:PATH = $saved.PATH
+            }
+            $run = @($outcome | Where-Object { $_ -and $_.PSObject.Properties.Name -contains 'evidenceDirectory' }) | Select-Object -Last 1
+            if ($null -eq $run) { throw "Lane $lane returned no evidence directory" }
+            [ordered]@{ evidenceDirectory = [string]$run.evidenceDirectory; runReceipt = Get-Artifact $run.runReceipt; recycledRuntime = $recycled }
+        }
+        $laneEvidence[$lane] = [string]$result.evidenceDirectory
+    }
+    return $laneEvidence
+}
+
+function Write-RouteCheckpoint($NativeJar, $LaneEvidence, [string]$DatagenEvidencePath = '', [string]$EquivalencePath = '') {
+    if (-not $LaneEvidence.Contains('server') -or (Get-Sha256 $NativeJar.path) -cne $NativeJar.sha256) {
+        throw 'The checkpoint requires an unchanged candidate JAR and a successful server lane'
+    }
+    $runtimeReceipts = [ordered]@{}
+    foreach ($lane in $LaneEvidence.Keys) {
+        $runtimeReceipts[$lane] = Get-Artifact (Join-Path ([string]$LaneEvidence[$lane]) 'validation-run.json')
+    }
+    $receiptPath = Join-Path $evidenceRoot 'candidate.json'
+    Write-JsonOnce $receiptPath ([ordered]@{
+        schema = 'modporter.neo2612-candidate-checkpoint.v1'
+        scope = $ledger.scope
+        runnerOs = $ledger.runnerOs
+        target = 'neoforge@26.1.2'
+        modId = $modId
+        passed = $true
+        build = 'passed'
+        server = 'passed'
+        gametest = if ($runtimeReceipts.Contains('gametest')) { 'passed' } else { 'not_run' }
+        client = 'not_run'
+        strict = 'pending'
+        candidate = $NativeJar
+        producer = $ledger.producer
+        provenance = Get-Artifact $provenancePath
+        buildLog = $directBuild.buildLog
+        resourceReadback = $directBuild.data
+        datagen = if ($DatagenEvidencePath) { Get-Artifact $DatagenEvidencePath } else { $null }
+        datagenEquivalence = if ($EquivalencePath -and (Test-Path -LiteralPath $EquivalencePath -PathType Leaf)) {
+            Get-Artifact $EquivalencePath
+        } else { $null }
+        lanes = $runtimeReceipts
+    })
+    $ledger.passed = $true
+    Save-Ledger
+    [pscustomobject]@{ runId = $RunId; modId = $modId; scope = $ledger.scope; passed = $true; candidate = $receiptPath; ledger = $ledgerPath; lanes = $LaneEvidence }
+}
+
 # --- preconditions -------------------------------------------------------------------------------------------
 if (Test-Path -LiteralPath $evidenceRoot) { throw "Route evidence root already exists: $evidenceRoot" }
-foreach ($required in @($ProjectRoot, $OriginalSourceRoot, $InputRoot, $PristineWorldPath, $JavaHome)) {
+$requiredDirectories = @($ProjectRoot, $OriginalSourceRoot, $InputRoot, $JavaHome)
+if ($Scope -eq 'Strict') { $requiredDirectories += $PristineWorldPath }
+foreach ($required in $requiredDirectories) {
     if (-not (Test-Path -LiteralPath $required -PathType Container)) { throw "Required directory does not exist: $required" }
 }
 $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
@@ -317,7 +476,7 @@ $ledger.inputRoot = $InputRoot
 $ledger.producer = Get-Artifact $Producer
 Save-Ledger
 
-$python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$python = (Get-Command $(if ($IsWindows) { 'python' } else { 'python3' }) -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $deriver = Join-Path $PSScriptRoot 'source_registrations.py'
 
 # --- expected-content manifest from the 1.21.1 input and the pinned original source ---------------------------
@@ -464,14 +623,9 @@ $directBuild = if (-not $LibraryGate) {
             '--project-prop', "modporterArchiveExport=$(Get-PortablePath $directExport)",
             '--project-prop', 'modporterBuildWithoutDatagen=true',
             '--no-configuration-cache', '--no-daemon', '--console=plain') + $cacheArguments
-        $entry = Join-Path $ProjectRoot 'mod-build.ps1'
         $sourceBefore = Get-DirectDataSourceDigest
-        $exit = if (Test-Path -LiteralPath $entry -PathType Leaf) {
-            $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-            Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry, 'gradle') + $tasks) $ProjectRoot $directLog (Get-BuildEnvironment)
-        } else {
-            Invoke-HiddenProcess (Join-Path $ProjectRoot 'gradlew.bat') $tasks $ProjectRoot $directLog (Get-BuildEnvironment)
-        }
+        $command = Get-GradleCommand $ProjectRoot $tasks -UseBuildEntry
+        $exit = Invoke-HiddenProcess $command.executable $command.arguments $ProjectRoot $directLog (Get-BuildEnvironment)
         if ($exit -ne 0) { throw "Direct candidate assembly failed ($exit); see $directLog" }
         if ((Get-DirectDataSourceDigest) -cne $sourceBefore) {
             throw "Direct candidate assembly modified checked-in data sources; see $directLog"
@@ -499,7 +653,13 @@ $directBuild = if (-not $LibraryGate) {
     }
 }
 
-# --- data generation, hidden, through the owned-runtime session ------------------------------------------------
+if ($Scope -eq 'Candidate') {
+    $laneEvidence = Invoke-RouteLanes $directBuild.jar '' @('server')
+    Write-RouteCheckpoint $directBuild.jar $laneEvidence
+    return
+}
+
+# --- data generation, through the owned-runtime session ------------------------------------------------
 $datagenEvidencePath = Join-Path $evidenceRoot 'datagen-evidence.json'
 Invoke-Step 'datagen' {
     $data = Get-DataRuns $ModuleRoot
@@ -521,13 +681,7 @@ Invoke-Step 'datagen' {
     $runtime = Join-Path $evidenceRoot 'datagen-runtime'
     $sessionReceipt = Join-Path $evidenceRoot 'datagen-session.json'
     $sessionLog = Join-Path $evidenceRoot 'datagen-session.log'
-    $entry = Join-Path $ProjectRoot 'mod-build.ps1'
-    $pwshPath = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $command = if (Test-Path -LiteralPath $entry -PathType Leaf) {
-        [ordered]@{ executable = $pwshPath; arguments = @('-NoProfile', '-File', $entry, 'gradle', $taskPath) }
-    } else {
-        [ordered]@{ executable = (Join-Path $ProjectRoot 'gradlew.bat'); arguments = @($taskPath) }
-    }
+    $command = Get-GradleCommand $ProjectRoot @($taskPath) -UseBuildEntry
     $command.arguments += @('--init-script', (Join-Path $PSScriptRoot 'route-datagen.init.gradle'),
         '--project-prop', "modporterRuntimeDirectory=$(Get-PortablePath $runtime)",
         '--project-prop', "modporterDataRun=$run", '--project-prop', "modporterDataMaxHeap=$MaxHeap",
@@ -702,7 +856,6 @@ $jar = if ($LibraryGate) {
     }
 } else {
     Invoke-Step 'build' {
-    $entry = Join-Path $ProjectRoot 'mod-build.ps1'
     $libs = Join-Path $ModuleRoot 'build\libs'
     if (Test-Path -LiteralPath $libs) {
         $stale = @(Get-ChildItem -LiteralPath $libs -Filter *.jar -File)
@@ -712,16 +865,9 @@ $jar = if ($LibraryGate) {
     # the mod project's build ships and, for a Shadow archive, every input it was assembled from. Source-format lint
     # tasks are disabled by type and recorded: the accepted 1.21.1 baseline's standard is compile, jar, unit tests
     # and the runtime lanes.
-    $pwshPath = if (Test-Path -LiteralPath $entry -PathType Leaf) {
-        (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    } else { $null }
     function Invoke-CandidateGradle([string[]]$GradleArgs, [string]$OutLog) {
-        $GradleArgs += $cacheArguments
-        if ($pwshPath) {
-            return Invoke-HiddenProcess $pwshPath (@('-NoProfile', '-File', $entry) + $GradleArgs) $ProjectRoot $OutLog (Get-BuildEnvironment)
-        } else {
-            return Invoke-HiddenProcess (Join-Path $ProjectRoot 'gradlew.bat') $GradleArgs $ProjectRoot $OutLog (Get-BuildEnvironment)
-        }
+        $command = Get-GradleCommand $ProjectRoot $GradleArgs -UseBuildEntry
+        return Invoke-HiddenProcess $command.executable $command.arguments $ProjectRoot $OutLog (Get-BuildEnvironment)
     }
     $baseArguments = @('build', 'modporterRouteArchive', '--init-script', (Join-Path $PSScriptRoot 'route-archive.init.gradle'),
         '--project-prop', "modporterArchiveProject=$gradleProjectPath",
@@ -745,6 +891,9 @@ $jar = if ($LibraryGate) {
         $coreFailed = @($failedTasks | Where-Object { ($_.Split(':')[-1]) -in $forbiddenLeaf })
         if ($failedTasks.Count -eq 0 -or $coreFailed.Count -gt 0) {
             throw "Candidate build failed with exit code $exit; see $probeLog"
+        }
+        if ($IsLinux) {
+            throw "Candidate build failed ($exit) on $($failedTasks -join ', '); see $buildLog"
         }
         if ([string]::IsNullOrWhiteSpace($RecycleHelper)) {
             throw "Candidate build failed ($exit) on $($failedTasks -join ', '); pass -RecycleHelper so inherited 1.21.1 build proof can clean its temporary input copy"
@@ -833,8 +982,6 @@ $jar = if ($LibraryGate) {
     }
 }
 $nativeJar = if ($LibraryGate) { $jar.jar } else { $directBuild.jar }
-$jarPath = [string]$nativeJar.path
-$jarSha256 = [string]$nativeJar.sha256
 
 # --- library linkage against its exact 26.1.2 runtime classpath -------------------------------------------------
 $linkageReport = Join-Path $libraryGateDirectory 'linkage.json'
@@ -852,81 +999,11 @@ if ($LibraryGate) {
     } | Out-Null
 }
 
-# --- target config --------------------------------------------------------------------------------------------
-$targetConfig = Join-Path $evidenceRoot "$modId.properties"
-Invoke-Step 'target-config' {
-    $mods = @(Get-RequiredRuntimeMods $(if ($SourceModule) { Join-Path $InputRoot $SourceModule.Replace('/', '\') } else { $InputRoot }) $modId $sourceSet)
-    $resolution = Resolve-RouteRuntimeDependencies -Python $python -CatalogScript (Join-Path $PSScriptRoot 'port_catalog.py') `
-        -RequiredMods $mods -CandidateJar $jarPath -DependencyCatalog $DependencyCatalog -PortCatalog $PortCatalog `
-        -EvidencePrefix (Join-Path $evidenceRoot 'runtime-dependencies')
-    $dependencies = @($resolution.runtimeDependencies)
-    if ($LibraryGate) {
-        # The library under test, exactly, and its own declared external dependencies (what its POM will carry).
-        $export = Get-Content -Raw -LiteralPath ([string]$jar.export.path) | ConvertFrom-Json
-        $libraryPin = "file:$(Get-PortablePath ([string]$jar.library.path))#sha256=$([string]$jar.library.sha256)"
-        $dependencies = @($libraryPin) + @($export.dependencies | ForEach-Object { [string]$_.coordinate } |
-            Where-Object { $_ -notin $dependencies }) + $dependencies
-    }
-    $lines = @(
-        '# Written by Invoke-RouteCandidate.ps1; every value is exact for this acceptance run.'
-        "targetModId=$modId"
-        "targetJarPath=$(Get-PortablePath $jarPath)"
-        "targetJarSha256=$jarSha256"
-        "expectedContentManifestPath=$manifestRelative"
-        "expectedContentManifestSha256=$(Get-Sha256 $manifestPath)"
-        "pristineWorldPath=$(Get-PortablePath $PristineWorldPath)"
-        "runtimeDependencies=$(@($dependencies) -join ';')"
-    )
-    if (-not $LibraryGate) {
-        $archiveRecord = Get-Content -Raw -LiteralPath $archiveExport | ConvertFrom-Json
-        if (($archiveRecord.PSObject.Properties.Name -contains 'gameTestResourceRoots') -and
-                @($archiveRecord.gameTestResourceRoots).Count -gt 0) {
-            $fixtureRoot = Join-Path $evidenceRoot 'gametest-fixture-resources'
-            $fixtureData = Join-Path $fixtureRoot 'data'
-            New-Item -ItemType Directory -Path $fixtureData -Force | Out-Null
-            foreach ($resourceRoot in @($archiveRecord.gameTestResourceRoots)) {
-                $srcData = Join-Path ([string]$resourceRoot) 'data'
-                if (Test-Path -LiteralPath $srcData -PathType Container) {
-                    $roboOut = & robocopy $srcData $fixtureData /E /NFL /NDL /NJH /NJS /NC /NS /NP 2>&1
-                    if ($LASTEXITCODE -gt 7) {
-                        throw "Failed copying non-main GameTest fixture data ($srcData): $($roboOut -join ' ')"
-                    }
-                }
-            }
-            $lines += "gameTestDatapackRoot=$(Get-PortablePath $fixtureRoot)"
-        }
-    }
-    [IO.File]::WriteAllLines($targetConfig, [string[]]$lines, [Text.UTF8Encoding]::new($false))
-    [ordered]@{ config = Get-Artifact $targetConfig; requiredRuntimeMods = $mods; providedByCandidate = $resolution.providedByCandidate
-        candidateMods = $resolution.candidateMods; portCatalogResolution = $resolution.portCatalogResolution; runtimeDependencies = $dependencies }
-} | Out-Null
-
-# --- native lanes, one at a time, each in its own owned runtime ----------------------------------------------
-$laneEvidence = [ordered]@{}
-foreach ($lane in @('server', 'gametest', 'client')) {
-    $result = Invoke-Step "lane-$lane" {
-        $recycled = Invoke-RecycleOwnedRuntime $lane
-        $saved = @{ JAVA_HOME = $env:JAVA_HOME; PATH = $env:PATH }
-        $env:JAVA_HOME = $JavaHome
-        $env:PATH = (Join-Path $JavaHome 'bin') + [IO.Path]::PathSeparator + $env:PATH
-        $laneStarted = [DateTime]::UtcNow
-        try {
-            $outcome = & (Join-Path $PSScriptRoot 'Invoke-Validation.ps1') -Lane $lane -TargetConfig $targetConfig -OriginalSourceRoot $OriginalSourceRoot -SourceModule $SourceModule `
-                -AcceptedGameTestLog $AcceptedGameTestLog -AcceptedGameTestSourceRoot $AcceptedGameTestSourceRoot -AcceptedClientLog $AcceptedClientLog `
-                -InputRoot $InputRoot -PortCatalog $PortCatalog -RuntimeGroup $RuntimeGroup -Offline:$Offline
-        } catch {
-            $attempt = @(Get-ChildItem -LiteralPath (Join-Path $validationRoot 'build\validation-evidence') -Directory -Filter "$lane-*" |
-                Where-Object { $_.CreationTimeUtc -ge $laneStarted.AddSeconds(-1) } | Sort-Object CreationTimeUtc | Select-Object -Last 1)
-            throw "$($_.Exception.Message) (evidence: $(if ($attempt) { $attempt[0].FullName } else { 'none' }))"
-        } finally {
-            $env:JAVA_HOME = $saved.JAVA_HOME
-            $env:PATH = $saved.PATH
-        }
-        $run = @($outcome | Where-Object { $_ -and $_.PSObject.Properties.Name -contains 'evidenceDirectory' }) | Select-Object -Last 1
-        if ($null -eq $run) { throw "Lane $lane returned no evidence directory" }
-        [ordered]@{ evidenceDirectory = [string]$run.evidenceDirectory; runReceipt = Get-Artifact $run.runReceipt; recycledRuntime = $recycled }
-    }
-    $laneEvidence[$lane] = [string]$result.evidenceDirectory
+$lanes = if ($Scope -eq 'Headless') { @('server', 'gametest') } else { @('server', 'gametest', 'client') }
+$laneEvidence = Invoke-RouteLanes $nativeJar $archiveExport $lanes
+if ($Scope -eq 'Headless') {
+    Write-RouteCheckpoint $nativeJar $laneEvidence -DatagenEvidencePath $datagenEvidencePath -EquivalencePath $equivalencePath
+    return
 }
 
 # --- sealed per-candidate acceptance --------------------------------------------------------------------------

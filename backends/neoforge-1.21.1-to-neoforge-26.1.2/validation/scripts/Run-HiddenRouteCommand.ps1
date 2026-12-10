@@ -14,6 +14,10 @@ if (-not [IO.Path]::IsPathRooted($executable) -or -not (Test-Path -LiteralPath $
     throw "Route command executable must be an existing absolute path: $executable"
 }
 $arguments = @($command.arguments | ForEach-Object { [string]$_ })
+if ($IsLinux) {
+    & $executable @arguments
+    exit $LASTEXITCODE
+}
 $hiddenDesktop = Join-Path $PSScriptRoot 'hidden_desktop.ps1'
 if (-not (Test-Path -LiteralPath $hiddenDesktop -PathType Leaf)) {
     throw "Hidden desktop launcher is missing: $hiddenDesktop"

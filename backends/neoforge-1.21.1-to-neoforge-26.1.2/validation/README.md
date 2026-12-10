@@ -39,6 +39,42 @@ result, and `All N required tests passed`. Sources whose tests were computed at
 runtime (generators, event or registry registration, batch callbacks,
 data-driven test instances) or that span several namespaces are refused.
 
+## Acceptance scopes
+
+| Scope | Required evidence | Runner |
+| --- | --- | --- |
+| Build | The generated project builds and produces a candidate JAR | Linux or Windows |
+| `-Scope Candidate` | Pre-datagen archive, packaged resource readback, and the same JAR's dedicated-server load, save, shutdown and log audit | Linux or Windows |
+| `-Scope Headless` | Candidate evidence plus GameTest, applicable datagen, and resource equivalence when a pinned baseline is supplied | Linux or Windows |
+| `-Scope Strict` (default) | The complete existing exact-JAR gate, including the real client lane and final verifier | Windows |
+
+The candidate runner writes its partial checkpoint to `candidate.json`.
+A failed or absent server lane leaves the candidate incomplete, even when
+the route ledger records a successful build. The headless checkpoint lists
+its verified lanes, marks the client as `not_run`, and leaves strict
+acceptance `pending`. The strict verifier continues to write
+`acceptance.json` for the complete run.
+
+For Linux use PowerShell 7, Python 3, JDK 25 for the game and JDK 21
+for ModDevGradle asset downloads. Use the project Gradle wrapper.
+A fresh run defaults to its own owned runtime group. Server
+and GameTest use the same scenario and receipt checks on both platforms.
+Only Strict requires a pristine client world.
+
+```sh
+pwsh -NoProfile -File scripts/Invoke-RouteCandidate.ps1 \
+  -Scope Candidate -RunId linux-example-1 \
+  -ProjectRoot /path/to/converted -InputRoot /path/to/1.21.1-input \
+  -OriginalSourceRoot /path/to/upstream-checkout -Producer /path/to/modporter.jar \
+  -JavaHome /path/to/jdk-25
+```
+
+Use the JAR and digest named in the checkpoint for later lanes. Each
+receipt records what the runner executed. The strict wrapper currently
+runs its complete set of lanes in one checkout.
+
+## Running individual lanes
+
 Use Java 25 and the project-owned public `mod-build.ps1` entrypoint. The server
 source subset can be compiled with `gradle compileJava --project-prop
 validationCompileLane=server`. When invoking the current server runner, set
