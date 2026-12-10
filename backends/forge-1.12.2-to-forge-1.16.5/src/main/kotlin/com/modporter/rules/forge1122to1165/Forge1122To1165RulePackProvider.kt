@@ -10,6 +10,6 @@ class Forge1122To1165RulePackProvider : RulePackProvider {
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.route.id == "forge-1.12.2-to-forge-1.16.5" && context.allowExperimental)
-        return listOf(Forge1122StatePropertiesPass(), Forge1122NbtCompoundPass(), Forge1122ResourceLocationPass())
+        return listOf(Forge1122StatePropertiesPass(), Forge1122NbtCompoundPass(), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass())
     }
 }
