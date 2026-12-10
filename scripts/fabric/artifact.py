@@ -15,7 +15,8 @@ import struct
 
 from .route import (BUILD, HASH, MOD_FILE, PACK_METADATA, RECEIPT, client_pack_document, decode, digest,
                     inspect, json_object, metadata_build_policy, owned_locale_files, owned_texture_files,
-                    packaged_metadata, pin_lock, properties, render_json, require, reviewed_primary_archive,
+                    packaged_license, packaged_metadata, pin_lock, properties, render_json, require,
+                    reviewed_primary_archive,
                     source_layout, tree_digest)
 
 H1_FROM = "fabric@1.20.1"
@@ -144,7 +145,7 @@ def _expected_owned_assets(tree, mod_id: str):
 
 def _inspect_primary_jar(archive, expected_metadata: dict,
                          expected_locales: dict[str, bytes], expected_textures: dict[str, bytes],
-                         expected_pack: bytes | None) -> None:
+                         expected_pack: bytes | None, expected_license: dict[str, bytes]) -> None:
     label = "first-hop primary Fabric JAR"
     try:
         with ZipFile(archive) as z:
@@ -216,6 +217,12 @@ def _inspect_primary_jar(archive, expected_metadata: dict,
                 expected_path = exact_textures.get(name.rstrip("/").casefold())
                 require(expected_path is None or name == expected_path,
                         f"{label}: nonportable alias of an owned texture path: {name}")
+            for name, value in expected_license.items():
+                aliases = {path for path in members if path.split("/", 1)[0].casefold() == name.casefold()}
+                require(aliases <= {name}, f"{label}: nonportable alias of reviewed root license: {name}")
+                require(name in members and not members[name].is_dir(), f"{label}: missing {name}")
+                require(members[name].file_size == len(value) and member(name) == value,
+                        f"{label}: reviewed root license bytes do not match replayed source: {name}")
             for category, expected in (("language", expected_locales), ("texture", expected_textures)):
                 for name, value in sorted(expected.items()):
                     require(name in members and not members[name].is_dir(), f"{label}: missing {name}")
@@ -259,7 +266,8 @@ def admit_first_build(tree, lock_raw: bytes, jar_path: Path,
             HASH.fullmatch(archive["sha256"]) and type(archive["bytes"]) is int and
             0 < archive["bytes"] <= MAX_JAR and archive["name"] == jar_path.name,
             "first-hop archive descriptor mismatch")
-    build_shape = metadata_build_policy(source_layout(decode(tree, BUILD)), facts["minecraft"])
+    layout = source_layout(decode(tree, BUILD))
+    build_shape = metadata_build_policy(layout, facts["minecraft"])
     props = properties(tree)
     canonical_archive = reviewed_primary_archive(props, build_shape)
     if canonical_archive is not None:
@@ -280,7 +288,8 @@ def admit_first_build(tree, lock_raw: bytes, jar_path: Path,
         expected_metadata = packaged_metadata(json_object(raw_metadata, metadata_path), raw_metadata,
                                               metadata_path, props, build_shape)
         _inspect_primary_jar(f, expected_metadata,
-                             *_expected_owned_assets(tree, facts["mod"]))
+                             *_expected_owned_assets(tree, facts["mod"]),
+                             packaged_license(tree, layout, props, build_shape))
     return {"kind": CONTRACT, "receipt_sha256": trusted_receipt_sha256,
             "jar_sha256": archive["sha256"], "jar_bytes": archive["bytes"],
             "first_hop_source_tree_sha256": expected["source_tree_sha256"],

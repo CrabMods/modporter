@@ -236,7 +236,7 @@ def inspect(tree):
             "root_name": "DIRECTORY_NAME",
             "declared_archive_base": archive,
             "stable_archive_role": archive is not None and
-                                   metadata_build_policy(layout, version) == "game-suffix-archive",
+                                   metadata_build_policy(layout, version) in ARCHIVE_PROFILES,
         }
     if layout.declarations or layout.ambiguous:
         layout_report["source_layout"] = {
@@ -304,6 +304,15 @@ processResources {
 RESOURCE_VERSION_PROJECT = 'version = "mc" + project.minecraft_version + "-" + project.mod_version'
 ARCHIVE_NAME = "base.archivesName = project.archives_base_name"
 LEGACY_ARCHIVE_NAME = "archivesBaseName = project.archives_base_name"
+LICENSE_COPY = '''
+jar {
+    from("LICENSE") {
+        rename { "${it}_${project.base.archivesName.get()}" }
+    }
+}
+'''
+LEGACY_LICENSE_COPY = LICENSE_COPY.replace("project.base.archivesName.get()", "project.archivesBaseName")
+ARCHIVE_PROFILES = {"game-suffix-archive", "game-suffix-archive-license"}
 VERSION_BASE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?")
 
 
@@ -338,7 +347,7 @@ def check_authored_breaks(facts, descriptor):
         raise Refused(f"{descriptor}: breaks predicate for {mod_id!r} needs one strict semantic version upper bound")
 
 
-def build_template(stage: str, *, versioned_metadata=False, archive_assignment=""):
+def build_template(stage: str, *, versioned_metadata=False, archive_assignment="", license_copy=""):
     native = stage == "26.1.2"
     java = JAVA[stage]
     plugin = NATIVE if native else REMAP
@@ -366,7 +375,7 @@ tasks.withType(JavaCompile).configureEach {{
 java {{
     toolchain.languageVersion = JavaLanguageVersion.of({java})
 }}
-"""
+{license_copy}"""
 
 
 def metadata_build_policy(layout, stage):
@@ -376,10 +385,15 @@ def metadata_build_policy(layout, stage):
         return "literal"
     if tokens == shape(build_template(stage, versioned_metadata=True)):
         return "game-suffix"
-    if (tokens == shape(build_template(stage, versioned_metadata=True, archive_assignment=ARCHIVE_NAME)) or
-            (stage == "1.20.1" and
-             tokens == shape(build_template(stage, versioned_metadata=True, archive_assignment=LEGACY_ARCHIVE_NAME)))):
-        return "game-suffix-archive"
+    assignments = (ARCHIVE_NAME, LEGACY_ARCHIVE_NAME) if stage == "1.20.1" else (ARCHIVE_NAME,)
+    for assignment in assignments:
+        if tokens == shape(build_template(stage, versioned_metadata=True, archive_assignment=assignment)):
+            return "game-suffix-archive"
+        copies = (LICENSE_COPY, LEGACY_LICENSE_COPY) if stage == "1.20.1" else (LICENSE_COPY,)
+        for copy in copies:
+            if tokens == shape(build_template(stage, versioned_metadata=True,
+                                              archive_assignment=assignment, license_copy=copy)):
+                return "game-suffix-archive-license"
     return None
 
 
@@ -389,7 +403,7 @@ def packaged_metadata(doc, raw, path, props, policy):
     if policy == "literal":
         require(doc.get("version") == value, "literal version and compatible initializer environment required")
         return doc
-    require(policy in {"game-suffix", "game-suffix-archive"}, "unreviewed Gradle build shape")
+    require(policy == "game-suffix" or policy in ARCHIVE_PROFILES, "unreviewed Gradle build shape")
     # Gradle expand uses Groovy SimpleTemplateEngine on the *entire* file.
     # A lone, unescaped, ASCII version token and no other template/escape
     # syntax are required for a faithful single-field projection.
@@ -448,11 +462,30 @@ def stable_archive_base(props):
 
 
 def reviewed_primary_archive(props, policy):
-    if policy != "game-suffix-archive":
+    if policy not in ARCHIVE_PROFILES:
         return None
     basename = stable_archive_base(props)
     require(basename is not None, "implicit Gradle root requires one portable explicit archive base")
     return f"{basename}-mc{props['minecraft_version']}-{props['mod_version']}.jar"
+
+
+def packaged_license(tree, layout, props, policy):
+    """Replay the explicit author's known root LICENSE copy, never author different terms."""
+    if policy != "game-suffix-archive-license":
+        return {}
+    basename = stable_archive_base(props)
+    require(basename is not None, "license copy requires a portable archive base")
+    license_file = tree.get("LICENSE")
+    require(license_file is not None and 0 < len(license_file.contents) <= 256 * 1024,
+            "reviewed license copy requires a nonempty root LICENSE within the size limit")
+    name = "LICENSE_" + basename
+    for root in layout.resources:
+        prefix = root + "/"
+        require(not any(path.startswith(prefix) and
+                        path[len(prefix):].split("/", 1)[0].casefold() == name.casefold()
+                        for path in tree),
+                f"source resource conflicts with the reviewed root license member: {name}")
+    return {name: license_file.contents}
 
 
 DEFAULT_ROOTS = {"java": "src/main/java", "resources": "src/main/resources"}
@@ -752,11 +785,16 @@ def blockers(tree, facts):
     setting = settings_policy(tree, facts["mod"])
     if setting is None:
         reasons.append("unreviewed Gradle settings layout")
-    elif setting == "directory-root-name" and (profile != "game-suffix-archive" or
+    elif setting == "directory-root-name" and (profile not in ARCHIVE_PROFILES or
                                                 stable_archive_base(properties(tree)) is None):
         reasons.append("implicit Gradle root requires one portable explicit archive base and reviewed build binding")
-    elif setting != "directory-root-name" and profile == "game-suffix-archive":
+    elif setting != "directory-root-name" and profile in ARCHIVE_PROFILES:
         reasons.append("explicit archive binding needs the reviewed named-repository settings profile")
+    if profile == "game-suffix-archive-license":
+        try:
+            packaged_license(tree, layout, properties(tree), profile)
+        except Refused as err:
+            reasons.append(str(err))
     return reasons
 
 
@@ -908,7 +946,8 @@ public final class {owner} implements {api} {{
     # source or resource is copied/relocated between directory roots.
     declarations = "".join(line if line.endswith("\n") else line + "\n" for line in layout.declarations)
     out_build = build_template(target, versioned_metadata=(policy != "literal"),
-                               archive_assignment=ARCHIVE_NAME if policy == "game-suffix-archive" else "")
+                               archive_assignment=ARCHIVE_NAME if policy in ARCHIVE_PROFILES else "",
+                               license_copy=LICENSE_COPY if policy == "game-suffix-archive-license" else "")
     rendered_metadata = render_json(doc)
     if policy != "literal":
         packaged_metadata(doc, rendered_metadata, meta_path, props_new, policy)

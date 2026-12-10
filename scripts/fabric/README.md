@@ -168,3 +168,12 @@ the archive base in this profile. The first-hop built handoff additionally
 requires the canonical primary archive name derived from the replayed
 properties. This narrow profile does not cover publication, custom scripts
 or Gradle includes, and does not attest a successful remap/build.
+
+If the reviewed named-repository/archive profile has the literal Gradle
+root `LICENSE` copy/rename rule, both hops retain it. The source and any
+JAR evidence preserve the original terms byte for byte. The source license
+field does not change, and no license is invented or embedded by the
+migration tool. Archive evidence must include the one exact
+`LICENSE_<archives_base_name>` entry and its original bytes. The rule does
+not infer publication, add a license block where none existed, or cover
+arbitrary Gradle copy, rename or licensing discussion.
