@@ -79,4 +79,51 @@ class NativeDamageSourceDirectnessTest {
         )
         negatives.forEach { assertEquals(it, NativeDamageSourceDirectness.migrate(it)) }
     }
+
+    @Test
+    fun finalLocalAliasChainsKeepNativeAllocationIdentity() {
+        for ((className, link) in listOf("Intake" to "source", "IndependentRenamed" to "moved")) {
+            val before = imported + "class $className { boolean read() { " +
+                "final var allocated = new DamageSource(makeKind()); " +
+                "final DamageSource $link = (allocated); final var last = $link; " +
+                "return last.isIndirect() && $link.isIndirect(); } }"
+            val after = before.replace("last.isIndirect()", "(!last.isDirect())")
+                .replace("$link.isIndirect()", "(!$link.isDirect())")
+            assertEquals(after, NativeDamageSourceDirectness.migrate(before))
+            assertEquals(after, NativeDamageSourceDirectness.migrate(after))
+        }
+
+        val siblings = method(
+            "if (flag) { final var base = new DamageSource(key); final var alias = base; " +
+                "if (alias.isIndirect()) return true; } " +
+                "else { final var base = external; final var alias = base; " +
+                "if (alias.isIndirect()) return false; } return flag;"
+        )
+        assertEquals(siblings.replaceFirst("alias.isIndirect()", "(!alias.isDirect())"),
+            NativeDamageSourceDirectness.migrate(siblings))
+
+        val record = imported + "record Plain(int n) { boolean call() { final var first = " +
+            "new DamageSource(key()); final var second = first; return second.isIndirect(); } }"
+        assertEquals(record.replace("second.isIndirect()", "(!second.isDirect())"), NativeDamageSourceDirectness.migrate(record))
+
+        for (negative in listOf(
+            method("var initial = new DamageSource(key); final var alias = initial; return alias.isIndirect();"),
+            method("final var initial = new DamageSource(key); var alias = initial; return alias.isIndirect();"),
+            method("final var initial = external(); final var alias = initial; return alias.isIndirect();"),
+            method("final var initial = new DamageSource(key) {}; final var alias = initial; return alias.isIndirect();"),
+            method("final var initial = (DamageSource) external; final var alias = initial; return alias.isIndirect();"),
+            method("final var initial = new DamageSource(key); final Object alias = initial; return alias.isIndirect();"),
+            method("final var initial = new DamageSource(key); final var alias = initial; return () -> alias.isIndirect();",
+                "java.util.function.BooleanSupplier"),
+            record.replace("int n) {", "int n) implements Unknown {"),
+            imported + "class P { boolean call(DamageSource input) { final var alias = input; return alias.isIndirect(); } }",
+            imported + "class P { final DamageSource field = new DamageSource(key()); boolean call() { " +
+                "final var alias = field; return alias.isIndirect(); } }",
+            imported + "class P { boolean call() { final var s = new DamageSource(key()); " +
+                "final var alias = s; return new Object() { boolean inner() { " +
+                "return alias.isIndirect(); } }.inner(); } }"
+        )) {
+            assertEquals(negative, NativeDamageSourceDirectness.migrate(negative))
+        }
+    }
 }
