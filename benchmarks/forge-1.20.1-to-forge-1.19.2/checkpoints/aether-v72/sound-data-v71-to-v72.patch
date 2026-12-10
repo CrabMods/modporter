@@ -1,0 +1,11 @@
+--- a/src/main/java/com/aetherteam/aether/data/generators/AetherSoundData.java
++++ b/src/main/java/com/aetherteam/aether/data/generators/AetherSoundData.java
+@@ -589,7 +589,7 @@
+         );
+         this.add(AetherSoundEvents.ENTITY_MIMIC_DEATH,
+                 definition().with(
+-                        sound("minecraft:block/chest/close1"),
++                        sound("minecraft:block/chest/close"),
+                         sound("minecraft:block/chest/close2"),
+                         sound("minecraft:block/chest/close3")
+                 ).subtitle("subtitles.aether.entity.mimic.death")
