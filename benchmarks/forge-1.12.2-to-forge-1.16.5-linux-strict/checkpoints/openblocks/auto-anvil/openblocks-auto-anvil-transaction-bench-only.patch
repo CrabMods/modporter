@@ -1,0 +1,57 @@
+--- a/OpenBlocks/broken/main/java/openblocks/common/tileentity/TileEntityAutoAnvil.java
++++ b/OpenBlocks/broken/main/java/openblocks/common/tileentity/TileEntityAutoAnvil.java
+@@ -14,6 +14,7 @@
+ import net.minecraftforge.common.capabilities.Capability;
+ import net.minecraftforge.fluids.FluidStack;
+ import net.minecraftforge.fluids.capability.CapabilityFluidHandler;
++import net.minecraftforge.fluids.capability.IFluidHandler.FluidAction;
+ import net.minecraftforge.items.CapabilityItemHandler;
+ import openblocks.client.gui.GuiAutoAnvil;
+ import openblocks.common.FluidXpUtils;
+@@ -176,10 +177,10 @@
+ 				final IFluidXpConverter converter = maybeConverter.get();
+ 				int liquidXpCost = converter.xpToFluid(xpCost);
+ 
+-				FluidStack drained = tank.drain(liquidXpCost, false);
+-
+-				if (drained != null && drained.amount == liquidXpCost) {
+-					tank.drain(liquidXpCost, true);
++				FluidStack drained = tank.drain(liquidXpCost, FluidAction.SIMULATE);
++
++				if (!drained.isEmpty() && drained.getAmount() == liquidXpCost) {
++					tank.drain(liquidXpCost, FluidAction.EXECUTE);
+ 					removeModifiers(helper.getModifierCost());
+ 					inventory.setInventorySlotContents(Slots.tool.ordinal(), ItemStack.EMPTY);
+ 					inventory.setInventorySlotContents(Slots.output.ordinal(), output);
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/auto_anvil_0.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:auto_anvil",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:auto_anvil",
++  "key": {
++    "a": {
++      "item": "minecraft:anvil"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "r": {
++      "tag": "forge:dusts/redstone"
++    }
++  },
++  "pattern": [
++    "iii",
++    "iai",
++    "rrr"
++  ],
++  "result": {
++    "item": "openblocks:auto_anvil"
++  },
++  "type": "minecraft:crafting_shaped"
++}
