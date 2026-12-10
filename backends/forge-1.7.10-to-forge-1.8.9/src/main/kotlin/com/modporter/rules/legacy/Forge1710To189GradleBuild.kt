@@ -15,6 +15,8 @@ internal object Forge1710To189GradleBuild {
     private val repo = Regex("""(?m)^[ \t]*url[ \t]*=[ \t]*(['"])https?://(?:files\.minecraftforge\.net/maven|maven\.minecraftforge\.net)/?\1[ \t]*$""")
     private val minecraft = Regex("""(?m)^minecraft[ \t]*\{""")
     private val existingMappings = Regex("""\bmappings\b""")
+    private val oldAssetDir = Regex("""(?m)^[ \t]*assetDir[ \t]*=[ \t]*(['"])[A-Za-z0-9_][A-Za-z0-9_/-]*/assets\1[ \t]*(?=\r?$)""")
+    private val assetDirReference = Regex("""\bassetDir\b""")
     private val explicitJava = Regex("""(?m)^[ \t]*(sourceCompatibility|targetCompatibility)\b""")
     private val javaLiteral = Regex("""(?m)^[ \t]*(sourceCompatibility|targetCompatibility)[ \t]*=[ \t]*(['"])1\.[678]\2[ \t]*$""")
 
@@ -62,6 +64,16 @@ internal object Forge1710To189GradleBuild {
         val start = forge.range.last + 1
         val body = code.substring(start, end)
         if (existingMappings.containsMatchIn(body)) return unsupported("Existing mappings require a separate migration")
+        // ForgeGradle 2.1 owns the asset cache; it no longer exposes the 1.x assetDir setter.
+        val assets = guarded(oldAssetDir, "assetDir", uncommented.substring(start, end), start)
+            .filter { range ->
+                val preceding = code.substring(start, range.first)
+                preceding.count { it == '{' } == preceding.count { it == '}' }
+            }
+        val references = assetDirReference.findAll(code).count()
+        if (references > 1 || references != assets.size) {
+            return unsupported("A custom or reused legacy assetDir needs review")
+        }
         val knownJava = javaLiteral.findAll(uncommented).filter {
             val preceding = code.substring(0, it.range.first)
             preceding.count { ch -> ch == '{' } == preceding.count { ch -> ch == '}' } &&
@@ -102,8 +114,7 @@ internal object Forge1710To189GradleBuild {
         ) + knownJava.mapNotNull { current ->
             val key = current.groupValues[1]
             if ("1.8" in current.value) null else replace(current.range) { "$key = '1.8'" }
-        } + merged.map { alias ->
-            val range = alias.range
+        } + (merged.map { it.range } + assets).map { range ->
             val line = source.take(range.first).count { it == '\n' } + 1
             range to Edit(line, source.substring(range), "")
         }

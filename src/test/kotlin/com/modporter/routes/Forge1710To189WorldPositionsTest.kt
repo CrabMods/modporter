@@ -35,6 +35,23 @@ class Forge1710To189WorldPositionsTest {
         assertTrue(repeat.edits.isEmpty())
     }
 
+    @Test fun readsTargetMetadataWithOneStateLookupAndEachCoordinateOnce() {
+        val old = """
+            import net.minecraft.world.World;
+            class Example {
+                int read(World world) {
+                    return world.getBlockMetadata(x(), y(), z()) + world.getBlockMetadata(1, 2, 3);
+                }
+            }
+        """.trimIndent()
+        val result = Forge1710To189WorldPositions.rewrite(old)
+        assertEquals(2, result.edits.size)
+        assertTrue("modporterBlockMetadata(world, new net.minecraft.util.BlockPos(x(), y(), z()))" in result.source)
+        assertEquals(1, Regex("getBlockState").findAll(result.source).count())
+        assertTrue("getMetaFromState(state)" in result.source)
+        assertTrue(Forge1710To189WorldPositions.rewrite(result.source).edits.isEmpty())
+    }
+
     @Test fun neverGuessesAgainstShadowAndUnsupportedScopes() {
         val old = """
             import net.minecraft.world.World;

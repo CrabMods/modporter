@@ -37,6 +37,20 @@ class Forge1710To189FmlImportsTest {
         assertTrue(rerun.edits.isEmpty())
     }
 
+    @Test fun mapsPublicNestedTypesAndAdditionalLegacyOwners() {
+        val legacy = """
+            import cpw.mods.fml.common.Mod.EventHandler;
+            import cpw.mods.fml.common.gameevent.TickEvent.PlayerTickEvent;
+            import cpw.mods.fml.common.registry.LanguageRegistry;
+            import cpw.mods.fml.common.network.simpleimpl.IMessage;
+            class Sample {}
+        """.trimIndent()
+        val result = Forge1710To189FmlImports.rewrite(legacy)
+        assertEquals(4, result.edits.size)
+        assertTrue(result.unresolved.isEmpty())
+        assertEquals(legacy.replace("cpw.mods.fml.", "net.minecraftforge.fml."), result.source)
+    }
+
     @Test fun explicitlyUnresolvedImportsLeaveWholePassUnchanged() {
         val known = project.resolve("src/main/java/Demo.java")
         known.parent.createDirectories()
@@ -44,12 +58,12 @@ class Forge1710To189FmlImportsTest {
         known.writeText(old)
         val unknown = project.resolve("src/api/java/Legacy.java")
         unknown.parent.createDirectories()
-        unknown.writeText("import cpw.mods.fml.common.registry.LanguageRegistry; class Legacy {}")
+        unknown.writeText("import cpw.mods.fml.client.registry.ISimpleBlockRenderingHandler; class Legacy {}")
         val pass = Forge1710To189FmlPass()
         assertEquals(1, pass.analyze(project).changes.size)
         val applied = pass.apply(project)
         assertEquals(old, known.readText())
         assertTrue(applied.changes.isEmpty())
-        assertTrue(applied.errors.single().contains("cpw.mods.fml.common.registry.LanguageRegistry"))
+        assertTrue(applied.errors.single().contains("cpw.mods.fml.client.registry.ISimpleBlockRenderingHandler"))
     }
 }

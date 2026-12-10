@@ -4,33 +4,16 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 
-/** The subset whose new owners were checked in the pinned Forge 1.8.9 userdev JAR. */
+/** Public type owners present in both pinned Forge SDKs. */
 internal object Forge1710To189FmlImports {
     private const val oldPrefix = "cpw.mods.fml."
     private const val newPrefix = "net.minecraftforge.fml."
-    private val retained = setOf(
-        "client.FMLClientHandler",
-        "client.registry.ClientRegistry",
-        "common.API",
-        "common.FMLCommonHandler",
-        "common.Loader",
-        "common.Mod",
-        "common.ModAPIManager",
-        "common.SidedProxy",
-        "common.event.FMLInitializationEvent",
-        "common.event.FMLPostInitializationEvent",
-        "common.event.FMLPreInitializationEvent",
-        "common.eventhandler.SubscribeEvent",
-        "common.network.FMLEventChannel",
-        "common.network.FMLNetworkEvent",
-        "common.network.IGuiHandler",
-        "common.network.NetworkRegistry",
-        "common.network.internal.FMLNetworkHandler",
-        "common.network.internal.FMLProxyPacket",
-        "common.registry.GameRegistry",
-        "relauncher.Side",
-        "relauncher.SideOnly"
-    )
+    private val retained by lazy {
+        checkNotNull(javaClass.getResourceAsStream("/routes/legacy/fml-public-owners-1710-to-189.txt"))
+            .bufferedReader().useLines { lines ->
+                lines.filter { it.isNotBlank() && !it.startsWith('#') }.toSet()
+            }
+    }
     data class Edit(val line: Int, val oldOwner: String, val newOwner: String)
     data class Result(val source: String, val edits: List<Edit>, val unresolved: Set<String>)
 

@@ -40,27 +40,22 @@ internal class Forge1710To189VanillaMembersPass : Pass {
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
         val writes = linkedMapOf<Path, String>()
-        for (root in listOf("src/main/java", "src/api/java").map(project::resolve)) {
-            if (!Files.isDirectory(root)) continue
-            Files.walk(root).use { files ->
-                files.filter { Files.isRegularFile(it) && it.toString().endsWith(".java") }.sorted().forEach { file ->
-                    val source = Files.readString(file)
-                    if ("stackTagCompound" !in source && "setBlockName" !in source) return@forEach
-                    val relative = project.relativize(file)
-                    val result = try {
-                        Forge1710To189VanillaMembers.rewrite(source)
-                    } catch (e: IllegalArgumentException) {
-                        errors += "$relative: ${e.message}"
-                        return@forEach
-                    }
-                    errors += result.refused.map { "$relative: $it" }
-                    changes += result.edits.map {
-                        Change(relative, it.line, "Port a proven vanilla member", it.before, it.after,
-                            Confidence.HIGH, "forge1710-forge189-vanilla-member")
-                    }
-                    if (result.source != source) writes[file] = result.source
-                }
+        Forge1710To189JavaLayout.javaFiles(project).forEach { file ->
+            val source = Files.readString(file)
+            if ("stackTagCompound" !in source && "setBlockName" !in source) return@forEach
+            val relative = project.relativize(file)
+            val result = try {
+                Forge1710To189VanillaMembers.rewrite(source)
+            } catch (e: IllegalArgumentException) {
+                errors += "$relative: ${e.message}"
+                return@forEach
             }
+            errors += result.refused.map { "$relative: $it" }
+            changes += result.edits.map {
+                Change(relative, it.line, "Port a proven vanilla member", it.before, it.after,
+                    Confidence.HIGH, "forge1710-forge189-vanilla-member")
+            }
+            if (result.source != source) writes[file] = result.source
         }
         if (apply && errors.isEmpty()) writes.forEach { (file, source) -> Files.writeString(file, source) }
         return PassResult(name, if (apply && errors.isNotEmpty()) emptyList() else changes, errors)

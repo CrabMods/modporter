@@ -65,6 +65,19 @@ class LegacyForgeRouteEvidenceTest {
         assertFailsWith<IllegalArgumentException> { detection.resolve(PlatformCoordinate.parse("neoforge@1.21.1")) }
     }
 
+    @Test fun selectsTheLiteralForgeSdkOverAnOlderResourceVersionProperty() {
+        val source = temp.resolve("prepared-target").createDirectories()
+        source.resolve("gradle.properties").writeText("minecraft_version=1.7.10\n")
+        source.resolve("build.gradle").writeText("""
+            apply plugin: 'net.minecraftforge.gradle.forge'
+            minecraft {
+                version = '1.8.9-11.15.1.2318-1.8.9'
+                mappings = 'stable_22'
+            }
+        """.trimIndent())
+        assertEquals(targetCoordinate, ProjectInspector.inspect(source).resolve())
+    }
+
     @Test fun plannedLegacyRouteNeverProducesAnOutputUntilImplemented() {
         val source = temp.resolve("legacy").createDirectories()
         source.resolve("build.gradle").writeText("apply plugin: 'forge'\nminecraft { version = '1.7.10-10.13.4.1614' }\n")

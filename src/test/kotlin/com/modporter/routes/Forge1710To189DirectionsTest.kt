@@ -50,6 +50,21 @@ class Forge1710To189DirectionsTest {
         assertEquals(rename(original.source), renamed.source)
     }
 
+    @Test fun preservesTheLegacyPostfixArrayDeclaration() {
+        val legacy = """
+            import net.minecraftforge.common.util.ForgeDirection;
+            class Example {
+                ForgeDirection directions[] = { ForgeDirection.WEST };
+                ForgeDirection select(ForgeDirection ports[]) { return ports[0]; }
+            }
+        """.trimIndent()
+        val result = Forge1710To189Directions.rewrite(legacy)
+        assertTrue(result.refused.isEmpty())
+        assertTrue("EnumFacing directions[] = { EnumFacing.WEST };" in result.source)
+        assertTrue("EnumFacing select(EnumFacing ports[])" in result.source)
+        assertTrue(Forge1710To189Directions.rewrite(result.source).edits.isEmpty())
+    }
+
     @Test fun unsafeUnknownAndIndexesRefuseInsteadOfGuessing() {
         for (site in listOf("ForgeDirection.UNKNOWN", "ForgeDirection.getOrientation(anyIndex)")) {
             val legacy = "import net.minecraftforge.common.util.ForgeDirection; class Example { Object sample = $site; }"

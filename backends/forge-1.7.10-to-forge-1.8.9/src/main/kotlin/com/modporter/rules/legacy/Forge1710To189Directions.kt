@@ -158,7 +158,13 @@ internal object Forge1710To189Directions {
                 return Result(source, emptyList(), setOf("A parameterized or annotated ForgeDirection type needs manual review"))
             }
             record(type, oldName, targetName) {
-                check(type.replace(parser.parseClassOrInterfaceType(targetName).result.orElseThrow()))
+                // Replacing the type node makes JavaParser reattach array brackets. Change only
+                // the parsed identifier token to keep both Java array declaration styles intact.
+                val spelling = type.name.tokenRange.orElseThrow()
+                require(spelling.begin === spelling.end && spelling.begin.text == oldName) {
+                    "Unexpected direction type token"
+                }
+                spelling.begin.setText(targetName)
             }
         }
         record(imported, oldOwner, targetOwner) {

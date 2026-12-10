@@ -19,27 +19,22 @@ internal class Forge1710To189BlockCallbacksPass : Pass {
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
         val writes = mutableMapOf<Path, String>()
-        for (root in listOf(project.resolve("src/main/java"), project.resolve("src/api/java"))) {
-            if (!Files.isDirectory(root)) continue
-            Files.walk(root).use { stream ->
-                stream.filter { Files.isRegularFile(it) && it.toString().endsWith(".java") }.sorted().forEach { file ->
-                    val relative = project.relativize(file)
-                    val source = Files.readString(file)
-                    // Skip files without relevant declarations before parsing.
-                    if ("net.minecraft.block.Block" !in source) return@forEach
-                    val result = try {
-                        Forge1710To189BlockCallbacks.rewrite(source)
-                    } catch (e: IllegalArgumentException) {
-                        errors += "$relative: " + e.message
-                        return@forEach
-                    }
-                    for (edit in result.edits) {
-                        changes += Change(relative, edit.line, "Migrate ${edit.method} signature", edit.before, edit.after,
-                            Confidence.HIGH, "forge1710-forge189-block-callback")
-                    }
-                    if (result.source != source) writes[file] = result.source
-                }
+        Forge1710To189JavaLayout.javaFiles(project).forEach { file ->
+            val relative = project.relativize(file)
+            val source = Files.readString(file)
+            // Skip files without relevant declarations before parsing.
+            if ("net.minecraft.block.Block" !in source) return@forEach
+            val result = try {
+                Forge1710To189BlockCallbacks.rewrite(source)
+            } catch (e: IllegalArgumentException) {
+                errors += "$relative: " + e.message
+                return@forEach
             }
+            for (edit in result.edits) {
+                changes += Change(relative, edit.line, "Migrate ${edit.method} signature", edit.before, edit.after,
+                    Confidence.HIGH, "forge1710-forge189-block-callback")
+            }
+            if (result.source != source) writes[file] = result.source
         }
         // Do not write a partially parsed project.
         if (apply && errors.isEmpty()) writes.forEach { (file, source) -> Files.writeString(file, source) }

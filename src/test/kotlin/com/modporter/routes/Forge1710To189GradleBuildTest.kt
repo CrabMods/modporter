@@ -118,6 +118,16 @@ class Forge1710To189GradleBuildTest {
         assertTrue(Forge1710To189GradleBuild.rewrite(result.source).edits.isEmpty())
     }
 
+    @Test fun removesTheObsoleteManagedAssetDirectoryAndKeepsAnExplicitRunDirectory() {
+        val source = old.replace("    runDir = 'eclipse'", "    assetDir = 'eclipse/assets'\n    runDir = 'sandbox'")
+        val result = Forge1710To189GradleBuild.rewrite(source)
+        assertNull(result.unsupported)
+        assertTrue("assetDir" !in result.source)
+        assertTrue("runDir = 'sandbox'" in result.source)
+        assertNotNull(Forge1710To189GradleBuild.rewrite(source + "\nprintln(minecraft.assetDir)").unsupported)
+        assertNotNull(Forge1710To189GradleBuild.rewrite(source.replace("'eclipse/assets'", "customAssets()")).unsupported)
+    }
+
     @Test fun aCommentOrAmbiguousBuildIsNotAuthorizationToReplaceIt() {
         listOf(
             old.replace("    version = '1.7.10-10.13.2.1291'", "    // version = '1.7.10-10.13.2.1291'"),

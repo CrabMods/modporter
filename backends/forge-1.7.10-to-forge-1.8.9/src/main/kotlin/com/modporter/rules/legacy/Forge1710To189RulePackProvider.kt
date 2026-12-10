@@ -10,6 +10,7 @@ class Forge1710To189RulePackProvider : RulePackProvider {
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> = listOf(
         Forge1710To189GradleBuildPass(),
+        Forge1710To189JavaLayoutPass(),
         Forge1710To189FmlPass(),
         Forge1710To189WorldPositionsPass(),
         Forge1710To189TileEntitiesPass(),

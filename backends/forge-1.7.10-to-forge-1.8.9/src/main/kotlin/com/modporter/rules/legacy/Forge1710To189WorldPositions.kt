@@ -18,7 +18,8 @@ internal object Forge1710To189WorldPositions {
     private const val worldOwner = "net.minecraft.world.World"
     private const val tileOwner = "net.minecraft.tileentity.TileEntity"
     private const val pos = "net.minecraft.util.BlockPos"
-    private val methods = setOf("getBlock", "getTileEntity", "isAirBlock", "markBlockForUpdate", "setBlockToAir")
+    private val methods = setOf("getBlock", "getBlockMetadata", "getTileEntity", "isAirBlock",
+        "markBlockForUpdate", "setBlockToAir")
     data class Edit(val line: Int, val oldCall: String, val newCall: String)
     data class Result(val source: String, val edits: List<Edit>)
 
@@ -63,8 +64,14 @@ internal object Forge1710To189WorldPositions {
             if (path.takeWhile { it !== type }.any { it is ObjectCreationExpr && it.anonymousClassBody.isPresent }) return false
             return type.extendedTypes.singleOrNull()?.let { exact(it.nameWithScope, tileOwner) } == true
         }
+        fun topLevelClass(call: MethodCallExpr): ClassOrInterfaceDeclaration? =
+            generateSequence(call.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                .filterIsInstance<TypeDeclaration<*>>().lastOrNull()
+                .let { it as? ClassOrInterfaceDeclaration }?.takeUnless { it.isInterface }
+
         val targets = unit.findAll(MethodCallExpr::class.java).filter {
-            it.nameAsString in methods && it.arguments.size == 3 && ownerProven(it)
+            it.nameAsString in methods && it.arguments.size == 3 && ownerProven(it) &&
+                (it.nameAsString != "getBlockMetadata" || topLevelClass(it) != null)
         }
         if (targets.isEmpty()) return Result(source, emptyList())
 
@@ -77,6 +84,14 @@ internal object Forge1710To189WorldPositions {
                     .none { it is MethodCallExpr && it in targetSet }
         }
         if (safe.isEmpty()) return Result(source, emptyList())
+        // A helper receives the original receiver and coordinates as arguments, so the block
+        // state read and each original argument are evaluated exactly once.
+        val occupied = Regex("[A-Za-z_$][A-Za-z0-9_$]*").findAll(source).map { it.value }.toSet()
+        val metadataName = generateSequence(0) { it + 1 }
+            .map { if (it == 0) "modporterBlockMetadata" else "modporterBlockMetadata$it" }
+            .first { it !in occupied }
+        val metadataOwners = safe.filter { it.nameAsString == "getBlockMetadata" }
+            .mapNotNull { topLevelClass(it) }.distinct()
         LexicalPreservingPrinter.setup(unit)
         val edits = safe.map { call ->
             val old = call.toString()
@@ -85,6 +100,7 @@ internal object Forge1710To189WorldPositions {
             val receiver = if (receiverNode is MethodCallExpr) "getWorld()" else receiverNode.toString()
             val target = when (call.nameAsString) {
                 "getBlock" -> "$receiver.getBlockState(new $pos($arguments)).getBlock()"
+                "getBlockMetadata" -> "$metadataName($receiver, new $pos($arguments))"
                 else -> "$receiver.${call.nameAsString}(new $pos($arguments))"
             }
             val replacement = parser.parseExpression<MethodCallExpr>(target)
@@ -92,6 +108,16 @@ internal object Forge1710To189WorldPositions {
             val line = call.range.orElseThrow().begin.line
             check(call.replace(replacement.result.orElseThrow())) { "Could not replace World call" }
             Edit(line, old, target)
+        }
+        for (owner in metadataOwners) {
+            val helper = parser.parseBodyDeclaration<MethodDeclaration>("""
+                private static int $metadataName($worldOwner world, $pos position) {
+                    net.minecraft.block.state.IBlockState state = world.getBlockState(position);
+                    return state.getBlock().getMetaFromState(state);
+                }
+            """.trimIndent())
+            require(helper.isSuccessful) { "Cannot parse the generated block metadata reader" }
+            owner.members.add(helper.result.orElseThrow())
         }
         val output = LexicalPreservingPrinter.print(unit)
         require(parser.parse(output).isSuccessful) { "Generated World calls did not reparse" }
