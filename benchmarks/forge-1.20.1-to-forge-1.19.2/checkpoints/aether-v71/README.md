@@ -1,0 +1,3 @@
+# Aether v71 authored Splash renderer delta
+
+Apply to the pinned v70 LGPL Java source checkpoint. Expected original SHA-256 `4ffb44d13c05e6045e73eb40eaf7b250a7e629f43a36a09345e43fe76a67faaf`; target `86e313cfae8a0d26347cfe54654f650051c1f914d5091a784b2e6a3951a02bad`. The old Forge target could not link Mixin’s synthetic argument holder. This exact authored hook replaces the one live splash translate, keeping vanilla coordinates when the custom position does not apply and always preserving z. Whole target Java, native Mixin processing and class remap passed; native data generation progressed but is not accepted. This is a source delta, not a deployable mod or client rendering result. No art, binaries, logs or migration rule changes.

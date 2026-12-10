@@ -1,0 +1,33 @@
+--- a/src/main/java/com/aetherteam/aether/mixin/mixins/client/SplashRendererMixin.java
++++ b/src/main/java/com/aetherteam/aether/mixin/mixins/client/SplashRendererMixin.java
+@@ -1,21 +1,24 @@
+ package com.aetherteam.aether.mixin.mixins.client;
+ 
+ import com.aetherteam.aether.client.gui.screen.menu.CustomSplashPosition;
++import com.mojang.blaze3d.vertex.PoseStack;
+ import net.minecraft.client.gui.screens.TitleScreen;
+ import org.spongepowered.asm.mixin.Mixin;
+ import org.spongepowered.asm.mixin.injection.At;
+-import org.spongepowered.asm.mixin.injection.ModifyArgs;
+-import org.spongepowered.asm.mixin.injection.invoke.arg.Args;
++import org.spongepowered.asm.mixin.injection.Redirect;
+ 
+ @Mixin(TitleScreen.class)
+ public class SplashRendererMixin {
+-    @ModifyArgs(method = "render(Lcom/mojang/blaze3d/vertex/PoseStack;IIF)V",
++    // The old loader cannot link Mixin's synthetic argument-vector class here.
++    // The pinned old render method has exactly one splash translate; keep its original z.
++    @Redirect(method = "render(Lcom/mojang/blaze3d/vertex/PoseStack;IIF)V",
+             at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/PoseStack;translate(DDD)V"),
+             require = 1, allow = 1)
+-    private void aether$positionLiveSplash(Args args) {
++    private void aether$positionLiveSplash(PoseStack pose, double x, double y, double z) {
+         if ((Object) this instanceof CustomSplashPosition position) {
+-            args.set(0, position.aether$splashX());
+-            args.set(1, position.aether$splashY());
++            pose.translate(position.aether$splashX(), position.aether$splashY(), z);
++        } else {
++            pose.translate(x, y, z);
+         }
+     }
+ }
