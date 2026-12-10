@@ -4381,31 +4381,24 @@ internal fun StructuralRefactorPass.detectModId(projectDir: Path): String? {
 
 internal fun StructuralRefactorPass.detectCrossFileModIds(sources: Collection<String>): Set<String> {
     if (sources.size < 2) return emptySet()
-    data class ModIdSourceEntry(
-        val source: String,
-        val packageName: String,
-        val code: String,
-        val executableCode: String,
-        val typeBlocks: Lazy<List<JavaTypeBlock>>
-    )
+    class ModIdSourceEntry(val source: String) {
+        val packageName by lazy(LazyThreadSafetyMode.NONE) { packageNameOf(source) }
+        val code by lazy(LazyThreadSafetyMode.NONE) { maskJavaComments(source) }
+        val executableCode by lazy(LazyThreadSafetyMode.NONE) { maskJavaCommentsAndLiterals(source) }
+        val typeBlocks by lazy(LazyThreadSafetyMode.NONE) { javaTypeBlocks(source, executableCode) }
+    }
     fun fqnOf(pkg: String, refName: String): String = if (pkg.isNotBlank()) "$pkg.$refName" else refName
 
-    val entries = sources.map { source ->
-        val code = maskJavaComments(source)
-        val executableCode = maskJavaCommentsAndLiterals(source)
-        ModIdSourceEntry(
-            source = source,
-            packageName = packageNameOf(source),
-            code = code,
-            executableCode = executableCode,
-            typeBlocks = lazy { javaTypeBlocks(source, executableCode) }
-        )
-    }
-    val blocksByFqn = linkedMapOf<String, MutableList<Pair<ModIdSourceEntry, JavaTypeBlock>>>()
-    for (entry in entries) {
-        for (block in entry.typeBlocks.value) {
-            blocksByFqn.getOrPut(fqnOf(entry.packageName, block.referenceName)) { mutableListOf() }
-                .add(entry to block)
+    val entries = sources.map(::ModIdSourceEntry)
+    val blocksByFqn = mutableMapOf<String, List<Pair<ModIdSourceEntry, JavaTypeBlock>>>()
+    fun ownerBlocks(fqn: String): List<Pair<ModIdSourceEntry, JavaTypeBlock>> = blocksByFqn.getOrPut(fqn) {
+        // A matching block must declare the last identifier, including for nested owners.
+        val name = fqn.substringAfterLast('.')
+        entries.flatMap { entry ->
+            if (!entry.source.contains(name)) return@flatMap emptyList()
+            if (entry.packageName.isNotBlank() && !fqn.startsWith("${entry.packageName}.")) return@flatMap emptyList()
+            entry.typeBlocks.filter { block -> fqnOf(entry.packageName, block.referenceName) == fqn }
+                .map { block -> entry to block }
         }
     }
     val modArgRegex = Regex("""@Mod\s*\(\s*(?:value\s*=\s*)?([A-Za-z_${'$'}][\w${'$'}]*(?:\.[A-Za-z_${'$'}][\w${'$'}]*)*)\s*\)""")
@@ -4414,7 +4407,7 @@ internal fun StructuralRefactorPass.detectCrossFileModIds(sources: Collection<St
     val candidates = linkedSetOf<String>()
 
     for (entry in entries) {
-        if (!entry.executableCode.contains("@Mod")) continue
+        if (!entry.source.contains("@Mod") || !entry.executableCode.contains("@Mod")) continue
         for (match in modArgRegex.findAll(entry.code)) {
             if (!entry.executableCode.substring(match.range.first, match.range.last + 1).contains("@Mod")) continue
             val modArgument = match.groupValues[1]
@@ -4437,7 +4430,7 @@ internal fun StructuralRefactorPass.detectCrossFileModIds(sources: Collection<St
                     '.' in ownerExpression && first.firstOrNull()?.isLowerCase() == true -> listOf(ownerExpression)
                     else -> {
                         val samePkg = fqnOf(entry.packageName, ownerExpression)
-                        if (samePkg in blocksByFqn) {
+                        if (ownerBlocks(samePkg).isNotEmpty()) {
                             listOf(samePkg)
                         } else {
                             wildcardTypeImportRegex.findAll(entry.executableCode)
@@ -4448,7 +4441,7 @@ internal fun StructuralRefactorPass.detectCrossFileModIds(sources: Collection<St
                 }
             }
             for (ownerFqn in candidateOwnerFqns) {
-                val targets = blocksByFqn[ownerFqn].orEmpty()
+                val targets = ownerBlocks(ownerFqn)
                 for ((targetEntry, block) in targets) {
                     if (targetEntry === entry) continue
                     val accessible = if (targetEntry.packageName == entry.packageName) {
@@ -4462,7 +4455,7 @@ internal fun StructuralRefactorPass.detectCrossFileModIds(sources: Collection<St
                         targetEntry.executableCode,
                         block,
                         constName,
-                        targetEntry.typeBlocks.value
+                        targetEntry.typeBlocks
                     )?.let { candidates += it }
                 }
             }

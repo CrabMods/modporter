@@ -3,12 +3,16 @@ package com.modporter.rules.forge1182to1192
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
@@ -20,7 +24,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Adapts an exact spawn callback's ignored last argument, without changing its declared ABI. */
+/** Keeps an exact spawn callback's ABI when no downstream operation consumes the old entropy. */
 internal class UnusedSpawnRandom : Pass {
     override val name = "Forge unused spawn random callback"
     override val order = 21
@@ -36,7 +40,7 @@ internal class UnusedSpawnRandom : Pass {
     private data class UnitFile(val file: Path, val text: String, val unit: CompilationUnit) {
         val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: ""
     }
-    private data class Edit(val start: Int, val end: Int, val line: Int, val before: String, val after: String)
+    private data class Edit(val start: Int, val end: Int, val line: Int, val before: String, val after: String, val delegation: Boolean = false)
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
     override fun apply(projectDir: Path) = migrate(projectDir, true)
@@ -76,11 +80,53 @@ internal class UnusedSpawnRandom : Pass {
             val required = native.substringBeforeLast('.')
             val stars = ast.imports.filter { it.isAsterisk && !it.isStatic }.map { it.nameAsString }
             return required in stars && stars.all { it == required ||
-                it in knownNativeNames && type in setOf("EntityType", "MobSpawnType") ||
+                it in knownNativeNames && type in setOf("EntityType", "MobSpawnType", "Mob", "PathfinderMob") ||
                 it in packages && "$it.$type" !in classes
             }
         }
-        val changes = mutableListOf<Change>()
+        fun offset(unit: UnitFile, line: Int, column: Int): Int {
+            var start = 0
+            repeat(line - 1) { start = unit.text.indexOf('\n', start) + 1 }
+            return start + column - 1
+        }
+        fun edit(unit: UnitFile, node: Node, replacement: String, delegation: Boolean = false): Edit {
+            val range = node.range.orElseThrow()
+            val start = offset(unit, range.begin.line, range.begin.column)
+            val end = offset(unit, range.end.line, range.end.column) + 1
+            return Edit(start, end, range.begin.line, unit.text.substring(start, end), replacement, delegation)
+        }
+        fun nativeMobDelegation(source: UnitFile, declaration: ClassOrInterfaceDeclaration,
+                                method: MethodDeclaration): Edit? {
+            val nativeMob = "net.minecraft.world.entity.Mob"
+            val oldCallback = "checkMobSpawnRules"
+            if (source.unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == "net" } ||
+                source.unit.findAll(TypeParameter::class.java).any { it.nameAsString == "net" } ||
+                source.unit.imports.any { !it.isAsterisk && it.name.identifier == "net" } ||
+                "${source.pkg}.net" in classes) return null
+            val body = method.body.orElse(null) ?: return null
+            val statement = body.statements.singleOrNull() as? ReturnStmt ?: return null
+            val call = statement.expression.orElse(null) as? MethodCallExpr ?: return null
+            if (call.nameAsString != oldCallback || call.typeArguments.isPresent || call.arguments.size != 5 ||
+                call.arguments.zip(method.parameters).any { (arg, p) -> (arg as? NameExpr)?.nameAsString != p.nameAsString })
+                return null
+            val scope = call.scope.orElse(null)?.toString()
+            if (scope == null) {
+                val parent = declaration.extendedTypes.singleOrNull()?.nameWithScope ?: return null
+                if (!exactNative(source, parent, nativeMob) &&
+                    !exactNative(source, parent, "net.minecraft.world.entity.PathfinderMob")) return null
+                if (declaration.methods.any { it.nameAsString == oldCallback } ||
+                    source.unit.imports.any { it.isStatic && (it.isAsterisk || it.name.identifier == oldCallback) }) return null
+            } else {
+                if (!exactNative(source, scope, nativeMob)) return null
+                if (source.unit.findAll(VariableDeclarator::class.java).any { it.nameAsString == scope.substringBefore('.') } ||
+                    source.unit.findAll(Parameter::class.java).any { it.nameAsString == scope.substringBefore('.') })
+                    return null
+            }
+            val argument = call.arguments[4]
+            return edit(source, argument, "(net.minecraft.util.RandomSource) null", delegation = true)
+                .takeIf { it.before == method.parameters[4].nameAsString }
+        }
+        val planned = mutableMapOf<UnitFile, MutableList<Edit>>()
         for (unit in valid) {
             val ast = unit.unit
             if (owner !in unit.text || "::" !in unit.text || ast.imports.any { it.isStatic && it.isAsterisk }) continue
@@ -92,12 +138,6 @@ internal class UnusedSpawnRandom : Pass {
             val identifiers = ast.findAll(SimpleName::class.java).map { it.asString() }.toSet()
             val names = (0..99).map { "modporterSpawnArg$it" }.filter { it !in identifiers }.take(5)
             if (names.size < 5) continue
-            fun offset(line: Int, column: Int): Int {
-                var start = 0
-                repeat(line - 1) { start = unit.text.indexOf('\n', start) + 1 }
-                return start + column - 1
-            }
-            val edits = mutableListOf<Edit>()
             for (call in ast.findAll(MethodCallExpr::class.java)) {
                 if (call.nameAsString != "register" || call.arguments.size != 4 || call.typeArguments.isPresent) continue
                 val scope = call.scope.orElse(null)?.toString() ?: continue
@@ -134,20 +174,27 @@ internal class UnusedSpawnRandom : Pass {
                     exactNative(source, type.nameWithScope, expected) ||
                         (i == 1 && exactNative(source, type.nameWithScope, "net.minecraft.world.level.ServerLevelAccessor"))
                 }
-                if (!typed || body.findAll(SimpleName::class.java).any { it.asString() == method.parameters[4].nameAsString }) continue
-                val range = ref.range.orElseThrow()
-                val from = offset(range.begin.line, range.begin.column)
-                val end = offset(range.end.line, range.end.column) + 1
-                val before = unit.text.substring(from, end)
-                if (before != "$receiver::${ref.identifier}") continue
+                if (!typed) continue
+                val reads = body.findAll(SimpleName::class.java).any { it.asString() == method.parameters[4].nameAsString }
+                val forwarding = if (reads) nativeMobDelegation(source, declaration, method) ?: continue else null
                 val invocation = "$receiver.${ref.identifier}(${names.take(4).joinToString(", ")}, (java.util.Random) null)"
                 val out = "(${names.joinToString(", ")}) -> $invocation"
-                edits += Edit(from, end, range.begin.line, before, out)
+                val replacement = edit(unit, ref, out)
+                if (replacement.before != "$receiver::${ref.identifier}") continue
+                planned.getOrPut(unit, ::mutableListOf).add(replacement)
+                if (forwarding != null) planned.getOrPut(source, ::mutableListOf).add(forwarding)
             }
-            if (apply && edits.isNotEmpty()) Files.writeString(unit.file, edits.sortedByDescending(Edit::start)
+        }
+        val changes = mutableListOf<Change>()
+        for ((unit, edits) in planned) {
+            val unique = edits.distinct().sortedByDescending(Edit::start)
+            if (apply) Files.writeString(unit.file, unique
                 .fold(unit.text) { before, edit -> before.replaceRange(edit.start, edit.end, edit.after) })
-            changes += edits.map { Change(unit.file, it.line, "Preserve the old spawn callback that ignores entropy",
-                it.before, it.after, Confidence.MEDIUM, "forge-native-unused-spawn-random") }
+            changes += unique.map { Change(unit.file, it.line,
+                if (it.delegation) "Keep the native spawn branching without passing unused entropy"
+                else "Preserve the old spawn callback that ignores entropy",
+                it.before, it.after, Confidence.MEDIUM,
+                if (it.delegation) "forge-native-unused-mob-random" else "forge-native-unused-spawn-random") }
         }
         return PassResult(name, changes)
     }

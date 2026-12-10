@@ -453,6 +453,63 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun nativeInheritedMobSpawnDelegationChangesOnlyProvenUnusedArgumentAndRegistration() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val registration = """
+            package fixtures.registration;
+            import fixtures.entities.Subject;
+            import net.minecraft.world.entity.SpawnPlacements;
+            class Caller {
+                void setup() {
+                    SpawnPlacements.register(type, location, heightmap, Subject::permit);
+                }
+            }
+        """.trimIndent()
+        val callback = """
+            package fixtures.entities;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.entity.*;
+            import net.minecraft.world.entity.ai.goal.*;
+            import net.minecraft.world.level.ServerLevelAccessor;
+            import java.util.Random;
+            public class Subject extends PathfinderMob {
+                public static boolean permit(EntityType<?> t, ServerLevelAccessor l, MobSpawnType s, BlockPos pos, Random r) {
+                    return checkMobSpawnRules(t, l, s, pos, r);
+                }
+            }
+        """.trimIndent()
+        val file = java(workspace, "mob-native-spawn-callback", registration)
+        val project = workspace.resolve("mob-native-spawn-callback")
+        val method = project.resolve("src/main/java/fixtures/entities/Subject.java")
+        Files.createDirectories(method.parent)
+        Files.writeString(method, callback)
+        assertEquals(2, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+        assertEquals(registration, Files.readString(file))
+        assertEquals(callback, Files.readString(method))
+        assertEquals(2, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(true, "-> Subject.permit(" in Files.readString(file))
+        assertEquals(callback.replace("pos, r);", "pos, (net.minecraft.util.RandomSource) null);"), Files.readString(method))
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        for (input in listOf(
+            callback.replace("extends PathfinderMob", "extends UnknownPathfinder"),
+            callback.replace("public class Subject extends PathfinderMob {",
+                "public class Subject extends PathfinderMob { static class net {}"),
+            callback.replace("return checkMobSpawnRules", "r.nextBoolean(); return checkMobSpawnRules"),
+            callback.replace("l, s, pos, r);", "l, s, pos.below(), r);"),
+            callback.replace("return checkMobSpawnRules", "return custom.checkMobSpawnRules"),
+            callback.replace("public class Subject extends PathfinderMob {",
+                "public class Subject extends PathfinderMob { static boolean checkMobSpawnRules(Object... args) { return false; }"),
+        )) {
+            Files.writeString(method, input)
+            Files.writeString(file, registration)
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            assertEquals(registration, Files.readString(file))
+            assertEquals(input, Files.readString(method))
+        }
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)

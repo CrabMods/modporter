@@ -85,7 +85,19 @@ class StructuralRefactorPass : Pass {
     internal fun parserLanguageLevel(parser: JavaParser): String =
         parser.parserConfiguration.languageLevel.toString()
 
+    internal var sourceAnalysis: StructuralSourceAnalysis? = null
+        private set
+
     internal fun processFiles(projectDir: Path, dryRun: Boolean): PassResult {
+        sourceAnalysis = StructuralSourceAnalysis()
+        try {
+            return processProjectFiles(projectDir, dryRun)
+        } finally {
+            sourceAnalysis = null
+        }
+    }
+
+    private fun processProjectFiles(projectDir: Path, dryRun: Boolean): PassResult {
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
         val skipped = mutableListOf<String>()

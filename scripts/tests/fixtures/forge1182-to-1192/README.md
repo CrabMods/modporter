@@ -109,3 +109,12 @@ values and calls the original method with its unchanged typed signature.
 Callbacks that read, capture or forward entropy stay unchanged. The focused
 route test covers native and same-named custom registration, preview and
 idempotence, and refuses an uncertain callback instead of removing behavior.
+
+A separate exact forwarding case accepts only a one-return call to native
+`Mob.checkMobSpawnRules` with all five bound parameters in order. Native
+`PathfinderMob` inherits it without declaring an overload. The old and new
+native implementations both use the position below, the SPAWNER branch and
+the state's registered spawn predicate, and never load the Random slot.
+`compare_spawn_delegate.py <old-javap> <target-javap>` checks those old/new
+18-instruction paths and refuses an unexpected instruction or native call.
+This is bytecode readback, not an original or target in-game spawn test.
