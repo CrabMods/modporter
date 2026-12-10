@@ -145,6 +145,11 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(projectDir: Pat
             exactHook("struct-gui-overlay-layer", "Preserve the legacy overlay callback through a target GUI layer", this::migrateLegacyGuiOverlayLayer)
             exactHook("struct-neoforge-subscriber-bus", "Use the target game event bus for proven subscriber annotations", this::migrateNeoForgeSubscriberBus)
             exactHook("struct-transient-step-height", "Preserve temporary entity step height through the target attribute", this::migrateTransientStepHeightOverride)
+            exactHook(NativeDamageSourceDirectness.RULE_ID, "Use the complementary native DamageSource identity predicate") {
+                NativeDamageSourceDirectness.migrate(it) {
+                    projectSourceDeclarations.declares(NativeDamageSourceDirectness.OWNER)
+                }
+            }
             if (cachedRenderBoundsType != null) {
                 exactHook("struct-cached-render-bounds-base", "Preserve the cached block-entity render bounds fallback", this::migrateLegacyCachedRenderBoundsBase)
                 exactHook("struct-cached-render-bounds-bridge", "Connect cached block-entity bounds to target renderer culling") {
