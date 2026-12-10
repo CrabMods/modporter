@@ -12,6 +12,8 @@ Linux and Windows may invoke the isolated Python interface without configuring a
 Second-hop `plan` and `port` require `--original` and exact replay of the first-hop source. A source receipt does not prove
 an actual JAR was built. Use each application's authentic pinned Gradle project/wrapper and verify the primary JAR before any
 same-JAR runtime, headless GameTest or strict acceptance. None of those stages are run by this source producer.
+Bare commands keep their previous source-only contract. To separately require and verify first-hop build evidence
+before producing second-hop source, use the [opt-in handoff](HANDOFF.md).
 
 The conservative rule accepts only the certified minimal Java/Loom shape and common/dedicated-server public
 Loader initializer declarations with empty bodies. It preserves the Java and its environment selection. Unknown Mixin,

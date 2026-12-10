@@ -55,7 +55,7 @@ public final class Example implements ModInitializer {
         f.write_bytes(data.encode() if isinstance(data, str) else data)
         return f
 
-    def cli(self, command, src=None, out=None, target=None, original=None):
+    def cli(self, command, src=None, out=None, target=None, original=None, *, handoff=()):
         args = [sys.executable, "-B", str(SCRIPTS / "fabric_port.py"), command, "--src", str(src or self.src)]
         if out is not None:
             args += ["--out", str(out)]
@@ -65,7 +65,7 @@ public final class Example implements ModInitializer {
             args += ["--to", target]
         if original is not None:
             args += ["--original", str(original)]
-        return subprocess.run(args, text=True, capture_output=True, timeout=10)
+        return subprocess.run(args + list(handoff), text=True, capture_output=True, timeout=10)
 
     def test_exact_intermediate_tree_receipt_produces_second_artifact(self):
         out = self.root / "two-outputs"
@@ -267,9 +267,9 @@ public final class ServerStart implements DedicatedServerModInitializer {{
         cmd = [sys.executable, "-B", str(SCRIPTS / "fabric_port.py"), "--help"]
         result = subprocess.run(cmd, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("{routes,inspect,plan,port,chain}", result.stdout)
+        self.assertIn("{routes,handoff-binding,inspect,plan,port,chain}", result.stdout)
         for module in (SCRIPTS / "fabric",):
-            self.assertEqual({p.name for p in module.glob("*.py")}, {"__init__.py", "catalog.py", "route.py"})
+            self.assertEqual({p.name for p in module.glob("*.py")}, {"__init__.py", "artifact.py", "catalog.py", "route.py"})
         self.assertNotIn("fabric_review_fixtures", (SCRIPTS / "fabric_port.py").read_text())
 
         # Run the real entry point with the fixture tree physically impossible to import.
