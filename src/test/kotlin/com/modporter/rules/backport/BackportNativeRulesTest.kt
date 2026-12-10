@@ -179,6 +179,75 @@ class BackportNativeRulesTest {
     }
 
 
+    @Test fun `bound Screen callback restores the three native keys without rewriting anything else`() {
+        val original = neutralScreen()
+        val screen = fixture("src/main/java/demo/Panel.java", original)
+        val controlText = """
+            package other;
+            import another.Panel;
+            class Unrelated extends Panel {
+                Object name(){return "keyPressed";}
+                void test(){ class Panel { void keyPressed(String name) {} } new Panel().keyPressed("independent"); }
+            }
+        """.trimIndent()
+        val other = fixture("src/main/java/other/Unrelated.java", controlText)
+        val pass = BackportIdentifierPass()
+        val plan = pass.analyze(root)
+        assertTrue(plan.errors.isEmpty(), plan.errors.toString())
+        assertEquals(original, screen.readText())
+        val after = plan.changes.single().after
+        assertTrue("keyPressed(int key, int scan, int mods)" in after)
+        assertTrue("matches(key, scan)" in after)
+        assertTrue("return super.keyPressed(key, scan, mods)" in after)
+        assertEquals(original.substringAfter("    int existing()"), after.substringAfter("    int existing()"))
+        assertEquals(original.substringBefore("    @Override"), after.substringBefore("    @Override"))
+        assertEquals("backport-identifier", pass.apply(root).changes.single().ruleId)
+        assertEquals(after, screen.readText())
+        assertEquals(controlText, other.readText())
+        assertTrue(pass.analyze(root).changes.isEmpty())
+    }
+
+    @Test fun `a downstream Screen override without super blocks the whole staged keyboard migration`() {
+        val original = neutralScreen()
+        val screen = fixture("src/main/java/demo/Panel.java", original)
+        val otherPath = "src/main/java/other/Child.java"
+        for ((type, body, finding) in listOf(
+            Triple("Panel", "@Override public boolean keyPressed(net.minecraft.client.input.KeyEvent value) { return false; }",
+                "still overrides native keyPressed(KeyEvent)"),
+            Triple("demo.Panel", "", "needs resolved key callback inheritance")
+        )) {
+            val other = fixture(otherPath, "package other; import demo.Panel; class Child extends $type { $body }")
+            val old = other.readText()
+            val pass = BackportIdentifierPass()
+            val outcome = pass.apply(root)
+            assertTrue(outcome.errors.any { "src/main/java/demo/Panel.java" in it.replace('\\', '/') && finding in it },
+                outcome.errors.toString())
+            assertEquals(original, screen.readText())
+            assertEquals(old, other.readText())
+        }
+    }
+
+    private fun neutralScreen() = """
+        package demo;
+        import net.minecraft.client.Minecraft;
+        import net.minecraft.client.gui.screens.Screen;
+        class Panel extends Screen {
+            @Override
+            public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
+                int key = event.key();
+                int scan = event.scancode();
+                int mods = event.modifiers();
+                if (Minecraft.getInstance().options.keyInventory.matches(new net.minecraft.client.input.KeyEvent(key, scan, 0))) {
+                    this.onClose();
+                    return true;
+                } else {
+                    return super.keyPressed(event);
+                }
+            }
+            int existing() { return 867; }
+        }
+    """.trimIndent()
+
     @Test fun `native key lookups preserve both argument evaluations and do not touch event handlers`() {
         val original = """
             import com.mojang.blaze3d.platform.InputConstants;

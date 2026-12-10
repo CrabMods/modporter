@@ -36,9 +36,120 @@ internal class BackportIdentifierPass : Pass {
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
+    private fun screenOwnership(project: Path): Map<Path, com.github.javaparser.ast.CompilationUnit> {
+        val paths = Files.walk(project).use { all ->
+            all.filter { path ->
+                if (path == project) return@filter false
+                val parts = project.relativize(path).map { it.toString() }
+                path.fileName.toString().endsWith(".java") &&
+                    parts.indices.any { parts[it] == "src" && parts.getOrNull(it + 2) == "java" } &&
+                    parts.none { it in setOf(".git", ".gradle", "build", "out", "run") }
+            }.limit(4097L).toList()
+        }
+        require(paths.size <= 4096) { "Unbounded screen source ownership" }
+        return paths.associateWith { file ->
+            require(!Files.isSymbolicLink(file) && Files.isRegularFile(file) && Files.size(file) <= 1_048_576L) {
+                "Unbounded or linked screen source ownership"
+            }
+            val result = parser.parse(file.readText())
+            require(result.isSuccessful) {
+                "Cannot establish screen callback ownership with unparsed source: ${project.relativize(file)}"
+            }
+            result.result.orElseThrow()
+        }
+    }
+
+    private fun certifyScreenDispatch(file: Path, unit: com.github.javaparser.ast.CompilationUnit,
+                                      sources: Map<Path, com.github.javaparser.ast.CompilationUnit>,
+                                      edited: List<NeoBackportLocalKeyQueries.Edit>,
+                                      lineStarts: List<Int>) {
+        val pkg = unit.packageDeclaration.orElseThrow().nameAsString
+        val nativeScreen = "net.minecraft.client.gui.screens.Screen"
+        val nativeKey = "net.minecraft.client.input.KeyEvent"
+        val nativeListener = "net.minecraft.client.gui.components.events.GuiEventListener"
+        val declarationOffsets = edited.map { it.offset() }.toSet()
+        fun sourceOffset(node: Node): Int {
+            val pos = node.begin.orElseThrow()
+            return lineStarts[pos.line - 1] + pos.column - 1
+        }
+        val ownerNames = unit.types.filterIsInstance<com.github.javaparser.ast.body.ClassOrInterfaceDeclaration>()
+            .filter { declaration -> declaration.getMethodsByName("keyPressed").any { m ->
+                m.parameters.size == 1 && sourceOffset(m.getParameter(0)) in declarationOffsets
+            } }.map { it.nameAsString }.toSet()
+        require(ownerNames.isNotEmpty()) { "No exact projected Screen owner" }
+        val qualifiedOwners = ownerNames.map { "$pkg.$it" }.toSet()
+        require(sources.values.none { u ->
+            u.packageDeclaration.map { it.nameAsString.startsWith("net.minecraft.") }.orElse(false)
+        }) { "Project sources declare a native Minecraft package; screen classes cannot be bound" }
+
+        fun resolvesAffectedType(token: String, u: com.github.javaparser.ast.CompilationUnit): Boolean {
+            if (token in qualifiedOwners) return true
+            if (token !in ownerNames) return false
+            val packageName = u.packageDeclaration.map { it.nameAsString }.orElse("")
+            val direct = u.imports.filter { !it.isAsterisk && !it.isStatic && it.nameAsString.substringAfterLast('.') == token }
+            // An unrelated explicit import wins for the same simple name. Wildcards cannot prove ambiguity away.
+            if (direct.isNotEmpty()) return direct.any { it.nameAsString == "$pkg.$token" }
+            if (packageName == pkg) return true
+            return u.imports.any { it.isAsterisk && !it.isStatic && it.nameAsString == pkg }
+        }
+        fun bindsNativeKey(parameter: com.github.javaparser.ast.body.Parameter, u: com.github.javaparser.ast.CompilationUnit): Boolean {
+            val token = parameter.typeAsString
+            return token == nativeKey || token == "KeyEvent" && u.imports.any { i ->
+                !i.isStatic && (i.nameAsString == nativeKey || i.isAsterisk && i.nameAsString == nativeKey.substringBeforeLast('.'))
+            }
+        }
+        for ((candidate, other) in sources) {
+            if (candidate == file) continue
+            val here = other.packageDeclaration.map { it.nameAsString }.orElse("")
+            require(here != pkg || other.types.none { it.nameAsString in setOf("Screen", "Minecraft", "KeyEvent", "Override") }) {
+                "Cross-source screen key callback or type binding needs actual classpath ownership"
+            }
+            val subtypes = other.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
+            val derived = subtypes.firstOrNull { declaration ->
+                declaration.extendedTypes.any { e -> resolvesAffectedType(e.nameWithScope, other) }
+            }
+            if (derived != null) {
+                val overrides = derived.getMethodsByName("keyPressed").any { m ->
+                    m.parameters.size == 1 && bindsNativeKey(m.getParameter(0), other)
+                }
+                require(!overrides) {
+                    "Project Screen subclass ${derived.nameAsString} still overrides native keyPressed(KeyEvent)"
+                }
+                // Refuse even a currently empty direct inherited surface. An unresolved downstream chain
+                // may inherit the old event method or override it without ever calling super in this file.
+                throw IllegalArgumentException("Project Screen subclass ${derived.nameAsString} needs resolved key callback inheritance")
+            }
+            val affectedReceiver = other.findAll(ClassOrInterfaceType::class.java).any { t ->
+                resolvesAffectedType(t.nameWithScope, other)
+            }
+            if (other.findAll(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java).any { call ->
+                    call.anonymousClassBody.isPresent && resolvesAffectedType(call.type.nameWithScope, other)
+                }) throw IllegalArgumentException("Anonymous project Screen subclass needs resolved key callback inheritance")
+            val callsNativeEvent = other.findAll(ClassOrInterfaceType::class.java).any { t ->
+                t.nameWithScope == nativeKey || t.nameWithScope == "KeyEvent" && other.imports.any { i ->
+                    !i.isStatic && (i.nameAsString == nativeKey || i.isAsterisk && i.nameAsString == nativeKey.substringBeforeLast('.'))
+                }
+            }
+            val indirectNativeReceiver = callsNativeEvent && (
+                other.imports.any { i -> !i.isStatic && (i.nameAsString == nativeScreen || i.nameAsString == nativeListener ||
+                    i.isAsterisk && i.nameAsString == nativeScreen.substringBeforeLast('.')) } ||
+                other.findAll(ClassOrInterfaceType::class.java).any { t ->
+                    t.nameWithScope == nativeScreen || t.nameWithScope == nativeListener
+                }
+            )
+            require(!(affectedReceiver || indirectNativeReceiver) || (
+                other.findAll(MethodCallExpr::class.java).none { it.nameAsString == "keyPressed" && it.arguments.size == 1 } &&
+                other.findAll(MethodReferenceExpr::class.java).none { it.identifier == "keyPressed" }
+            )) { "Cross-source screen key callback or type binding needs actual classpath ownership" }
+        }
+    }
+
     private fun run(project: Path, apply: Boolean): PassResult {
         val edits = mutableListOf<Projection>()
         val errors = mutableListOf<String>()
+        // Inspect cross-file ownership only when this narrow client callback actually occurs.
+        // A wrapped call/reference elsewhere cannot silently be left using the removed signature.
+        val screenUnits by lazy { screenOwnership(project) }
         Files.walk(project).use { stream ->
             stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".java") }.sorted().forEach { file ->
                 val parts = project.relativize(file).map { it.toString() }
@@ -53,10 +164,12 @@ internal class BackportIdentifierPass : Pass {
                     val mayMoveLookup = "BuiltInRegistries" in before && "getValue" in before
                     val mayMoveDirection = "getUnitVec3i" in before
                     val mayMoveKeys = "InputConstants" in before && ("isKeyDown" in before || "getKey" in before)
+                    val mayMoveScreen = "keyPressed" in before && "net.minecraft.client.input.KeyEvent" in before &&
+                        "net.minecraft.client.gui.screens.Screen" in before
                     val mayMoveInventory = "getNonEquipmentItems" in before
                     val mayMoveCompound = "getStringOr" in before && ("CompoundTag" in before || "net.minecraft.nbt." in before)
                     if (!mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
-                        !mayMoveInventory && !mayMoveCompound) return@forEach
+                        !mayMoveInventory && !mayMoveCompound && !mayMoveScreen) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
                     val unit = result.result.orElseThrow()
@@ -120,12 +233,18 @@ internal class BackportIdentifierPass : Pass {
                     val stockLookup = if (mayMoveLookup) NeoBackportStockItemLookup.edits(before, unit) else emptyList()
                     val direction = if (mayMoveDirection) NeoBackportDirectionVector.edits(before, unit) else emptyList()
                     val keyQuery = if (mayMoveKeys) NeoBackportLocalKeyQueries.edits(before, unit) else emptyList()
+                    val screenKey = if (mayMoveScreen) {
+                        NeoBackportLocalKeyQueries.screenKeyEdits(before, unit).also { planned ->
+                            if (planned.isNotEmpty()) certifyScreenDispatch(file, unit, screenUnits, planned, lineStarts)
+                        }
+                    } else emptyList()
                     val inventory = if (mayMoveInventory) NeoBackportMainInventoryList.edits(before, unit) else emptyList()
                     val compound = if (mayMoveCompound) NeoBackportCompoundString.edits(before, unit) else emptyList()
                     val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
                         predicates + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         inventory.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         compound.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
                     val after = StringBuilder(before).also { b ->
@@ -146,6 +265,7 @@ internal class BackportIdentifierPass : Pass {
                             "Bind the equivalent 1.21.1 ITEM registry key lookup".takeIf { stockLookup.isNotEmpty() },
                             "Use the identical native 1.21.1 Direction integer-vector accessor".takeIf { direction.isNotEmpty() },
                             "Use the original native 1.21.1 local key query argument carriers".takeIf { keyQuery.isNotEmpty() },
+                            "Restore the native 1.21.1 Screen keyPressed argument carriers".takeIf { screenKey.isNotEmpty() },
                             "Keep the same native 1.21.1 player main inventory list carrier".takeIf { inventory.isNotEmpty() },
                             "Preserve the documented empty default of the native 1.21.1 CompoundTag string getter".takeIf { compound.isNotEmpty() }
                         ).joinToString("; ")

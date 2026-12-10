@@ -94,6 +94,155 @@ final class NeoBackportLocalKeyQueries {
         return List.copyOf(out.values());
     }
 
+    /**
+     * Exact inverse of the locally bound Screen three-scalar callback and its separate neutral
+     * KeyMapping.matches bundle. No other GUI event, draw, key binding or packet call is touched.
+     */
+    static List<Edit> screenKeyEdits(String source, CompilationUnit unit) {
+        final String screen = "net.minecraft.client.gui.screens.Screen";
+        var out = new ArrayList<Edit>();
+        var starts = new ArrayList<Integer>();
+        starts.add(0);
+        for (int i = 0; i < source.length(); i++) {
+            char c = source.charAt(i);
+            if (c == '\n' || c == '\r' && (i + 1 == source.length() || source.charAt(i + 1) != '\n')) starts.add(i + 1);
+        }
+        for (var type : unit.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration.class)) {
+            if (type.isInterface() || !type.isTopLevelType() || type.getExtendedTypes().size() != 1 ||
+                !bound(unit, type.getExtendedTypes().get(0).getNameWithScope(), screen)) continue;
+            for (var method : type.getMethodsByName("keyPressed")) {
+                if (method.getParameters().size() != 1 ||
+                    !bound(unit, method.getParameter(0).getTypeAsString(), KEY)) continue;
+                var parameter = method.getParameter(0);
+                require(method.isPublic() && !method.isStatic() &&
+                    method.getAnnotations().size() == 1 &&
+                    Set.of("Override", "java.lang.Override").contains(method.getAnnotations().get(0).getNameAsString()) &&
+                    method.getAnnotations().get(0).isMarkerAnnotationExpr() && method.getTypeAsString().equals("boolean") &&
+                    method.getTypeParameters().isEmpty() && method.getThrownExceptions().isEmpty() &&
+                    type.getMethodsByName("keyPressed").size() == 1 &&
+                    parameter.getTypeAsString().equals(KEY) && parameter.getAnnotations().isEmpty() &&
+                    parameter.getModifiers().isEmpty() && !parameter.isVarArgs(),
+                    "Noncanonical native screen key signature");
+                require(unit.getImports().stream().noneMatch(i -> i.isAsterisk() || i.isStatic() ||
+                    Set.of("Screen", "Minecraft", "KeyEvent", "Override", "net", "java").contains(i.getName().getIdentifier()) &&
+                    !Set.of(screen, MC, KEY, "java.lang.Override").contains(i.getNameAsString())),
+                    "Ambiguous native screen key import");
+                require(unit.getPackageDeclaration().map(p -> !p.getNameAsString().equals("net") &&
+                    !p.getNameAsString().startsWith("net.") && !p.getNameAsString().equals("java") &&
+                    !p.getNameAsString().startsWith("java.")).orElse(false), "Native screen ownership is not isolated");
+                require(unit.findAll(SimpleName.class).stream().noneMatch(n ->
+                    Set.of("Screen", "Minecraft", "KeyEvent", "Override", "net", "java").contains(n.asString()) &&
+                    n.getParentNode().map(p -> p instanceof VariableDeclarator || p instanceof Parameter ||
+                        p instanceof TypeDeclaration<?> || p instanceof EnumConstantDeclaration ||
+                        p instanceof TypeParameter).orElse(false)), "Native screen key type or value shadowed");
+                var body = method.getBody().orElseThrow();
+                require(body.getStatements().size() == 4, "Unsupported native screen key control flow");
+                var names = new ArrayList<String>();
+                String bundle = parameter.getNameAsString();
+                var accessors = List.of("key", "scancode", "modifiers");
+                for (int n = 0; n < accessors.size(); n++) {
+                    var stmt = body.getStatement(n);
+                    require(stmt.isExpressionStmt() && stmt.asExpressionStmt().getExpression().isVariableDeclarationExpr(),
+                        "Native screen key accessor locals are missing");
+                    var decl = stmt.asExpressionStmt().getExpression().asVariableDeclarationExpr();
+                    require(decl.getVariables().size() == 1 && decl.getModifiers().isEmpty() && decl.getAnnotations().isEmpty(),
+                        "Unexpected native screen key declaration");
+                    var var = decl.getVariable(0);
+                    String accessor = accessors.get(n);
+                    var call = var.getInitializer().map(x -> zero(x, accessor)).orElse(null);
+                    require(var.getTypeAsString().equals("int") && call != null &&
+                        call.getScope().map(x -> local(x, bundle)).orElse(false), "Unproved native screen key or modifier order");
+                    names.add(var.getNameAsString());
+                }
+                require(new HashSet<>(names).size() == 3 && !names.contains(bundle), "Native screen key locals overlap");
+                var statement = body.getStatement(3);
+                require(statement.isIfStmt(), "Native screen key decision is not conditional");
+                var test = statement.asIfStmt();
+                require(test.getCondition().isMethodCallExpr(), "Native screen key decision is not direct");
+                var mapping = test.getCondition().asMethodCallExpr();
+                require(mapping.getNameAsString().equals("matches") && mapping.getTypeArguments().isEmpty() &&
+                    mapping.getArguments().size() == 1 && mapping.getArgument(0).isObjectCreationExpr(),
+                    "Native screen key decision is not the neutral inventory lookup");
+                var receiver = mapping.getScope().orElseThrow();
+                require(receiver.isFieldAccessExpr() && receiver.asFieldAccessExpr().getNameAsString().equals("keyInventory"),
+                    "Inventory mapping owner is not native");
+                var options = receiver.asFieldAccessExpr().getScope();
+                require(options.isFieldAccessExpr() && options.asFieldAccessExpr().getNameAsString().equals("options"),
+                    "Inventory options owner is not native");
+                var minecraft = zero(options.asFieldAccessExpr().getScope(), "getInstance");
+                require(minecraft != null && minecraft.getScope().map(x -> bound(unit, x.toString(), MC)).orElse(false),
+                    "Inventory key has an unproved Minecraft instance");
+                var made = mapping.getArgument(0).asObjectCreationExpr();
+                require(made.getType().getNameWithScope().equals(KEY) && made.getScope().isEmpty() &&
+                    made.getTypeArguments().isEmpty() && made.getType().getTypeArguments().isEmpty() &&
+                    made.getAnonymousClassBody().isEmpty() && made.getArguments().size() == 3 &&
+                    local(made.getArgument(0), names.get(0)) && local(made.getArgument(1), names.get(1)) &&
+                    made.getArgument(2).isIntegerLiteralExpr() && made.getArgument(2).toString().equals("0"),
+                    "Inventory key query needs exactly the original key, scancode and neutral modifier");
+                var hit = test.getThenStmt();
+                var miss = test.getElseStmt().orElseThrow();
+                require(hit.isBlockStmt() && hit.asBlockStmt().getStatements().size() == 2 &&
+                    hit.asBlockStmt().getStatement(0).isExpressionStmt() &&
+                    hit.asBlockStmt().getStatement(1).isReturnStmt() &&
+                    hit.asBlockStmt().getStatement(1).asReturnStmt().getExpression()
+                        .map(x -> x.isBooleanLiteralExpr() && x.asBooleanLiteralExpr().getValue()).orElse(false) &&
+                    miss.isBlockStmt() && miss.asBlockStmt().getStatements().size() == 1 &&
+                    miss.asBlockStmt().getStatement(0).isReturnStmt(),
+                    "Unsupported native screen key result or delegation");
+                var close = zero(hit.asBlockStmt().getStatement(0).asExpressionStmt().getExpression(), "onClose");
+                var delegated = miss.asBlockStmt().getStatement(0).asReturnStmt().getExpression().orElseThrow();
+                require(close != null && close.getScope().map(x -> x.isThisExpr() &&
+                    x.asThisExpr().getTypeName().isEmpty()).orElse(false) &&
+                    delegated.isMethodCallExpr(), "Native screen close/return ownership not established");
+                var other = delegated.asMethodCallExpr();
+                require(other.getNameAsString().equals("keyPressed") && other.getTypeArguments().isEmpty() &&
+                    other.getScope().map(x -> x.isSuperExpr() && x.asSuperExpr().getTypeName().isEmpty()).orElse(false) &&
+                    other.getArguments().size() == 1 && local(other.getArgument(0), bundle),
+                    "Native screen key miss must return the original immediate super dispatch");
+
+                require(unit.findAll(MethodReferenceExpr.class).stream().noneMatch(x -> x.getIdentifier().equals("keyPressed")) &&
+                    unit.findAll(MethodCallExpr.class).stream().filter(x -> x.getNameAsString().equals("keyPressed"))
+                        .allMatch(x -> x == other),
+                    "Additional screen key calls or references need resolved dispatch ownership");
+                require(unit.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration.class).stream()
+                    .filter(otherType -> otherType != type)
+                    .noneMatch(otherType -> otherType.getExtendedTypes().stream()
+                        .anyMatch(parent -> parent.getNameAsString().equals(type.getNameAsString()))),
+                    "Additional Screen subclass needs resolved key callback inheritance");
+                require(unit.findAll(com.github.javaparser.ast.expr.ObjectCreationExpr.class).stream()
+                    .noneMatch(creation -> creation.getType().getNameAsString().equals(type.getNameAsString()) &&
+                        creation.getAnonymousClassBody().isPresent()),
+                    "Anonymous Screen subclass needs resolved key callback inheritance");
+                require(type.getMethodsByName("onClose").isEmpty() &&
+                    type.getImplementedTypes().isEmpty(),
+                    "Custom screen close or inherited default needs independent parity");
+                var param = span(starts, parameter);
+                var leading = span(starts, body.getStatement(0)).start;
+                var decision = span(starts, test).start;
+                var constructor = span(starts, made);
+                var callArg = span(starts, other.getArgument(0));
+                var matcherPair = names.get(0) + ", " + names.get(1);
+                addScreenEdit(source, out, param.start, param.end,
+                    "int " + names.get(0) + ", int " + names.get(1) + ", int " + names.get(2));
+                addScreenEdit(source, out, leading, decision, "");
+                addScreenEdit(source, out, constructor.start, constructor.end, matcherPair);
+                addScreenEdit(source, out, callArg.start, callArg.end, matcherPair + ", " + names.get(2));
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private static boolean local(Expression x, String name) {
+        return x.isNameExpr() && x.asNameExpr().getNameAsString().equals(name);
+    }
+
+    private static void addScreenEdit(String original, List<Edit> out, int start, int end, String after) {
+        require(start >= 0 && start < end && end <= original.length(), "Native screen key source offsets drifted");
+        var before = original.substring(start, end);
+        require(noComments(before), "Cannot discard authored native screen key trivia");
+        out.add(new Edit(start, before, after));
+    }
+
     private static MethodCallExpr windowCall(CompilationUnit u, Expression first) {
         var call=zero(first,"getWindow");
         if(call==null) return null;
