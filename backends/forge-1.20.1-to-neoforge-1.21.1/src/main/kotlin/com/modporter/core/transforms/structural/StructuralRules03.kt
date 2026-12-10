@@ -161,6 +161,11 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
                         projectSourceDeclarations.declares(NativeGolemCrackinessLevel.STOCK_RENDER_LAYER)
                 }
             }
+            exactHook(NativeIntegerBoundEndpoints.RULE_ID, "Preserve nullable values of native integer bounds endpoints") {
+                NativeIntegerBoundEndpoints.migrate(it) {
+                    NativeIntegerBoundEndpoints.platformShimsPresent(projectSourceDeclarations)
+                }
+            }
             if (cachedRenderBoundsType != null) {
                 exactHook("struct-cached-render-bounds-base", "Preserve the cached block-entity render bounds fallback", this::migrateLegacyCachedRenderBoundsBase)
                 exactHook("struct-cached-render-bounds-bridge", "Connect cached block-entity bounds to target renderer culling") {
