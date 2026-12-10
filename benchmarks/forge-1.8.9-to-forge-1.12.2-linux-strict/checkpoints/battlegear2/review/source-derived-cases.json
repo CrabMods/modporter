@@ -1,0 +1,255 @@
+{
+  "archmagus": {
+    "spellCases": [
+      {
+        "case": "ARCH.SPELL.blazefire",
+        "expected": "small fireball, intended direction, impact and ignition",
+        "implementation": "SpellBlazeFire",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.ghastfire",
+        "expected": "large fireball, target damage and configured blast",
+        "implementation": "SpellGhastFire",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.witherblast",
+        "expected": "wither skull, intended impact and effect",
+        "implementation": "SpellWitherBlast",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.lightning",
+        "expected": "actual not effect-only bolt, valid and rejected target",
+        "implementation": "SpellLightning",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.summon_wolf",
+        "expected": "Named native entity with correct owner/follow/attack style and lifecycle; real rendered model.",
+        "implementation": "SpellSummon",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.raise_skeleton",
+        "expected": "Named native entity with correct owner/follow/attack style and lifecycle; real rendered model.",
+        "implementation": "SpellSummon",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.raise_wither_skeleton",
+        "expected": "Named native entity with correct owner/follow/attack style and lifecycle; real rendered model.",
+        "implementation": "SpellSummon",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.raise_zombie",
+        "expected": "Named native entity with correct owner/follow/attack style and lifecycle; real rendered model.",
+        "implementation": "SpellSummon",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.raise_zombie_pigman",
+        "expected": "Named native entity with correct owner/follow/attack style and lifecycle; real rendered model.",
+        "implementation": "SpellSummon",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.summon_witch",
+        "expected": "Named native entity with correct owner/follow/attack style and lifecycle; real rendered model.",
+        "implementation": "SpellSummon",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.summon_spider",
+        "expected": "Named native entity with correct owner/follow/attack style and lifecycle; real rendered model.",
+        "implementation": "SpellSummon",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.summon_cave_spider",
+        "expected": "Named native entity with correct owner/follow/attack style and lifecycle; real rendered model.",
+        "implementation": "SpellSummon",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.teleport",
+        "expected": "destination validity and obstruction; native movement",
+        "implementation": "SpellTeleport",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.respawn",
+        "expected": "bed and world-spawn fallback, owner and observer position",
+        "implementation": "SpellRespawn",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.fireShield",
+        "expected": "Actual source-specific resistances, exact duration and mutually exclusive shields; visible icon.",
+        "implementation": "SpellShield",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.earthShield",
+        "expected": "Actual source-specific resistances, exact duration and mutually exclusive shields; visible icon.",
+        "implementation": "SpellShield",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.waterShield",
+        "expected": "Actual source-specific resistances, exact duration and mutually exclusive shields; visible icon.",
+        "implementation": "SpellShield",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.stormShield",
+        "expected": "Actual source-specific resistances, exact duration and mutually exclusive shields; visible icon.",
+        "implementation": "SpellShield",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.frostShield",
+        "expected": "Actual source-specific resistances, exact duration and mutually exclusive shields; visible icon.",
+        "implementation": "SpellShield",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.blazestorm",
+        "expected": "eligible nearby targets and empty/no target boundary",
+        "implementation": "SpellBlazeStorm",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.lightningstorm",
+        "expected": "eligible nearby targets actual thunder strikes, empty/no target boundary",
+        "implementation": "SpellLightningStorm",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.raise_zombie_horse",
+        "expected": "owner-only zombie mount, save lifecycle and actual visible type 3",
+        "implementation": "SpellSummonMount",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.raise_skeleton_horse",
+        "expected": "owner-only skeleton mount, save lifecycle and actual visible type 4",
+        "implementation": "SpellSummonMount",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.slowFall",
+        "expected": "timed descent compared with unbuffed control",
+        "implementation": "SpellBuff",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      },
+      {
+        "case": "ARCH.SPELL.pacifism",
+        "expected": "real server-side combat denial, then recovery",
+        "implementation": "SpellPacifism",
+        "status": "unrun-whole-mod",
+        "stimulus": "Select learned production spell and cast through real connected client controls; test allowed and rejected paths."
+      }
+    ],
+    "spellSourceSha256": "a928b3ad5daddce67c38a71810d5fc294ec0b462f5f9cade68cb03a6d57e4c25"
+  },
+  "battlegear2": {
+    "arrowSourceSha256": "9ebeb2da9e350c8ea77a9338ed1072806a9ada358ffaf96396e22912aea45573",
+    "arrows": [
+      "explosive",
+      "ender",
+      "flame",
+      "piercing",
+      "poison",
+      "mystery",
+      "leech"
+    ],
+    "configItemFamilies": [
+      "heraldric",
+      "chain",
+      "quiver",
+      "dagger",
+      "waraxe",
+      "mace",
+      "spear",
+      "shield",
+      "knight.armour",
+      "mb.arrow",
+      "flagpole"
+    ],
+    "enchantmentSourceSha256": "626cfcf1003bb10576a7f9742de32f7cb8e14eb0a6cd3823cae24606c65dd75e",
+    "enchantments": [
+      "bashWeight",
+      "bashPower",
+      "bashDamage",
+      "shieldUsage",
+      "shieldRecover",
+      "bowLoot",
+      "bowCharge"
+    ],
+    "guiKeys": {
+      "battleInventory": "I",
+      "drawWeapons": "R",
+      "sigilEditor": "P",
+      "special": "Z"
+    },
+    "packetOwners": [
+      "BattlegearAnimationPacket",
+      "BattlegearBannerPacket",
+      "BattlegearChangeHeraldryPacket",
+      "BattlegearGUIPacket",
+      "BattlegearShieldBlockPacket",
+      "BattlegearShieldFlashPacket",
+      "BattlegearSyncItemPacket",
+      "LoginPacket",
+      "OffhandPlaceBlockPacket",
+      "PickBlockPacket",
+      "ReachTargetPacket",
+      "SpecialActionPacket",
+      "WieldSetPacket"
+    ],
+    "registrySourceSha256": "2dc145a6e13c96fc4969a51673766c6cf12bf4a771f69c4cdc3f272cf9feab5a",
+    "shieldMaterials": [
+      "wood",
+      "hide",
+      "iron",
+      "diamond",
+      "gold"
+    ],
+    "weaponFamilies": [
+      "dagger",
+      "mace",
+      "spear",
+      "waraxe"
+    ],
+    "weaponMaterialsPerFamily": 5
+  },
+  "gate": "COMPLETE_MOD_LINUX_STRICT",
+  "scope": "Design only; nonpassing until linked evidence is reviewed"
+}
