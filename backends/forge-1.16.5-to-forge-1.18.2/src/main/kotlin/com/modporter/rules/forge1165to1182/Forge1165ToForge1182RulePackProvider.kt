@@ -29,8 +29,11 @@ class Forge1165ToForge1182RulePackProvider : RulePackProvider {
             Forge1165LastAttackTrackingPass(options.namedApiInputs),
             Forge1165EntityFireSecondsPass(options.namedApiInputs),
             Forge1165EntityPositionAxisPass(options.namedApiInputs),
+            Forge1165LayerBrightnessPass(options.namedApiInputs),
             Forge1165EntityBlockPositionPass(options.namedApiInputs),
-            Forge1165DimensionSkyReadPass(options.namedApiInputs)
+            Forge1165DimensionSkyReadPass(options.namedApiInputs),
+            Forge1165WorldLogicalSidePass(options.namedApiInputs),
+            Forge1165SkyDarkeningPass(options.namedApiInputs)
         )
 }
 
