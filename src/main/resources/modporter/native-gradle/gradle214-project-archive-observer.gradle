@@ -1,0 +1,93 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.tasks.bundling.Jar
+import org.gradle.api.tasks.compile.JavaCompile
+
+final def events = new File(System.getenv('MODPORTER_NATIVE214_EVENTS')).canonicalFile
+final def expectedRoot = new File(System.getenv('MODPORTER_NATIVE214_ROOT')).canonicalFile
+final def plan = new File(System.getenv('MODPORTER_NATIVE214_PLAN')).canonicalFile
+final def nonce = System.getenv('MODPORTER_NATIVE214_NONCE')
+if (nonce == null || !(nonce ==~ /[0-9a-f]{32}/) || !events.isDirectory() || !gradle.startParameter.offline ||
+    gradle.gradleVersion != '2.14' || System.getProperty('java.specification.version') != '1.8')
+    throw new GradleException('Verified Gradle 2.14 / JDK 8 observation was not prepared')
+def lines = plan.readLines('UTF-8')
+if (lines.remove(0) != 'modporter-native-gradle214-archive-v1')
+    throw new GradleException('Unsupported native Gradle task plan')
+def producers = [:]
+def consumers = [:]
+lines.each { line ->
+    def fields = line.split('\t', -1)
+    if (fields.size() != 4 || fields.any { !it }) throw new GradleException('Unframed task plan')
+    def select = fields[0] == 'producer' ? producers : fields[0] == 'consumer' ? consumers : null
+    if (select == null || select.put(fields[2], [fields[1],fields[3]]) != null)
+        throw new GradleException('Ambiguous native task plan')
+}
+def counter = 0
+def send = { List fields ->
+    def all = [nonce] + fields
+    if (all.any { item -> item.toString().find(/[\t\r\n]/) != null }) throw new GradleException('Unframed observation')
+    def seq = ++counter
+    final def pending = new File(events, "part-${seq}")
+    final def ready = new File(events, "event-${seq}")
+    if (!pending.createNewFile() || ready.exists()) throw new GradleException('Native observation already exists')
+    pending.setText(all.join('\t'), 'UTF-8')
+    Files.move(pending.toPath(), ready.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    final def ack = new File(events, "ack-${seq}")
+    final long stop = System.nanoTime() + 45000000000L
+    while (!ack.isFile() && System.nanoTime() < stop) Thread.sleep(20L)
+    if (!ack.isFile() || ack.getText('UTF-8') != nonce) throw new GradleException('Native observation was not accepted')
+}
+def root = { task, expected ->
+    if (task.project.rootProject.projectDir.canonicalFile != expectedRoot || task.project.path != expected[0] ||
+        gradle.parent != null || (gradle.hasProperty('includedBuilds') && !gradle.includedBuilds.isEmpty()))
+        throw new GradleException('Gradle task came from a foreign project or build')
+}
+def archiveFile = { task, expected ->
+    root(task,expected)
+    if (!(task instanceof Jar) || task.archivePath.canonicalPath != expected[1])
+        throw new GradleException('Native producer is not the observed Jar task and archive path')
+    task.archivePath.canonicalPath
+}
+def compilerFiles = { task, expected ->
+    root(task,expected)
+    if (!(task instanceof JavaCompile)) throw new GradleException('Selected consumer is not a JavaCompile task')
+    def sets = task.project.sourceSets.findAll { it.compileJavaTaskName == task.name }
+    if (sets.size() != 1 || sets[0].name != expected[1])
+        throw new GradleException('Native compiler task source set differs from the admitted role')
+    def ss = sets[0]
+    def conf = task.project.configurations.getByName(ss.compileClasspathConfigurationName)
+    def components = [:]
+    conf.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+        def owner = artifact.id.componentIdentifier
+        if (owner instanceof ProjectComponentIdentifier) {
+            if (components.put(artifact.file.canonicalPath, owner.projectPath) != null)
+                throw new GradleException('Ambiguous project identity for the actual classpath file')
+        }
+    }
+    def files = task.classpath.files.collect { f -> [components[f.canonicalPath] ?: '-', f.canonicalPath] }
+    [ss.name, files]
+}
+gradle.taskGraph.beforeTask { task ->
+    def p = producers[task.path]
+    def c = consumers[task.path]
+    if (p != null) send(['producer-before',task.project.path,task.path,archiveFile(task,p)])
+    if (c != null) {
+        def co = compilerFiles(task,c)
+        send(['consumer-before',task.project.path,task.path,co[0],co[1].size()] + co[1].flatten())
+    }
+}
+gradle.taskGraph.afterTask { task, state ->
+    def p = producers[task.path]
+    def c = consumers[task.path]
+    if (p != null || c != null) {
+        def status = state.failure != null ? 'FAILED' :
+            (state.upToDate ? 'UP_TO_DATE' : (state.skipped ? 'SKIPPED' :
+                (state.didWork ? 'EXECUTED_SUCCESS' : 'SKIPPED')))
+        if (p != null) send(['producer-after',task.project.path,task.path,archiveFile(task,p),status])
+        if (c != null) {
+            def co = compilerFiles(task,c)
+            send(['consumer-after',task.project.path,task.path,co[0],status,co[1].size()] + co[1].flatten())
+        }
+    }
+}
