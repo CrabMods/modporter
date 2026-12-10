@@ -105,6 +105,8 @@ def main():
     parser.add_argument("--jar",type=Path,required=True)
     parser.add_argument("--checksums",type=Path,required=True)
     parser.add_argument("--inputs-dir", type=Path, help="Verified public archives to reuse")
+    parser.add_argument("--maven-init-script", type=Path,
+                        help="Verified dependency setup for the fresh Gradle home")
     parser.add_argument("--public-central-mirror", action="store_true",
                         help="Use the public Maven Central mirror in the fresh Gradle home")
     parser.add_argument("--work-dir",type=Path,required=True)
@@ -137,10 +139,13 @@ def main():
     else:
         fixture_archive = args.inputs_dir / FIXTURE_ARCHIVE
         stage_gradle_archives(args.inputs_dir, gradle_home)
-    if args.public_central_mirror:
-        init = gradle_home / "init.d" / "public-central-mirror.gradle"
+    init_script = args.maven_init_script
+    if init_script is None and args.public_central_mirror:
+        init_script = Path(__file__).resolve().parents[1] / "gradle/ci-central-mirror.init.gradle"
+    if init_script is not None:
+        init = gradle_home / "init.d" / "modporter-dependencies.gradle"
         init.parent.mkdir(parents=True)
-        shutil.copyfile(Path(__file__).resolve().parents[1] / "gradle/ci-central-mirror.init.gradle", init)
+        shutil.copyfile(init_script, init)
     isolated_java_home=work/"java-user"
     isolated_java_home.mkdir()
     user_option=f"-Duser.home={isolated_java_home}"

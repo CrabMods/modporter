@@ -15,6 +15,12 @@
   between cases.
 <!-- modporter-public-testing:end -->
 
+## Build dependencies
+
+- Reuse the [shared dependency setup](https://github.com/CrabMods/modporter-dependencies/blob/bcdaa7978f213ddfe5069525cd56d7b434a711bd/README.md) at the SHA pinned by CI. Set the build's isolated `GRADLE_USER_HOME` to the same home passed to `prepare`.
+- For a real source or generated mod project, pass its exact `gradle/wrapper/gradle-wrapper.properties` as `--wrapper` to the shared bootstrap. Keep the project's Gradle and Java versions and record any unresolved coordinate or URL.
+
+
 ## Task artifact cleanup
 
 - On Windows, send authorized obsolete task artifacts to the Recycle Bin by
