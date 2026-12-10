@@ -16,7 +16,8 @@ import kotlinx.serialization.json.JsonPrimitive
 
 class Forge1165ToForge1182RulePackProvider : ProfiledRulePackProvider {
     override val id = "forge1165-forge1182"
-    override val routeRuleInputProfiles = setOf(Forge1165NativeTooltipTextPass.profile, Forge1182ExistingNativeMaterialPass.profile)
+    override val routeRuleInputProfiles = setOf(Forge1165NativeTooltipTextPass.profile, Forge1182ExistingNativeMaterialPass.profile,
+        Forge1182LegacyRgbPass.profile)
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
         listOf(
@@ -38,6 +39,7 @@ class Forge1165ToForge1182RulePackProvider : ProfiledRulePackProvider {
         ) + listOfNotNull(when (options.validatedRouteRuleInputProfile) {
             Forge1165NativeTooltipTextPass.profile -> Forge1165NativeTooltipTextPass.optIn(options.routeRuleInputs)
             Forge1182ExistingNativeMaterialPass.profile -> Forge1182ExistingNativeMaterialPass.optIn(options.routeRuleInputs)
+            Forge1182LegacyRgbPass.profile -> Forge1182LegacyRgbPass.optIn(options.routeRuleInputs)
             else -> null
         })
 }

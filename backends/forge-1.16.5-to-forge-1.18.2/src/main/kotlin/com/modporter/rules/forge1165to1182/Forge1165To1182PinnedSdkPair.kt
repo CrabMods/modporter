@@ -101,7 +101,21 @@ internal class Forge1165To1182PinnedSdkPair private constructor(
         }
     }
 
-    private data class ProducerPin(val file: String, val size: Long, val sha256: String)
+    internal class LegacyRgbSource private constructor(private val file: Path) {
+        fun solver(): JarTypeSolver {
+            revalidate()
+            return JarTypeSolver(file)
+        }
+        fun revalidate() = verify(file, pin)
+
+        companion object {
+            private val pin = ProducerPin("TConstruct-1.16.5-3.3.4.335.jar", null,
+                "a2a15f193f73b9e9418f18a3c99f31644c6ac61d9bf8119d17013c6b46fa0ac7")
+            fun open(file: Path) = LegacyRgbSource(file).also { it.revalidate() }
+        }
+    }
+
+    private data class ProducerPin(val file: String, val size: Long?, val sha256: String)
 
     companion object {
         // ForgeGradle 4.1.7 / Gradle 6.8.1 / Java 8 exact official 0605 task output, EXIT 0.
@@ -126,7 +140,7 @@ internal class Forge1165To1182PinnedSdkPair private constructor(
                 Files.isRegularFile(path, NOFOLLOW_LINKS) && path.toRealPath() == path
             ) { "Not the expected physical named Forge producer artifact: " + expected.file }
             val before = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-            require(before.isRegularFile && before.size() == expected.size) { "Unexpected named Forge artifact size: " + expected.file }
+            require(before.isRegularFile && (expected.size == null || before.size() == expected.size)) { "Unexpected named Forge artifact size: " + expected.file }
             val sha = MessageDigest.getInstance("SHA-256")
             Files.newByteChannel(path, READ, NOFOLLOW_LINKS).use { channel ->
                 val input = Channels.newInputStream(channel)
