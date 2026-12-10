@@ -255,7 +255,7 @@ class NeoBackportH1JavaTest {
     private fun developerPlan() =
         NeoBackportH1Java.developerPlan(root, route.id, BackportIdentifierPass().analyze(root), metadata())
 
-    $Test fun witnessedResultIsOnlyForTheSamePrivateTransactionAndDoesNotEnableDefaultProvider() {
+    @Test fun witnessedResultIsOnlyForTheSamePrivateTransactionAndDoesNotEnableDefaultProvider() {
         val entry = init(entryWithRegistry())
         val (registry, originalRegistry) = itemRegistry()
         val recipe = ownedRecipe()
@@ -303,7 +303,7 @@ class NeoBackportH1JavaTest {
         assertEquals(originalRecipe, Files.readString(recipe))
     }
 
-    $Test fun resultEvidenceRejectsDifferentNamespaceUnownedOutputsAndEveryProjectIngredientOrTag() {
+    @Test fun resultEvidenceRejectsDifferentNamespaceUnownedOutputsAndEveryProjectIngredientOrTag() {
         init(entryWithRegistry())
         itemRegistry()
         val witness = requireNotNull(developerPlan().recipeResultIdentity)
