@@ -206,3 +206,21 @@ publisher-pinned and exact target getter, RuleTest branch, and air-check path.
 `ExactOreContextOwner.java` executes the real target getter with both Legacy
 and Xoroshiro sources and verifies stable identity and draw continuation.
 It does not compare world seeds or certify in-world ore distribution.
+
+### Legacy block tool hook
+
+The official Forge 40.1.0 release commit
+`8ade7bbaebdaa263b0391fd165d5e4e033b52c60` has two distinct phases
+(`IForgeBlock.java` Git blob `5718072395119a1bca0fbdc15195df002d848a13`).
+It calls the old custom override with the original context getters first,
+then considers the additional hoe fallback only for a null result. The
+target's merged default performs only its initial capability check.
+The bridge retains the original old overload, its unchanged custom body,
+and the old default and simulation branches. Only the verified direct
+native parent and exact terminal forwarding form are admitted.
+
+Compile the generated `LegacyToolHooks.java` with
+`ExactLegacyToolContextOrder.java` using the target development classpath.
+This fixture executes the real native UseOnContext API with observable
+getter order, both simulation flags, and the second hoe getter, but without
+placing a block or running a real item's capability or drop behavior.
