@@ -57,8 +57,9 @@ function Test-KnownCondition([string]$Line, [object]$Condition) {
     $value = [string]$Condition.value
     switch ([string]$Condition.matchKind) {
         'suffix' {
-            return $Line.EndsWith(
-                $value, [StringComparison]::Ordinal)
+            $prefix = [regex]::Match($Line, '^\[[^\[\]]*\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?\] \[[^\]/]+/(?:WARN|ERROR|FATAL)\] ')
+            return $prefix.Success -and [string]::Equals(
+                $Line.Substring($prefix.Length), $value, [StringComparison]::Ordinal)
         }
         'regex' {
             return [Text.RegularExpressions.Regex]::IsMatch(
@@ -2122,17 +2123,24 @@ for ($index = 0; $index -lt $lines.Count; $index++) {
             if ($null -ne $pair) {
                 $unverified = Test-MissingTextureBaseline $pair
                 if ($null -eq $unverified) {
-                    $allowed.Add([ordered]@{ line = $next + 1; conditionId = [string]$pair.id; text = "$model -> $texture" })
+                    $findings.Add([ordered]@{
+                        line = $next + 1
+                        severity = 'warning'
+                        conditionId = [string]$pair.id
+                        text = "Missing textures in model $model`: $texture"
+                        provenance = [string]$pair.provenance
+                    })
                 } else {
                     $findings.Add([ordered]@{ line = $next + 1; severity = 'warning'; text = "Missing textures in model $model`: $texture ($unverified)" })
                 }
             } elseif ($Lane -eq 'client') {
                 $dynMissing = Resolve-DynamicMissingModelTexture $line ($index + 1) $model $texture ($next + 1)
                 if (@($dynMissing.reasons).Count -eq 0) {
-                    $allowed.Add([ordered]@{
+                    $findings.Add([ordered]@{
                         line = $next + 1
+                        severity = 'warning'
                         conditionId = [string]$dynMissing.conditionId
-                        text = "$model -> $texture"
+                        text = "Missing textures in model $model`: $texture"
                         evidence = $dynMissing.evidence
                     })
                 } else {
@@ -2158,8 +2166,7 @@ for ($index = 0; $index -lt $lines.Count; $index++) {
     } | Select-Object -First 1
     $classified.Add(@{ index = $index; line = $line; fatal = $isFatal; condition = $matchingCondition })
 }
-# An inherited resource condition is re-derived once per run over all console lines it matched. Only its ERROR level
-# can pass a fatal line, and only when no other fatal pattern (crash, loading failure) matches the line.
+# Re-derive inherited defects once per run so their blocking findings retain source evidence.
 $inheritedResults = @{}
 foreach ($entry in $classified) {
     $condition = $entry.condition
@@ -2372,16 +2379,17 @@ foreach ($entry in $classified) {
         $levelOk = $null -ne $parts -and $parts.level -ceq [string]$condition.inheritedResource.level -and
             (-not $entry.fatal -or ($parts.level -ceq 'ERROR' -and -not $otherFatal))
         $refused = @($result.reasons) + @(if (-not $levelOk) { 'the line is not at the condition''s pinned level, or matches another fatal pattern' })
-        $allowable = $refused.Count -eq 0
-        if ($allowable) { $extra.evidence = $result.evidence }
+        if ($refused.Count -eq 0) { $extra.evidence = $result.evidence }
+        $allowable = $false
     } elseif ($allowable -and $condition.PSObject.Properties.Name -contains 'reportNote') {
         $extra.note = [string]$condition.reportNote
     } elseif ($null -eq $condition -and $entry.ContainsKey('dynamicKey')) {
         $dynRes = $dynamicResults[$entry.dynamicKey]
         $condId = [string]$dynRes.conditionId
         $refused = @($dynRes.reasons)
-        $allowable = $refused.Count -eq 0
-        if ($allowable) { $extra.evidence = $dynRes.evidence }
+        if ($refused.Count -eq 0) { $extra.evidence = $dynRes.evidence }
+        # Only a dependency's verified development-only diagnostic can pass.
+        $allowable = $refused.Count -eq 0 -and $entry.dynamicDescriptor.kind -ceq 'ext-mixin-refmap'
     }
     if ($allowable) {
         $allowed.Add([ordered]@{
@@ -2395,14 +2403,59 @@ foreach ($entry in $classified) {
             severity = if ($entry.fatal) { 'fatal' } else { 'warning' }
             text = $line.Trim()
         }
+        if ($null -ne $condId) { $finding.conditionId = $condId }
         if ($refused.Count -gt 0) {
-            $finding.conditionId = $condId
             $finding.refusedBecause = @($refused)
         }
-        $findings.Add($finding)
+        $findings.Add($finding + $extra)
     }
 }
-# In log order: missing-texture pairs were recorded during the first pass, every other line during the second.
+# The console may omit entries from latest.log. Consume mirrored events one-for-one and
+# report the remaining diagnostics. Log4j abbreviates the logger's package in the console.
+function Get-DiagnosticKey([string]$Line, $Parts) {
+    if ($null -eq $Parts) { return Get-VerbatimLine $Line }
+    $logger = ($Parts.logger.TrimEnd('/') -split '[./]')[-1]
+    return "$($Parts.thread)|$($Parts.level)|$logger|$($Parts.message)"
+}
+if ($script:gameLog.Count -gt 0) {
+    $mirrored = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $classified) {
+        $key = Get-DiagnosticKey $entry.line (Get-LogEventParts $entry.line $true)
+        if (!$mirrored.ContainsKey($key)) { $mirrored[$key] = 0 }
+        $mirrored[$key]++
+    }
+    # The multi-line texture headers were handled before $classified was populated.
+    foreach ($line in $lines) {
+        if ($line -cmatch $missingTexturesWarn) {
+            $key = Get-DiagnosticKey $line (Get-LogEventParts $line $true)
+            if (!$mirrored.ContainsKey($key)) { $mirrored[$key] = 0 }
+            $mirrored[$key]++
+        }
+    }
+    $lagCondition = $conditions | Where-Object id -ceq 'vanilla-server-overload-warning' | Select-Object -First 1
+    for ($i = 0; $i -lt $script:gameLog.Count; $i++) {
+        $line = $script:gameLog[$i]
+        $fatal = @($fatalPatterns | Where-Object { $line -match $_ }).Count -gt 0
+        if (!$fatal -and !@($warningPatterns | Where-Object { $line -match $_ }).Count) { continue }
+        $parts = Get-LogEventParts $line $true
+        $key = Get-DiagnosticKey $line $parts
+        if ($mirrored.ContainsKey($key) -and $mirrored[$key] -gt 0) {
+            $mirrored[$key]--
+            continue
+        }
+        if (!$fatal -and $null -ne $lagCondition -and $null -ne $parts -and
+                $parts.logger.TrimEnd('/') -ceq 'net.minecraft.server.MinecraftServer' -and
+                (Test-KnownCondition "[00:00:00] [$($parts.thread)/$($parts.level)] [minecraft/MinecraftServer]: $($parts.message)" $lagCondition)) {
+            $allowed.Add([ordered]@{ line = $i + 1; log = 'game'; conditionId = $lagCondition.id
+                text = $line.Trim(); note = $lagCondition.reportNote })
+            continue
+        }
+        $findings.Add([ordered]@{ line = $i + 1; log = 'game'
+            severity = if ($fatal) { 'fatal' } else { 'warning' }; text = $line.Trim() })
+    }
+}
+
+# Keep entries in line order within each log.
 $findings = [Collections.Generic.List[object]]::new([object[]]@($findings | Sort-Object -Stable { [int]$_.line }))
 $allowed = [Collections.Generic.List[object]]::new([object[]]@($allowed | Sort-Object -Stable { [int]$_.line }))
 
@@ -2570,6 +2623,7 @@ $audit = [ordered]@{
     } else {
         $null
     }
+    runtimeWarningPolicy = 'functional-warnings-block.v1'
     findingCount = $findings.Count
     allowedConditionCount = $allowed.Count
     findings = @($findings)

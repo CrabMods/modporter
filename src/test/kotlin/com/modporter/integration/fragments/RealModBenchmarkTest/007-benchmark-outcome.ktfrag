@@ -183,7 +183,10 @@
         val caseIds: List<String>?,
         val timeoutSeconds: Long,
         val progressGraceSeconds: Long,
-        val runId: String? = null
+        val runId: String? = null,
+        val scope: String = "public-regression",
+        val resolveOnly: Boolean = false,
+        val privateOutputRoot: Path? = null
     ) {
         companion object {
             fun fromEnvironment(): BenchmarkOptions {
@@ -241,7 +244,9 @@
         fun telemetryFileName(): String = reportFileName().removeSuffix(".md") + ".json"
 
         fun outputRootLabel(): String =
-            runId?.let { "build/real-mod-benchmark/runs/$it" } ?: "build/real-mod-benchmark"
+            privateOutputRoot?.toString()
+                ?: runId?.let { "build/real-mod-benchmark/runs/$it" }
+                ?: "build/real-mod-benchmark"
     }
 
     private fun strictBenchmarkOptions(): BenchmarkOptions =
@@ -1111,16 +1116,20 @@
             Regex("""^WARN\s""")
         )
 
+        // These five stock teleport diagnostics are also emitted without a tested mod.
+        private val vanillaCommandWarningPrefix = Regex("""^\[\d{2}:\d{2}:\d{2}] \[(?:main|Server thread|Render thread)/WARN] """)
+        private val knownVanillaCommandAmbiguities = setOf(
+            "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]",
+            "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, targets] with inputs: [0.1 -0.5 .9, 0 0 0]",
+            "[minecraft/Commands]: Ambiguity between arguments [teleport, destination] and [teleport, targets] with inputs: [Player, 0123, @e, dd12be42-52a9-4a91-a8a1-11c01849e498]",
+            "[minecraft/Commands]: Ambiguity between arguments [teleport, targets] and [teleport, destination] with inputs: [Player, 0123, dd12be42-52a9-4a91-a8a1-11c01849e498]",
+            "[minecraft/Commands]: Ambiguity between arguments [teleport, targets, location] and [teleport, targets, destination] with inputs: [0.1 -0.5 .9, 0 0 0]"
+        )
+
         private val allowedRuntimeLogFragments = listOf(
             "Advanced terminal features are not available in this environment",
-            "[minecraft/Commands]: Ambiguity between arguments",
-            "could not be read. If this is a development environment you can ignore this message",
             "Assets URL 'union:",
             "Failed to process update information",
-            "Class version 65 required is higher than the class version supported by the current version of Mixin",
-            "Missing sound for event: minecraft:item.goat_horn.play",
-            "Missing sound for event: minecraft:entity.goat.screaming.horn_break",
-            "Shader rendertype_entity_translucent_emissive could not find sampler named Sampler2",
             "[mojang/YggdrasilMinecraftSessionService]: Couldn't look up profile properties",
             "Deprecated Gradle features were used in this build",
             "You can use '--warning-mode all'",

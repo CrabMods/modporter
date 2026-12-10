@@ -91,7 +91,7 @@ internal object ProviderArityRepair {
         val index = with(pass) { collectJavaInheritanceIndex(files) }
         val initialProject = collect(originalSources.values)
         val sources = threadSourceProviderRoots(pass, originalSources, initialProject, index)
-        val project = collect(sources.values)
+        val project = if (sources === originalSources) initialProject else collect(sources.values)
         val providerNames = project.methods.values.flatMap { byName -> byName.filterValues { shapes -> shapes.any { it.providerIndex != null } }.keys }.toSet() +
             project.constructors.filterValues { shapes -> shapes.any { it.providerIndex != null } }.keys
         val changes = mutableListOf<Change>()
@@ -967,8 +967,8 @@ internal object ProviderArityRepair {
             return valueTypes!!.typeOf(expression, offset)
         }
         val call = Regex("""(?<![\w$])((?:$ID\s*\.\s*)+)($ID)\s*\(""")
+        var masked = JavaSourceText.maskCommentsAndLiterals(result)
         while (true) {
-            val masked = JavaSourceText.maskCommentsAndLiterals(result)
             val match = call.find(masked, cursor) ?: break
             cursor = match.range.last + 1
             val name = match.groupValues[2]
@@ -1005,6 +1005,7 @@ internal object ProviderArityRepair {
             if (retainedTypes.filterNotNull().map(::simpleTypeName) != targetParameters) continue
             val updated = arguments.dropLast(1).joinToString(", ") { it.trim() }
             result = result.substring(0, open + 1) + updated + result.substring(close)
+            masked = JavaSourceText.maskCommentsAndLiterals(result)
             cursor = open + 1 + updated.length
         }
         return result
@@ -1077,8 +1078,8 @@ internal object ProviderArityRepair {
             return sourceBindings!!
         }
         val call = Regex("""(?<![\w$])(new\s+)?((?:$ID\s*\.\s*)*)($ID)\s*\(""")
+        var masked = JavaSourceText.maskCommentsAndLiterals(result)
         while (true) {
-            val masked = JavaSourceText.maskCommentsAndLiterals(result)
             val match = call.find(masked, cursor) ?: break
             cursor = match.range.last + 1
             val isNew = match.groups[1] != null
@@ -1179,6 +1180,7 @@ internal object ProviderArityRepair {
             if (arguments.any { it.trim() == provider }) continue
             val updated = arguments.map { it.trim() }.toMutableList().apply { add(position, provider) }.joinToString(", ")
             result = result.substring(0, open + 1) + updated + result.substring(close)
+            masked = JavaSourceText.maskCommentsAndLiterals(result)
             cursor = open + 1 + updated.length
         }
         return result

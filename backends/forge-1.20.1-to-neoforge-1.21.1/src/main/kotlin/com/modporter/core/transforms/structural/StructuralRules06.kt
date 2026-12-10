@@ -7149,10 +7149,12 @@ internal fun StructuralRefactorPass.migratePlacementModifierTypeDeferredHolderRe
     source: String,
     fields: Set<PlacementModifierTypeRegistryField>
 ): String {
-    if (fields.isEmpty()) return source
+    if (fields.isEmpty() || !source.contains("return")) return source
     val currentOwner = classNameOfJavaSource(source)
     var result = source
     for (field in fields) {
+        // Each of the unchanged patterns requires the literal field name.
+        if (!result.contains(field.fieldName)) continue
         result = Regex("""\breturn\s+${Regex.escape(field.ownerSimpleName)}\.${Regex.escape(field.fieldName)}\s*;""")
             .replace(result, "return ${field.ownerSimpleName}.${field.fieldName}.get();")
         result = Regex("""\breturn\s+${Regex.escape(field.ownerQualifiedName)}\.${Regex.escape(field.fieldName)}\s*;""")
