@@ -194,11 +194,17 @@ kotlin {
         kotlin.srcDir(forge1710ToForge189.dir("src/main/kotlin"))
         kotlin.srcDir(forge1201ToNeo1211.dir("src/main/kotlin"))
     }
+    sourceSets.named("test") {
+        kotlin.srcDir(forge1710ToForge189.dir("src/test/kotlin"))
+    }
 }
 
 sourceSets.named("main") {
     resources.srcDir(forge1710ToForge189.dir("src/main/resources"))
     resources.srcDir(forge1201ToNeo1211.dir("src/main/resources"))
+}
+sourceSets.named("test") {
+    resources.srcDir(forge1710ToForge189.dir("src/test/resources"))
 }
 
 tasks.processResources {

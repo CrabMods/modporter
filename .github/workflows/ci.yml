@@ -82,6 +82,9 @@ jobs:
           }
           Write-Host $javaVersion
 
+      - name: Check Forge 1.8.9 production rule scope
+        run: python -B scripts/verify_legacy_rule_scope.py
+
       - name: Test public build and publication tools
         run: python -B -m unittest discover -s scripts/tests -p "test_*.py"
 

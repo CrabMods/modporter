@@ -64,4 +64,3 @@ internal object Forge1710To189FmlImports {
         return Result(generated, edits, unresolved)
     }
 }
-

@@ -27,6 +27,26 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def verify_release_route_coverage(jar):
+    with zipfile.ZipFile(jar) as archive:
+        routes = json.loads(archive.read("routes/migrations.json"))
+    expected = {(source, target) for source, target, _, _ in ROUTES}
+    listed = set()
+    enabled = set()
+    for route in routes:
+        pair = route["from"], route["to"]
+        require(pair not in listed, "Release JAR contains a duplicate route: " + " -> ".join(pair))
+        listed.add(pair)
+        status = route["status"]
+        require(status in {"PLANNED", "EXPERIMENTAL", "AVAILABLE"}, f"Unknown release route status: {status}")
+        if status != "PLANNED":
+            enabled.add(pair)
+    unexpected = sorted(enabled - expected)
+    if unexpected:
+        raise RuntimeError("No standalone coverage for " + ", ".join(" -> ".join(pair) for pair in unexpected))
+    require(enabled == expected, "The release JAR does not enable all independently verified routes")
+
+
 def java(home, major):
     home = home.resolve(strict=True)
     release = (home / "release").read_text(encoding="utf-8").splitlines()
@@ -101,6 +121,7 @@ def main():
     original_sha=sha256(published)
     require(args.checksums.read_text(encoding="ascii").split()==[original_sha,published.name],
             "Packaged release bytes do not match SHA256SUMS")
+    verify_release_route_coverage(published)
     consumer=work/"consumer"
     consumer.mkdir()
     jar=shutil.copy2(published,consumer/published.name)

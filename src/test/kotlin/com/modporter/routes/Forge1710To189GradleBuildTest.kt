@@ -1,7 +1,7 @@
 package com.modporter.routes
 
 import com.modporter.rules.legacy.Forge1710To189GradleBuild
-import com.modporter.rules.legacy.Forge1710To189GradleBuildPass
+import com.modporter.rules.legacy.RfWindmillFixturePackaging
 import kotlin.test.assertFailsWith
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
@@ -61,12 +61,12 @@ class Forge1710To189GradleBuildTest {
 
     @Test fun emitsTheRfApiOutputAndLicenseOnceWithoutGuessingCustomJarLayout() {
         val source = Forge1710To189GradleBuild.rewrite(old).source
-        val packed = Forge1710To189GradleBuildPass.rfApiOutput(source)
+        val packed = RfWindmillFixturePackaging.rfApiOutput(source)
         assertTrue("from(sourceSets.api.output)" in packed)
         assertTrue("from(\"src/api/java/buildcraft/LICENSE\")" in packed)
-        assertEquals(packed, Forge1710To189GradleBuildPass.rfApiOutput(packed))
+        assertEquals(packed, RfWindmillFixturePackaging.rfApiOutput(packed))
         assertFailsWith<IllegalArgumentException> {
-            Forge1710To189GradleBuildPass.rfApiOutput(source + "\njar { from(custom) }")
+            RfWindmillFixturePackaging.rfApiOutput(source + "\njar { from(custom) }")
         }
     }
 

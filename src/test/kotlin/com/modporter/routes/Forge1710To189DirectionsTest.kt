@@ -30,6 +30,26 @@ class Forge1710To189DirectionsTest {
         assertTrue(Forge1710To189Directions.rewrite(result.source).edits.isEmpty())
     }
 
+    @Test fun changingTheProjectNamespaceAndOwnerDoesNotChangeDirectionMigration() {
+        val old = """
+            package org.firstproject;
+            import net.minecraftforge.common.util.ForgeDirection;
+            class FirstMachine {
+                ForgeDirection side = ForgeDirection.WEST;
+                int offset() { return side.offsetZ; }
+            }
+        """.trimIndent()
+        fun rename(input: String) = input.replace("org.firstproject", "com.unseenproject")
+            .replace("FirstMachine", "UnknownBlock")
+        val original = Forge1710To189Directions.rewrite(old)
+        val renamed = Forge1710To189Directions.rewrite(rename(old))
+        assertTrue(original.edits.isNotEmpty())
+        assertTrue(original.refused.isEmpty())
+        assertEquals(original.refused, renamed.refused)
+        assertEquals(original.edits.size, renamed.edits.size)
+        assertEquals(rename(original.source), renamed.source)
+    }
+
     @Test fun unsafeUnknownAndIndexesRefuseInsteadOfGuessing() {
         for (site in listOf("ForgeDirection.UNKNOWN", "ForgeDirection.getOrientation(anyIndex)")) {
             val legacy = "import net.minecraftforge.common.util.ForgeDirection; class Example { Object sample = $site; }"
