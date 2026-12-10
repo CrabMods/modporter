@@ -460,8 +460,14 @@ class Neo2612ApiTypesPass(
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove block entity renderer submission contracts: ${failure.message}"))
         }
-        val entityRendering = try { Neo2612EntityRendering(project, sourceUnits.values.map { it.second }, types(), mixins,
-            sourceModules(), blockEntityRenderers.cameraOrientations) }
+        val avatarModelFlow = Neo2612AvatarModelFlow(projectUnits, types())
+        val entityMixinContracts = try {
+            Neo2612EntityMixinContracts(project, projectUnits, mixins, targetPonderPinned, avatarModelFlow)
+        } catch (failure: Exception) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot prove entity mixin contracts: ${failure.message}"))
+        }
+        val entityRendering = try { Neo2612EntityRendering(project, projectUnits, types(), mixins,
+            sourceModules(), blockEntityRenderers.cameraOrientations, avatarModelFlow.claimedNodes(), avatarModelFlow::ownsPlayerModel) }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove entity rendering contracts: ${failure.message}"))
         }
@@ -524,11 +530,6 @@ class Neo2612ApiTypesPass(
             legacyLevelData = serverCommands.legacyLevelData) }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove legacy LevelData weather: ${failure.message}"))
-        }
-        val entityMixinContracts = try {
-            Neo2612EntityMixinContracts(project, sourceUnits.values.map { it.second }, mixins, targetPonderPinned)
-        } catch (failure: Exception) {
-            return PassResult(name, emptyList(), errors = listOf("Cannot prove entity mixin contracts: ${failure.message}"))
         }
         val renderShapeQueries = Neo2612RenderShapeQueries(project, types(), layers)
         replicas.itemExtensionOwners.forEach(blockEntityRenderers::requireItemExtensions)
@@ -769,6 +770,8 @@ class Neo2612ApiTypesPass(
                     val datagenOwner = linkedDatagen.owner(unit)
                     for (specification in delta.types) {
                         if (specification.outsideMixins && mixinUnit) continue
+                        if (specification.from == Neo2612AvatarModelFlow.PLAYER_MODEL &&
+                            avatarModelFlow.ownsPlayerModel(unit)) continue
                         if (!Neo2612LibraryApiSurfaces.isExternalLibraryType(specification.from, projectDeclaredTypes)) continue
                         val simple = specification.from.substringAfterLast('.')
                         val relevant = unit.imports.any { it.nameAsString == specification.from || it.nameAsString == specification.from.substringBeforeLast('.') || it.nameAsString.startsWith(specification.from + ".") ||
@@ -1227,6 +1230,7 @@ class Neo2612ApiTypesPass(
                     actions += renderState.plan(project, unit, projectUnits)
                     actions += mixinTargets.plan(unit)
                     actions += entityMixinContracts.plan(unit)
+                    actions += avatarModelFlow.plan(unit)
                     withheld?.let { actions += it.plan(unit) }
                     actions += blockEntityRenderers.plan(unit)
                     reprintExpressions += blockEntityRenderers.reprints(unit)
