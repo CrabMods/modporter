@@ -7,7 +7,7 @@ isolated versioned AST rules, Gradle toolchain rewrites, and resource/datagen
 transports convert projects across explicit routes so developers can focus on
 mod-specific behavior and testing.
 
-**[Download v0.5.3](https://github.com/CrabMods/modporter/releases/tag/v0.5.3)** ·
+**[Download v0.5.4](https://github.com/CrabMods/modporter/releases/tag/v0.5.4)** ·
 **[Interactive Showcase](https://crabmods.github.io/modporter/)** ·
 **[0.5.1 Benchmark JSON](docs/strict-0.5.1.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
@@ -26,13 +26,13 @@ ConstructionWand.*
 
 ## Quick Start
 
-### 1. Download & Verify `v0.5.3`
+### 1. Download & Verify `v0.5.4`
 
 *(Running the ModPorter CLI requires Java 17+.)*
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.3/modporter-0.5.3-all.jar
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.3/SHA256SUMS
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.4/modporter-0.5.4-all.jar
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.4/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
@@ -47,8 +47,8 @@ used to launch the CLI. Keep any additional Java toolchains required by the
 input project's build available to Gradle.
 
 ```sh
-java -jar modporter-0.5.3-all.jar inspect --src ./my-forge-mod
-java -jar modporter-0.5.3-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
+java -jar modporter-0.5.4-all.jar inspect --src ./my-forge-mod
+java -jar modporter-0.5.4-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
 java -jar modporter-all.jar port \
   --src ./my-forge-mod \
   --out ./my-neoforge-1.21.1 \
