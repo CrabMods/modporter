@@ -4814,12 +4814,17 @@ internal fun StructuralRefactorPass.legacyReachSlotGroupExpression(methodText: S
     }
 }
 
-internal fun StructuralRefactorPass.javaMethodRangesIncludingDefault(source: String): List<JavaMethodRange> {
-    val pattern = Regex(
-        """(?m)^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:(?:public|protected|private|static|final|synchronized|default|abstract)\s+)*(?:<[^>{};]+>\s*)?(?:[@\w<>\[\].?,]+\s+)+([A-Za-z_$][\w$]*)\s*\([^;{}]*\)\s*(?:throws\s+[^{;]+)?\{"""
-    )
+private val inclusiveMethodHeader = Regex(
+    """(?m)^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:(?:public|protected|private|static|final|synchronized|default|abstract)\s+)*(?:<[^>{};]+>\s*)?(?:[@\w<>\[\].?,]+\s+)+([A-Za-z_$][\w$]*)\s*\([^;{}]*\)\s*(?:throws\s+[^{;]+)?\{"""
+)
+
+internal fun StructuralRefactorPass.javaMethodRangesIncludingDefault(source: String): List<JavaMethodRange> =
+    sourceAnalysis?.inclusiveMethodRanges?.getOrPut(source) { scanJavaMethodRangesIncludingDefault(source) }
+        ?: scanJavaMethodRangesIncludingDefault(source)
+
+private fun StructuralRefactorPass.scanJavaMethodRangesIncludingDefault(source: String): List<JavaMethodRange> {
     val executableSource = maskJavaCommentsAndLiterals(source)
-    return pattern.findAll(executableSource).mapNotNull { match ->
+    return inclusiveMethodHeader.findAll(executableSource).mapNotNull { match ->
         // A record header and `return new Value(...) { ... }` are not methods. They
         // otherwise look like a return type followed by a name and parameters.
         val header = source.substring(match.range)
