@@ -617,6 +617,47 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun nativeCropLiteralDecisionChangesOnlyTheUnusedRngParameter() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val opts = PipelineOptions(offline = true)
+        val source = """
+            package demo;
+            import net.minecraft.world.level.block.CropBlock;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.core.BlockPos;
+            import java.util.Random;
+            public class Crop extends CropBlock {
+               @Override public boolean isBonemealSuccess(Level level, Random entropy, BlockPos pos, BlockState state) {
+                   return false; // The authored crop never consumes entropy at this decision.
+               }
+            }
+        """.trimIndent()
+        val file = java(workspace, "constant-crop", source)
+        val project = workspace.resolve("constant-crop")
+        for (result in listOf(source, source.replace("return false", "return true"))) {
+            Files.writeString(file, result)
+            assertEquals(1, MigrationEngine.run(project, context, opts, dryRun = true).totalChanges)
+            assertEquals(result, Files.readString(file))
+            assertEquals(1, MigrationEngine.run(project, context, opts).totalChanges)
+            assertEquals(result.replace("Random entropy", "net.minecraft.util.RandomSource entropy"), Files.readString(file))
+            assertEquals(0, MigrationEngine.run(project, context, opts).totalChanges)
+        }
+        for (input in listOf(
+            source.replace("return false", "return entropy.nextBoolean()"),
+            source.replace("extends CropBlock", "extends OtherCropBlock"),
+            source.replace("import net.minecraft.world.level.block.CropBlock", "import dependency.CropBlock"),
+            source.replace("return false", "audit(); return false"),
+            source.replace("class Crop extends", "class Crop<Random> extends"),
+            source.replace("import java.util.Random", "import library.Random"),
+        )) {
+            Files.writeString(file, input)
+            assertEquals(0, MigrationEngine.run(project, context, opts).totalChanges)
+            assertEquals(input, Files.readString(file))
+        }
+    }
+
+    @Test
     fun entityGoalRandomKeepsTheSameReceiverAndAdmittedDrawsOnly() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)

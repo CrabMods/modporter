@@ -42,12 +42,42 @@ internal class SourceClassAncestry private constructor(private val jars: List<Pa
             return true
         }
 
+        val selected = resolve(sourceName)
+        selected != null && walk(selected)
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Prove a method still reaches the exact native ancestor. An unknown ancestor,
+     * an introduced interface, or either old/new descriptor in a supplemental
+     * class makes the binding ambiguous. Class-file names may be SRG, so match
+     * the descriptor even if its method name is obfuscated.
+     */
+    fun inheritsUntouchedNativeMethod(
+        sourceName: String, nativeBase: String, descriptors: Set<String>,
+        authorSourceInPackage: (String) -> Boolean,
+    ): Boolean = try {
+        var name = resolve(sourceName) ?: error("Unknown source parent")
+        val seen = mutableSetOf<String>()
+        while (name != nativeBase) {
+            require(seen.size < 32 && seen.add(name) && !authorSourceInPackage(name.substringBeforeLast('.')))
+            val type = read(name) ?: error("Unresolved source ancestor")
+            require(type.interfaces.isEmpty() && type.methods.none { it.descriptor in descriptors })
+            name = type.superclass ?: error("No native ancestor")
+        }
+        !authorSourceInPackage(nativeBase.substringBeforeLast('.')) && read(nativeBase) == null
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun resolve(sourceName: String): String? {
         // For a source name like a.b.Outer.Inner, at most one binary spelling may exist.
         val parts = sourceName.split('.')
         val names = (1 until parts.size).map { i ->
             parts.take(i).joinToString(".") + "." + parts.drop(i).joinToString("$")
         }.distinct()
-        val selected = names.filter { read(it) != null }.singleOrNull()
+        val selected = names.filter { read(it) != null }.singleOrNull() ?: return null
         fun memberChain(name: String): Boolean {
             val outer = name.substringBeforeLast('$', "")
             if (outer.isEmpty()) return true
@@ -58,9 +88,7 @@ internal class SourceClassAncestry private constructor(private val jars: List<Pa
                     inner.innerName(it) == name.substringAfterLast('$')
             } && memberChain(outer)
         }
-        selected != null && memberChain(selected) && walk(selected)
-    } catch (_: Exception) {
-        false
+        return selected.takeIf(::memberChain)
     }
 
     private fun read(name: String): ClassFile? {

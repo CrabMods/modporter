@@ -21,7 +21,7 @@ class Forge1182ToForge1192RulePackProvider : RulePackProvider {
         listOf(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
-        ), LegacyChatFactories(), BlockTickRandomSource(), NativeMissingMappings(), ForgeRegistryFieldRenames(), ForgeEventAccessors(), ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook())
+        ), LegacyChatFactories(), BlockTickRandomSource(), NativeMissingMappings(), ForgeRegistryFieldRenames(), ForgeEventAccessors(), ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(), ForgeConstantCropDecision())
 }
 
 /**
