@@ -109,6 +109,8 @@ internal class ForgeRegistrySubscribers : Pass {
             if (type.nameWithScope != "RegistryEvent.Register") continue
             val event = param.nameAsString
             val getRegistryType = type.typeArguments.orElse(null)?.singleOrNull()?.asString() ?: throw Refusal()
+            // The separate atomic loot codec pass owns this removed registry shape.
+            if (getRegistryType == "GlobalLootModifierSerializer<?>") continue
             val (qualified, key) = nativeTypes[getRegistryType] ?: throw Refusal()
             requireShape(importsNative(qualified.substringAfterLast('.'), qualified))
             requireShape(method.isPublic && !method.isSynchronized && method.type.isVoidType && !param.isVarArgs &&

@@ -484,6 +484,79 @@ class Forge1182ToForge1192RouteTest {
         }
     }
 
+    @Test
+    fun legacyLootCodecsAndRegistrationsMoveAtomicallyOrNotAtAll() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val producer = """
+            package demo;
+            import com.google.gson.JsonObject;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import net.minecraftforge.common.loot.GlobalLootModifierSerializer;
+            import net.minecraftforge.common.loot.LootModifier;
+            public class Subject extends LootModifier {
+                Subject(LootItemCondition[] conditions) { super(conditions); }
+                public static class Serializer extends GlobalLootModifierSerializer<Subject> {
+                    @Override
+                    public Subject read(ResourceLocation location, JsonObject input, LootItemCondition[] conditions) {
+                        return new Subject(conditions);
+                    }
+                    @Override
+                    public JsonObject write(Subject value) { return null; }
+                }
+            }
+        """.trimIndent()
+        val subscriber = """
+            package demo;
+            import net.minecraftforge.common.loot.GlobalLootModifierSerializer;
+            import net.minecraftforge.event.RegistryEvent;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            class Registrar {
+                @SubscribeEvent
+                public static void register(RegistryEvent.Register<GlobalLootModifierSerializer<?>> event) {
+                    event.getRegistry().register(new Subject.Serializer().setRegistryName(exampleNamespace, "registered"));
+                }
+            }
+        """.trimIndent()
+        fun registerFixture(name: String, source: String, listener: String): Pair<Path, Path> {
+            val root = workspace.resolve(name).resolve("src/main/java/demo")
+            Files.createDirectories(root)
+            val first = Files.writeString(root.resolve("Subject.java"), source)
+            val second = Files.writeString(root.resolve("Registrar.java"), listener)
+            return first to second
+        }
+        val (compiledSource, compiledListener) = registerFixture("codec-positive", producer, subscriber)
+        val root = workspace.resolve("codec-positive")
+        assertEquals(2, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(producer, Files.readString(compiledSource))
+        assertEquals(subscriber, Files.readString(compiledListener))
+        val result = MigrationEngine.run(root, context, options)
+        assertEquals(2, result.totalChanges)
+        assertEquals(0, result.totalSkipped)
+        val source = Files.readString(compiledSource)
+        val listener = Files.readString(compiledListener)
+        assertEquals(true, source.contains("Original loot modifier serializer has no encoder"))
+        assertEquals(true, source.contains("codecStart(instance).apply(instance, Subject::new)"))
+        assertEquals(true, listener.contains("if (event.getRegistryKey() != net.minecraftforge.registries.ForgeRegistries.Keys.GLOBAL_LOOT_MODIFIER_SERIALIZERS) return;"))
+        assertEquals(true, listener.contains("""new net.minecraft.resources.ResourceLocation(exampleNamespace, "registered"), () -> Subject.MODPORTER_LOOT_CODEC"""))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, inputs) in listOf(
+            producer.replace("return null;", "return nonstandard(value);") to subscriber,
+            producer.replace("Subject(LootItemCondition[]", "static int counter = initialize(); Subject(LootItemCondition[]") to subscriber,
+            producer to subscriber.replace("register(new Subject.Serializer()", "register(new Other.Serializer()"),
+            producer to subscriber.replace("class Registrar {", "class Registrar { Object escapes = Subject.Serializer.class;"),
+        ).withIndex()) {
+            val key = "codec-negative-$i"
+            val (oldSource, oldListener) = registerFixture(key, inputs.first, inputs.second)
+            val refusal = MigrationEngine.run(workspace.resolve(key), context, options)
+            assertEquals(0, refusal.totalChanges, key)
+            assertEquals(1, refusal.totalSkipped, key)
+            assertEquals(inputs.first, Files.readString(oldSource), key)
+            assertEquals(inputs.second, Files.readString(oldListener), key)
+        }
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)

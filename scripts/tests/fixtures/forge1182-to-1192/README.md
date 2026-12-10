@@ -60,3 +60,11 @@ native target ABI, retaining the original `List` overload resolution.
 `ExactLootListAbi.java` links the real target hook and checks overload
 selection and object identity; it does not verify an individual modifier's
 codec, registry registration, or gameplay drops.
+
+`--kind codec` replays all three original serializers and their registrar
+as one atomic source group. An unproven read/write shape, extra reference,
+or registration failure leaves that group's source bytes unchanged. A
+legacy writer that always returned null remains explicitly decode-only.
+`NativeLegacyLootCodecParity.java` compares real target DFU/Gson resource
+identifier decoding and canonical encoding; it does not launch Forge or
+execute live loot-table registration.

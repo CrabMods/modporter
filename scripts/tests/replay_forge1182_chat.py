@@ -116,6 +116,21 @@ LOOT_WITNESSES = (
      "dbc7c0bbfc4093a2e254ec5ad94ccb51a30c1a1cf91975731049c7cdc9f6a9d7", ()),
 )
 
+CODEC_GROUP = (
+    ("loot/modifiers/AddLootTableModifier.java",
+     "dbc7c0bbfc4093a2e254ec5ad94ccb51a30c1a1cf91975731049c7cdc9f6a9d7",
+     "4b1fc374ed1ae7269f77e58304a10df1cfc4e6f7aff193270a87b6074484e6cc"),
+    ("loot/modifiers/GrassDropModifier.java",
+     "dec4244def3d66232726049b39fcbabda992970b3363657a0abdd69d64b0751a",
+     "cea488bdd78b3a958df4022dac7a4656e4aadbdc3d8942f07b964efcabb317a9"),
+    ("loot/modifiers/SilkwormEggModifier.java",
+     "3b6a0a1293d93c1368c02f3c009491563359033b7aaf784fa50a785e8aced5a7",
+     "2f650ef948cd9a9e9308ac14ce96a269c5ceae8ba0f5d7971d50cb0c885a33eb"),
+    ("events/forge/global/LootModifiersHandler.java",
+     "edb1fbe405febdefe49e3b9df9a6e3d6f9f87b8e4ba4ee25f2cf5f941b973e5d",
+     "30fa9a52a07273204058d3bcf2d4dd618821a66fcf0ea7a865c25bd064e09db3"),
+)
+
 def expected(source, counts):
     root = b"net.minecraft.network.chat."
     target = b"import " + root + b"Component;"
@@ -138,7 +153,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", required=True, type=pathlib.Path,
                         help="folder with one <label>-source/<original relative path> per pinned input")
-    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event", "datagen", "armor", "subscriber", "loot"), default="chat")
+    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event", "datagen", "armor", "subscriber", "loot", "codec"), default="chat")
     parser.add_argument("--java", required=True)
     parser.add_argument("--classpath", required=True, help="ModPorter CLI and its runtime dependencies")
     parser.add_argument("--work-dir", type=pathlib.Path, required=True)
@@ -153,6 +168,30 @@ def main():
             raise ValueError(f"Unexpected CLI preview/apply result: {result.stdout}")
     with tempfile.TemporaryDirectory(prefix="forge-1182-chat-", dir=args.work_dir) as root_path:
         root = pathlib.Path(root_path)
+        if args.kind == "codec":
+            incoming, output = root / "in", root / "out"
+            java = pathlib.Path("src/main/java/mysticmods/mysticalworld")
+            originals = {}
+            for path, original_sha, expected_sha in CODEC_GROUP:
+                relative = java / path
+                data = (args.sources / "mystical-source" / relative).read_bytes()
+                if hashlib.sha256(data).hexdigest() != original_sha:
+                    raise ValueError(f"Wrong atomic loot input bytes: {relative}")
+                originals[relative] = (data, expected_sha)
+                destination = incoming / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(data)
+            (incoming / "build.gradle").write_text(
+                'dependencies { minecraft "net.minecraftforge:forge:1.18.2-40.1.0" }\n', encoding="utf-8")
+            invoke("--src", str(incoming), "--dry-run", count=7)
+            invoke("--src", str(incoming), "--out", str(output), count=7)
+            for relative, (original, expected_sha) in originals.items():
+                if (incoming / relative).read_bytes() != original or hashlib.sha256(
+                        (output / relative).read_bytes()).hexdigest() != expected_sha:
+                    raise ValueError(f"Wrong atomic loot output or original modified: {relative}")
+            invoke("--src", str(output), "--dry-run", count=0)
+            print("EpicSquid/MysticalWorld@8ca03f2a922ab42ee90b63bf918dc92571c11841: three codecs and keyed registrar, exact output, immutable preview, idempotent")
+            return
 
         random_source = args.kind == "random"
         missing = args.kind == "missing"
