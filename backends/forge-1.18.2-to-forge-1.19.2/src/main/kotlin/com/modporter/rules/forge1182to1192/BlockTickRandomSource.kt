@@ -40,9 +40,10 @@ internal class BlockTickRandomSource : Pass {
     )
     // Each class below inherits vanilla Block.animateTick with this descriptor.
     private val allowedBases = setOf("Block", "BaseEntityBlock", "FlowerBlock")
+    // Forge 43.5.0 LegacyRandomSource and JDK Random can diverge bitwise for nextGaussian.
     private val supportedCalls = mapOf(
         "nextInt" to setOf(0, 1), "nextLong" to setOf(0), "nextBoolean" to setOf(0),
-        "nextDouble" to setOf(0), "nextFloat" to setOf(0), "nextGaussian" to setOf(0),
+        "nextDouble" to setOf(0), "nextFloat" to setOf(0),
     )
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)

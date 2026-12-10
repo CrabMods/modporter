@@ -26,3 +26,10 @@ Given a genuine Forge 1.19.2 43.5.0 mapped-official target classpath with its re
 ```
 
 The probe checks declared and inherited native descriptors, two producer return descriptors and 2,880 small-bound/boolean/float/double draws for the mapped target's LegacyRandomSource versus JDK Random. It does not assert that all possible target runtime random providers use LegacyRandomSource, nor perform a server, world, game or render test.
+
+`ExactMixedDraws.java` uses the same classpath and compares unbounded integers,
+longs and four Gaussian draws per iteration, including consecutive cache hits.
+The rule does **not** rewrite Random implementations used for `nextGaussian()`;
+Forge 43.5.0's LegacyRandomSource can produce different Gaussian bits even
+when the integer/long stream remains identical. This is a scoped seeded
+comparison only, not an assertion about all engines or worlds.

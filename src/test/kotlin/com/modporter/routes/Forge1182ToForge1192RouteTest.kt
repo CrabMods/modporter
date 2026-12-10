@@ -158,6 +158,7 @@ class Forge1182ToForge1192RouteTest {
             original.replace("public void animateTick", "public static void animateTick"),
             original.replace("rng.nextDouble()", "acceptConcreteRandom(rng)"),
             original.replace("rng.nextDouble()", "rng.nextBytes(new byte[4])"),
+            original.replace("rng.nextDouble()", "rng.nextGaussian()"),
             original.replace("import java.util.Random;", "import java.util.*;"),
         ).withIndex()) {
             val key = "animation-negative-$i"
@@ -190,6 +191,7 @@ class Forge1182ToForge1192RouteTest {
             original.replace("net.minecraft.world.level.storage.loot.LootContext", "custom.LootContext"),
             original.replace("context.getRandom()", "context.getRandom(42)"),
             original.replace("rng.nextDouble()", "acceptConcreteRandom(rng)"),
+            original.replace("rng.nextDouble()", "rng.nextGaussian()"),
             original.replace("Random rng = context.getRandom();", "Random rng = context.getRandom(), independent = new Random();"),
             original.replace("return rng.nextDouble();", "rng = new Random(3L); return rng.nextDouble();"),
         ).withIndex()) {
