@@ -55,6 +55,34 @@ class Forge1192LanguageProviderDatagenTest {
         assertTrue(Forge1192ModelProvidersDatagen.apply(root).changes.isEmpty())
     }
 
+    @Test fun `native async override and constructor are atomic`() {
+        val dir = root.resolve("src/main/java/example").createDirectories()
+        val provider = dir.resolve("NativeLang.java")
+        val collector = dir.resolve("Collector.java")
+        val modern = body.replace("import net.minecraft.data.PackOutput;",
+                 "import net.minecraft.data.PackOutput;\nimport net.minecraft.data.CachedOutput;\nimport java.util.concurrent.CompletableFuture;")
+            .replace("@Override protected void addTranslations() {",
+                "@Override public CompletableFuture<?> run(CachedOutput cache) { return super.run(cache); }\n" +
+                "    @Override protected void addTranslations() {")
+        val live = modern.replace("return super.run(cache);", "return super.run(cache).thenRun(() -> {});")
+        provider.writeText(live)
+        collector.writeText(gather)
+        val refusal = Forge1192ModelProvidersDatagen.apply(root)
+        assertTrue(refusal.errors.isNotEmpty() && refusal.changes.isEmpty(), refusal.toString())
+        assertEquals(live, provider.readText())
+        assertEquals(gather, collector.readText())
+        provider.writeText(modern)
+        val plan = Forge1192ModelProvidersDatagen.analyze(root)
+        assertEquals(3, plan.changes.size, plan.toString())
+        assertEquals(modern, provider.readText())
+        assertEquals(gather, collector.readText())
+        assertEquals(plan, Forge1192ModelProvidersDatagen.apply(root))
+        assertTrue(provider.readText().contains("public void run(CachedOutput cache) throws java.io.IOException"))
+        assertTrue(provider.readText().contains("super.run(cache);"))
+        assertTrue(collector.readText().contains("event.includeClient(), new NativeLang(gen)"))
+        assertTrue(Forge1192ModelProvidersDatagen.apply(root).changes.isEmpty())
+    }
+
     @Test fun `custom locale or foreign output leaves both files unchanged`() {
         val dir = root.resolve("src/main/java/example").createDirectories()
         val provider = dir.resolve("NativeLang.java")

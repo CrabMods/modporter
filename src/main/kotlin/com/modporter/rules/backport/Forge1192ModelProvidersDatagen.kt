@@ -121,7 +121,7 @@ internal object Forge1192ModelProvidersDatagen : Pass {
             val definitions=p.owner.getMethodsByName(hook).singleOrNull()
             if(definitions==null || definitions.isStatic || definitions.parameters.isNotEmpty() ||
                 !definitions.type.isVoidType || definitions.body.isEmpty || definitions.annotations.none { it.nameAsString=="Override" } ||
-                p.owner.getMethodsByName("run").isNotEmpty() || p.owner.getMethodsByName("getName").isNotEmpty() || !p.owner.isFinal ||
+                (!language && p.owner.getMethodsByName("run").isNotEmpty()) || p.owner.getMethodsByName("getName").isNotEmpty() || !p.owner.isFinal ||
                 p.ast.findAll(NameExpr::class.java).any { it.nameAsString in setOf("generator", "output") && it.nameAsString != arg.nameAsString } ||
                 p.ast.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).any { it.nameAsString in setOf("generator", "output") })
                 return reject(p.path,"preserve exact native validation and output writer")
@@ -213,7 +213,18 @@ internal object Forge1192ModelProvidersDatagen : Pass {
             if (ordered.zipWithNext().any { (a, b) -> b.last > a.first }) return reject(file, "overlapping owner edits")
             var updated = before
             for ((from, to, value) in ordered) updated = updated.replaceRange(from, to, value)
-            if (parse(file, updated) == null) return reject(file, "generated Java parse")
+            val updatedUnit = parse(file, updated) ?: return reject(file, "generated Java parse")
+            val verifiedOwner = nativeOwner(updatedUnit)?.key
+            if (verifiedOwner == "net.minecraftforge.common.data.LanguageProvider") {
+                val run = updatedUnit.owner.getMethodsByName("run")
+                if (run.isNotEmpty()) {
+                    updated = Forge1192SynchronousDatagenEnvelope.rewrite(updated, verifiedOwner)
+                        ?: return reject(file, "synchronous native LanguageProvider override")
+                    changes += Change(file, run.first().range.orElseThrow().begin.line,
+                        "Use the native synchronous provider callback while preserving its authored body",
+                        run.first().typeAsString, "void", Confidence.HIGH, "forge1192-native-language-datagen-envelope")
+                }
+            }
             output[file] = updated
         }
         if (write) output.forEach { (file, update) -> file.writeText(update) }
