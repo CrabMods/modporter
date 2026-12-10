@@ -112,11 +112,11 @@ jobs:
 
       - name: Fetch pinned Gradle distributions
         if: steps.verify-restored.outcome != 'success'
-        uses: CrabMods/modporter-dependencies@bcdaa7978f213ddfe5069525cd56d7b434a711bd
+        uses: CrabMods/modporter-dependencies@c7baec8cf2e958f923afd045641d7eb7c86a09f5
         with:
           mode: fetch
+          pipeline: modporter-release
           directory: ${{ runner.temp }}/modporter-inputs
-          archives: gradle-8.14.4-bin.zip gradle-9.2.1-bin.zip
 
       - name: Verify restored bytes and download any missing archives
         id: prepare
@@ -215,9 +215,10 @@ jobs:
           path: ${{ runner.temp }}/modporter-inputs
 
       - name: Prepare Maven sources for the isolated release build
-        uses: CrabMods/modporter-dependencies@bcdaa7978f213ddfe5069525cd56d7b434a711bd
+        uses: CrabMods/modporter-dependencies@c7baec8cf2e958f923afd045641d7eb7c86a09f5
         with:
           mode: init
+          pipeline: modporter-release
           output: ${{ runner.temp }}/modporter-dependencies.init.gradle
 
       - name: Verify SDK resolution and both routes from the JAR alone
