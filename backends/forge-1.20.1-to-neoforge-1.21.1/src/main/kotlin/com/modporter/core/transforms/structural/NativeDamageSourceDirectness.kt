@@ -102,21 +102,38 @@ internal object NativeDamageSourceDirectness {
             return exactType(creation.type.nameWithScope)
         }
 
-        fun exactReceiver(receiver: Expression): Boolean = when (receiver) {
-            is EnclosedExpr -> exactReceiver(receiver.inner)
-            is NameExpr -> {
-                val declaration = semantics.declarationOf(receiver) as? VariableDeclarator
-                declaration?.let { decl ->
-                    val local = decl.parentNode.orElse(null) as? VariableDeclarationExpr
-                    val init = decl.initializer.orElse(null)
-                    local?.isFinal == true && init != null &&
-                        (decl.typeAsString == "var" || exactType(decl.typeAsString)) &&
-                        receiver.findAncestor(CallableDeclaration::class.java).orElse(null) ===
-                        decl.findAncestor(CallableDeclaration::class.java).orElse(null) &&
-                        exactAllocation(init)
-                } == true
+        fun exactReceiver(receiver: Expression): Boolean {
+            // Follow only directly initialized final locals of exact native type.
+            // For immutable alias chains the same allocated runtime object reaches
+            // the call; parameters, fields, casts, factories and mutable links
+            // deliberately remain unknown.
+            val visited = java.util.Collections.newSetFromMap(
+                java.util.IdentityHashMap<VariableDeclarator, Boolean>()
+            )
+            val originCallable = receiver.findAncestor(CallableDeclaration::class.java).orElse(null)
+            var expression = receiver
+            while (true) {
+                when (expression) {
+                    is EnclosedExpr -> expression = expression.inner
+                    is NameExpr -> {
+                        val declaration = semantics.declarationOf(expression) as? VariableDeclarator ?: return false
+                        val local = declaration.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+                        val initializer = declaration.initializer.orElse(null) ?: return false
+                        if (!local.isFinal ||
+                            declaration.typeAsString != "var" && !exactType(declaration.typeAsString) ||
+                            originCallable !== declaration.findAncestor(CallableDeclaration::class.java).orElse(null) ||
+                            !visited.add(declaration)) return false
+                        // A new alias link must also be an ordinary local statement.
+                        // Do not extend V3 into resource headers or for declarations
+                        // whose scope/evaluation may be represented differently.
+                        if (!exactAllocation(initializer) &&
+                            (local.parentNode.orElse(null) !is ExpressionStmt ||
+                                originCallable == null)) return false
+                        expression = initializer
+                    }
+                    else -> return exactAllocation(expression)
+                }
             }
-            else -> exactAllocation(receiver)
         }
 
         val edits = mutableListOf<Edit>()
