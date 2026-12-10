@@ -1,0 +1,373 @@
+package com.modporter.rules.backport
+
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+class Forge1192EntityLevelAccessTest {
+    @TempDir lateinit var dir: Path
+    private val pass = Forge1192EntityLevelAccess
+    private val entity = "net.minecraft.world.entity.Entity"
+    private val exact = """
+        package example;
+        import $entity;
+        import net.minecraft.world.entity.LivingEntity;
+        class Bodies {
+            void f(Entity entity, Iterable<LivingEntity> entities) {
+                entity.level();
+                LivingEntity living = pick();
+                living.level();
+                for (LivingEntity other : entities) {
+                    other.level();
+                }
+                invoke(() -> entity.level());
+                ((Entity) unknown()).level();
+                entity.level(10);
+            }
+        }
+    """.trimIndent()
+
+    private fun source(name: String, content: String) = dir.resolve("src/main/java/example/$name.java").also {
+        it.parent.createDirectories()
+        it.writeText(content.trimIndent())
+    }
+
+    @Test fun `changes proved parameter local foreach capture and cast receivers only`() {
+        val file = source("Bodies", exact)
+        val original = file.readText().replace("    ", "\t").replace("\n", "\r\n")
+        file.writeText(original)
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty(), dry.toString())
+        assertEquals(5, dry.changes.size)
+        assertEquals(original, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(original.replace(".level()", ".getLevel()"), file.readText())
+        val second = pass.apply(dir)
+        assertTrue(second.errors.isEmpty() && second.changes.isEmpty(), second.toString())
+    }
+
+    @Test fun `rewrites explicit this of native subclass but not an authored getter`() {
+        val body = source("Bodies", """
+            package example;
+            import net.minecraft.world.entity.projectile.ThrowableItemProjectile;
+            class Bodies extends ThrowableItemProjectile {
+                void f() { this.level(); }
+            }
+            class Custom extends ThrowableItemProjectile {
+                Object level() { return null; }
+                void f() { this.level(); }
+            }
+            class Special extends ThrowableItemProjectile {
+                Object getLevel() { return null; }
+                void f() { this.level(); }
+            }
+        """)
+        val expected = body.readText().replaceFirst("this.level()", "this.getLevel()")
+        val result = pass.apply(dir)
+        assertTrue(result.errors.isEmpty(), result.toString())
+        assertEquals(1, result.changes.size)
+        assertEquals(expected, body.readText())
+    }
+
+    @Test fun `requires lexical dominance and leaves patterns inferred vars and external owners unchanged`() {
+        val body = source("Bodies", """
+            package example;
+            import $entity;
+            import net.minecraft.server.level.ServerPlayer;
+            class Bodies {
+                Foreign entity;
+                void f(ServerPlayer player, Object other) {
+                    entity.level();
+                    { Entity entity = getEntity(); }
+                    entity.level();
+                    player.level();
+                    var inferred = getEntity();
+                    inferred.level();
+                    if (other instanceof Entity pattern) pattern.level();
+                    getEntity().level();
+                    invoke(x -> x.level());
+                }
+                void g($entity entity) { entity.level(); }
+            }
+        """)
+        val expected = body.readText().replace("void g($entity entity) { entity.level(); }",
+            "void g($entity entity) { entity.getLevel(); }")
+            .replace("player.level();", "(($entity) player).getLevel();")
+        val result = pass.apply(dir)
+        assertTrue(result.errors.isEmpty(), result.toString())
+        assertEquals(2, result.changes.size)
+        assertEquals(expected, body.readText())
+    }
+
+    @Test fun `ignores same named foreign type and a lexically shadowed exact import`() {
+        val other = source("AOther", """
+            package example;
+            import unrelated.Entity;
+            class AOther { void f(Entity e) { e.level(); } }
+        """)
+        val shadow = source("BShadow", """
+            package example;
+            import $entity;
+            class BShadow<Entity> { void f(Entity entity) { entity.level(); } }
+        """)
+        val before = listOf(other.readText(), shadow.readText())
+        val result = pass.apply(dir)
+        assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
+        assertEquals(before, listOf(other.readText(), shadow.readText()))
+    }
+
+    @Test fun `ServerPlayer upcast preserves Level typing and evaluates a nested receiver once`() {
+        val body = source("Covariant", """
+            package example;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.server.level.ServerPlayer;
+            class Covariant {
+                void f(ServerPlayer player) {
+                    overload(player /* retain */ .level());
+                    if (((ServerPlayer) next()).level() instanceof ServerLevel level) accept(level);
+                }
+            }
+        """)
+        val before = body.readText()
+        val expected = before.replace("player /* retain */ .level()", "(($entity) player) /* retain */ .getLevel()")
+            .replace("((ServerPlayer) next()).level()", "(($entity) ((ServerPlayer) next())).getLevel()")
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty(), dry.toString())
+        assertEquals(2, dry.changes.size)
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(expected, body.readText())
+        assertTrue(pass.apply(dir).changes.isEmpty())
+    }
+
+    @Test fun `does not inject a package name into a shadowed or unrelated ServerPlayer owner`() {
+        val foreign = source("Foreign", """
+            package example;
+            import unrelated.ServerPlayer;
+            class Foreign { void test(ServerPlayer player) { player.level(); } }
+        """)
+        val shadow = source("Shadow", """
+            package example;
+            import net.minecraft.server.level.ServerPlayer;
+            class Shadow<net> { void test(ServerPlayer player) { player.level(); } }
+        """)
+        val before = listOf(foreign.readText(), shadow.readText())
+        val result = pass.apply(dir)
+        assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
+        assertEquals(before, listOf(foreign.readText(), shadow.readText()))
+    }
+
+    @Test fun `ServerPlayer must be bound on every path into the exact body or capture`() {
+        val body = source("Flow", """
+            package example;
+            import net.minecraft.server.level.ServerPlayer;
+            class Flow {
+                void direct(Object value) {
+                    if (value instanceof ServerPlayer direct) direct.level(); // positive arm
+                }
+                void conjunction(Object value, boolean enabled) {
+                    if (enabled && (value instanceof ServerPlayer both && enabled)) {
+                        invoke(() -> both.level()); // positive conjunction
+                    }
+                }
+                void guard(Object value) {
+                    if (!(value instanceof ServerPlayer after)) return;
+                    invoke(() -> after.level()); // negative guard
+                }
+                void blockedGuard(Object value) {
+                    if (!(value instanceof ServerPlayer after)) { return; }
+                    after.level(); // braced guard
+                }
+                void siblings() {
+                    invoke(() -> { ServerPlayer player = next(); invoke(() -> player.level()); }); // native first
+                    invoke(() -> { Foreign player = foreign(); player.level(); }); // unrelated sibling
+                    invoke(() -> { ServerPlayer player = next(); invoke(() -> player.level()); }); // native third
+                }
+            }
+        """)
+        val before = body.readText()
+        val expected = before.lineSequence().joinToString("\n") { line ->
+            if (line.substringAfter("// ", "") in setOf(
+                    "positive arm", "positive conjunction", "negative guard", "braced guard", "native first", "native third",
+                )) {
+                Regex("""\b(direct|both|after|player)\.level\(\)""").replace(line) {
+                    "(($entity) ${it.groupValues[1]}).getLevel()"
+                }
+            } else line
+        }
+        val result = pass.analyze(dir)
+        assertTrue(result.errors.isEmpty(), result.toString())
+        assertEquals(6, result.changes.size)
+        assertEquals(result, pass.apply(dir))
+        assertEquals(expected, body.readText())
+        assertTrue(pass.apply(dir).changes.isEmpty())
+    }
+
+    @Test fun `does not infer casts for OR else continuing guards sibling blocks or foreign owners`() {
+        val main = source("Unknown", """
+            package example;
+            import net.minecraft.server.level.ServerPlayer;
+            class Unknown {
+                Foreign either, opposite, continuing, nonlocal, bare;
+                void disjunction(Object value, boolean enabled) {
+                    if (enabled || value instanceof ServerPlayer either) either.level();
+                }
+                void otherwise(Object value) {
+                    if (value instanceof ServerPlayer opposite) { note(); } else opposite.level();
+                }
+                void continuing(Object value) {
+                    if (!(value instanceof ServerPlayer continuing)) note();
+                    continuing.level();
+                }
+                void noSiblingScope(Object value) {
+                    { if (!(value instanceof ServerPlayer nonlocal)) return; }
+                    nonlocal.level();
+                }
+                void useBeforeDeclaration() {
+                    bare.level();
+                    { ServerPlayer bare = next(); note(); }
+                    { ServerPlayer bare = next(); note(); }
+                }
+                void unknownParameter() {
+                    invoke(bare -> bare.level());
+                }
+            }
+        """)
+        val foreign = source("OtherFlow", """
+            package example;
+            import unrelated.ServerPlayer;
+            class OtherFlow {
+                void test(Object value) {
+                    if (value instanceof ServerPlayer picked) picked.level();
+                }
+            }
+        """)
+        val before = listOf(main.readText(), foreign.readText())
+        val result = pass.apply(dir)
+        assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
+        assertEquals(before, listOf(main.readText(), foreign.readText()))
+    }
+
+    @Test fun `joins only exact native Forge event member descriptors`() {
+        val body = source("NativeEvents", """
+            package example;
+            import net.minecraftforge.event.TickEvent;
+            import net.minecraftforge.event.entity.living.LivingEvent;
+            import net.minecraftforge.event.entity.living.LivingEntityUseItemEvent.Finish;
+            class NativeEvents {
+                void tick(LivingEvent.LivingTickEvent event) {
+                    invoke(() -> event.getEntity() /* preserve */ .level());
+                    event.getEntity(1).level();
+                }
+                void player(TickEvent.PlayerTickEvent event) { (event.player).level(); }
+                void finish(Finish event) { event.getEntity().level(); }
+                void qualified(net.minecraftforge.event.entity.living.LivingEvent.LivingTickEvent ev) {
+                    ev.getEntity().level();
+                }
+                void unknown() { unknown().getEntity().level(); }
+            }
+        """)
+        val expected = body.readText()
+            .replace("getEntity() /* preserve */ .level()", "getEntity() /* preserve */ .getLevel()")
+            .replace("(event.player).level()", "(event.player).getLevel()")
+            .replace("event.getEntity().level()", "event.getEntity().getLevel()")
+            .replace("ev.getEntity().level()", "ev.getEntity().getLevel()")
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty(), dry.toString())
+        assertEquals(4, dry.changes.size)
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(expected, body.readText())
+        assertTrue(pass.apply(dir).changes.isEmpty())
+    }
+
+    @Test fun `does not assume event name inheritance fields compatible or infer untyped lambda receivers`() {
+        val other = source("OtherEvent", """
+            package example;
+            import unrelated.LivingEvent;
+            import net.minecraftforge.event.TickEvent;
+            class OtherEvent {
+                void f(LivingEvent.LivingTickEvent event) { event.getEntity().level(); }
+                void g(OwnEvent event) { event.getEntity().level(); }
+                void h(TickEvent.PlayerTickEvent event) {
+                    event.getEntity().level();
+                    own().player.level();
+                    withEvent(unknown -> unknown.player.level());
+                }
+            }
+        """)
+        val shadowed = source("ShadowedEvent", """
+            package example;
+            import net.minecraftforge.event.entity.living.LivingEvent;
+            class ShadowedEvent<LivingEvent> {
+                void f(LivingEvent.LivingTickEvent event) { event.getEntity().level(); }
+            }
+        """)
+        val before = listOf(other.readText(), shadowed.readText())
+        val result = pass.apply(dir)
+        assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
+        assertEquals(before, listOf(other.readText(), shadowed.readText()))
+    }
+
+    @Test fun supportsNativePatternInShortCircuitRightAndAfterAReturnGuard() {
+        val body = source("FlowOwners", """
+            package example;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.animal.Cat;
+            class FlowOwners {
+                Foreign uncertain;
+                void living(Object value) {
+                    if (!(value instanceof LivingEntity entity) || entity.level() == null) return;
+                    invoke(() -> entity.level());
+                }
+                void cat(Object value) {
+                    if (!(value instanceof Cat cat)) return;
+                    cat.level();
+                }
+                void noBinding(Object value, boolean side) {
+                    if (side || value instanceof LivingEntity uncertain) uncertain.level();
+                }
+            }
+        """)
+        val before = body.readText()
+        val expected = before.replace("entity.level()", "entity.getLevel()").replace("cat.level()", "cat.getLevel()")
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty(), dry.toString())
+        assertEquals(3, dry.changes.size)
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(expected, body.readText())
+        assertTrue(pass.apply(dir).changes.isEmpty())
+    }
+
+    @Test fun unrelatedWildcardFlowDoesNotProveTheNativeOwner() {
+        val body = source("UnprovedWildcard", """
+            package example;
+            import net.minecraft.world.entity.*;
+            import unrelated.*;
+            class UnprovedWildcard {
+                void f(Object value) {
+                    if (!(value instanceof LivingEntity entity) || entity.level() == null) return;
+                    entity.level();
+                }
+            }
+        """)
+        val before = body.readText()
+        val result = pass.apply(dir)
+        assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
+        assertEquals(before, body.readText())
+    }
+
+    @Test fun `an unparsable candidate refuses the project transaction`() {
+        val good = source("Bodies", exact)
+        val bad = source("ZBad", "package example; import $entity; class ZBad { void f(Entity e) { e.level( } }")
+        val before = listOf(good.readText(), bad.readText())
+        val result = pass.apply(dir)
+        assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty(), result.toString())
+        assertContains(result.errors.single(), "ZBad.java")
+        assertEquals(before, listOf(good.readText(), bad.readText()))
+    }
+}

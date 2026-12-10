@@ -1,0 +1,103 @@
+package com.modporter.rules.backport
+
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+class Forge1192BlockPosContainingTest {
+    @TempDir lateinit var project: Path
+    private val rule = Forge1192BlockPosContaining
+
+    private fun add(name: String, text: String) = project.resolve("src/main/java/example/$name.java").also {
+        it.parent.createDirectories()
+        it.writeText(text.trimIndent())
+    }
+
+    @Test fun restoresBothNativeConstructorsAndEvaluatesPositionOnce() {
+        val file = add("Coordinates", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.Position;
+            import net.minecraft.client.particle.TextureSheetParticle;
+            class Coordinates extends TextureSheetParticle {
+                BlockPos f(double x, double y, double z) {
+                    return BlockPos.containing(x, y, z);
+                }
+                BlockPos g() { return BlockPos.containing(next() /* retain */); }
+                Position next() { return null; }
+            }
+        """)
+        val before = file.readText().replace("\n", "\r\n")
+        file.writeText(before)
+        val expected = before.replace("BlockPos.containing(x, y, z)", "new BlockPos(x, y, z)")
+            .replace("BlockPos.containing(next() /* retain */)", "new BlockPos((net.minecraft.core.Position) (next()) /* retain */)")
+        val dry = rule.analyze(project)
+        assertTrue(dry.errors.isEmpty(), dry.toString())
+        assertEquals(2, dry.changes.size)
+        assertEquals(before, file.readText())
+        assertEquals(dry, rule.apply(project))
+        assertEquals(expected, file.readText())
+        assertTrue(rule.apply(project).changes.isEmpty())
+    }
+
+    @Test fun leavesExternalAliasesUnknownInheritanceAndShadowedNamesUnchanged() {
+        val files = listOf(
+            add("Foreign", """
+                package example;
+                import other.BlockPos;
+                class Foreign { void f() { BlockPos.containing(1, 2, 3); } }
+            """),
+            add("Inheritance", """
+                package example;
+                import net.minecraft.core.BlockPos;
+                class Inheritance extends External {
+                    class Inner { void f() { BlockPos.containing(1, 2, 3); } }
+                }
+            """),
+            add("Shadow", """
+                package example;
+                import net.minecraft.core.BlockPos;
+                class Shadow { void f(Factory BlockPos) { BlockPos.containing(1, 2, 3); } }
+            """),
+            add("PositionShadow", """
+                package example;
+                import net.minecraft.core.BlockPos;
+                class PositionShadow<net> { void f() { BlockPos.containing(next()); } }
+            """),
+            add("ArgumentAndTrivia", """
+                package example;
+                import net.minecraft.core.BlockPos;
+                class ArgumentAndTrivia {
+                    void f() {
+                        BlockPos.containing(1, 2);
+                        BlockPos /* retained */ .containing(1, 2, 3);
+                    }
+                }
+            """),
+        )
+        val before = files.map { it.readText() }
+        val result = rule.apply(project)
+        assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
+        assertEquals(before, files.map { it.readText() })
+    }
+
+    @Test fun brokenAuditedCandidateRefusesPartialWrites() {
+        val good = add("Good", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            class Good { void f() { BlockPos.containing(1, 2, 3); } }
+        """)
+        add("ZUnparsed", "package example; import net.minecraft.core.BlockPos; class ZUnparsed { void f() { BlockPos.containing( } }")
+        val prior = good.readText()
+        val result = rule.apply(project)
+        assertTrue(result.changes.isEmpty() && result.errors.size == 1, result.toString())
+        assertContains(result.errors.single(), "ZUnparsed.java")
+        assertEquals(prior, good.readText())
+    }
+}

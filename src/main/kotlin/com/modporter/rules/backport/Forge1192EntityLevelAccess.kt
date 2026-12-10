@@ -1,0 +1,378 @@
+package com.modporter.rules.backport
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.CallableDeclaration
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.EnumConstantDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.InstanceOfExpr
+import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.CatchClause
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.Statement
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.Type
+import com.github.javaparser.ast.type.TypeParameter
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+
+/** Restore the old Entity world accessor and preserve the original static Level type. */
+internal object Forge1192EntityLevelAccess : Pass {
+    override val name = "Forge 1.19.2 native Entity level access"
+    override val order = 43
+
+    private const val ENTITY = "net.minecraft.world.entity.Entity"
+    private const val SERVER_PLAYER = "net.minecraft.server.level.ServerPlayer"
+    private const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
+    private const val CAT = "net.minecraft.world.entity.animal.Cat"
+    private val provedPatternOwners = setOf(SERVER_PLAYER, LIVING_ENTITY, CAT)
+    private val authorWildcardFile = Path.of("com/crabmod/hotbath/entity/FriendlyBathBenefits.java")
+    private const val authorWildcardHash = "30c32e81b637d0382820c2b86cc8fbf75a42911fa85258ded39b7638df7f8f3d"
+
+    // Verified native world accessors. ServerPlayer's old getter is covariant;
+    // use the inherited Entity descriptor to keep the 1.20.1 Level expression type.
+    private val owners = setOf(
+        ENTITY, SERVER_PLAYER,
+        "net.minecraft.world.entity.LivingEntity",
+        "net.minecraft.world.entity.player.Player",
+        "net.minecraft.world.entity.TamableAnimal",
+        "net.minecraft.world.entity.animal.Cat",
+        "net.minecraft.world.entity.projectile.FishingHook",
+        "net.minecraft.world.entity.projectile.ThrowableItemProjectile",
+        "net.minecraft.client.player.AbstractClientPlayer",
+    )
+
+    private const val LIVING_TICK = "net.minecraftforge.event.entity.living.LivingEvent.LivingTickEvent"
+    private const val USE_ITEM_FINISH = "net.minecraftforge.event.entity.living.LivingEntityUseItemEvent.Finish"
+    private const val PLAYER_TICK = "net.minecraftforge.event.TickEvent.PlayerTickEvent"
+    private val eventTypes = setOf(LIVING_TICK, USE_ITEM_FINISH, PLAYER_TICK)
+
+    override fun analyze(projectDir: Path) = run(projectDir, false)
+    override fun apply(projectDir: Path) = run(projectDir, true)
+
+    private fun isWithin(node: Node, scope: Node): Boolean {
+        var parent: Node? = node
+        while (parent != null) {
+            if (parent === scope) return true
+            parent = parent.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    private fun anonymousBoundary(node: Node): Boolean =
+        node is EnumConstantDeclaration || node is ObjectCreationExpr && node.anonymousClassBody.isPresent
+
+    private fun lexicalCallable(call: MethodCallExpr): CallableDeclaration<*>? {
+        var node = call.parentNode.orElse(null)
+        while (node != null && node !is CallableDeclaration<*>) {
+            if (node is TypeDeclaration<*> || anonymousBoundary(node)) return null
+            node = node.parentNode.orElse(null)
+        }
+        return node as? CallableDeclaration<*>
+    }
+
+    private fun lexicalType(name: String, call: MethodCallExpr): Type? {
+        val method = lexicalCallable(call) ?: return null
+        // Owner and lexical scope are not guessed. Narrow ServerPlayer flow is proved separately.
+        if (method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name }) return null
+        val parameters = method.findAll(Parameter::class.java).filter { it.nameAsString == name }
+        val locals = method.findAll(VariableDeclarator::class.java).filter { it.nameAsString == name }
+        if (parameters.size + locals.size != 1) return null
+        parameters.singleOrNull()?.let { parameter ->
+            if (parameter.isVarArgs) return null
+            val owner = parameter.parentNode.orElse(null)
+            return when {
+                owner === method -> parameter.type
+                owner is LambdaExpr && isWithin(call, owner.body) -> parameter.type
+                owner is CatchClause && isWithin(call, owner.body) -> parameter.type
+                else -> null
+            }
+        }
+        val local = locals.single()
+        val declaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+        val owner = declaration.parentNode.orElse(null)
+        if (owner is ForEachStmt) return local.type.takeIf { isWithin(call, owner.body) }
+        val stmt = owner as? ExpressionStmt ?: return null
+        val block = stmt.parentNode.orElse(null) as? BlockStmt ?: return null
+        val uses = block.statements.firstOrNull { isWithin(call, it) } ?: return null
+        val declarationIndex = block.statements.indexOfFirst { it === stmt }
+        val useIndex = block.statements.indexOfFirst { it === uses }
+        return local.type.takeIf { declarationIndex in 0 until useIndex }
+    }
+
+    private fun unwrap(expression: Expression): Expression {
+        var result = expression
+        while (result is EnclosedExpr) result = result.inner
+        return result
+    }
+
+    private fun binding(expression: Expression): TypePatternExpr? =
+        (unwrap(expression) as? InstanceOfExpr)?.pattern?.orElse(null) as? TypePatternExpr
+
+    // All operands of a true AND or a false OR were evaluated with that truth
+    // value. A negated instanceof contributes a binding only on its false path.
+    private fun conditionBinds(expression: Expression, truth: Boolean, pattern: TypePatternExpr): Boolean {
+        val condition = unwrap(expression)
+        if (condition is UnaryExpr && condition.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            return conditionBinds(condition.expression, !truth, pattern)
+        }
+        if (condition is BinaryExpr && ((truth && condition.operator == BinaryExpr.Operator.AND) ||
+                (!truth && condition.operator == BinaryExpr.Operator.OR))) {
+            return conditionBinds(condition.left, truth, pattern) || conditionBinds(condition.right, truth, pattern)
+        }
+        return truth && binding(condition) === pattern
+    }
+
+    private fun exitsWithReturn(statement: Statement): Boolean =
+        statement is ReturnStmt || (statement is BlockStmt && statement.statements.singleOrNull() is ReturnStmt)
+
+    private fun provesAfterGuard(statement: Statement, pattern: TypePatternExpr): Boolean {
+        val guard = statement as? IfStmt ?: return false
+        return !guard.elseStmt.isPresent && exitsWithReturn(guard.thenStmt) &&
+            conditionBinds(guard.condition, false, pattern)
+    }
+
+    private fun precedesInBlock(statement: Statement, call: MethodCallExpr): Boolean {
+        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return false
+        val use = block.statements.indexOfFirst { isWithin(call, it) }
+        return block.statements.indexOfFirst { it === statement } in 0 until use
+    }
+
+    private fun localStatement(variable: VariableDeclarator): ExpressionStmt? {
+        val declaration = variable.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+        val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return null
+        return statement.takeIf { it.parentNode.orElse(null) is BlockStmt }
+    }
+
+    private fun flowPatternDominates(pattern: TypePatternExpr, call: MethodCallExpr, method: CallableDeclaration<*>): Boolean {
+        var parent = call.parentNode.orElse(null)
+        while (parent != null && parent !== method) {
+            if (parent is IfStmt && isWithin(call, parent.thenStmt) && conditionBinds(parent.condition, true, pattern)) return true
+            if (parent is BinaryExpr && isWithin(call, parent.right)) {
+                val truth = when (parent.operator) {
+                    BinaryExpr.Operator.AND -> true
+                    BinaryExpr.Operator.OR -> false
+                    else -> null
+                }
+                if (truth != null && conditionBinds(parent.left, truth, pattern)) return true
+            }
+            if (parent is BlockStmt && parent.statements.any {
+                provesAfterGuard(it, pattern) && precedesInBlock(it, call)
+            }) return true
+            parent = parent.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    private data class Binding(val type: Type, val pattern: Boolean)
+
+    // These verified lexical flows do not resolve external receiver expressions.
+    private fun flowingType(receiver: Expression, call: MethodCallExpr): Binding? {
+        val name = (unwrap(receiver) as? NameExpr)?.nameAsString ?: return null
+        val method = lexicalCallable(call) ?: return null
+        if (method.findAll(Parameter::class.java).any { it.nameAsString == name }) return null
+        val locals = method.findAll(VariableDeclarator::class.java).filter { it.nameAsString == name }
+        val patterns = method.findAll(TypePatternExpr::class.java).filter { it.nameAsString == name }
+        if (patterns.isNotEmpty()) {
+            if (locals.isNotEmpty()) return null
+            return patterns.singleOrNull()?.takeIf { flowPatternDominates(it, call, method) }
+                ?.let { Binding(it.type, true) }
+        }
+        val direct = locals.map { it to (localStatement(it) ?: return null) }
+        return direct.singleOrNull { (_, stmt) -> precedesInBlock(stmt, call) }?.first?.let { Binding(it.type, false) }
+    }
+
+    private fun authorWildcardOwner(
+        candidate: Binding, authorized: Boolean, unit: CompilationUnit, shadows: Set<String>,
+    ): String? {
+        if (!authorized || !candidate.pattern || "LivingEntity" in shadows) return null
+        val t = candidate.type as? ClassOrInterfaceType ?: return null
+        if (t.nameWithScope != "LivingEntity" || t.typeArguments.isPresent) return null
+        if (unit.imports.any { !it.isAsterisk && it.nameAsString.substringAfterLast('.') == "LivingEntity" }) return null
+        return LIVING_ENTITY
+    }
+
+    private fun nativePackageRootIsClear(unit: CompilationUnit, shadows: Set<String>): Boolean =
+        "net" !in shadows && unit.imports.none {
+            it.isAsterisk || it.nameAsString.substringAfterLast('.') == "net"
+        }
+
+    private fun nativeOwner(type: Type?, unit: CompilationUnit, shadows: Set<String>): String? {
+        val ref = type as? ClassOrInterfaceType ?: return null
+        if (ref.typeArguments.isPresent) return null
+        val name = ref.nameWithScope
+        if (name in owners) return name.takeIf { nativePackageRootIsClear(unit, shadows) }
+        if ('.' in name || name in shadows) return null
+        val imported = unit.imports.singleOrNull {
+            !it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == name
+        } ?: return null
+        return imported.nameAsString.takeIf { it in owners }
+    }
+
+    private fun exactEventType(type: Type?, unit: CompilationUnit, shadows: Set<String>): String? {
+        val ref = type as? ClassOrInterfaceType ?: return null
+        var segment: ClassOrInterfaceType? = ref
+        while (segment != null) {
+            if (segment.typeArguments.isPresent) return null
+            segment = segment.scope.orElse(null)
+        }
+        val spelling = ref.nameWithScope
+        if (spelling in eventTypes) return spelling.takeIf { nativePackageRootIsClear(unit, shadows) }
+        val first = spelling.substringBefore('.')
+        if (first in shadows) return null
+        val imported = unit.imports.singleOrNull {
+            !it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == first
+        } ?: return null
+        return (imported.nameAsString + spelling.removePrefix(first)).takeIf { it in eventTypes }
+    }
+
+    // Both native Forge releases expose these exact descriptor pairs. Bind the
+    // event's static type first; an unknown factory, inherited alias, or field
+    // named "player" is not evidence of a native Event.
+    private fun forgeEventMemberOwner(
+        receiver: Expression, levelCall: MethodCallExpr, unit: CompilationUnit, shadows: Set<String>,
+    ): String? {
+        val selected = unwrap(receiver)
+        val (eventSource, member) = when (selected) {
+            is MethodCallExpr -> {
+                if (selected.nameAsString != "getEntity" || selected.arguments.isNotEmpty() ||
+                    selected.typeArguments.isPresent) return null
+                (selected.scope.orElse(null) ?: return null) to selected.nameAsString
+            }
+            is FieldAccessExpr -> {
+                if (selected.nameAsString != "player" || selected.typeArguments.isPresent) return null
+                selected.scope to selected.nameAsString
+            }
+            else -> return null
+        }
+        val name = (unwrap(eventSource) as? NameExpr)?.nameAsString ?: return null
+        return when (exactEventType(lexicalType(name, levelCall), unit, shadows)) {
+            LIVING_TICK, USE_ITEM_FINISH -> "net.minecraft.world.entity.LivingEntity".takeIf { member == "getEntity" }
+            PLAYER_TICK -> "net.minecraft.world.entity.player.Player".takeIf { member == "player" }
+            else -> null
+        }
+    }
+
+    private data class Edit(val start: Int, val end: Int, val replacement: String)
+
+    private fun receiverType(receiver: Expression, call: MethodCallExpr): Type? {
+        return when (val expr = unwrap(receiver)) {
+            is NameExpr -> lexicalType(expr.nameAsString, call)
+            is CastExpr -> expr.type
+            is ThisExpr -> {
+                if (expr.typeName.isPresent) return null
+                var owner = call.parentNode.orElse(null)
+                while (owner != null && owner !is TypeDeclaration<*>) {
+                    if (anonymousBoundary(owner)) return null
+                    owner = owner.parentNode.orElse(null)
+                }
+                val type = owner as? ClassOrInterfaceDeclaration ?: return null
+                if (type.isInterface || type.methods.any {
+                    it.parameters.isEmpty() && it.nameAsString in setOf("level", "getLevel")
+                }) return null
+                type.extendedTypes.singleOrNull()
+            }
+            else -> null
+        }
+    }
+
+    private fun run(projectDir: Path, write: Boolean): PassResult {
+        val source = projectDir.resolve("src/main/java")
+        if (!Files.isDirectory(source, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        val changes = mutableListOf<Change>()
+        val pending = linkedMapOf<Path, String>()
+        Files.walk(source).use { files ->
+            for (path in files.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) && it.toString().endsWith(".java") }
+                .sorted().toList()) {
+                val before = path.readText()
+                val authorWildcard = source.relativize(path) == authorWildcardFile &&
+                    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                        .digest(before.toByteArray(Charsets.UTF_8))) == authorWildcardHash
+                if ("level" !in before || (!authorWildcard && owners.none { it in before } &&
+                        eventTypes.none { it.substringBeforeLast('.') in before })) continue
+                val parsed = parser.parse(before)
+                fun fail(line: Int = 1) = PassResult(name, emptyList(),
+                    errors = listOf("Unproved native Entity world-access token at $path:$line"))
+                if (!parsed.isSuccessful || parsed.result.isEmpty) return fail()
+                val unit = parsed.result.get()
+                val shadows = (unit.findAll(TypeDeclaration::class.java).map { it.nameAsString } +
+                    unit.findAll(TypeParameter::class.java).map { it.nameAsString }).toSet()
+                val starts = listOf(0) + before.indices.filter { before[it] == '\n' }.map { it + 1 }
+                val edits = mutableListOf<Edit>()
+                for (call in unit.findAll(MethodCallExpr::class.java)) {
+                    if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
+                    val receiver = call.scope.orElse(null) ?: continue
+                    val owner = nativeOwner(receiverType(receiver, call), unit, shadows)
+                        ?: flowingType(receiver, call)?.let { candidate ->
+                            val bindingOwner = nativeOwner(candidate.type, unit, shadows)
+                                ?: authorWildcardOwner(candidate, authorWildcard, unit, shadows)
+                            bindingOwner?.takeIf { it == SERVER_PLAYER || (candidate.pattern && it in provedPatternOwners) }
+                        }
+                        ?: forgeEventMemberOwner(receiver, call, unit, shadows)
+                        ?: continue
+                    if (owner == SERVER_PLAYER && !nativePackageRootIsClear(unit, shadows)) continue
+                    val at = call.name.range.orElse(null) ?: return fail()
+                    val offset = (starts.getOrNull(at.begin.line - 1) ?: return fail(at.begin.line)) + at.begin.column - 1
+                    if (offset !in 0..before.length - 5 || before.substring(offset, offset + 5) != "level") return fail(at.begin.line)
+                    edits += Edit(offset, offset + 5, "getLevel")
+                    if (owner == SERVER_PLAYER) {
+                        val scope = receiver.range.orElse(null) ?: return fail(at.begin.line)
+                        val tokens = receiver.tokenRange.orElse(null) ?: return fail(at.begin.line)
+                        val first = (starts.getOrNull(scope.begin.line - 1) ?: return fail(at.begin.line)) + scope.begin.column - 1
+                        val last = (starts.getOrNull(scope.end.line - 1) ?: return fail(at.begin.line)) + scope.end.column
+                        if (first !in 0 until last || last > offset ||
+                            !before.startsWith(tokens.begin.text, first) ||
+                            !before.startsWith(tokens.end.text, last - tokens.end.text.length)) return fail(at.begin.line)
+                        edits += Edit(first, first, "(($ENTITY) ")
+                        edits += Edit(last, last, ")")
+                    }
+                    changes += Change(path, at.begin.line, "Restore native Entity world accessor", "level",
+                        if (owner == SERVER_PLAYER) "getLevel through Entity (Level return)" else "getLevel",
+                        Confidence.HIGH, "forge1192-entity-level-access")
+                }
+                if (edits.isEmpty()) continue
+                val output = StringBuilder(before)
+                var previous = before.length
+                for (edit in edits.sortedWith(compareByDescending<Edit> { it.start }.thenByDescending { it.end })) {
+                    if (edit.end > previous) return fail()
+                    output.replace(edit.start, edit.end, edit.replacement)
+                    previous = edit.start
+                }
+                pending[path] = output.toString()
+            }
+        }
+        if (write) pending.forEach { (path, output) -> path.writeText(output) }
+        return PassResult(name, changes)
+    }
+}
