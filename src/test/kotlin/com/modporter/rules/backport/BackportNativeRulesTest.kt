@@ -23,6 +23,103 @@ class BackportNativeRulesTest {
         it.parent.createDirectories(); it.writeText(text)
     }
 
+    @Test fun `compound child lowering preserves native CustomData calls and unrelated names`() {
+        val before = """
+            package demo;
+            import net.minecraft.core.component.DataComponents;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.component.CustomData;
+            class Example {
+                CompoundTag copy(ItemStack item){
+                    return item.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag().getCompoundOrEmpty("child");
+                }
+                CompoundTag child(ItemStack item){
+                    CompoundTag root = item.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag();
+                    return root.contains("child") ? root.getCompoundOrEmpty("child") : null;
+                }
+                void update(ItemStack item){
+                    CustomData.update(DataComponents.CUSTOM_DATA, item, root -> {
+                        CompoundTag value = root.getCompoundOrEmpty("child");
+                        if (value.isEmpty()) root.remove("child"); else root.put("child", value);
+                    });
+                }
+                Object unrelated(KnownPeer other) { return other.getCompoundOrEmpty(7); }
+            }
+            final class KnownPeer { Object getCompoundOrEmpty(int index) {return this;} }
+        """.trimIndent().replace("\n", "\r\n")
+        val file = fixture("src/main/java/demo/Example.java", before)
+        val unrelated = fixture("src/main/java/demo/Unrelated.java",
+            "package demo; class Unrelated { Object read(Other other) { return other.getCompoundOrEmpty(1); } }")
+        val unrelatedBefore = unrelated.readText()
+        val pass = BackportIdentifierPass()
+        assertEquals(1, pass.analyze(root).changes.size)
+        assertEquals(before, file.readText())
+        val result = pass.apply(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertEquals(before.replace("getCompoundOrEmpty(\"child\")", "getCompound(\"child\")"), file.readText())
+        assertTrue(pass.analyze(root).changes.isEmpty())
+        assertEquals(unrelatedBefore, unrelated.readText())
+    }
+
+    @Test fun `compound child lowering does not trust arbitrary native-typed virtual receivers or callbacks`() {
+        val write = fixture("src/main/java/demo/Closed.java", """
+            package demo;
+            import net.minecraft.resources.Identifier;
+            class Closed { Identifier id; }
+        """.trimIndent())
+        val invalid = fixture("src/main/java/demo/Open.java", """
+            package demo;
+            import net.minecraft.nbt.CompoundTag;
+            class Open { CompoundTag child(CompoundTag root){return root.getCompoundOrEmpty("child");} }
+        """.trimIndent())
+        val writeBefore = write.readText()
+        val invalidBefore = invalid.readText()
+        val result = BackportIdentifierPass().apply(root)
+        assertTrue(result.errors.any { "not a proven native CompoundTag" in it }, result.errors.joinToString())
+        assertEquals(writeBefore, write.readText())
+        assertEquals(invalidBefore, invalid.readText())
+
+        invalid.writeText("""
+            package demo;
+            import net.minecraft.core.component.DataComponents;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.component.CustomData;
+            class Open {
+                void read(ItemStack stack){
+                    OtherCustomData.update(DataComponents.CUSTOM_DATA, stack, root -> root.getCompoundOrEmpty("child"));
+                }
+            }
+        """.trimIndent())
+        val callback = BackportIdentifierPass().apply(root)
+        assertTrue(callback.errors.any { "callback is not native CustomData.update" in it }, callback.errors.joinToString())
+        assertEquals(writeBefore, write.readText())
+
+        invalid.writeText("""
+            package demo;
+            import net.minecraft.nbt.ListTag;
+            class Open { Object child(ListTag root, int index){return root.getCompoundOrEmpty(index);} }
+        """.trimIndent())
+        val list = BackportIdentifierPass().apply(root)
+        assertTrue(list.errors.any { "needs a separate typed-list rule" in it }, list.errors.joinToString())
+        assertEquals(writeBefore, write.readText())
+
+        invalid.writeText("""
+            package demo;
+            import net.minecraft.nbt.CompoundTag;
+            class Open {
+                CompoundTag child() {
+                    CompoundTag root = new CompoundTag();
+                    return root.getCompoundOrEmpty(7);
+                }
+            }
+        """.trimIndent())
+        val wrongKey = BackportIdentifierPass().apply(root)
+        assertTrue(wrongKey.errors.any { "proven String argument" in it }, wrongKey.errors.joinToString())
+        assertEquals(writeBefore, write.readText())
+    }
+
     @Test fun `identifier pass preserves comments and strings and converts declared owners`() {
         val src = fixture("module/src/main/java/demo/Example.java", """
             package demo;

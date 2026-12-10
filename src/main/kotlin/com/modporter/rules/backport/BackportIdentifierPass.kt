@@ -168,8 +168,11 @@ internal class BackportIdentifierPass : Pass {
                         "net.minecraft.client.gui.screens.Screen" in before
                     val mayMoveInventory = "getNonEquipmentItems" in before
                     val mayMoveCompound = "getStringOr" in before && ("CompoundTag" in before || "net.minecraft.nbt." in before)
+                    val mayMoveCompoundChild = "getCompoundOrEmpty" in before &&
+                        ("CompoundTag" in before || "ListTag" in before || "net.minecraft.nbt." in before || "CustomData" in before ||
+                            "net.minecraft.world.item.component.*" in before)
                     if (!mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
-                        !mayMoveInventory && !mayMoveCompound && !mayMoveScreen) return@forEach
+                        !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
                     val unit = result.result.orElseThrow()
@@ -240,13 +243,14 @@ internal class BackportIdentifierPass : Pass {
                     } else emptyList()
                     val inventory = if (mayMoveInventory) NeoBackportMainInventoryList.edits(before, unit) else emptyList()
                     val compound = if (mayMoveCompound) NeoBackportCompoundString.edits(before, unit) else emptyList()
+                    val compoundChild = if (mayMoveCompoundChild) NeoBackportCompoundChild.edits(before, unit) else emptyList()
                     val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
                         predicates + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         inventory.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
-                        compound.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
+                        (compound + compoundChild).map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
                     val after = StringBuilder(before).also { b ->
                         var preceding = before.length
                         for (token in tokens.sortedByDescending { it.offset() }) {
@@ -267,7 +271,8 @@ internal class BackportIdentifierPass : Pass {
                             "Use the original native 1.21.1 local key query argument carriers".takeIf { keyQuery.isNotEmpty() },
                             "Restore the native 1.21.1 Screen keyPressed argument carriers".takeIf { screenKey.isNotEmpty() },
                             "Keep the same native 1.21.1 player main inventory list carrier".takeIf { inventory.isNotEmpty() },
-                            "Preserve the documented empty default of the native 1.21.1 CompoundTag string getter".takeIf { compound.isNotEmpty() }
+                            "Preserve the documented empty default of the native 1.21.1 CompoundTag string getter".takeIf { compound.isNotEmpty() },
+                            "Preserve the native 1.21.1 CompoundTag child read and existing CustomData ownership".takeIf { compoundChild.isNotEmpty() }
                         ).joinToString("; ")
                         edits += Projection(file, before, after, description)
                     }
