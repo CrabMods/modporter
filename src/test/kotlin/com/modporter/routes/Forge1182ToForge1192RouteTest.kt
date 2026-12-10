@@ -200,6 +200,82 @@ class Forge1182ToForge1192RouteTest {
         }
     }
 
+    @Test
+    fun missingMappingsKeepsTypedRegistryAndRejectsOutsideLoopEffects() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val original = """
+            import net.minecraft.world.item.Item;
+            import net.minecraftforge.event.RegistryEvent;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            import net.minecraftforge.registries.ForgeRegistries;
+            class Demo {
+                @SubscribeEvent
+                public static void remap(RegistryEvent.MissingMappings<Item> event) {
+                    for (RegistryEvent.MissingMappings.Mapping<Item> mapping : event.getAllMappings()) {
+                        if (mapping.key.getPath().startsWith("old")) mapping.ignore();
+                    }
+                }
+            }
+        """.trimIndent()
+        val options = PipelineOptions(offline = true)
+        val file = java(workspace, "mapping", original)
+        val root = workspace.resolve("mapping")
+        assertEquals(1, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("import net.minecraftforge.event.RegistryEvent;", "")
+            .replace("RegistryEvent.MissingMappings<Item>", "net.minecraftforge.registries.MissingMappingsEvent")
+            .replace("RegistryEvent.MissingMappings.Mapping", "net.minecraftforge.registries.MissingMappingsEvent.Mapping")
+            .replace("event.getAllMappings()", "event.getAllMappings(ForgeRegistries.Keys.ITEMS)")
+            .replace("mapping.key", "mapping.getKey()"), Files.readString(file))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, negative) in listOf(
+            original.replace("net.minecraft.world.item.Item", "alternate.Item"),
+            original.replace("for (RegistryEvent", "recordExtraEffect(); for (RegistryEvent"),
+            original.replace("event.getAllMappings()", "event.getMappings()"),
+            original.replace("mapping.ignore();", "handle(mapping);"),
+            original.replace("class Demo {", "class Demo { RegistryEvent.Register<Item> other;"),
+            original.replace("@SubscribeEvent", "@Other"),
+        ).withIndex()) {
+            val key = "mapping-negative-$i"
+            val path = java(workspace, key, negative)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges, key)
+            assertEquals(negative, Files.readString(path))
+        }
+    }
+
+    @Test
+    fun forgeRegistryHandlesKeepKeyIdentityAndLeaveUnrelatedClassesAlone() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val original = """
+            import net.minecraftforge.registries.ForgeRegistries;
+            class Demo {
+                Object entities = ForgeRegistries.ENTITIES;
+                Object blocks = ForgeRegistries.BLOCK_ENTITIES;
+                Object typedKey = ForgeRegistries.Keys.ENTITY_TYPES;
+                String quote = "ForgeRegistries.ENTITIES";
+            }
+        """.trimIndent()
+        val options = PipelineOptions(offline = true)
+        val file = java(workspace, "registry-handles", original)
+        val root = workspace.resolve("registry-handles")
+        assertEquals(2, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(2, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("ForgeRegistries.ENTITIES;", "ForgeRegistries.ENTITY_TYPES;")
+            .replace("ForgeRegistries.BLOCK_ENTITIES;", "ForgeRegistries.BLOCK_ENTITY_TYPES;"), Files.readString(file))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, negative) in listOf(
+            original.replace("net.minecraftforge.registries.ForgeRegistries", "custom.ForgeRegistries"),
+            original.replace("class Demo {", "class Demo { Custom ForgeRegistries;"),
+        ).withIndex()) {
+            val key = "registry-handles-negative-$i"
+            val other = java(workspace, key, negative)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges, key)
+            assertEquals(negative, Files.readString(other))
+        }
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)

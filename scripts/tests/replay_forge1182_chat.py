@@ -36,6 +36,22 @@ PRODUCER_WITNESSES = (
      (b"Random random = context.getRandom()",)),
 )
 
+MISSING_WITNESSES = (
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/events/forge/mappings/Remaps.java",
+     "583ae5b3cf483bfebefe47769da019781fab240de484b73899c54cd36a5d11f8",
+     ((b"Item", b"ITEMS"), (b"Block", b"BLOCKS"), (b"EntityType<?>", b"ENTITY_TYPES"))),
+)
+
+REGISTRY_WITNESSES = (
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/capability/PlayerShoulderCapability.java",
+     "9b74a76d4577fb81268bd969d5a955ea1fef590a523b9fc552d877af44d5a60d", (b"ForgeRegistries.ENTITIES",)),
+    ("goblins", "superlord9362/GoblinsAndDungeons", "170d658de3e074e52f0ad4c37f5eb7f0af0cbe8f",
+     "src/main/java/superlord/goblinsanddungeons/init/EntityInit.java",
+     "ea77b6cf50ad4895733af65572334eba1ecdaa5542cbd013fa9e69e57eb75947", (b"ForgeRegistries.ENTITIES",)),
+)
+
 def expected(source, counts):
     root = b"net.minecraft.network.chat."
     target = b"import " + root + b"Component;"
@@ -58,7 +74,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", required=True, type=pathlib.Path,
                         help="folder with one <label>-source/<original relative path> per pinned input")
-    parser.add_argument("--kind", choices=("chat", "random"), default="chat")
+    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry"), default="chat")
     parser.add_argument("--java", required=True)
     parser.add_argument("--classpath", required=True, help="ModPorter CLI and its runtime dependencies")
     parser.add_argument("--work-dir", type=pathlib.Path, required=True)
@@ -75,7 +91,10 @@ def main():
         root = pathlib.Path(root_path)
 
         random_source = args.kind == "random"
-        witnesses = ANIMATION_WITNESSES + PRODUCER_WITNESSES if random_source else WITNESSES
+        missing = args.kind == "missing"
+        registry = args.kind == "registry"
+        witnesses = {"chat": WITNESSES, "random": ANIMATION_WITNESSES + PRODUCER_WITNESSES,
+                     "missing": MISSING_WITNESSES, "registry": REGISTRY_WITNESSES}[args.kind]
         for i, (label, repo, ref, path, sha, rules) in enumerate(witnesses):
             witness = args.sources / f"{label}-source" / path
             before = witness.read_bytes()
@@ -88,7 +107,24 @@ def main():
             shutil.copyfile(witness, data)
             (incoming / "build.gradle").write_text(
                 'dependencies { minecraft "net.minecraftforge:forge:1.18.2-40.1.0" }\n', encoding="utf-8")
-            if random_source:
+            if missing:
+                next_event = b"net.minecraftforge.registries.MissingMappingsEvent"
+                expected_bytes = before.replace(b"import net.minecraftforge.event.RegistryEvent;", b"")
+                expected_bytes = expected_bytes.replace(b"RegistryEvent.MissingMappings.Mapping", next_event + b".Mapping")
+                for old_type, key in rules:
+                    expected_bytes = expected_bytes.replace(b"RegistryEvent.MissingMappings<" + old_type + b">", next_event, 1)
+                    expected_bytes = expected_bytes.replace(b"event.getAllMappings()", b"event.getAllMappings(ForgeRegistries.Keys." + key + b")", 1)
+                expected_bytes = expected_bytes.replace(b"mapping.key", b"mapping.getKey()")
+                expected_bytes = expected_bytes.replace(b"ForgeRegistries.ENTITIES", b"ForgeRegistries.ENTITY_TYPES")
+                count, label_text = len(rules) + 1, f"keyed missing-mappings subscribers={len(rules)}; registry handle=1"
+            elif registry:
+                expected_bytes = before
+                for old in rules:
+                    if before.count(old) != 1:
+                        raise ValueError("Authored registry handle must be unique")
+                    expected_bytes = expected_bytes.replace(old, old.replace(b"ENTITIES", b"ENTITY_TYPES", 1))
+                count, label_text = len(rules), f"typed registry handles={len(rules)}"
+            elif random_source:
                 expected_bytes = before
                 for old in rules:
                     if before.count(old) != 1:

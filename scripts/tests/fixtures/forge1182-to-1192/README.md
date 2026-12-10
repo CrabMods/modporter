@@ -8,7 +8,14 @@ python3 scripts/tests/replay_forge1182_chat.py --kind random \
   --sources "$ORIGINAL_WITNESSES" --work-dir "$SCRATCH"
 ```
 
-Run with `--kind chat` for the two chat factories. Both use offline preview, apply to a separate project and a post-apply preview; they verify exact Java bytes and no original changes. Random tests cover callbacks on two real independent vanilla block subclasses and precisely typed Level and LootContext producers; custom and unrelated `Random` stay unchanged. Neither fixture claims whole-project compilation.
+Use `--kind chat` for chat factories, `--kind random` for native Java random
+sources, `--kind missing` for registry-scoped missing-mappings handlers, or
+`--kind registry` for typed Forge registry handle renames. The replay verifies
+exact output bytes, immutable offline preview, and no edits on a second run.
+The missing-mappings pass refuses subscribers with effects outside their
+original per-registry loop. The Forge 43.5.0 typed getter returns an empty
+list for a non-matching registry key. None of these source fixtures claims
+whole-project compilation or native Forge event delivery.
 
 Given a genuine Forge 1.19.2 43.5.0 mapped-official target classpath with its real dependencies, verify the actual linked callback and the scoped draw sequence with:
 
