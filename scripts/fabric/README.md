@@ -156,3 +156,15 @@ same coordinate prefixed by `=` have the same Loader meaning. The route
 preserves the author's spelling style on both hops. Missing constraints,
 version ranges, prereleases, suffixed declarations, and alternate
 coordinates are not admitted by this exact-route rule.
+
+An exact settings profile using the named official `Fabric` plugin
+repository can preserve an implicit directory-based Gradle root name only
+with an explicit, portable `archives_base_name` wired into the reviewed
+build. The settings bytes, repository name/order and archive base property
+stay unchanged. The old single archive-base assignment, where present, is
+translated to the supported Gradle Base extension. A different checkout
+directory will still change the Gradle root/IDE name; it does not change
+the archive base in this profile. The first-hop built handoff additionally
+requires the canonical primary archive name derived from the replayed
+properties. This narrow profile does not cover publication, custom scripts
+or Gradle includes, and does not attest a successful remap/build.

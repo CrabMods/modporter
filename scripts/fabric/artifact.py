@@ -15,7 +15,8 @@ import struct
 
 from .route import (BUILD, HASH, MOD_FILE, PACK_METADATA, RECEIPT, client_pack_document, decode, digest,
                     inspect, json_object, metadata_build_policy, owned_locale_files, owned_texture_files,
-                    packaged_metadata, pin_lock, properties, render_json, require, source_layout, tree_digest)
+                    packaged_metadata, pin_lock, properties, render_json, require, reviewed_primary_archive,
+                    source_layout, tree_digest)
 
 H1_FROM = "fabric@1.20.1"
 H1_TO = "fabric@1.21.1"
@@ -258,18 +259,26 @@ def admit_first_build(tree, lock_raw: bytes, jar_path: Path,
             HASH.fullmatch(archive["sha256"]) and type(archive["bytes"]) is int and
             0 < archive["bytes"] <= MAX_JAR and archive["name"] == jar_path.name,
             "first-hop archive descriptor mismatch")
-    require(jar_path.suffix == ".jar" and
-            not jar_path.stem.lower().endswith(("-sources", "-dev", "-api", "-api-dev", "-javadoc", "-test", "-tests")),
-            "first-hop archive is not the primary JAR")
+    build_shape = metadata_build_policy(source_layout(decode(tree, BUILD)), facts["minecraft"])
+    props = properties(tree)
+    canonical_archive = reviewed_primary_archive(props, build_shape)
+    if canonical_archive is not None:
+        # The exact SDK-bound basename is stronger than a classifier suffix
+        # heuristic (the author's version may itself end in "-api").
+        require(archive["name"] == canonical_archive,
+                "first-hop primary JAR name disagrees with the reviewed Gradle archive identity")
+    else:
+        require(jar_path.suffix == ".jar" and
+                not jar_path.stem.lower().endswith(("-sources", "-dev", "-api", "-api-dev", "-javadoc", "-test", "-tests")),
+                "first-hop archive is not the primary JAR")
     with _open_artifact(jar_path, MAX_JAR) as (f, size):
         require(size == archive["bytes"] and _bounded_hash(f, size) == archive["sha256"],
                 "first-hop archive bytes do not match the trusted receipt")
         _check_small_index(f, size)
         metadata_path = facts["metadata"]
-        build_shape = metadata_build_policy(source_layout(decode(tree, BUILD)), facts["minecraft"])
         raw_metadata = tree[metadata_path].contents
         expected_metadata = packaged_metadata(json_object(raw_metadata, metadata_path), raw_metadata,
-                                              metadata_path, properties(tree), build_shape)
+                                              metadata_path, props, build_shape)
         _inspect_primary_jar(f, expected_metadata,
                              *_expected_owned_assets(tree, facts["mod"]))
     return {"kind": CONTRACT, "receipt_sha256": trusted_receipt_sha256,

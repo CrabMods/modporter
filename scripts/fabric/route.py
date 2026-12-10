@@ -229,11 +229,20 @@ def inspect(tree):
         witness, _ = client_initializer_fact(tree, layout, entrypoints["client"])
         entrypoint_report["client_entrypoint"] = witness
     layout_report = {}
+    setting = settings_policy(tree, mod_id)
+    if setting == "directory-root-name":
+        archive = stable_archive_base(props)
+        layout_report["gradle_root_identity"] = {
+            "root_name": "DIRECTORY_NAME",
+            "declared_archive_base": archive,
+            "stable_archive_role": archive is not None and
+                                   metadata_build_policy(layout, version) == "game-suffix-archive",
+        }
     if layout.declarations or layout.ambiguous:
-        layout_report = {"source_layout": {
+        layout_report["source_layout"] = {
             "java_roots": list(layout.java), "resource_roots": list(layout.resources),
             "status": "UNREVIEWED" if layout.ambiguous else "LITERAL_APPENDS_DISCOVERED",
-        }}
+        }
     return {
         **layout_report,
         **entrypoint_report,
@@ -293,6 +302,8 @@ processResources {
 }
 """
 RESOURCE_VERSION_PROJECT = 'version = "mc" + project.minecraft_version + "-" + project.mod_version'
+ARCHIVE_NAME = "base.archivesName = project.archives_base_name"
+LEGACY_ARCHIVE_NAME = "archivesBaseName = project.archives_base_name"
 VERSION_BASE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?")
 
 
@@ -327,7 +338,7 @@ def check_authored_breaks(facts, descriptor):
         raise Refused(f"{descriptor}: breaks predicate for {mod_id!r} needs one strict semantic version upper bound")
 
 
-def build_template(stage: str, *, versioned_metadata=False):
+def build_template(stage: str, *, versioned_metadata=False, archive_assignment=""):
     native = stage == "26.1.2"
     java = JAVA[stage]
     plugin = NATIVE if native else REMAP
@@ -335,6 +346,7 @@ def build_template(stage: str, *, versioned_metadata=False):
     mapping = "" if native else "    mappings loom.officialMojangMappings()\n"
     version = (RESOURCE_VERSION_PROJECT + "\n" + RESOURCE_VERSION_BLOCK.rstrip("\n")
                if versioned_metadata else "version = project.mod_version")
+    archive_line = archive_assignment + "\n" if archive_assignment else ""
     return f"""plugins {{
     id '{plugin}' version "${{loom_version}}"
 }}
@@ -345,7 +357,7 @@ dependencies {{
 }}
 
 group = project.maven_group
-{version}
+{archive_line}{version}
 
 tasks.withType(JavaCompile).configureEach {{
     options.encoding = 'UTF-8'
@@ -364,6 +376,10 @@ def metadata_build_policy(layout, stage):
         return "literal"
     if tokens == shape(build_template(stage, versioned_metadata=True)):
         return "game-suffix"
+    if (tokens == shape(build_template(stage, versioned_metadata=True, archive_assignment=ARCHIVE_NAME)) or
+            (stage == "1.20.1" and
+             tokens == shape(build_template(stage, versioned_metadata=True, archive_assignment=LEGACY_ARCHIVE_NAME)))):
+        return "game-suffix-archive"
     return None
 
 
@@ -373,7 +389,7 @@ def packaged_metadata(doc, raw, path, props, policy):
     if policy == "literal":
         require(doc.get("version") == value, "literal version and compatible initializer environment required")
         return doc
-    require(policy == "game-suffix", "unreviewed Gradle build shape")
+    require(policy in {"game-suffix", "game-suffix-archive"}, "unreviewed Gradle build shape")
     # Gradle expand uses Groovy SimpleTemplateEngine on the *entire* file.
     # A lone, unescaped, ASCII version token and no other template/escape
     # syntax are required for a faithful single-field projection.
@@ -397,6 +413,46 @@ def settings_template(mod_id):
 }}
 rootProject.name = '{mod_id}'
 """
+
+
+NAMED_REPOSITORY_SETTINGS = """pluginManagement {
+    repositories {
+        maven {
+            name = 'Fabric'
+            url = 'https://maven.fabricmc.net/'
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+"""
+
+
+def settings_policy(tree, mod_id):
+    if SETTINGS not in tree:
+        return None
+    tokens = shape(decode(tree, SETTINGS))
+    if tokens == shape(settings_template(mod_id)):
+        return "explicit-mod-name"
+    if tokens == shape(NAMED_REPOSITORY_SETTINGS):
+        return "directory-root-name"
+    return None
+
+
+def stable_archive_base(props):
+    name = props.get("archives_base_name", "")
+    # A portable archive component, not a path or a classifier override.
+    if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name) and not WIN_DEVICE.fullmatch(name):
+        return name
+    return None
+
+
+def reviewed_primary_archive(props, policy):
+    if policy != "game-suffix-archive":
+        return None
+    basename = stable_archive_base(props)
+    require(basename is not None, "implicit Gradle root requires one portable explicit archive base")
+    return f"{basename}-mc{props['minecraft_version']}-{props['mod_version']}.jar"
 
 
 DEFAULT_ROOTS = {"java": "src/main/java", "resources": "src/main/resources"}
@@ -690,10 +746,17 @@ def blockers(tree, facts):
     java_requirement = ">=" + str(JAVA[source])
     if platform_depends.get("java") != java_requirement:
         reasons.append(f"source manifest needs explicit reviewed java dependency {java_requirement!r}")
-    if metadata_build_policy(layout, facts["minecraft"]) is None:
+    profile = metadata_build_policy(layout, facts["minecraft"])
+    if profile is None:
         reasons.append("unreviewed Gradle build shape")
-    if SETTINGS not in tree or shape(decode(tree, SETTINGS)) != shape(settings_template(facts["mod"])):
+    setting = settings_policy(tree, facts["mod"])
+    if setting is None:
         reasons.append("unreviewed Gradle settings layout")
+    elif setting == "directory-root-name" and (profile != "game-suffix-archive" or
+                                                stable_archive_base(properties(tree)) is None):
+        reasons.append("implicit Gradle root requires one portable explicit archive base and reviewed build binding")
+    elif setting != "directory-root-name" and profile == "game-suffix-archive":
+        reasons.append("explicit archive binding needs the reviewed named-repository settings profile")
     return reasons
 
 
@@ -723,6 +786,8 @@ def prepare(tree, target: str, lock_raw: bytes):
         require(RECEIPT not in tree, "unexpected Fabric receipt on original source")
     raw_prop = properties(tree)
     expected = {"minecraft_version", "loader_version", "loom_version", "maven_group", "mod_version"}
+    if settings_policy(tree, facts["mod"]) == "directory-root-name":
+        expected.add("archives_base_name")
     require(set(raw_prop) == expected, "build properties outside the reviewed minimal Loom shape")
     require(all(PIN.fullmatch(raw_prop[k]) for k in ("loader_version", "loom_version")),
             "source Loader/Loom must be exact release property literals")
@@ -842,9 +907,10 @@ public final class {owner} implements {api} {{
     # Raw supported lines survive unchanged; defaults stay present, and no
     # source or resource is copied/relocated between directory roots.
     declarations = "".join(line if line.endswith("\n") else line + "\n" for line in layout.declarations)
-    out_build = build_template(target, versioned_metadata=(policy == "game-suffix"))
+    out_build = build_template(target, versioned_metadata=(policy != "literal"),
+                               archive_assignment=ARCHIVE_NAME if policy == "game-suffix-archive" else "")
     rendered_metadata = render_json(doc)
-    if policy == "game-suffix":
+    if policy != "literal":
         packaged_metadata(doc, rendered_metadata, meta_path, props_new, policy)
     replacement = {BUILD: (out_build + declarations).encode(), meta_path: rendered_metadata,
                    PROPERTIES: props_text.encode(), WRAPPER: wrapper.encode()}
