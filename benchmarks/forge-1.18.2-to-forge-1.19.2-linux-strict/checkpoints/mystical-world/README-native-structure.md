@@ -1,0 +1,3 @@
+# Native structure data probe
+
+This independent benchmark fixture takes a locally staged server-data pack, two NDJSON projections of original structure pool content, and one NDJSON projection of original biome tags. Run on a verified stock Mojang 1.19.2 server classpath with Gson and DataFixerUpper. It checks eight exact pool file keys, 22 ordered entries and four biome tags after loading through the real server-data pipeline; two pools with the same embedded name retain distinct file keys. No original assets, extracted data, binaries or logs are distributed. No structure NBT or world generation was tested. This is a benchmark checkpoint only, not a production migration rule or Linux Strict pass.
