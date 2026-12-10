@@ -97,6 +97,11 @@ param(
 
     [string]$Verifier = '',
 
+    # The full strict receipt updates the local website catalog. Enable these
+    # for public benchmark jobs that can register new mods or publish to main.
+    [switch]$AddPublicWebsiteEntry,
+    [switch]$PublishWebsiteCatalog,
+
     # Resolve Gradle dependencies from the populated cache for every candidate gate.
     [switch]$Offline
 )
@@ -1032,4 +1037,12 @@ Invoke-Step 'acceptance' {
 
 $ledger.passed = $true
 Save-Ledger
+if (-not $LibraryGate) {
+    $catalogRecorder = Join-Path $PSScriptRoot '../../../../scripts/record_tested_mod.py'
+    $catalogArguments = @(if ($AddPublicWebsiteEntry) { '--add-public-entry' }) +
+        @(if ($PublishWebsiteCatalog) { '--publish' })
+    $websiteRecord = & $python -B $catalogRecorder --ledger $ledgerPath @catalogArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Strict acceptance passed, but its website record could not be generated' }
+    Write-Host $websiteRecord
+}
 [pscustomobject]@{ runId = $RunId; modId = $modId; passed = $true; acceptance = $receipt; ledger = $ledgerPath; lanes = $laneEvidence }
