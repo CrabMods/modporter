@@ -379,6 +379,21 @@ class StructuralRefactorPass : Pass {
             errors.add("Static FML mod event bus helper migration error: ${e.message}")
         }
 
+        // Keep only constructor-reachable, explicitly owned JavaFML registration calls.
+        // Earlier structural phases own constructor injection and DistExecutor conversion.
+        try {
+            val liveJavaFmlSources = javaFiles.filter { it.isRegularFile() }.associateWith { it.readText() }
+            val analyzedJavaFmlSources = if (!dryRun) liveJavaFmlSources else
+                liveJavaFmlSources.mapValues { (path, text) ->
+                    migrateDistExecutorDistGuards(text, path, mutableListOf())
+                }
+            changes.addAll(JavaFmlActiveBusMigration.planAndApply(
+                moduleDir, liveJavaFmlSources, dryRun, analyzedJavaFmlSources
+            ))
+        } catch (e: Exception) {
+            errors.add("Legacy Java FML bus migration error: ${e.message}")
+        }
+
         // Migrate legacy Item#initCapabilities fluid bucket providers to
         // RegisterCapabilitiesEvent item registrations.
         try {
