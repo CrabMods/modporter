@@ -5,12 +5,32 @@ import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.io.TempDir
 
 class ProjectValueFactsDirectMemberIndexTest {
     @TempDir
     lateinit var directory: Path
+
+    @Test
+    fun `project facts are reused only for identical ordered source snapshots`() {
+        val analysis = StructuralSourceAnalysis()
+        val sources = listOf(
+            Path.of("First.java") to "class First {}",
+            Path.of("Second.java") to "class Second {}"
+        )
+        val facts = ProjectValueFacts(types = setOf("First", "Second"))
+        assertSame(facts, analysis.valueFactsFor(sources) { facts })
+        assertSame(facts, analysis.valueFactsFor(sources.toMutableList()) { error("Repeated analysis") })
+
+        val changed = listOf(sources[0].first to "class Third {}", sources[1])
+        val updated = ProjectValueFacts(types = setOf("Third", "Second"))
+        assertSame(updated, analysis.valueFactsFor(changed) { updated })
+
+        val reordered = ProjectValueFacts(types = setOf("Second", "Third"))
+        assertSame(reordered, analysis.valueFactsFor(changed.reversed()) { reordered })
+    }
 
     @Test
     fun `masked depth index matches the legacy scan at every type offset`() {

@@ -945,6 +945,7 @@ internal fun StructuralRefactorPass.migrateSourceBackedAccessorCalls(projectDir:
         val original = file.readText()
         var modified = original
         for ((typeName, methods) in accessorsByType) {
+            if (!original.contains(typeName)) continue
             val variables = Regex("""\b(?:final\s+)?${Regex.escape(typeName)}\s+($id)\b""")
                 .findAll(original)
                 .map { it.groupValues[1] }
@@ -952,6 +953,7 @@ internal fun StructuralRefactorPass.migrateSourceBackedAccessorCalls(projectDir:
             if (variables.isNotEmpty()) {
                 for (variable in variables) {
                     for ((accessor, getter) in methods) {
+                        if (!modified.contains("$variable.$accessor()")) continue
                     modified = Regex("""\b${Regex.escape(variable)}\.${Regex.escape(accessor)}\(\)""")
                         .replace(modified, "$variable.$getter()")
                     }
@@ -959,6 +961,7 @@ internal fun StructuralRefactorPass.migrateSourceBackedAccessorCalls(projectDir:
             }
         }
         for ((typeName, methods) in recordSetterLikeAccessorsByType) {
+            if (!original.contains(typeName)) continue
             val variables = Regex("""\b(?:final\s+)?${Regex.escape(typeName)}\s+($id)\b""")
                 .findAll(original)
                 .map { it.groupValues[1] }
@@ -966,6 +969,7 @@ internal fun StructuralRefactorPass.migrateSourceBackedAccessorCalls(projectDir:
             if (variables.isNotEmpty()) {
                 for (variable in variables) {
                     for ((setterLike, component) in methods) {
+                        if (!modified.contains("$variable.$setterLike()")) continue
                     modified = Regex("""\b${Regex.escape(variable)}\.${Regex.escape(setterLike)}\(\)""")
                         .replace(modified, "$variable.$component()")
                     }
