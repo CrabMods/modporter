@@ -44,18 +44,26 @@ internal class Forge1165ConfigOnSaveStage(
         val text = """
             package com.modporter.compat.forge1165.config;
 
-            import com.electronwill.nightconfig.core.file.CommentedFileConfig;
+            import com.electronwill.nightconfig.core.CommentedConfig;
+            import com.electronwill.nightconfig.core.io.WritingException;
+            import com.electronwill.nightconfig.core.io.WritingMode;
+            import com.electronwill.nightconfig.toml.TomlFormat;
             import java.nio.file.Files;
             import java.nio.file.LinkOption;
             import java.nio.file.Path;
             import java.io.IOException;
+            import org.apache.logging.log4j.LogManager;
+            import org.apache.logging.log4j.Logger;
             import net.minecraftforge.fml.ModContainer;
             import net.minecraftforge.fml.ModLoadingContext;
             import net.minecraftforge.fml.ModLoadingStage;
 
             public final class OwnedConfigOnSave {
-                private final CommentedFileConfig storage;
-                private OwnedConfigOnSave(CommentedFileConfig storage) {
+                private static final Logger LOG = LogManager.getLogger();
+                private final Path imported;
+                private final CommentedConfig storage;
+                private OwnedConfigOnSave(Path imported, CommentedConfig storage) {
+                    this.imported = imported;
                     this.storage = storage;
                 }
 
@@ -69,22 +77,29 @@ internal class Forge1165ConfigOnSaveStage(
                             !Files.isRegularFile(imported, LinkOption.NOFOLLOW_LINKS) ||
                             !imported.equals(imported.toRealPath()))
                         throw new IllegalArgumentException("An existing canonical imported configuration is required");
-                    CommentedFileConfig storage = CommentedFileConfig.builder(imported).sync().build();
-                    try {
-                        storage.load();
-                        return new OwnedConfigOnSave(storage);
-                    } catch (RuntimeException | Error rejected) {
-                        storage.close();
-                        throw rejected;
+                    try (java.io.Reader reader = Files.newBufferedReader(imported)) {
+                        return new OwnedConfigOnSave(imported, TomlFormat.instance().createParser().parse(reader));
                     }
                 }
 
-                public CommentedFileConfig storage() { return storage; }
+                public CommentedConfig storage() { return storage; }
 
                 // Legacy On listener gates on owner, not on the nullable GUI configuration id.
                 // Use the supplied existing storage; do not clear, enumerate or recreate values.
                 public void onConfigChanged(String eventOwner, String nullableLegacyConfigId) {
-                    if ("$owner".equals(eventOwner)) storage.save();
+                    if (!"$owner".equals(eventOwner)) return;
+                    try {
+                        if (Files.isSymbolicLink(imported) || !imported.getParent().toRealPath().equals(imported.getParent()))
+                            throw new IOException("Imported configuration path changed");
+                        // Call the same synchronous native TOML writer without leaving the
+                        // WriteSyncFileConfig currentlyWriting flag set on IO failure.
+                        TomlFormat.instance().createWriter().write(storage, imported, WritingMode.REPLACE);
+                    } catch (WritingException failure) {
+                        if (!(failure.getCause() instanceof IOException)) throw failure;
+                        LOG.error("Error while saving config {}.", imported, failure.getCause());
+                    } catch (IOException failure) {
+                        LOG.error("Error while saving config {}.", imported, failure);
+                    }
                 }
             }
         """.trimIndent() + "\n"
