@@ -98,3 +98,14 @@ identified by the publisher's version manifest.
 The scoped route test checks that the production bridge preserves argument
 order and refuses ambiguous bindings. Compiling the generated source against
 the target development SDK does not by itself prove a live FML or world run.
+
+### Spawn callbacks that ignore the native entropy parameter
+
+Vanilla's five-argument spawn callback has the same first four JVM argument
+types across the route; the final `java.util.Random` becomes `RandomSource`.
+The sourced rule resolves the registered callback and verifies its old final
+parameter has no references in the body. The target lambda keeps the first four
+values and calls the original method with its unchanged typed signature.
+Callbacks that read, capture or forward entropy stay unchanged. The focused
+route test covers native and same-named custom registration, preview and
+idempotence, and refuses an uncertain callback instead of removing behavior.

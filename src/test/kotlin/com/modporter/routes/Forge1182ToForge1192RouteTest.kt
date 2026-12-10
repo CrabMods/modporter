@@ -394,6 +394,65 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun nativeSpawnRegistrationKeepsCallbackAbiOnlyWhenEntropyIsUntouched() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            package fixtures.registration;
+            import fixtures.entities.*;
+            import java.util.*;
+            import net.minecraft.world.entity.SpawnPlacements;
+            class Caller {
+                void setup() {
+                    SpawnPlacements.register(type, location, heightmap, Subject::allowed);
+                    SpawnPlacements.register(type, location, heightmap, Subject::usesEntropy);
+                    custom.register(type, location, heightmap, Subject::allowed);
+                }
+            }
+        """.trimIndent()
+        val callbacks = """
+            package fixtures.entities;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.entity.*;
+            import net.minecraft.world.entity.ai.goal.*;
+            import net.minecraft.world.level.LevelAccessor;
+            import java.util.Random;
+            public class Subject {
+                public static boolean allowed(EntityType<?> t, LevelAccessor l, MobSpawnType s, BlockPos pos, Random r) {
+                    return testState(l, pos);
+                }
+                public static boolean usesEntropy(EntityType<?> t, LevelAccessor l, MobSpawnType s, BlockPos pos, Random r) {
+                    return r.nextBoolean();
+                }
+            }
+        """.trimIndent()
+        val file = java(workspace, "native-spawn-callback", original)
+        val project = workspace.resolve("native-spawn-callback")
+        val methods = project.resolve("src/main/java/fixtures/entities/Subject.java")
+        Files.createDirectories(methods.parent)
+        Files.writeString(methods, callbacks)
+        val target = "(modporterSpawnArg0, modporterSpawnArg1, modporterSpawnArg2, modporterSpawnArg3, modporterSpawnArg4) -> " +
+            "Subject.allowed(modporterSpawnArg0, modporterSpawnArg1, modporterSpawnArg2, modporterSpawnArg3, (java.util.Random) null)"
+        assertEquals(1, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(1, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(original.replaceFirst("Subject::allowed", target), Files.readString(file))
+        assertEquals(callbacks, Files.readString(methods))
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        for (input in listOf(
+            callbacks.replace("testState(l, pos)", "testState(l, pos, r)"),
+            callbacks.replace("testState(l, pos)", "adapt(() -> r.nextBoolean())"),
+            callbacks.replace("java.util.Random;", "custom.Random;"),
+            callbacks.replace("boolean allowed(", "boolean unrelated("),
+        )) {
+            Files.writeString(methods, input)
+            Files.writeString(file, original)
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            assertEquals(original, Files.readString(file))
+        }
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
