@@ -1,0 +1,33 @@
+--- a/src/main/resources/data/managear/silentgear_materials/manasteel.json
++++ b/src/main/resources/data/managear/silentgear_materials/manasteel.json
+@@ -55,7 +55,7 @@
+     "main": {
+       "durability": 300.0,
+       "armor_durability": 16.0,
+-      "enchantability": 20.0,
++      "enchantment_value": 20.0,
+       "harvest_level": 3.0,
+       "harvest_speed": 6.0,
+       "melee_damage": 2.0,
+--- a/src/main/resources/data/managear/silentgear_materials/elementium.json
++++ b/src/main/resources/data/managear/silentgear_materials/elementium.json
+@@ -55,7 +55,7 @@
+     "main": {
+       "durability": 720.0,
+       "armor_durability": 18.0,
+-      "enchantability": 20.0,
++      "enchantment_value": 20.0,
+       "harvest_level": 3.0,
+       "harvest_speed": 6.2,
+       "melee_damage": 2.0,
+--- a/src/main/resources/data/managear/silentgear_materials/terrasteel.json
++++ b/src/main/resources/data/managear/silentgear_materials/terrasteel.json
+@@ -55,7 +55,7 @@
+     "main": {
+       "durability": 3200.0,
+       "armor_durability": 32.0,
+-      "enchantability": 26.0,
++      "enchantment_value": 26.0,
+       "harvest_level": 4.0,
+       "harvest_speed": 9.0,
+       "melee_damage": 3.0,
