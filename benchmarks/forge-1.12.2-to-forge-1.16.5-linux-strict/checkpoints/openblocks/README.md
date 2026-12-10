@@ -1,0 +1,3 @@
+# OpenBlocks elevator and tank reference port
+
+MIT author-project benchmark only, not a ModPorter conversion rule. Both patches passed apply-check and apply against the pinned author 1.16.4 WIP touched sources. Original references: OpenBlocks 1.8.1 `09a3675d1ddd96389913d45ee25c777dcbca5114`; author WIP `30f46e99b4eb081f792ca443d2c78077f869757c`. OpenModsLib original `9d7ebad18c9f2c45372411f8b07f17f29dedebe1`; WIP `2eff375311ecee9478da484342c5d0d489c2ac28`. Java8 dispatch ABI was checked against pinned Forge 36.2.42, not a full mod build or gameplay pass. Target native/client/persistence and remaining author features unverified; Linux Strict not passed.

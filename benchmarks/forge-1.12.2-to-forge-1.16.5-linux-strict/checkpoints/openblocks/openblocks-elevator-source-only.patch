@@ -1,0 +1,3239 @@
+--- a/OpenBlocks/src/main/java/openblocks/common/ElevatorActionHandler.java
++++ b/OpenBlocks/src/main/java/openblocks/common/ElevatorActionHandler.java
+@@ -43,7 +43,7 @@
+ 		}
+ 		final BlockState blockState = world.getBlockState(pos);
+ 		final VoxelShape shape = blockState.getCollisionShape(world, pos);
+-		return shape.getBoundingBox().getAverageEdgeLength() < 0.7;
++		return shape.isEmpty() || shape.getBoundingBox().getAverageEdgeLength() < 0.7;
+ 	}
+ 
+ 	private static boolean canTeleportPlayer(PlayerEntity entity, World world, BlockPos pos) {
+@@ -183,7 +183,7 @@
+ 			return;
+ 		}
+ 
+-		final BlockPos blockPos = player.getPosition().down();
++		final BlockPos blockPos = new BlockPos(MathHelper.floor(player.getPosX()), MathHelper.floor(player.getBoundingBox().minY) - 1, MathHelper.floor(player.getPosZ()));
+ 
+ 		if (evt.sender != null) {
+ 			if (evt.sender.isPassenger()) {
+--- a/OpenBlocks/src/main/java/openblocks/common/block/BlockRotatingElevator.java
++++ b/OpenBlocks/src/main/java/openblocks/common/block/BlockRotatingElevator.java
+@@ -84,12 +84,15 @@
+ 
+ 	@Override
+ 	public boolean recolorBlock(World world, BlockPos pos, Direction side, DyeColor colour) {
++		if (world.isRemote) return false;
+ 		final ColorMeta newColor = ColorMeta.fromVanillaEnum(colour);
+ 
+ 		if (newColor != color) {
+ 			final Block newBlock = colorToBlock(newColor);
+ 			if (newBlock != null) {
+-				world.setBlockState(pos, newBlock.getDefaultState());
++				final Property<Orientation> orientation = getOrientationProperty();
++				final BlockState oldState = world.getBlockState(pos);
++				world.setBlockState(pos, newBlock.getDefaultState().with(orientation, oldState.get(orientation)));
+ 				return true;
+ 			}
+ 		}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/black_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/black_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/black_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/black_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/black_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/black_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/black_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/blue_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/blue_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/blue_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/blue_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/blue_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/blue_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/blue_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/brown_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/brown_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/brown_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/brown_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/brown_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/brown_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/brown_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/cyan_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/cyan_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/cyan_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/cyan_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/cyan_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/cyan_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/cyan_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/gray_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/gray_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/gray_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/gray_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/gray_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/gray_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/gray_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/green_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/green_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/green_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/green_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/green_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/green_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/green_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/light_blue_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/light_blue_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/light_blue_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/light_blue_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/light_blue_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/light_blue_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/light_blue_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/light_gray_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/light_gray_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/light_gray_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/light_gray_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/light_gray_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/light_gray_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/light_gray_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/lime_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/lime_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/lime_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/lime_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/lime_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/lime_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/lime_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/magenta_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/magenta_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/magenta_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/magenta_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/magenta_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/magenta_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/magenta_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/orange_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/orange_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/orange_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/orange_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/orange_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/orange_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/orange_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/pink_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/pink_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/pink_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/pink_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/pink_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/pink_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/pink_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/purple_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/purple_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/purple_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/purple_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/purple_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/purple_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/purple_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/red_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/red_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/red_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/red_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/red_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/red_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/red_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/white_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/white_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/white_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/white_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/white_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/white_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/white_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/yellow_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/yellow_elevator"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/yellow_rotating_elevator.json
+@@ -0,0 +1,20 @@
++{
++  "variants": {
++    "orientation=xn_yp": {
++      "model": "openblocks:block/yellow_rotating_elevator",
++      "y": 180
++    },
++    "orientation=xp_yp": {
++      "model": "openblocks:block/yellow_rotating_elevator",
++      "y": 0
++    },
++    "orientation=zn_yp": {
++      "model": "openblocks:block/yellow_rotating_elevator",
++      "y": 270
++    },
++    "orientation=zp_yp": {
++      "model": "openblocks:block/yellow_rotating_elevator",
++      "y": 90
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/black_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/black_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/blue_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/blue_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/brown_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/brown_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/cyan_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/cyan_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/gray_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/gray_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/green_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/green_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/light_blue_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/light_blue_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/light_gray_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/light_gray_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/lime_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/lime_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/magenta_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/magenta_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/orange_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/orange_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/pink_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/pink_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/purple_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/purple_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/red_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/red_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/white_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/white_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/yellow_elevator.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "openmods:block/cube_all_tinted",
++  "textures": {
++    "all": "openblocks:block/elevator"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/yellow_rotating_elevator.json
+@@ -0,0 +1,7 @@
++{
++  "parent": "openmods:block/cube_top_tinted",
++  "textures": {
++    "side": "openblocks:block/elevator",
++    "top": "openblocks:block/elevator_rot"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/black_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/black_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/black_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/black_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/blue_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/blue_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/blue_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/blue_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/brown_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/brown_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/brown_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/brown_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/cyan_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/cyan_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/cyan_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/cyan_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/gray_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/gray_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/gray_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/gray_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/green_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/green_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/green_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/green_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/light_blue_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/light_blue_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/light_blue_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/light_blue_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/light_gray_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/light_gray_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/light_gray_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/light_gray_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/lime_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/lime_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/lime_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/lime_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/magenta_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/magenta_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/magenta_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/magenta_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/orange_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/orange_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/orange_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/orange_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/pink_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/pink_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/pink_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/pink_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/purple_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/purple_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/purple_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/purple_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/red_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/red_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/red_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/red_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/white_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/white_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/white_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/white_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/yellow_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/yellow_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/item/yellow_rotating_elevator.json
+@@ -0,0 +1,3 @@
++{
++  "parent": "openblocks:block/yellow_rotating_elevator"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/black_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:black_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/black_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:black_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/blue_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:blue_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/blue_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:blue_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/brown_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:brown_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/brown_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:brown_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/cyan_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:cyan_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/cyan_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:cyan_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/gray_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:gray_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/gray_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:gray_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/green_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:green_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/green_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:green_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/light_blue_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:light_blue_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/light_blue_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:light_blue_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/light_gray_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:light_gray_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/light_gray_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:light_gray_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/lime_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:lime_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/lime_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:lime_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/magenta_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:magenta_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/magenta_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:magenta_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/orange_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:orange_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/orange_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:orange_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/pink_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:pink_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/pink_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:pink_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/purple_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:purple_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/purple_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:purple_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/red_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:red_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/red_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:red_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/white_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:white_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/white_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:white_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/yellow_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:yellow_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/yellow_rotating_elevator.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:yellow_rotating_elevator",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_0.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:white_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:white_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:white_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_1.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:orange_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:orange_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:orange_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_10.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:purple_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:purple_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:purple_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_11.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:blue_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:blue_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:blue_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_12.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:brown_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:brown_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:brown_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_13.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:green_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:green_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:green_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_14.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:red_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:red_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:red_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_15.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:black_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:black_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:black_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_2.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:magenta_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:magenta_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:magenta_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_3.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:light_blue_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:light_blue_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:light_blue_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_4.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:yellow_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:yellow_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:yellow_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_5.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:lime_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:lime_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:lime_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_6.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:pink_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:pink_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:pink_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_7.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:gray_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:gray_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:gray_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_8.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:light_gray_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:light_gray_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:light_gray_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_9.json
+@@ -0,0 +1,26 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:cyan_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "w": {
++      "item": "minecraft:cyan_wool"
++    }
++  },
++  "pattern": [
++    "www",
++    "wew",
++    "www"
++  ],
++  "result": {
++    "item": "openblocks:cyan_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_0.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:white_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:white_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:white_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_1.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:white_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:white_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:white_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:white_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_10.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:lime_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:lime_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:lime_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_11.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:lime_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:lime_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:lime_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:lime_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_12.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:pink_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:pink_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:pink_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_13.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:pink_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:pink_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:pink_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:pink_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_14.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:gray_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:gray_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:gray_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_15.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:gray_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:gray_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:gray_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:gray_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_16.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:light_gray_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:light_gray_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:light_gray_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_17.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:light_gray_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:light_gray_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:light_gray_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:light_gray_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_18.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:cyan_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:cyan_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:cyan_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_19.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:cyan_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:cyan_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:cyan_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:cyan_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_2.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:orange_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:orange_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:orange_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_20.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:purple_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:purple_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:purple_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_21.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:purple_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:purple_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:purple_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:purple_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_22.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:blue_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:blue_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:blue_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_23.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:blue_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:blue_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:blue_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:blue_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_24.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:brown_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:brown_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:brown_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_25.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:brown_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:brown_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:brown_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:brown_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_26.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:green_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:green_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:green_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_27.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:green_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:green_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:green_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:green_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_28.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:red_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:red_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:red_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_29.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:red_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:red_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:red_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:red_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_3.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:orange_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:orange_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:orange_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:orange_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_30.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:black_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:black_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:black_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_31.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:black_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:black_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:black_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:black_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_4.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:magenta_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:magenta_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:magenta_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_5.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:magenta_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:magenta_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:magenta_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:magenta_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_6.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:light_blue_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:light_blue_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:light_blue_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_7.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:light_blue_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:light_blue_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:light_blue_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:light_blue_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_8.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:yellow_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "i": {
++      "tag": "forge:ingots/iron"
++    },
++    "w": {
++      "item": "minecraft:yellow_wool"
++    }
++  },
++  "pattern": [
++    "wiw",
++    "wew",
++    "wiw"
++  ],
++  "result": {
++    "item": "openblocks:yellow_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/elevator_rotating_9.json
+@@ -0,0 +1,28 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:yellow_elevator",
++      "type": "forge:item_exists"
++    },
++    {
++      "item": "openblocks:yellow_rotating_elevator",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:elevator_rotating",
++  "ingredients": [
++    {
++      "item": "openblocks:yellow_elevator"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    },
++    {
++      "tag": "forge:ingots/iron"
++    }
++  ],
++  "result": {
++    "item": "openblocks:yellow_rotating_elevator"
++  },
++  "type": "minecraft:crafting_shapeless"
++}

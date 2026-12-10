@@ -1,0 +1,107 @@
+--- a/OpenBlocks/src/main/java/openblocks/common/block/BlockTank.java
++++ b/OpenBlocks/src/main/java/openblocks/common/block/BlockTank.java
+@@ -1,6 +1,7 @@
+ package openblocks.common.block;
+ 
+ import com.google.common.collect.ImmutableSet;
++import java.util.List;
+ import java.util.Set;
+ import net.minecraft.block.Block;
+ import net.minecraft.block.BlockState;
+@@ -9,7 +10,10 @@
+ import net.minecraft.fluid.FluidState;
+ import net.minecraft.item.ItemGroup;
+ import net.minecraft.item.ItemStack;
++import net.minecraft.loot.LootContext;
++import net.minecraft.loot.LootParameters;
+ import net.minecraft.nbt.CompoundNBT;
++import net.minecraft.tileentity.TileEntity;
+ import net.minecraft.util.Direction;
+ import net.minecraft.util.NonNullList;
+ import net.minecraft.util.math.BlockPos;
+@@ -84,6 +88,23 @@
+ 	}
+ 
+ 	@Override
++	public List<ItemStack> getDrops(BlockState state, LootContext.Builder builder) {
++		final List<ItemStack> drops = super.getDrops(state, builder);
++		final TileEntity tile = builder.get(LootParameters.BLOCK_ENTITY);
++		if (tile instanceof TileEntityTank) {
++			final TileEntityTank tank = (TileEntityTank)tile;
++			if (tank.getTank().getFluidAmount() > 0) {
++				for (ItemStack drop : drops) {
++					if (drop.getItem() == this.asItem()) {
++						drop.getOrCreateTag().put("tank", tank.getItemNBT());
++					}
++				}
++			}
++		}
++		return drops;
++	}
++
++	@Override
+ 	public boolean hasComparatorInputOverride(BlockState state) {
+ 		return true;
+ 	}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/tank.json
+@@ -0,0 +1,7 @@
++{
++  "variants": {
++    "": {
++      "model": "openblocks:block/tank"
++    }
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/tank.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:tank",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/tank_0.json
+@@ -0,0 +1,27 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:tank",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:tank",
++  "key": {
++    "g": {
++      "tag": "forge:glass_panes"
++    },
++    "o": {
++      "item": "minecraft:obsidian"
++    }
++  },
++  "pattern": [
++    "ogo",
++    "ggg",
++    "ogo"
++  ],
++  "result": {
++    "count": 2,
++    "item": "openblocks:tank"
++  },
++  "type": "minecraft:crafting_shaped"
++}

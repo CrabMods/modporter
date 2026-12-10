@@ -1,0 +1,1 @@
+execute if block 144 70 144 openblocks:white_elevator if block 144 75 144 openblocks:blue_elevator if block 144 80 144 openblocks:white_rotating_elevator[orientation=zp_yp] run say OBPROBE_PERSISTED_BLOCK_IDS_AND_ORIENTATION_PASS
