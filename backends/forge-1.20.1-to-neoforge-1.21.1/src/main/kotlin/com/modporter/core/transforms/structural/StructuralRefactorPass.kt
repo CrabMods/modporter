@@ -89,6 +89,7 @@ class StructuralRefactorPass : Pass {
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
         val skipped = mutableListOf<String>()
+        val notes = mutableListOf<ReportNote>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
 
         legacyPlantRuntimeOwned = false
@@ -683,7 +684,7 @@ class StructuralRefactorPass : Pass {
         }
 
         try {
-            val commonApiChanges = migrateCommonNeoForge121Apis(projectDir, dryRun)
+            val commonApiChanges = migrateCommonNeoForge121Apis(projectDir, dryRun, notes)
             changes.addAll(commonApiChanges)
         } catch (e: Exception) {
             errors.add("Common NeoForge 1.21 API migration error: ${e.message}")
@@ -1408,7 +1409,7 @@ class StructuralRefactorPass : Pass {
             errors.add("Legacy Item string migration error: ${e.message}")
         }
 
-        return PassResult(name, changes, errors, skipped)
+        return PassResult(name, changes, errors, skipped, notes)
     }
 
 }
