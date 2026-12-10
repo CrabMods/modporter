@@ -48,6 +48,8 @@ internal class ForgeEventAccessors(private val supported: Set<String>? = null) :
             setOf("PlayerEvent.PlayerLoggedInEvent", "PlayerEvent.StartTracking"), mapOf("getPlayer" to "getEntity")),
         Api("net.minecraftforge.event.entity.living.LivingDeathEvent", "net.minecraftforge.event.entity.living.LivingDeathEvent",
             setOf("LivingDeathEvent"), mapOf("getEntityLiving" to "getEntity")),
+        Api("net.minecraftforge.event.entity.living.LivingDamageEvent", "net.minecraftforge.event.entity.living.LivingDamageEvent",
+            setOf("LivingDamageEvent"), mapOf("getEntityLiving" to "getEntity")),
     ).filter { supported == null || it.source in supported }
 
     private data class Edit(val start: Int, val end: Int, val value: String)

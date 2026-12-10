@@ -317,6 +317,38 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun nativeLivingDamageCallbackReadsTheSameTypedEntity() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import net.minecraftforge.event.entity.living.LivingDamageEvent;
+            import net.minecraft.world.entity.LivingEntity;
+            class Demo {
+                LivingEntity read(LivingDamageEvent event) { return event.getEntityLiving(); }
+                Object custom(Custom event) { return event.getEntityLiving(); }
+            }
+        """.trimIndent()
+        val path = java(workspace, "living-damage", original)
+        val root = workspace.resolve("living-damage")
+        assertEquals(1, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(path))
+        assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("LivingDamageEvent event) { return event.getEntityLiving();",
+            "LivingDamageEvent event) { return event.getEntity();"), Files.readString(path))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, negative) in listOf(
+            original.replace("net.minecraftforge.event.entity.living.LivingDamageEvent", "custom.LivingDamageEvent"),
+            original.replace("event.getEntityLiving()", "event.getEntityLiving(0)"),
+            original.replace("event.getEntityLiving()", "event::getEntityLiving"),
+        ).withIndex()) {
+            val key = "living-damage-negative-$i"
+            val file = java(workspace, key, negative)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges)
+            assertEquals(negative, Files.readString(file))
+        }
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
