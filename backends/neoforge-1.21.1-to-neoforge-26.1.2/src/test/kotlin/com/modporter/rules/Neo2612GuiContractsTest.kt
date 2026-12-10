@@ -61,6 +61,7 @@ class Neo2612GuiContractsTest {
             package net.minecraft.client.gui;
             public class GuiGraphics {
                 public com.mojang.blaze3d.vertex.PoseStack pose() { return null; }
+                public void renderOutline(int x, int y, int width, int height, int color) {}
                 public void fill(int a, int b, int c, int d, int color) {}
                 public void fill(int a, int b, int c, int d, int z, int color) {}
                 public int guiWidth() { return 0; }
@@ -118,6 +119,40 @@ class Neo2612GuiContractsTest {
     private fun project(name: String, files: Map<String, String>): Path = temp.resolve(name).createDirectories().also { root ->
         put(root, "gradle.properties", "mod_id=example\n")
         files.forEach { (file, code) -> put(root, "src/main/java/example/$file", code) }
+    }
+
+    @Test fun guiOutlineKeepsNativeOwnerAndEvaluationOrder() {
+        val root = project("outline", mapOf("Panel.java" to """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            public class Panel {
+                interface Outline { void draw(int x, int y, int w, int h, int color); }
+                GuiGraphics receiver(GuiGraphics graphics) { return graphics; }
+                int next(int n) { return n; }
+                void draw(GuiGraphics graphics, Other foreign) {
+                    graphics.fill(1, 2, 31, 42, 0x12345678);
+                    receiver(graphics).renderOutline(next(1), next(2), next(3), next(4), next(5));
+                    Outline bound = graphics::renderOutline;
+                    foreign.renderOutline(next(1), next(2), next(3), next(4), next(5));
+                    Outline foreignBound = foreign::renderOutline;
+                    renderOutline(next(1), next(2), next(3), next(4), next(5));
+                }
+                void renderOutline(int x, int y, int width, int height, int color) {}
+            }
+            class Other {
+                void renderOutline(int x, int y, int width, int height, int color) {}
+            }
+        """))
+        val result = pass(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val code = root.resolve("src/main/java/example/Panel.java").readText()
+        assertContains(code, "import net.minecraft.client.gui.GuiGraphicsExtractor;")
+        assertContains(code, "receiver(graphics).outline(next(1), next(2), next(3), next(4), next(5));")
+        assertContains(code, "Outline bound = graphics::outline;")
+        assertContains(code, "foreign.renderOutline(next(1), next(2), next(3), next(4), next(5));")
+        assertContains(code, "Outline foreignBound = foreign::renderOutline;")
+        assertContains(code, "\n        renderOutline(next(1), next(2), next(3), next(4), next(5));")
+        assertTrue(code.indexOf("graphics.fill") < code.indexOf("receiver(graphics).outline"), code)
     }
 
     @Test fun `Create input forwarding retains physical events and keeps a synthetic click neutral`() {
