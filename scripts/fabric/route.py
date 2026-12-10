@@ -758,6 +758,28 @@ def migrate_client_pack_metadata(tree, layout, source, target, owned_assets, des
     return path, render_json({"pack": {"description": description, **fmt}})
 
 
+def check_authored_contributors(doc, path):
+    """Preserve discrete Fabric contributors, never infer or merge authors."""
+    if "contributors" not in doc:
+        return
+    label = f"{path}: contributors"
+    people = doc["contributors"]
+    require(isinstance(people, list) and len(people) <= 256,
+            f"{label} must be a bounded list of Fabric people")
+    for person in people:
+        if isinstance(person, str):
+            require(0 < len(person) <= 256, f"{label}: invalid person name")
+            continue
+        require(isinstance(person, dict) and {"name"} <= person.keys() <= {"name", "contact"}
+                and isinstance(person["name"], str) and 0 < len(person["name"]) <= 256,
+                f"{label}: expected a literal name and optional contact object")
+        if "contact" in person:
+            contact = person["contact"]
+            require(isinstance(contact, dict) and len(contact) <= 32 and all(
+                0 < len(key) <= 128 and isinstance(value, str) and len(value) <= 2048
+                for key, value in contact.items()), f"{label}: expected literal string contact fields")
+
+
 def blockers(tree, facts):
     layout = source_layout(decode(tree, BUILD))
     reasons = []
@@ -792,7 +814,12 @@ def blockers(tree, facts):
             "SEPARATE_AUTHORED_MINIMUM_REQUIRES_TARGET_REVIEW": "independent authored Fabric Loader minimum needs target compatibility review",
         }[facts["loader_requirement"]["source_assessment"]])
     descriptor = facts["metadata"]
-    platform_depends = json_object(tree[descriptor].contents, descriptor).get("depends", {})
+    descriptor_doc = json_object(tree[descriptor].contents, descriptor)
+    try:
+        check_authored_contributors(descriptor_doc, descriptor)
+    except Refused as err:
+        reasons.append(str(err))
+    platform_depends = descriptor_doc.get("depends", {})
     source = facts["minecraft"]
     if game_exact_prefix(platform_depends.get("minecraft"), source) is None:
         reasons.append(f"source manifest needs explicit reviewed minecraft dependency {source!r} or {'=' + source!r}")
@@ -862,7 +889,7 @@ def prepare(tree, target: str, lock_raw: bytes):
     raw_metadata = tree[meta_path].contents
     policy, with_sources = source_build_policy(layout, source)
     doc = json_object(raw_metadata, meta_path)
-    require(set(doc) <= {"schemaVersion", "id", "version", "name", "description", "authors", "contact",
+    require(set(doc) <= {"schemaVersion", "id", "version", "name", "description", "authors", "contributors", "contact",
                          "license", "icon", "environment", "entrypoints", "depends", "breaks"},
             "unreviewed Fabric metadata fields")
     environment = doc.get("environment", "*")

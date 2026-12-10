@@ -185,3 +185,11 @@ support custom API classifiers. H1 still requires the primary runtime
 JAR independently of any source archive; neither a sources JAR nor a
 renamed version can substitute for the required runtime metadata and
 compiled entrypoint classes.
+
+A reviewed schema-v1 descriptor can preserve an author-provided
+`contributors` array separately from `authors`: literal nonempty names
+or objects with `name` and an optional string-valued `contact` object.
+Names, list order, repeated entries and contact strings stay intact; an
+absent array is never created. The optional H1 artifact handoff checks
+the result as part of its exact runtime metadata projection. This does
+not pull in unrelated `custom` metadata or add, merge, or credit any person.
