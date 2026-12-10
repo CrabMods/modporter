@@ -23,7 +23,7 @@ import java.nio.file.Path
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
-/** Advance only the genuine direct Forge item-model constructor and registration pair. */
+/** Advance only the genuine direct Forge item-model and block-state constructor and registration pairs. */
 internal object Forge1192ModelProvidersDatagen : Pass {
     override val name = "Forge 1.19.2 native model provider ownership"
     override val order = 24
@@ -31,7 +31,10 @@ internal object Forge1192ModelProvidersDatagen : Pass {
     private const val generator = "net.minecraft.data.DataGenerator"
     private const val event = "net.minecraftforge.data.event.GatherDataEvent"
     private const val helper = "net.minecraftforge.common.data.ExistingFileHelper"
-    private val providersToHook = mapOf("net.minecraftforge.client.model.generators.ItemModelProvider" to "registerModels")
+    private val providersToHook = mapOf(
+        "net.minecraftforge.client.model.generators.ItemModelProvider" to "registerModels",
+        "net.minecraftforge.client.model.generators.BlockStateProvider" to "registerStatesAndModels",
+    )
 
     private data class Unit(val path: Path, val text: String, val ast: CompilationUnit, val owner: ClassOrInterfaceDeclaration) {
         val pkg get() = ast.packageDeclaration.orElseThrow().nameAsString
