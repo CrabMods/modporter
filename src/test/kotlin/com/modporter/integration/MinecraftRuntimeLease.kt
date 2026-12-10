@@ -46,7 +46,11 @@ internal object MinecraftRuntimeLease {
             "A runtime command cannot request two session receipts"
         }
         if (!System.getProperty("os.name").startsWith("Windows")) {
-            error("Minecraft runtime validation currently requires the Windows hidden-desktop adapter")
+            require(runtimeKind != "client" && harnessReceipt == null && sessionReceipt == null) {
+                "Client validation and managed runtime receipts require the Windows hidden-desktop adapter"
+            }
+            // The benchmark owns this server's unique runtime directory and process tree.
+            return command
         }
         require(runner.isRegularFile()) {
             "Project-owned runtime session runner is missing: $runner"

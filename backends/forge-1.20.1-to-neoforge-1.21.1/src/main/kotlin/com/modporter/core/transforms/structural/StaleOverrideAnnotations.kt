@@ -33,6 +33,7 @@ internal object StaleOverrideAnnotations {
         if (!srcDir.isDirectory()) return emptyList()
         val files = JavaSourceText.walkJavaSourceRoots(srcDir).use { paths -> paths.filter { it.extension == "java" }.toList() }
         val sources = files.associateWith { runCatching { it.readText() }.getOrDefault("") }
+        val maskedSources = sources.mapValues { (_, source) -> JavaSourceText.maskCommentsAndLiterals(source) }
         val supertypes = HashMap<String, List<String>>()
         val methods = HashMap<Path, List<Method>>()
         val declared = HashSet<Triple<String, String, Int>>()
@@ -41,8 +42,7 @@ internal object StaleOverrideAnnotations {
             """(?m)^(?:[ \t]*@(?!Override\b)[\w.]+(?:\([^)]*\))?\s+)*[ \t]*(@Override\s+)?(?:@[\w.]+(?:\([^)]*\))?\s+)*""" +
                 """(?:(?:public|protected|private|static|final|abstract|synchronized|default)\s+)*(?:<[^>{};]+>\s+)?[A-Za-z_$][\w$.]*(?:\s*<[^;{}()]*>)?(?:\s*\[\s*\])*\s+($ID)\s*\(([^()]*)\)\s*(?:throws\s+[^{;]+)?[{;]"""
         )
-        for ((file, source) in sources) {
-            val masked = JavaSourceText.maskCommentsAndLiterals(source)
+        for ((file, masked) in maskedSources) {
             val types = Regex("""\b(?:class|interface|enum|record)\s+($ID)\s*(?:<[^{]*?>)?([^{;]*)\{""").findAll(masked).mapNotNull { match ->
                 val close = JavaSourceText.matchingBrace(masked, match.range.last)
                 if (close < 0) return@mapNotNull null
@@ -75,7 +75,11 @@ internal object StaleOverrideAnnotations {
             }
             return seen
         }
-        val masked = sources.values.map { JavaSourceText.maskCommentsAndLiterals(it) }
+        val projectCalls = mutableMapOf<Pair<String, Int>, Boolean>()
+        fun hasProjectCall(name: String, arity: Int): Boolean = projectCalls.getOrPut(name to arity) {
+            val callPattern = Regex("""(?<![\w$])${Regex.escape(name)}\s*\(""")
+            maskedSources.values.any { masked -> masked.contains(name) && calledIn(masked, callPattern, arity) }
+        }
 
         val changes = mutableListOf<Change>()
         for ((file, list) in methods) {
@@ -87,7 +91,7 @@ internal object StaleOverrideAnnotations {
                 val platform = above.filter { it !in supertypes }.map { TargetMembers.classesNamed(it) }
                 if (platform.any { it.isEmpty() }) return@filter false
                 if (platform.flatten().any { TargetMembers.declaresInHierarchy(it, method.name, method.arity) }) return@filter false
-                masked.any { calledIn(it, method.name, method.arity) }
+                hasProjectCall(method.name, method.arity)
             }
             if (stale.isEmpty()) continue
             var text = sources.getValue(file)
@@ -102,8 +106,8 @@ internal object StaleOverrideAnnotations {
     }
 
     /** Whether [masked] calls `name(...)` with [arity] arguments (qualified or not; declarations excluded). */
-    private fun calledIn(masked: String, name: String, arity: Int): Boolean =
-        Regex("""(?<![\w$])${Regex.escape(name)}\s*\(""").findAll(masked).any { call ->
+    private fun calledIn(masked: String, callPattern: Regex, arity: Int): Boolean =
+        callPattern.findAll(masked).any { call ->
             val before = masked.substring(maxOf(0, call.range.first - 60), call.range.first)
             // a declaration has its return type (an identifier, `>` or `]`) right before the name
             val qualified = Regex("""\.\s*$""").containsMatchIn(before)
