@@ -53,3 +53,13 @@ remain bound to the earlier validator. This does not prove class semantics,
 remapping or runtime validation on its own.
 The small current source grammar is intentionally restricted. No native
 same-JAR runtime, GameTest or strict acceptance is inferred from this receipt.
+
+A reviewed Gradle resource template may leave a sole literal `${version}`
+in the **source** descriptor. Its exact `processResources` declaration binds
+`version` to `mod_version + "+mc" + minecraft_version` for the root
+`fabric.mod.json` only. In that case the archive comparison projects just
+that field from the replayed target properties; it still compares the full
+parsed descriptor and refuses the raw token, the prior game suffix, the
+Gradle project/archive version, or any other metadata change. The
+unexpanded source descriptor stays in the source replay digest; literal
+descriptors continue using the previous comparison.

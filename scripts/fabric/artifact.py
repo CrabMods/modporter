@@ -13,8 +13,9 @@ import os
 from zipfile import BadZipFile, ZipFile
 import struct
 
-from .route import (BUILD, HASH, MOD_FILE, PACK_METADATA, RECEIPT, client_pack_document, decode, digest, inspect, json_object,
-                    owned_locale_files, owned_texture_files, pin_lock, render_json, require, source_layout, tree_digest)
+from .route import (BUILD, HASH, MOD_FILE, PACK_METADATA, RECEIPT, client_pack_document, decode, digest,
+                    inspect, json_object, metadata_build_policy, owned_locale_files, owned_texture_files,
+                    packaged_metadata, pin_lock, properties, render_json, require, source_layout, tree_digest)
 
 H1_FROM = "fabric@1.20.1"
 H1_TO = "fabric@1.21.1"
@@ -265,7 +266,11 @@ def admit_first_build(tree, lock_raw: bytes, jar_path: Path,
                 "first-hop archive bytes do not match the trusted receipt")
         _check_small_index(f, size)
         metadata_path = facts["metadata"]
-        _inspect_primary_jar(f, json_object(tree[metadata_path].contents, metadata_path),
+        build_shape = metadata_build_policy(source_layout(decode(tree, BUILD)), facts["minecraft"])
+        raw_metadata = tree[metadata_path].contents
+        expected_metadata = packaged_metadata(json_object(raw_metadata, metadata_path), raw_metadata,
+                                              metadata_path, properties(tree), build_shape)
+        _inspect_primary_jar(f, expected_metadata,
                              *_expected_owned_assets(tree, facts["mod"]))
     return {"kind": CONTRACT, "receipt_sha256": trusted_receipt_sha256,
             "jar_sha256": archive["sha256"], "jar_bytes": archive["bytes"],

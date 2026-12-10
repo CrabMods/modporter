@@ -239,12 +239,29 @@ def shape(s: str):
 
 
 
-def build_template(stage: str):
+VERSION_TOKEN = "${version}"
+# The target metadata version is not the Gradle project/archive version.
+# Admit this exact author-declared expression, without evaluating Groovy.
+RESOURCE_VERSION_BLOCK = """def semver_version = project.mod_version + "+mc" + project.minecraft_version
+processResources {
+    inputs.property "version", semver_version
+    filesMatching("fabric.mod.json") {
+        expand "version": semver_version
+    }
+}
+"""
+RESOURCE_VERSION_PROJECT = 'version = "mc" + project.minecraft_version + "-" + project.mod_version'
+VERSION_BASE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?")
+
+
+def build_template(stage: str, *, versioned_metadata=False):
     native = stage == "26.1.2"
     java = JAVA[stage]
     plugin = NATIVE if native else REMAP
     dep = "implementation" if native else "modImplementation"
     mapping = "" if native else "    mappings loom.officialMojangMappings()\n"
+    version = (RESOURCE_VERSION_PROJECT + "\n" + RESOURCE_VERSION_BLOCK.rstrip("\n")
+               if versioned_metadata else "version = project.mod_version")
     return f"""plugins {{
     id '{plugin}' version "${{loom_version}}"
 }}
@@ -255,7 +272,7 @@ dependencies {{
 }}
 
 group = project.maven_group
-version = project.mod_version
+{version}
 
 tasks.withType(JavaCompile).configureEach {{
     options.encoding = 'UTF-8'
@@ -265,6 +282,39 @@ java {{
     toolchain.languageVersion = JavaLanguageVersion.of({java})
 }}
 """
+
+
+def metadata_build_policy(layout, stage):
+    """Return a previously reviewed whole-build shape, not a Groovy predicate."""
+    tokens = shape(layout.remaining_build)
+    if tokens == shape(build_template(stage)):
+        return "literal"
+    if tokens == shape(build_template(stage, versioned_metadata=True)):
+        return "game-suffix"
+    return None
+
+
+def packaged_metadata(doc, raw, path, props, policy):
+    """Project only the reviewed Gradle expansion; the source stays templated."""
+    value = props["mod_version"]
+    if policy == "literal":
+        require(doc.get("version") == value, "literal version and compatible initializer environment required")
+        return doc
+    require(policy == "game-suffix", "unreviewed Gradle build shape")
+    # Gradle expand uses Groovy SimpleTemplateEngine on the *entire* file.
+    # A lone, unescaped, ASCII version token and no other template/escape
+    # syntax are required for a faithful single-field projection.
+    literal = VERSION_TOKEN.encode("ascii")
+    rest = raw.replace(literal, b"", 1)
+    require(len(raw) <= 256 * 1024 and doc.get("version") == VERSION_TOKEN and raw.count(literal) == 1 and
+            raw.isascii() and b"$" not in rest and b"<%" not in rest and b"\\" not in raw,
+            f"{path}: reviewed processResources requires a sole unescaped version token")
+    require(len(value) <= 128 and VERSION_BASE.fullmatch(value) and
+            all(not part.isdigit() or part == "0" or not part.startswith("0")
+                for part in value.partition("-")[2].split(".")) and
+            props["minecraft_version"] in JAVA,
+            f"{path}: version expansion needs a semantic version without existing build metadata")
+    return {**doc, "version": value + "+mc" + props["minecraft_version"]}
 
 
 def settings_template(mod_id):
@@ -549,7 +599,7 @@ def blockers(tree, facts):
         _, problem = client_initializer_fact(tree, layout, doc["entrypoints"]["client"])
         if problem:
             reasons.append(problem)
-    if shape(layout.remaining_build) != shape(build_template(facts["minecraft"])):
+    if metadata_build_policy(layout, facts["minecraft"]) is None:
         reasons.append("unreviewed Gradle build shape")
     if SETTINGS not in tree or shape(decode(tree, SETTINGS)) != shape(settings_template(facts["mod"])):
         reasons.append("unreviewed Gradle settings layout")
@@ -591,14 +641,16 @@ def prepare(tree, target: str, lock_raw: bytes):
     require(all(root not in tree for root in (*layout.java, *layout.resources)),
             "a declared main source root is a file")
     meta_path = active_file(layout, tree, "resources", "fabric.mod.json", "missing active Fabric metadata")
-    doc = json_object(tree[meta_path].contents, meta_path)
+    raw_metadata = tree[meta_path].contents
+    policy = metadata_build_policy(layout, source)
+    doc = json_object(raw_metadata, meta_path)
     require(set(doc) <= {"schemaVersion", "id", "version", "name", "description", "authors", "contact",
                          "license", "icon", "environment", "entrypoints", "depends"}, "unreviewed Fabric metadata fields")
     environment = doc.get("environment", "*")
     has_client = "client" in facts["entrypoint_kinds"]
-    require(environment in (("*", "client") if has_client else ("*", "server")) and
-            doc.get("version") == raw_prop["mod_version"],
+    require(environment in (("*", "client") if has_client else ("*", "server")),
             "literal version and compatible initializer environment required")
+    packaged_metadata(doc, raw_metadata, meta_path, raw_prop, policy)
     require(environment != "client" or "server" not in facts["entrypoint_kinds"],
             "dedicated-server entrypoint cannot be declared by a client-only mod")
     depends = doc.get("depends")
@@ -691,7 +743,11 @@ public final class {owner} implements {api} {{
     # Raw supported lines survive unchanged; defaults stay present, and no
     # source or resource is copied/relocated between directory roots.
     declarations = "".join(line if line.endswith("\n") else line + "\n" for line in layout.declarations)
-    replacement = {BUILD: (build_template(target) + declarations).encode(), meta_path: render_json(doc),
+    out_build = build_template(target, versioned_metadata=(policy == "game-suffix"))
+    rendered_metadata = render_json(doc)
+    if policy == "game-suffix":
+        packaged_metadata(doc, rendered_metadata, meta_path, props_new, policy)
+    replacement = {BUILD: (out_build + declarations).encode(), meta_path: rendered_metadata,
                    PROPERTIES: props_text.encode(), WRAPPER: wrapper.encode()}
     if pack is not None:
         replacement[pack[0]] = pack[1]
