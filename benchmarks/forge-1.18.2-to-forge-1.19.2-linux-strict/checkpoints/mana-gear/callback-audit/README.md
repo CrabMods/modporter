@@ -1,0 +1,3 @@
+# Native target artifact bytecode comparisons
+
+Use each script with its expected exact local candidate/publisher JAR path as an argument; SHA guards refuse other inputs. The actual authored callback check found equivalent core bytecode for update/attack/break, and exact Botania publisher-method traces agreed after the known owner mapping. These are source-only methods for auditing artifacts, not live gameplay or Strict. No artifacts or production ModPorter rules included.
