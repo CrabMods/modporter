@@ -23,7 +23,7 @@ import java.nio.file.Path
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
-/** Advance only the genuine direct Forge item-model and block-state constructor and registration pairs. */
+/** Advance only the genuine direct Forge item-model, block-state and language constructor and registration pairs. */
 internal object Forge1192ModelProvidersDatagen : Pass {
     override val name = "Forge 1.19.2 native model provider ownership"
     override val order = 24
@@ -34,6 +34,7 @@ internal object Forge1192ModelProvidersDatagen : Pass {
     private val providersToHook = mapOf(
         "net.minecraftforge.client.model.generators.ItemModelProvider" to "registerModels",
         "net.minecraftforge.client.model.generators.BlockStateProvider" to "registerStatesAndModels",
+        "net.minecraftforge.common.data.LanguageProvider" to "addTranslations",
     )
 
     private data class Unit(val path: Path, val text: String, val ast: CompilationUnit, val owner: ClassOrInterfaceDeclaration) {
@@ -89,7 +90,7 @@ internal object Forge1192ModelProvidersDatagen : Pass {
             if (providersToHook.keys.none { it in text } || pack !in text) continue
             val src = parse(file, text) ?: return reject(file, "owned Java file")
             if (nativeOwner(src) == null) continue
-            if (src.import(pack) == null || src.import(helper) == null) return reject(file, "actual native owners")
+            if (src.import(pack) == null || (nativeOwner(src)?.value != "addTranslations" && src.import(helper) == null)) return reject(file, "actual native owners")
             providers += src
             units[file] = src
         }
@@ -110,10 +111,13 @@ internal object Forge1192ModelProvidersDatagen : Pass {
         val bindings = mutableListOf<Binding>()
         for (p in providers) {
             val ctor = p.owner.constructors.singleOrNull() ?: return reject(p.path, "one constructor")
-            if (ctor.parameters.map { it.type.asString() }!=listOf("PackOutput","ExistingFileHelper"))
-                return reject(p.path,"exact native model provider constructor")
-            val (arg,help)=ctor.parameters
             val (_, hook) = checkNotNull(nativeOwner(p))
+            val language = hook == "addTranslations"
+            val inputs = if (language) listOf("PackOutput") else listOf("PackOutput", "ExistingFileHelper")
+            if (ctor.parameters.map { it.type.asString() } != inputs)
+                return reject(p.path,"exact native datagen provider constructor")
+            val arg = ctor.parameters.first()
+            val help = ctor.parameters.getOrNull(1)
             val definitions=p.owner.getMethodsByName(hook).singleOrNull()
             if(definitions==null || definitions.isStatic || definitions.parameters.isNotEmpty() ||
                 !definitions.type.isVoidType || definitions.body.isEmpty || definitions.annotations.none { it.nameAsString=="Override" } ||
@@ -128,8 +132,9 @@ internal object Forge1192ModelProvidersDatagen : Pass {
             val superCall = ctor.body.statements.singleOrNull() as? ExplicitConstructorInvocationStmt ?: return reject(p.path, "only a native super forward")
             if (superCall.isThis || superCall.expression.isPresent || superCall.arguments.size != 3 ||
                 (superCall.arguments[0] as? NameExpr)?.nameAsString != arg.nameAsString ||
-                (superCall.arguments[2] as? NameExpr)?.nameAsString != help.nameAsString ||
-                p.ast.findAll(NameExpr::class.java).count { it.nameAsString==help.nameAsString }!=1 ||
+                (!language && ((superCall.arguments[2] as? NameExpr)?.nameAsString != help?.nameAsString ||
+                    p.ast.findAll(NameExpr::class.java).count { it.nameAsString==help?.nameAsString }!=1)) ||
+                (language && (!superCall.arguments[1].isStringLiteralExpr || !superCall.arguments[2].isStringLiteralExpr)) ||
                 p.ast.findAll(NameExpr::class.java).count { it.nameAsString == arg.nameAsString } != 1 ||
                 p.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } != 1 ||
                 p.ast.imports.any { it.name.identifier == "DataGenerator" }) return reject(p.path, "closed native owner")
@@ -142,7 +147,7 @@ internal object Forge1192ModelProvidersDatagen : Pass {
                     }) return reject(file, "unknown constructor reference")
                 for (creation in u.ast.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == p.name }) {
                     if (!resolves(u, p, creation)) return reject(file, "actual provider class owner")
-                    if (u.import(pack) == null || u.import(generator) == null || u.import(event) == null || u.import(helper)==null ||
+                    if (u.import(pack) == null || u.import(generator) == null || u.import(event) == null || (!language && u.import(helper)==null) ||
                         creation.anonymousClassBody.isPresent) return reject(file, "actual launcher owners")
                     val contained = creation.findAncestor(com.github.javaparser.ast.body.MethodDeclaration::class.java).orElse(null)
                         ?: return reject(file, "one event handler")
@@ -158,18 +163,18 @@ internal object Forge1192ModelProvidersDatagen : Pass {
                     if (!guard || register.nameAsString != "addProvider" || register.arguments.size != 2 ||
                         register.arguments[1] !== creation || (register.parentNode.orElse(null) !is ExpressionStmt))
                         return reject(file, "preserve native include gate")
-                    if(creation.arguments.size!=2) return reject(file,"two native provider inputs")
+                    if (creation.arguments.size != inputs.size) return reject(file,"exact native provider inputs")
                     val argUse = creation.arguments[0] as? NameExpr ?: return reject(file,"owned PackOutput variable")
-                    val helperUse = creation.arguments[1] as? NameExpr ?: return reject(file,"owned ExistingFileHelper variable")
+                    val helperUse = if (language) null else (creation.arguments[1] as? NameExpr ?: return reject(file,"owned ExistingFileHelper variable"))
                     val body = contained.body.orElse(null) ?: return reject(file, "event handler body")
                     val local = body.statements.filterIsInstance<ExpressionStmt>().map { it.expression }
                         .filter { it.isVariableDeclarationExpr }.flatMap { it.asVariableDeclarationExpr().variables }
                     val generatorDecl = local.singleOrNull { it.nameAsString == gen.nameAsString && it.type.asString() == "DataGenerator" }
                     val output = local.singleOrNull { it.nameAsString == argUse.nameAsString && it.type.asString() == "PackOutput" }
-                    val helperDecl = local.singleOrNull { it.nameAsString==helperUse.nameAsString && it.type.asString()=="ExistingFileHelper" }
+                    val helperDecl = local.singleOrNull { it.nameAsString==helperUse?.nameAsString && it.type.asString()=="ExistingFileHelper" }
                     if (generatorDecl?.initializer?.orElse(null)?.toString() != "${eventParameter.nameAsString}.getGenerator()" ||
                         output?.initializer?.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()" ||
-                        helperDecl?.initializer?.orElse(null)?.toString()!="${eventParameter.nameAsString}.getExistingFileHelper()")
+                        (!language && helperDecl?.initializer?.orElse(null)?.toString()!="${eventParameter.nameAsString}.getExistingFileHelper()"))
                         return reject(file, "owned Forge launcher locals")
                     localBindings += Binding(u, requireNotNull(output), argUse, gen)
                 }
@@ -178,7 +183,8 @@ internal object Forge1192ModelProvidersDatagen : Pass {
             bindings += localBindings
             if (!edit(p, p.import(pack)!!.name, generator, pack) || !edit(p, arg.type, "DataGenerator", "PackOutput"))
                 return reject(p.path, "exact constructor edits")
-            changes += Change(p.path, arg.range.orElseThrow().begin.line, "Transfer the genuine model writer to native DataGenerator with the same ExistingFileHelper",
+            changes += Change(p.path, arg.range.orElseThrow().begin.line, if (language) "Transfer the genuine language writer to native DataGenerator with the same namespace and locale"
+                else "Transfer the genuine model writer to native DataGenerator with the same ExistingFileHelper",
                 "PackOutput", "DataGenerator", Confidence.HIGH, "forge1192-native-model-provider")
         }
         for ((u, grouped) in bindings.groupBy { it.unit }) {
