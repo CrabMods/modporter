@@ -592,11 +592,12 @@
         },
         {
           "label": {
-            "en": "Upstream 26.1.2 branch",
-            "zh": "官方 26.1.2 分支"
+            "en": "Official 26.1.2 · NeoForge (4.9.3960)",
+            "zh": "官方 26.1.2 · NeoForge（4.9.3960）"
           },
           "tone": "official",
-          "href": "https://github.com/TeamTwilight/twilightforest/tree/26.1.2"
+          "minecraft": "26.1.2",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/the-twilight-forest/files/9783339"
         }
       ],
       "routes": [
@@ -798,6 +799,15 @@
           },
           "tone": "official",
           "href": "https://modrinth.com/mod/worldedit/version/ByRNkO83"
+        },
+        {
+          "label": {
+            "en": "Official 26.1.2 · NeoForge/Fabric (7.4.3)",
+            "zh": "官方 26.1.2 · NeoForge/Fabric（7.4.3）"
+          },
+          "tone": "official",
+          "minecraft": "26.1.2",
+          "href": "https://modrinth.com/mod/worldedit/version/gjsLvJfW"
         }
       ],
       "routes": [
