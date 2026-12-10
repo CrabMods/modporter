@@ -277,6 +277,7 @@ kotlin {
 }
 
 sourceSets.named("main") {
+    java.srcDir("backends/forge-1.18.2-to-forge-1.19.2/src/main/java")
     resources.srcDir(forge1201ToNeo1211.dir("src/main/resources"))
 }
 
