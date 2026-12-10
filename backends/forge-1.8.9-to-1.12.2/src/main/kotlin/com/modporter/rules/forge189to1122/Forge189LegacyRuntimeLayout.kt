@@ -25,7 +25,7 @@ internal object Forge189LegacyRuntimeLayout {
         }
     }
 
-    fun gradle(): String = """
+    fun gradle(profile: Forge189LegacyRuntimePin.Profile = Forge189LegacyRuntimePin.difficultyOnly): String = """
         buildscript {
             repositories {
                 maven { url = 'https://maven.minecraftforge.net/' }
@@ -44,7 +44,7 @@ internal object Forge189LegacyRuntimeLayout {
         minecraft {
             mappings channel: 'snapshot', version: '20171003-1.12'
         }
-        def runtimeJar = file('modporter-runtime/forge1122-legacy-runtime-1.0.0.jar')
+        def runtimeJar = file('modporter-runtime/${profile.artifactName}')
         dependencies {
             minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2859'
             compile files(runtimeJar)

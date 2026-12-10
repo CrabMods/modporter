@@ -14,13 +14,14 @@ import com.github.javaparser.ast.expr.StringLiteralExpr
 internal object Forge189LegacyRuntimeBootstrap {
     private const val modOwner = "net.minecraftforge.fml.common.Mod"
     private const val eventOwner = "net.minecraftforge.fml.common.event.FMLPreInitializationEvent"
-    private const val runtimeDependency = "required-after:modporter_legacy_runtime_1122@[1.0.0]"
     private const val runtimeId = "modporter_legacy_runtime_1122"
     private const val capability = "forge1122-legacy-world-difficulty/1"
     private const val apiOwner = "com.modporter.runtime.forge1122.legacy.LegacyRuntimeAbi"
     data class Edit(val offset: Int, val before: String, val after: String)
 
-    fun plan(unit: CompilationUnit, source: String): List<Edit>? {
+    fun plan(unit: CompilationUnit, source: String,
+        profile: Forge189LegacyRuntimePin.Profile = Forge189LegacyRuntimePin.difficultyOnly): List<Edit>? {
+        val runtimeDependency = "required-after:$runtimeId@[${profile.version}]"
         val cls = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
         if (cls.isInterface || unit.imports.any { it.isStatic || it.isAsterisk }) return null
         val protectedNames = setOf("Mod", "EventHandler", "FMLPreInitializationEvent")
@@ -60,8 +61,13 @@ internal object Forge189LegacyRuntimeBootstrap {
         val newline = if (source.contains("\r\n")) "\r\n" else if (source.contains("\r")) "\r" else "\n"
         val braceIndent = source.substring(lineStarts[bodyRange.begin.line - 1], bodyStart)
             .takeWhile { it == ' ' || it == '\t' }
-        val check = Edit(bodyStart + 1, "",
-            "$newline$braceIndent\t$apiOwner.requireWorldDifficulty(\"$capability\");$newline$braceIndent")
+        val worldCheck = "$apiOwner.requireWorldDifficulty(\"$capability\");"
+        val rangedCheck = if (!profile.ranged) "" else "$newline$braceIndent\ttry { " +
+            "$apiOwner.requireLegacyRangedTask(\"${Forge189LegacyRuntimePin.rangedAbi}\"); " +
+            "} catch (java.lang.NoSuchMethodError modporterMissingRangedAbi) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy ranged task capability is absent\", " +
+            "modporterMissingRangedAbi); }"
+        val check = Edit(bodyStart + 1, "", "$newline$braceIndent\t$worldCheck$rangedCheck$newline$braceIndent")
         return listOf(loader, check)
     }
 

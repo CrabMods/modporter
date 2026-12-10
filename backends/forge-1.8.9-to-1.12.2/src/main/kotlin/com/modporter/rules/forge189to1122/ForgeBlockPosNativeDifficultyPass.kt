@@ -26,7 +26,9 @@ import java.nio.file.StandardOpenOption.CREATE_NEW
 
 /** Restores the old native difficulty contract only when the shared runtime is a proven dependency. */
 internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: PinnedPortCandidate?) : Pass {
-    override val name = "Forge shared native world difficulty compatibility"
+    private val profile = sharedRuntime?.entry?.coordinate?.let(Forge189LegacyRuntimePin::profileFor)
+    override val name = if (profile?.ranged == true) "Forge shared native legacy runtime compatibility"
+        else "Forge shared native world difficulty compatibility"
     override val order = 2
     override fun analyze(projectDir: Path): PassResult = process(projectDir, false)
     override fun apply(projectDir: Path): PassResult = process(projectDir, true)
@@ -129,14 +131,28 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             )
             cohort.getOrPut(source) { mutableListOf() }.addAll(edits)
         }
+        if (profile?.ranged == true) {
+            val ranged = ForgeLegacyRangedTaskClosurePass(true).plan(project)
+            if (ranged.result.errors.isNotEmpty() || ranged.result.skipped.isNotEmpty()) {
+                return PassResult(name, emptyList(), ranged.result.errors, ranged.result.skipped)
+            }
+            val sourceByPath = sources.associateBy { it.path }
+            for ((file, offset, change) in ranged.edits) {
+                val source = sourceByPath[file]
+                    ?: return PassResult(name, emptyList(), errors = listOf("Untracked authored ranged cohort file"))
+                cohort.getOrPut(source) { mutableListOf() }.add(Edit(offset, change))
+            }
+        }
         if (cohort.isEmpty()) return PassResult(name, emptyList(), errors, skipped)
         val pin = sharedRuntime ?: return PassResult(name, emptyList(), errors, skipped)
+        val selected = profile ?: return PassResult(name, emptyList(), errors =
+            listOf("No verified shared runtime compatibility profile"))
         val modFiles = sources.filter { s -> s.unit.types.any { type ->
             type.annotations.any { it.nameAsString == "Mod" || it.nameAsString == "net.minecraftforge.fml.common.Mod" }
         } }
         val bootstrapSource = modFiles.singleOrNull()
             ?: return PassResult(name, emptyList(), skipped = listOf("Exactly one authenticated native @Mod bootstrap required"))
-        val bootstrapEdits = Forge189LegacyRuntimeBootstrap.plan(bootstrapSource.unit, bootstrapSource.text)
+        val bootstrapEdits = Forge189LegacyRuntimeBootstrap.plan(bootstrapSource.unit, bootstrapSource.text, selected)
             ?: return PassResult(name, emptyList(), skipped = listOf("No exact native preInit entrypoint/runtime dependency edit"))
         cohort.getOrPut(bootstrapSource) { mutableListOf() }.addAll(bootstrapEdits.map {
             val line = bootstrapSource.starts.indexOfLast { start -> start <= it.offset } + 1
@@ -149,10 +165,10 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
                 listOf("No verified target build configuration or eligible closed author java/resources layout"))
         val gradle = project.resolve("build.gradle")
         val runtimeFolder = project.resolve("modporter-runtime")
-        val runtimeFile = runtimeFolder.resolve("forge1122-legacy-runtime-1.0.0.jar")
+        val runtimeFile = runtimeFolder.resolve(selected.artifactName)
         if (Files.exists(gradle, NOFOLLOW_LINKS) || Files.exists(runtimeFolder, NOFOLLOW_LINKS))
             return PassResult(name, emptyList(), skipped = listOf("Existing target build or runtime folder requires explicit build dependency review"))
-        val emitted = Forge189LegacyRuntimeLayout.gradle()
+        val emitted = Forge189LegacyRuntimeLayout.gradle(selected)
         val changes = cohort.values.flatten().map { it.change } + listOf(
             Change(gradle, 1, "Emit pinned Forge2859 JDK8 target build with native ContainedDeps packaging",
                 "", emitted, Confidence.HIGH, rule),
