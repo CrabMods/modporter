@@ -192,3 +192,17 @@ lookup. Compile the generated `LegacyItemDamage.java` with
 `-Xverify:all`. This tests actual RandomSource delegation, virtual calls,
 stream continuation, and visible refusal of an unproved reseed. It is not
 an in-game item or save test.
+
+### Native ore placement context and predicate entropy
+
+The route verifies the complete known OreFeature method group before changing
+its four Random types. The native FeaturePlaceContext owns a world-provided
+random object, and the original method body, geometry, air rules, and
+random consumers are unchanged. The rule refuses unknown ancestry, incomplete
+groups, escaped entropy and custom targets. No worldgen RNG is emulated.
+
+`compare_ore_context_calls.py <old-javap> <target-javap>` checks the old
+publisher-pinned and exact target getter, RuleTest branch, and air-check path.
+`ExactOreContextOwner.java` executes the real target getter with both Legacy
+and Xoroshiro sources and verifies stable identity and draw continuation.
+It does not compare world seeds or certify in-world ore distribution.

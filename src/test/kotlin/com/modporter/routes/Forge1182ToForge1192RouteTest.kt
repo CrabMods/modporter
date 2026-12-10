@@ -785,6 +785,61 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun nativeOreFeaturePlacementKeepsOneBoundEntropyAcrossTheExactGraph() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import java.util.Random;
+            import java.util.function.Function;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.WorldGenLevel;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.levelgen.feature.OreFeature;
+            import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
+            import net.minecraft.world.level.levelgen.feature.configurations.OreConfiguration;
+            class Prospect extends OreFeature {
+                public boolean place(FeaturePlaceContext<OreConfiguration> context) {
+                    Random rng = context.random();
+                    return this.doPlace(world, rng, config, rng.nextDouble(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                }
+                protected boolean doPlace(WorldGenLevel world, Random rng, OreConfiguration config,
+                        double x0, double x1, double z0, double z1, double y0, double y1,
+                        int x, int y, int z, int w, int h) {
+                    return canPlaceOre(state, lookup, rng, config, rule, pos);
+                }
+                public static boolean canPlaceOre(BlockState state, Function<BlockPos, BlockState> lookup,
+                        Random rng, OreConfiguration config, OreConfiguration.TargetBlockState rule,
+                        BlockPos.MutableBlockPos pos) {
+                    return rule.target.test(state, rng) && shouldSkipAirCheck(rng, probability);
+                }
+                protected static boolean shouldSkipAirCheck(Random rng, float chance) {
+                    return rng.nextFloat() >= chance;
+                }
+            }
+        """.trimIndent()
+        val path = java(workspace, "native-ore-placement-entropy", original)
+        val project = workspace.resolve("native-ore-placement-entropy")
+        assertEquals(4, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(path))
+        assertEquals(4, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(original.replace("Random rng", "net.minecraft.util.RandomSource rng"), Files.readString(path))
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        for (input in listOf(
+            original.replace("net.minecraft.world.level.levelgen.feature.OreFeature", "foreign.OreFeature"),
+            original.replace("context.random()", "other.random()"),
+            original.replace("rng.nextDouble()", "rng.nextGaussian()"),
+            original.replace("return canPlaceOre", "save(rng); return canPlaceOre"),
+            original.replace("rule.target.test", "other.target.test"),
+            original.replace("Random rng, float chance", "Random rng, double chance"),
+            original.replace("shouldSkipAirCheck(rng, probability)", "different(rng, probability)"),
+        )) {
+            Files.writeString(path, input)
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            assertEquals(input, Files.readString(path))
+        }
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
