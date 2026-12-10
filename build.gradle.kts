@@ -186,11 +186,16 @@ tasks.register<Test>("strictRealModBenchmark") {
 }
 
 val forge1201ToNeo1211 = layout.projectDirectory.dir("backends/forge-1.20.1-to-neoforge-1.21.1")
+val forge189ToForge1122 = layout.projectDirectory.dir("backends/forge-1.8.9-to-1.12.2")
 
 kotlin {
     jvmToolchain(17)
     sourceSets.named("main") {
         kotlin.srcDir(forge1201ToNeo1211.dir("src/main/kotlin"))
+        kotlin.srcDir(forge189ToForge1122.dir("src/main/kotlin"))
+    }
+    sourceSets.named("test") {
+        kotlin.srcDir(forge189ToForge1122.dir("src/test/kotlin"))
     }
 }
 

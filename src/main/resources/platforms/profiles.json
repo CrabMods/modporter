@@ -32,5 +32,19 @@
     "resourcePackFormat": 84,
     "resourcePackMinor": 0,
     "gradleDistributionSha256": "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
+  },
+  {
+    "platform": "forge@1.8.9",
+    "javaRelease": 8,
+    "mappingMode": "mcp-srg",
+    "loaderVersion": "11.15.1.2318"
+  },
+  {
+    "platform": "forge@1.12.2",
+    "javaRelease": 8,
+    "mappingMode": "mcp-srg",
+    "loaderVersion": "14.23.5.2860",
+    "gradleVersion": "4.9",
+    "gradleDistributionSha256": "e66e69dce8173dd2004b39ba93586a184628bc6c28461bc771d6835f7f9b0d28"
   }
 ]

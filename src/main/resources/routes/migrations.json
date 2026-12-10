@@ -22,5 +22,16 @@
     "validationProfile": "neoforge-26.1.2",
     "status": "EXPERIMENTAL",
     "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
+  },
+  {
+    "id": "forge-1.8.9-to-forge-1.12.2",
+    "from": "forge@1.8.9",
+    "to": "forge@1.12.2",
+    "rulePacks": [
+      "forge189-forge1122"
+    ],
+    "validationProfile": "forge-1.12.2-source-only",
+    "status": "EXPERIMENTAL",
+    "note": "Opt-in source-only world-generator and MathHelper API migration. It does not retarget project build or qualify a runtime candidate; --experimental is required."
   }
 ]
