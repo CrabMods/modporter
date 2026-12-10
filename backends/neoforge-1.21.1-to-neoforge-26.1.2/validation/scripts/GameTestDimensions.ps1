@@ -1,5 +1,32 @@
 Set-StrictMode -Version Latest
 
+# The Linux runner has no robocopy. Preserve the data root, including empty
+# subdirectories and dotfiles, without following links out of staged fixtures.
+function Copy-GameTestFixtureData([string]$Source, [string]$Destination) {
+    $root = Get-Item -LiteralPath $Source -Force -ErrorAction Stop
+    if (-not $root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "GameTest fixture data must be a directory, not a link: $Source"
+    }
+    if (Test-Path -LiteralPath $Destination) {
+        throw "GameTest fixture data destination already exists: $Destination"
+    }
+    $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $pending.Push($root)
+    while ($pending.Count -gt 0) {
+        $parent = $pending.Pop()
+        foreach ($entry in Get-ChildItem -LiteralPath $parent.FullName -Force -ErrorAction Stop) {
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "GameTest fixture data must not contain links: $($entry.FullName)"
+            }
+            if ($entry.PSIsContainer) { $pending.Push($entry) }
+        }
+    }
+    New-Item -ItemType Directory -Path $Destination -ErrorAction Stop | Out-Null
+    foreach ($entry in Get-ChildItem -LiteralPath $root.FullName -Force -ErrorAction Stop) {
+        Copy-Item -LiteralPath $entry.FullName -Destination $Destination -Recurse -Force -ErrorAction Stop
+    }
+}
+
 function Write-GameTestCustomDimensionsPack {
     [CmdletBinding()]
     param(
