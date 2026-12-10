@@ -5583,7 +5583,7 @@ class RealModBenchmarkTest {
     private fun journeyMapRuntimePinMatches(expectedSha256: String): Boolean =
         runCatching {
             val mapping = Path.of(System.getProperty("user.dir"))
-                .resolve("src/main/resources/mappings/forge2neo/neoforge-deps.json")
+                .resolve("backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/neoforge-deps.json")
             val dependencies = Json.parseToJsonElement(mapping.readText())
                 .jsonObject
                 .getValue("dependencies")

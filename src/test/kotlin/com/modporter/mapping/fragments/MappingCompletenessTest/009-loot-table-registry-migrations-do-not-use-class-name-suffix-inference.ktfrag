@@ -481,7 +481,7 @@
     fun `title screen update indicator cleanup uses executable class declarations`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun removeUnusedTitleScreenUpdateIndicatorClasses")
         assertTrue(start >= 0, "removeUnusedTitleScreenUpdateIndicatorClasses is missing")

@@ -16,8 +16,6 @@ import com.modporter.core.pipeline.PassResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.security.MessageDigest
-import java.util.HexFormat
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -44,106 +42,6 @@ internal object Forge1192CreativeTabMembership : Pass {
     private data class OwnedClass(val unit: CompilationUnit, val node: ClassOrInterfaceDeclaration)
     private data class Plan(val source: Source, val changes: List<Change>, val rewritten: String)
 
-    private data class HotBathCreativePlan(val path: Path, val body: String, val change: Change)
-
-    private val hotBathTab = Path.of("com/crabmod/hotbath/item/ItemGroup.java")
-    private const val hotBathCurrent = "8774fc84168e5ef2e4b7a98bbd3d0b05c78008b0c8e6e0b6392f131069a39cdd"
-    private const val hotBathProven = "afe48c0057a15cc2687638572d13252651001bc6860ce213f4fd05cd88b4116b"
-    private fun tabHash(text: String) =
-        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)))
-
-    // This exact dynamic tab is separate from the generic static membership
-    // converter. Native output is obtained from the original callback body,
-    // not from a parallel copy of the authored item/definition list.
-    private const val bodyOpen = "                                            (pParameters, pOutput) -> {\n"
-    private const val bodyClose = "                                            })\n"
-    private val declaredItem = Regex("""pOutput\.accept\((ItemRegister\.\w+\.get\(\))\);""")
-    private val nativeTabPrefix = listOf(
-        "package com.crabmod.hotbath.item;\n",
-        "\n",
-        "import com.crabmod.hotbath.compat.PatchouliCompat;\n",
-        "import com.crabmod.hotbath.custom_fluid.CustomFluidAPI;\n",
-        "import com.crabmod.hotbath.custom_fluid.CustomFluidDefinition;\n",
-        "import com.crabmod.hotbath.registers.ItemRegister;\n",
-        "import net.minecraft.core.NonNullList;\n",
-        "import net.minecraft.resources.ResourceLocation;\n",
-        "import net.minecraft.world.item.CreativeModeTab;\n",
-        "import net.minecraft.world.item.ItemStack;\n",
-        "import net.minecraftforge.eventbus.api.IEventBus;\n",
-        "\n",
-        "public class ItemGroup {\n",
-        "    private static final java.util.Map<ResourceLocation, java.util.function.Consumer<java.util.function.Consumer<ItemStack>>> NATIVE_TAB_CONTRIBUTORS = new java.util.LinkedHashMap<>();\n",
-        "\n",
-        "    /** Register one common-side contributor by stable owner key. Duplicate registrations do not reorder or duplicate entries. */\n",
-        "    public static synchronized boolean registerNativeTabContributor(\n",
-        "            ResourceLocation owner, java.util.function.Consumer<java.util.function.Consumer<ItemStack>> contributor) {\n",
-        "        java.util.Objects.requireNonNull(owner, \"owner\");\n",
-        "        java.util.Objects.requireNonNull(contributor, \"contributor\");\n",
-        "        return NATIVE_TAB_CONTRIBUTORS.putIfAbsent(owner, contributor) == null;\n",
-        "    }\n",
-        "\n",
-        "    private static synchronized java.util.List<java.util.function.Consumer<java.util.function.Consumer<ItemStack>>> nativeTabContributors() {\n",
-        "        return java.util.List.copyOf(NATIVE_TAB_CONTRIBUTORS.values());\n",
-        "    }\n",
-        "\n",
-        "    public static final CreativeModeTab HOT_BATH_TAB = new CreativeModeTab(\"hotbath.hotbath_tab\") {\n",
-        "        @Override public ItemStack makeIcon() {\n",
-        "            return new ItemStack(ItemRegister.HOT_WATER_BUCKET.get());\n",
-        "        }\n",
-        "\n",
-        "        @Override public void fillItemList(NonNullList<ItemStack> output) {\n",
-    ).joinToString("")
-    private val nativeTabTail = listOf(
-        "            for (var contributor : nativeTabContributors()) {\n",
-        "                contributor.accept(stack -> {\n",
-        "                    java.util.Objects.requireNonNull(stack, \"creative item\");\n",
-        "                    if (!stack.isEmpty() && stack.getCount() == 1 &&\n",
-        "                            output.stream().noneMatch(existing -> ItemStack.isSameItemSameTags(existing, stack))) {\n",
-        "                        output.add(stack.copy());\n",
-        "                    }\n",
-        "                });\n",
-        "            }\n",
-        "        }\n",
-        "    };\n",
-        "\n",
-        "    // Calling this method constructs the tab via the Forge 43 patched native constructor.\n",
-        "    public static void register(IEventBus eventBus) {}\n",
-        "}\n",
-    ).joinToString("")
-
-    private fun hotBathPlan(root: Path, content: Map<Path, String>): HotBathCreativePlan? {
-        val path = root.resolve(hotBathTab)
-        val original = content[path] ?: return null
-        var parent = path.parent
-        while (parent != root) {
-            require(!Files.isSymbolicLink(parent)) { "Unproved linked HotBath creative-tab source parent: $parent" }
-            parent = requireNotNull(parent.parent)
-        }
-        val input = tabHash(original)
-        if (input == hotBathProven) return null
-        require(input == hotBathCurrent) { "Unproved exact authored HotBath creative-tab input: $path" }
-        val start = original.indexOf(bodyOpen)
-        val stop = original.indexOf(bodyClose, start + bodyOpen.length)
-        require(start >= 0 && start == original.lastIndexOf(bodyOpen) &&
-            stop > start && stop == original.lastIndexOf(bodyClose)) { "Unproved authored HotBath creative-tab callback: $path" }
-        val authorBody = original.substring(start + bodyOpen.length, stop)
-        require(authorBody.endsWith("\n")) { "Malformed authored HotBath creative-tab callback" }
-        val nativeBody = authorBody.dropLast(1).split('\n').joinToString("\n", postfix = "\n") { line ->
-            val clean = line.trimEnd()
-            require(clean.isEmpty() || clean.take(36) == " ".repeat(36)) { "Unproved native tab block indentation" }
-            val unindented = clean.drop(36)
-            declaredItem.replace(unindented) { "output.add(new ItemStack(" + it.groupValues[1] + "));" }
-                .replace("pOutput.accept(", "output.add(")
-        }
-        val result = nativeTabPrefix + nativeBody + nativeTabTail
-        require(tabHash(result) == hotBathProven) { "Unproved exact native HotBath creative-tab output: $path" }
-        parse(result)
-        return HotBathCreativePlan(path, result, Change(path, 17,
-            "Restore the exact authored ordered dynamic tab on the old Forge constructor",
-            "CreativeModeTab registry builder", "old CreativeModeTab and native dynamic fill callback",
-            Confidence.HIGH, "forge1192-hotbath-native-creative-tab"))
-    }
-
     override fun analyze(projectDir: Path) = execute(projectDir, false)
     override fun apply(projectDir: Path) = execute(projectDir, true)
 
@@ -162,11 +60,7 @@ internal object Forge1192CreativeTabMembership : Pass {
         val content = files.associateWith { it.readText() }
         val candidates = content.filterValues { it.contains(EVENT) }
         return try {
-            val authored = hotBathPlan(main, content)
-            if (candidates.isEmpty()) {
-                if (write && authored != null) authored.path.writeText(authored.body)
-                return PassResult(name, listOfNotNull(authored?.change))
-            }
+            if (candidates.isEmpty()) return PassResult(name, emptyList())
             // Parse the owned Java source set once. No generic type guessing or a fake Item ABI.
             val sources = content.map { (file, body) -> Source(file, parse(body)) }
             val classes = sources.flatMap { src ->
@@ -176,12 +70,10 @@ internal object Forge1192CreativeTabMembership : Pass {
             val plans = sources.filter { it.path in candidates }.map { src ->
                 plan(src, sources, ::owned)
             }
-            require(authored == null || plans.none { it.source.path == authored.path }) { "Conflicting authored and generic creative-tab plan" }
             if (write) {
                 plans.filter { it.changes.isNotEmpty() }.forEach { it.source.path.writeText(it.rewritten) }
-                if (authored != null) authored.path.writeText(authored.body)
             }
-            PassResult(name, plans.flatMap { it.changes } + listOfNotNull(authored?.change))
+            PassResult(name, plans.flatMap { it.changes })
         } catch (e: IllegalArgumentException) {
             PassResult(name, emptyList(), errors = listOf(e.message ?: "Unproved creative tab source"))
         }

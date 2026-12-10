@@ -97,7 +97,7 @@ class LegacyPlantResolverTaskDependencyTest {
 
         val repositoryRoot = Path.of("").toAbsolutePath().normalize()
         val initScript =
-            repositoryRoot.resolve("src/main/resources/legacy-plant-resolve.init.gradle")
+            repositoryRoot.resolve("backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/legacy-plant-resolve.init.gradle")
         val inventoryOutput = project.resolve("inventory.json")
         val result = GradleRunner.create()
             .withProjectDir(project.toFile())
@@ -142,7 +142,7 @@ class LegacyPlantResolverTaskDependencyTest {
         val project = targetManagedFixture()
         val repositoryRoot = Path.of("").toAbsolutePath().normalize()
         val initScript =
-            repositoryRoot.resolve("src/main/resources/legacy-plant-resolve.init.gradle")
+            repositoryRoot.resolve("backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/legacy-plant-resolve.init.gradle")
         val runtimeHash = sha256("canonical-runtime-fixture".toByteArray())
 
         val accepted = runTargetManagedFixture(

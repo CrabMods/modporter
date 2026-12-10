@@ -18,6 +18,11 @@ import kotlin.test.assertTrue
  */
 class MappingCompletenessTest {
 
+    private fun mainKotlinSourceRoots(projectRoot: Path): List<Path> = listOf(
+        projectRoot.resolve("src/main/kotlin"),
+        projectRoot.resolve("$FORGE_ROUTE_MAIN/kotlin")
+    )
+
     @Test
     fun `all text replacements have unique IDs`() {
         val db = MappingDatabase.loadDefault()
@@ -98,7 +103,7 @@ class MappingCompletenessTest {
     fun `auto pipeline detection does not fall back to registered defaults`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val registrySource = projectRoot
-            .resolve("src/main/kotlin/com/modporter/registry/PipelineRegistry.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/registry/PipelineRegistry.kt")
             .readText()
         val cliSource = projectRoot
             .resolve("src/main/kotlin/com/modporter/cli/Main.kt")
@@ -374,12 +379,11 @@ class MappingCompletenessTest {
     @Test
     fun `default production migration code has no mod specific rule remnants`() {
         val projectRoot = Path.of("").toAbsolutePath()
-        val scannedRoots = listOf(
-            projectRoot.resolve("src/main/kotlin"),
-            projectRoot.resolve("src/main/resources/mappings/forge2neo")
+        val scannedRoots = mainKotlinSourceRoots(projectRoot) + listOf(
+            projectRoot.resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo")
         )
         val excludedFiles = setOf(
-            "src/main/resources/mappings/forge2neo/neoforge-deps.json"
+            "$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/neoforge-deps.json"
         )
         val forbidden = listOf(
             "twilightforest",
@@ -462,7 +466,7 @@ class MappingCompletenessTest {
     @Test
     fun `third party API migration markers are declared API surfaces`() {
         val projectRoot = Path.of("").toAbsolutePath()
-        val apiSurfaceFile = projectRoot.resolve("src/main/resources/mappings/forge2neo/api-surfaces.json")
+        val apiSurfaceFile = projectRoot.resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/api-surfaces.json")
         data class ApiSurface(
             val id: String,
             val markers: List<String>,
@@ -481,7 +485,8 @@ class MappingCompletenessTest {
                 id = id,
                 markers = markers,
                 ruleIdPrefixes = json["ruleIdPrefixes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
-                allowedFiles = json["allowedFiles"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty()
+                allowedFiles = json["allowedFiles"]?.jsonArray
+                    ?.map { "$FORGE_ROUTE_ROOT/${it.jsonPrimitive.content}" }?.toSet().orEmpty()
             )
         }
         val malformed = surfaces
@@ -490,13 +495,12 @@ class MappingCompletenessTest {
 
         assertTrue(malformed.isEmpty(), "API surfaces must have ids, markers, and allowed files: $malformed")
 
-        val scannedRoots = listOf(
-            projectRoot.resolve("src/main/kotlin"),
-            projectRoot.resolve("src/main/resources/mappings/forge2neo")
+        val scannedRoots = mainKotlinSourceRoots(projectRoot) + listOf(
+            projectRoot.resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo")
         )
         val excludedFiles = setOf(
-            "src/main/resources/mappings/forge2neo/api-surfaces.json",
-            "src/main/resources/mappings/forge2neo/neoforge-deps.json"
+            "$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/api-surfaces.json",
+            "$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/neoforge-deps.json"
         )
         val declaredThirdPartyRoots = surfaces
             .flatMap { it.markers }
@@ -629,7 +633,7 @@ class MappingCompletenessTest {
         val projectRoot = Path.of("").toAbsolutePath()
         val structuralSource = StructuralRuleSources.text
         val resourceSource = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
 
         fun functionBody(source: String, startMarker: String, endMarker: String): String {
@@ -893,7 +897,7 @@ class MappingCompletenessTest {
     @Test
     fun `production kotlin sources do not contain TODO placeholder or reflection fallback debt`() {
         val projectRoot = Path.of("").toAbsolutePath()
-        val allowedReflectionMigrator = "src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt"
+        val allowedReflectionMigrator = "$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt"
         val forbidden = listOf(
             "TODO" to Regex("""\bTODO\b"""),
             "FIXME" to Regex("""\bFIXME\b"""),
@@ -906,7 +910,7 @@ class MappingCompletenessTest {
         )
         val admittedLegacyPreimages = mapOf<String, Pair<String, Regex>>(
         )
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -948,7 +952,7 @@ class MappingCompletenessTest {
     fun `old dependency wrapper normalization is coordinate agnostic`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun normalizeOldDependencyWrappers")
         assertTrue(start >= 0, "normalizeOldDependencyWrappers is missing")
@@ -984,7 +988,7 @@ class MappingCompletenessTest {
     fun `legacy tree grower migration preserves subclass override logic`() {
         val source = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val forbidden = listOf(
             "dead helper source generator" to "legacyTreeGrowerHelperSource",
@@ -1015,7 +1019,7 @@ class MappingCompletenessTest {
             "split TODO regex bypass" to "T(?:ODO)"
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->

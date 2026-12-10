@@ -3,7 +3,7 @@
     fun `condition serializer codec migrations use executable structure`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun javaTopLevelTypeName")
         assertTrue(start >= 0, "javaTopLevelTypeName is missing")
@@ -49,7 +49,7 @@
     fun `removed tag manager migration uses executable source evidence and preserves unsupported shapes`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateRemovedTagManagerAccess")
         assertTrue(start >= 0, "migrateRemovedTagManagerAccess is missing")
@@ -92,7 +92,7 @@
     fun `java method helpers use executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun legacyMethodBodySpan")
         assertTrue(start >= 0, "legacyMethodBodySpan is missing")
@@ -129,7 +129,7 @@
     fun `loot conditional function codec migrations do not synthesize member names`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun inferLootConditionalFunctionCodecField")
         assertTrue(start >= 0, "inferLootConditionalFunctionCodecField is missing")
@@ -155,7 +155,7 @@
     fun `loot entity and int function codec migrations do not use local variable member fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun inferEntityTypeAndIntLootFunctionCodecField")
         assertTrue(start >= 0, "inferEntityTypeAndIntLootFunctionCodecField is missing")
@@ -183,7 +183,7 @@
             "eventBus elvis fallback" to "?: \"eventBus\""
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->

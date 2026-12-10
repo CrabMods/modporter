@@ -1,0 +1,24 @@
+package com.modporter.rules.backport
+
+import com.modporter.core.pipeline.Pass
+import com.modporter.registry.PipelineOptions
+import com.modporter.routes.MigrationContext
+import com.modporter.rules.RulePackProvider
+
+/** Registers the lane with the shared RulePacks loader without bypassing route validation. */
+class Forge1201To1192RulePackProvider : RulePackProvider {
+    override val id = "forge1201-forge1192"
+
+    override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> = listOf(
+        Forge1192VersionProperties,
+        Forge1192Metadata,
+        Forge1192CreativeTabMembership,
+        Forge1192GradlePins,
+        Forge1192RegistryOwners,
+        Forge1192CustomRecipes,
+        Forge1192DataProviders,
+        Forge1192EntityLevelAccess,
+        Forge1192ParticleSpriteProviders,
+        Forge1192BlockPosContaining
+    )
+}

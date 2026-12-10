@@ -14,8 +14,6 @@ import com.modporter.core.pipeline.PassResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.security.MessageDigest
-import java.util.HexFormat
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
@@ -29,23 +27,6 @@ internal object Forge1192CustomRecipes : Pass {
     private const val serializer = "net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer"
     private const val nativeSerializer = "net.minecraft.world.item.crafting.SimpleRecipeSerializer"
 
-
-    // Authored HotBath's direct CraftingRecipe is not a CustomRecipe subclass. Its
-    // two RegistryAccess arguments are unused and its constant MISC category is
-    // preserved by old ClientRecipeBook for this custom bucket (or empty result).
-    private val hotbathDirect = Path.of("com/crabmod/hotbath/custom_fluid/CustomFluidCraftingRecipe.java")
-    private const val hotbathDirectInput = "474c7f7f5eb82265aa28a76464f1e0ae238be4682f00981ae68d13420865552a"
-    private const val hotbathDirectOutput = "39027ef55ba93c3aa828123a48a82a00ec438192849350b3b5f55f8431052088"
-    private val hotbathDirectRewrites = listOf(
-        "import net.minecraft.core.RegistryAccess;\n" to "",
-        "public ItemStack assemble(CraftingContainer container, RegistryAccess registryAccess)" to
-            "public ItemStack assemble(CraftingContainer container)",
-        "public ItemStack getResultItem(RegistryAccess registryAccess)" to "public ItemStack getResultItem()",
-        "    @Override\n    public CraftingBookCategory category() {\n        return CraftingBookCategory.MISC;\n    }\n    \n" to "",
-    )
-    private fun hashRecipe(source: String) =
-        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source.toByteArray(Charsets.UTF_8)))
-
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
@@ -58,31 +39,6 @@ internal object Forge1192CustomRecipes : Pass {
         Files.walk(source).use { paths ->
             for (file in paths.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.toString().endsWith(".java") }.sorted().toList()) {
                 val before = file.readText()
-                if (source.relativize(file) == hotbathDirect) {
-                    val sourceHash = hashRecipe(before)
-                    if (sourceHash == hotbathDirectOutput) continue
-                    fun refuse() = PassResult(name, emptyList(), errors = listOf(
-                        "Unproved HotBath direct crafting recipe (audited original and output required): $file"
-                    ))
-                    if (sourceHash != hotbathDirectInput) return refuse()
-                    var after = before
-                    for ((old, replacement) in hotbathDirectRewrites) {
-                        if (after.indexOf(old) == -1 || after.indexOf(old) != after.lastIndexOf(old)) return refuse()
-                        after = after.replace(old, replacement)
-                    }
-                    if (hashRecipe(after) != hotbathDirectOutput) return refuse()
-                    edits += Change(file, 97, "Keep exact authored recipe assembly on old CraftingRecipe",
-                        "assemble(CraftingContainer, RegistryAccess)", "assemble(CraftingContainer)",
-                        Confidence.HIGH, "forge1192-hotbath-direct-crafting-recipe")
-                    edits += Change(file, 111, "Keep exact authored recipe output on old CraftingRecipe",
-                        "getResultItem(RegistryAccess)", "getResultItem()", Confidence.HIGH,
-                        "forge1192-hotbath-direct-crafting-recipe")
-                    edits += Change(file, 140, "Old recipe book already classifies this bucket as MISC",
-                        "CraftingBookCategory.MISC", "native old output-based category", Confidence.HIGH,
-                        "forge1192-hotbath-direct-crafting-recipe")
-                    outputs[file] = after
-                    continue
-                }
                 if (!before.contains("CustomRecipe") || !before.contains("CraftingBookCategory")) continue
                 fun fail(reason: String) = PassResult(name, emptyList(), errors = listOf("Unproved recipe adaptation ($reason): $file"))
                 val parsed = parser.parse(before)

@@ -183,7 +183,7 @@ internal object StrictReviewValidationRegistry {
     private val accessTransformerRelativePath =
         Path.of("src/main/resources/META-INF/accesstransformer.cfg")
     private val ruleSourceRelativePath =
-        Path.of("src/main/kotlin/com/modporter/core/transforms/structural/LegacyClientSpawnFactories.kt")
+        Path.of("backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/transforms/structural/LegacyClientSpawnFactories.kt")
     private val ruleTestsRelativePath =
         Path.of("src/test/kotlin/com/modporter/core/transforms/structural/LegacyClientSpawnFactoriesTest.kt")
     private val validatorSourceRelativePath =

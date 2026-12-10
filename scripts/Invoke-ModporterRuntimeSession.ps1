@@ -206,7 +206,7 @@ function Get-OwnedProcessIds {
         [Parameter(Mandatory)][int]$RootProcessId,
         [Parameter(Mandatory)][datetime]$RootStartedAtUtc
     )
-    $inventory = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+    $inventory = @(Get-ModporterProcessInventory)
     $owned = [Collections.Generic.HashSet[int]]::new()
     $null = $owned.Add($RootProcessId)
     $changed = $true
@@ -744,7 +744,8 @@ $runtimeBytes = [Text.Encoding]::UTF8.GetBytes(
 $runtimeHash = [Convert]::ToHexString(
     [Security.Cryptography.SHA256]::HashData($runtimeBytes)).
     ToLowerInvariant()
-$mutexName = "Local\modporter-runtime-$($runtimeHash.Substring(0, 24))"
+$mutexName = "modporter-runtime-$($runtimeHash.Substring(0, 24))"
+if ($IsWindows) { $mutexName = "Local\$mutexName" }
 $mutex = [Threading.Mutex]::new($false, $mutexName)
 $runtimeLockPath = Join-Path ([IO.Path]::GetTempPath()) (
     "modporter-testing\runtime-$runtimeHash.lock")

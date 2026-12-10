@@ -4,30 +4,23 @@ ModPorter migrates source projects along explicit loader/Minecraft version
 routes. It produces a basis for developer review. Transformations are rule-based;
 no language-model service participates in the registered execution path.
 
-## Layers
+## Source layout
 
-```text
-cli/                     inspect, routes, plan, port, analyze, validate
-platforms/               exact coordinates, static project facts, profiles
-routes/                  route graph, planning, context, execution
-rules/                   applicability descriptors and Kotlin factory bindings
-rules/legacy/            accepted Forge 1.20.1 -> NeoForge 1.21.1 assembly
-backends/neoforge-26.1.2/ independent Java 25 rule implementation and tests
-core/pipeline/           ordered pass execution, project lifetime, results
-core/transforms/         existing version-scoped semantic implementations
-resources/               existing version-scoped resource implementations
-dependencies/            explicit generated-port pins and integrity checks
-report/                  transformation findings and route provenance
-```
+    src/                                          CLI, route registry, planner, executor and provider API
+    backends/
+      forge-1.20.1-to-neoforge-1.21.1/              Forge-to-NeoForge rules, mappings and support templates
+      neoforge-1.21.1-to-neoforge-26.1.2/           NeoForge version rules, templates and target validation
 
-Configuration and implementation are separate:
+Backend directory names match the route IDs in `routes/migrations.json`.
+Each name identifies both the source and target. The host's
+`core/pipeline` runs the ordered passes that the selected backend supplies.
 
 | Data | Responsibility |
 | --- | --- |
 | `src/main/resources/platforms/profiles.json` | Java, loader, mapping mode, build and resource settings |
 | `src/main/resources/routes/migrations.json` | Directed source/target edges, status, aliases, validation profile |
 | `src/main/resources/rules/packs.json` | Rule-pack revision, exact applicability, mapping namespace |
-| `src/main/resources/mappings/forge2neo/` | Existing accepted mapping data, scoped to the old route |
+| `backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/` | Existing accepted mapping data, scoped to the old route |
 | Local `--port-catalog` | Exact generated dependency artifacts, provenance and receipt hashes |
 | Kotlin rule implementations | Semantic analysis, source rewriting and explicit refusal |
 
@@ -81,15 +74,34 @@ preserving existing `ProjectScopedPass` and `PlannedChangesAwarePass` contracts.
 Reports record the route, profile, rule-pack revisions, and source evidence.
 A named validation profile describes a separate native gate, not a passing test.
 
+## Adding a migration route
+
+1. Define any new endpoint profiles in `platforms/profiles.json`.
+2. Register a directed edge in `routes/migrations.json` and its exact
+   source/target rule-pack descriptors in `rules/packs.json`. Give the edge a
+   validation profile and a status that reflects its acceptance.
+3. Put the route's implementation under `backends/<route-id>/`. Implement
+   `RulePackProvider` for each new pack and list its public no-argument
+   implementation in `META-INF/services/com.modporter.rules.RulePackProvider`.
+   The provider ID matches the descriptor ID. The engine uses the route's
+   pack order and each provider's passes through the shared pipeline.
+4. If a provider needs isolated parser dependencies, include its Gradle
+   module in `settings.gradle.kts` and bundle its shaded artifact as a
+   runtime dependency of the app. Check provider loading in the assembled
+   app and validate the new route against its exact artifacts.
+
 ## Frontend isolation and semantic source facts
 
-Version backends implement the host `RulePackProvider` service interface. The
-host contains route descriptors and the accepted legacy implementation. Each
-new backend is compiled independently; the 26.1.2 backend owns JavaParser 3.28.2
-and relocates it, Javassist and its Guava implementation inside its bundled
-artifact. The host keeps the accepted JavaParser 3.26.4. A target frontend
-upgrade therefore does not replace the legacy frontend through dependency
-resolution. The fat JAR merges provider service records.
+The Forge backend's `api-surfaces.json` lists source files relative to its
+backend directory.
+
+Both routes use the same `RulePackProvider` lookup. The root Gradle
+project includes the Forge 1.20.1 backend's source and resources in its
+main source set, so it uses JavaParser 3.26.4 and can supply the legacy
+API. The NeoForge 26.1.2 backend shades JavaParser 3.28.2, Javassist and
+Guava into private packages in its own Gradle module. The fat JAR merges
+the provider records. The 26.1.2 route also recognizes selected generated
+1.21.1 helpers by matching the exact originals from the first route.
 
 The NeoForge classpath producer runs before build/source changes. It resolves
 the actual source Gradle classpath, including builtBy producers, with the source
@@ -146,7 +158,7 @@ JAR, and records hashes for this edge's generated support files. The upstream
 license stays unchanged. These records identify production inputs and outputs;
 strict runtime receipts remain separate and bind the exact final JAR.
 
-The standalone `backends/neoforge-26.1.2/validation` project owns this target's
+The standalone `backends/neoforge-1.21.1-to-neoforge-26.1.2/validation` project owns this target's
 native adapter. Its three native exact-JAR lanes (`server`, `gametest`, and
 `client` saved-world quick-load) load staged, hash-pinned candidate JARs and
 verify server readiness, save-after-stop, project GameTests, world loading,

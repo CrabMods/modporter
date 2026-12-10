@@ -1,5 +1,16 @@
 # Forge 1.20.1 → Forge 1.19.2 backport
 
+> **Fixture and reproduction boundary.** Named mods, pinned release inputs and
+> earlier per-mod recipes below are benchmark evidence, not production-rule
+> predicates or proof that the generic pipeline regenerates those results.
+> The pre-integration checkpoint is [504935cd](https://github.com/CrabMods/modporter/commit/504935cd36374864037dbfb098135c15f563d663).
+
+The retained exact Player-level sources under `src/test/resources` are
+fixture-only; the production entity pass instead requires a proved native
+owner and route API. The previous HotBath and ConstructionWand case-specific
+transforms are not selected by the generic dispatcher. Earlier native checks
+need a new generic end-to-end reproduction before counting as coverage here.
+
 This route is planned and cannot execute through the public dispatcher. Nothing
 in this document or the existing 0.5.x evidence claims native 1.19.2 acceptance.
 

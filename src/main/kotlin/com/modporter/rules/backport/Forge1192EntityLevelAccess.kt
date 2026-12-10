@@ -41,8 +41,6 @@ import com.modporter.core.pipeline.PassResult
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.security.MessageDigest
-import java.util.HexFormat
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
@@ -56,8 +54,6 @@ internal object Forge1192EntityLevelAccess : Pass {
     private const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
     private const val CAT = "net.minecraft.world.entity.animal.Cat"
     private val provedPatternOwners = setOf(SERVER_PLAYER, LIVING_ENTITY, CAT)
-    private val authorWildcardFile = Path.of("com/crabmod/hotbath/entity/FriendlyBathBenefits.java")
-    private const val authorWildcardHash = "30c32e81b637d0382820c2b86cc8fbf75a42911fa85258ded39b7638df7f8f3d"
 
     // Verified native world accessors. ServerPlayer's old getter is covariant;
     // use the inherited Entity descriptor to keep the 1.20.1 Level expression type.
@@ -212,16 +208,6 @@ internal object Forge1192EntityLevelAccess : Pass {
         return direct.singleOrNull { (_, stmt) -> precedesInBlock(stmt, call) }?.first?.let { Binding(it.type, false) }
     }
 
-    private fun authorWildcardOwner(
-        candidate: Binding, authorized: Boolean, unit: CompilationUnit, shadows: Set<String>,
-    ): String? {
-        if (!authorized || !candidate.pattern || "LivingEntity" in shadows) return null
-        val t = candidate.type as? ClassOrInterfaceType ?: return null
-        if (t.nameWithScope != "LivingEntity" || t.typeArguments.isPresent) return null
-        if (unit.imports.any { !it.isAsterisk && it.nameAsString.substringAfterLast('.') == "LivingEntity" }) return null
-        return LIVING_ENTITY
-    }
-
     private fun nativePackageRootIsClear(unit: CompilationUnit, shadows: Set<String>): Boolean =
         "net" !in shadows && unit.imports.none {
             it.isAsterisk || it.nameAsString.substringAfterLast('.') == "net"
@@ -316,10 +302,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             for (path in files.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) && it.toString().endsWith(".java") }
                 .sorted().toList()) {
                 val before = path.readText()
-                val authorWildcard = source.relativize(path) == authorWildcardFile &&
-                    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                        .digest(before.toByteArray(Charsets.UTF_8))) == authorWildcardHash
-                if ("level" !in before || (!authorWildcard && owners.none { it in before } &&
+                if ("level" !in before || (owners.none { it in before } &&
                         eventTypes.none { it.substringBeforeLast('.') in before })) continue
                 val parsed = parser.parse(before)
                 fun fail(line: Int = 1) = PassResult(name, emptyList(),
@@ -336,7 +319,6 @@ internal object Forge1192EntityLevelAccess : Pass {
                     val owner = nativeOwner(receiverType(receiver, call), unit, shadows)
                         ?: flowingType(receiver, call)?.let { candidate ->
                             val bindingOwner = nativeOwner(candidate.type, unit, shadows)
-                                ?: authorWildcardOwner(candidate, authorWildcard, unit, shadows)
                             bindingOwner?.takeIf { it == SERVER_PLAYER || (candidate.pattern && it in provedPatternOwners) }
                         }
                         ?: forgeEventMemberOwner(receiver, call, unit, shadows)
