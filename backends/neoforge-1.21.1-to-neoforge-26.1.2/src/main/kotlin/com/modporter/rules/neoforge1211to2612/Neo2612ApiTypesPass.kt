@@ -320,6 +320,11 @@ class Neo2612ApiTypesPass(
             }
         }
         if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
+        try {
+            Neo2612ScrollbarTargetCollisions.verify(sourceUnits.values.map { it.second }, types())
+        } catch (failure: Exception) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot preserve scrollbar hook dispatch: ${failure.message}"))
+        }
         // The dimension type migration (resources pass) needs the unedited units' proof that no level keeps its own day time.
         if (dimensionTypes != null && dimensionTypes.declared(project).isNotEmpty()) {
             val levelScan = Neo2612LevelInternals(sourceUnits.values.map { it.second }).apply { this.project = project }
@@ -2029,7 +2034,8 @@ class Neo2612ApiTypesPass(
         fun migratedNames(): List<Regex> {
             val delta = loadDelta()
             return (delta.types.map { it.from } + delta.methods.map { it.owner } + delta.fields.map { it.owner } +
-                listOf("net.neoforged.neoforge.registries.DeferredRegister", "net.minecraft.client.renderer.item.ItemProperties",
+                listOf(Neo2612ScrollbarTargetCollisions.LEGACY, Neo2612ScrollbarTargetCollisions.TARGET,
+                    "net.neoforged.neoforge.registries.DeferredRegister", "net.minecraft.client.renderer.item.ItemProperties",
                     "net.neoforged.neoforge.items.IItemHandler",
                     "net.neoforged.neoforge.items.ItemStackHandler",
                     Neo2612ItemHandlerProviders.COMBINED,
