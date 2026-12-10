@@ -22,5 +22,16 @@
     "validationProfile": "neoforge-26.1.2",
     "status": "EXPERIMENTAL",
     "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
+  },
+  {
+    "id": "forge-1.12.2-to-forge-1.16.5",
+    "from": "forge@1.12.2",
+    "to": "forge@1.16.5",
+    "rulePacks": [
+      "forge1122-forge1165"
+    ],
+    "validationProfile": "forge-1.16.5-experimental-self-check",
+    "status": "EXPERIMENTAL",
+    "note": "Opt-in BlockState property API migration only; a successful rewrite is not a complete port or runtime acceptance."
   }
 ]

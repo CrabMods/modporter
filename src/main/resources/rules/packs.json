@@ -29,5 +29,11 @@
     "revision": 1,
     "from": "neoforge@1.21.1",
     "to": "neoforge@26.1.2"
+  },
+  {
+    "id": "forge1122-forge1165",
+    "revision": 1,
+    "from": "forge@1.12.2",
+    "to": "forge@1.16.5"
   }
 ]

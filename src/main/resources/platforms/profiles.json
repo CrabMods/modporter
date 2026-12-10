@@ -32,5 +32,20 @@
     "resourcePackFormat": 84,
     "resourcePackMinor": 0,
     "gradleDistributionSha256": "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
+  },
+  {
+    "platform": "forge@1.12.2",
+    "javaRelease": 8,
+    "mappingMode": "mcp-named"
+  },
+  {
+    "platform": "forge@1.16.5",
+    "javaRelease": 8,
+    "mappingMode": "mcp-named",
+    "loaderVersion": "36.2.42",
+    "minecraftRange": "[1.16.5]",
+    "loaderRange": "[36.2.42,)",
+    "dataPackFormat": 6,
+    "resourcePackFormat": 6
   }
 ]

@@ -1197,7 +1197,9 @@ class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
             originalSourceVerified=True, originalSource=dict(noItemRegistrations=False),
             expectedContentManifest=dict(noItemRegistrations=False)
         )), encoding="utf-8")
-        (client / "log-audit.json").write_text(json.dumps(dict(passed=True, findingCount=0)), encoding="utf-8")
+        (client / "log-audit.json").write_text(json.dumps(dict(
+            passed=True, findingCount=0, runtimeWarningPolicy="functional-warnings-block.v1"
+        )), encoding="utf-8")
         harness = dict(
             sessionId="s1", allScenariosPassed=True, failedCount=0, cleanupFailureCount=0,
             processStartCount=1, worldLoadCount=1,
@@ -1233,6 +1235,12 @@ class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
         run_doc["targetConfig"] = audit.artifact(props)
         (client / "validation-run.json").write_text(json.dumps(run_doc), encoding="utf-8")
         self.assertTrue(audit.verify_lane(client, "client", jar_sha, "example")["passed"])
+        audit_path = client / "log-audit.json"
+        current_audit = audit_path.read_text(encoding="utf-8")
+        audit_path.write_text(json.dumps(dict(passed=True, findingCount=0)), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "predates the functional warning policy"):
+            audit.verify_lane(client, "client", jar_sha, "example")
+        audit_path.write_text(current_audit, encoding="utf-8")
 
         bad_trace = dict(trace, untabbedRegisteredItemIds=[])
         (client / "client-creative-render-trace.json").write_text(json.dumps(bad_trace), encoding="utf-8")
