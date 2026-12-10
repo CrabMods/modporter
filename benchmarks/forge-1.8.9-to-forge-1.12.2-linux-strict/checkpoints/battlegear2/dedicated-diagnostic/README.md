@@ -1,0 +1,3 @@
+# Battlegear2 canonical source-only dedicated diagnostic replay
+
+GPLv3 author code and fixture source only. SHA-256 `61a0f585a7607bd01ddde70aad6034f34e20dc64dc18546a0f6b5f4a655bb2d0`. An independent extraction rebuilt the 661 exact archive members and the deterministic diagnostic JAR. The actually stock-tested JAR differs only in archive container metadata and was able to start, save, stop and reopen on Linux. Two known legacy optional GUI tab adapters are not included in that diagnostic compilation. No original assets, game binaries, worlds or logs are bundled. No native graphical, entire gameplay or Strict claim; not a production migration rule.
