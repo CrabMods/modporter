@@ -132,3 +132,13 @@ descriptors, any field or method exists, a Mixin can be applied, or the eventual
 Mojang-mapped target is compatible. Member, integration, dependency, Loom build
 and native acceptance gates remain unchanged. Omitting the option keeps the
 old route and handoff fingerprint unchanged.
+
+A source descriptor can retain author-declared Fabric Loader `breaks`
+conditions for distinct optional third-party mods, when each is a single
+strict upper bound such as `"<2.3.4-alpha"`. The mod ID and exact version
+string are preserved on both hops and verified with the rest of the
+runtime descriptor if an H1 JAR handoff is required. This is a hard
+negative dependency, not a `conflicts` warning or a new dependency
+installation. Other operator shapes, platform/self bounds and other
+dependency kinds remain outside this rule. Source migration does not
+decide which mods are installed or run Loader's dependency resolver.

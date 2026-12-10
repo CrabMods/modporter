@@ -197,6 +197,7 @@ def inspect(tree):
     return {
         **layout_report,
         **entrypoint_report,
+        **({"declared_breaks": doc["breaks"]} if "breaks" in doc else {}),
         "mod": mod_id,
         "minecraft": version,
         "metadata": descriptor,
@@ -254,6 +255,37 @@ RESOURCE_VERSION_PROJECT = 'version = "mc" + project.minecraft_version + "-" + p
 VERSION_BASE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?")
 
 
+def reviewed_semver_base(value):
+    return (len(value) <= 128 and VERSION_BASE.fullmatch(value) and
+            all(not part.isdigit() or part == "0" or not part.startswith("0")
+                for part in value.partition("-")[2].split(".")))
+
+
+def check_authored_breaks(facts, descriptor):
+    """Keep a reviewed strict upper bound unchanged; do not implement the resolver."""
+    if "declared_breaks" not in facts:
+        return
+    clauses = facts["declared_breaks"]
+    require(isinstance(clauses, dict) and 1 <= len(clauses) <= 16,
+            f"{descriptor}: breaks must be a nonempty, bounded dependency map")
+    # These identities have separate Minecraft, Java and Loader version
+    # migration rules, or are part of the selected Fabric platform.
+    excluded = {facts["mod"], "minecraft", "java", "fabricloader", "fabric", "fabric-api",
+                *facts["dependencies"]}
+    for mod_id, bound in clauses.items():
+        require(MOD_ID.fullmatch(mod_id) and mod_id not in excluded,
+                f"{descriptor}: breaks target must be a distinct optional third-party mod: {mod_id!r}")
+        # One comparison of ordinary finite version components is the
+        # common verified loader subset. Don't approximate wildcard, compound
+        # or alternative predicates, or change < to <=.
+        version = bound[1:] if isinstance(bound, str) and bound.startswith("<") else ""
+        if version and reviewed_semver_base(version):
+            components = version.split("-", 1)[0].split(".")
+            if all(int(part) <= 2_147_483_647 for part in components):
+                continue
+        raise Refused(f"{descriptor}: breaks predicate for {mod_id!r} needs one strict semantic version upper bound")
+
+
 def build_template(stage: str, *, versioned_metadata=False):
     native = stage == "26.1.2"
     java = JAVA[stage]
@@ -309,10 +341,7 @@ def packaged_metadata(doc, raw, path, props, policy):
     require(len(raw) <= 256 * 1024 and doc.get("version") == VERSION_TOKEN and raw.count(literal) == 1 and
             raw.isascii() and b"$" not in rest and b"<%" not in rest and b"\\" not in raw,
             f"{path}: reviewed processResources requires a sole unescaped version token")
-    require(len(value) <= 128 and VERSION_BASE.fullmatch(value) and
-            all(not part.isdigit() or part == "0" or not part.startswith("0")
-                for part in value.partition("-")[2].split(".")) and
-            props["minecraft_version"] in JAVA,
+    require(reviewed_semver_base(value) and props["minecraft_version"] in JAVA,
             f"{path}: version expansion needs a semantic version without existing build metadata")
     return {**doc, "version": value + "+mc" + props["minecraft_version"]}
 
@@ -599,6 +628,10 @@ def blockers(tree, facts):
         _, problem = client_initializer_fact(tree, layout, doc["entrypoints"]["client"])
         if problem:
             reasons.append(problem)
+    try:
+        check_authored_breaks(facts, facts["metadata"])
+    except Refused as err:
+        reasons.append(str(err))
     if metadata_build_policy(layout, facts["minecraft"]) is None:
         reasons.append("unreviewed Gradle build shape")
     if SETTINGS not in tree or shape(decode(tree, SETTINGS)) != shape(settings_template(facts["mod"])):
@@ -645,7 +678,8 @@ def prepare(tree, target: str, lock_raw: bytes):
     policy = metadata_build_policy(layout, source)
     doc = json_object(raw_metadata, meta_path)
     require(set(doc) <= {"schemaVersion", "id", "version", "name", "description", "authors", "contact",
-                         "license", "icon", "environment", "entrypoints", "depends"}, "unreviewed Fabric metadata fields")
+                         "license", "icon", "environment", "entrypoints", "depends", "breaks"},
+            "unreviewed Fabric metadata fields")
     environment = doc.get("environment", "*")
     has_client = "client" in facts["entrypoint_kinds"]
     require(environment in (("*", "client") if has_client else ("*", "server")),
