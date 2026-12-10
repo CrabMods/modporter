@@ -49,7 +49,7 @@ Provider types:
 | `git` | Fetch the full commit in `ref` and verify that exact checkout. |
 | `snapshot` | Verify the local source snapshot against the SHA-256 in `ref`. |
 | `prepared-worldedit` | Verify the Forge-only tree derived from the full upstream commit in `ref`. |
-| `missing` | Placeholder without a default provider. |
+| `missing` | Entry with no configured source provider. |
 
 ## Regression and upstream tracking
 

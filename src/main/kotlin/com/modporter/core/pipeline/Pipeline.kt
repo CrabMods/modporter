@@ -2,6 +2,7 @@ package com.modporter.core.pipeline
 
 import mu.KotlinLogging
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 
 private val logger = KotlinLogging.logger {}
 
@@ -18,7 +19,10 @@ class Pipeline(
     /**
      * Run all applicable passes on the project.
      */
-    fun run(projectDir: Path): PipelineResult {
+    fun run(projectDir: Path): PipelineResult =
+        recordTiming("pipeline", pipelineName) { runPasses(projectDir) }
+
+    private fun runPasses(projectDir: Path): PipelineResult {
         logger.info { "Starting $pipelineName pipeline on: $projectDir" }
         logger.info { "Mode: ${if (dryRun) "DRY RUN" else "APPLY"}, Min confidence: $minConfidence" }
 
@@ -38,16 +42,18 @@ class Pipeline(
 
                 logger.info { "Running pass ${pass.order}: ${pass.name}" }
 
-                val result = if (pass is OutcomeGatePass) {
-                    if (dryRun) pass.analyze(passDir, results.toList()) else pass.apply(passDir, results.toList())
-                } else if (dryRun) {
-                    if (pass is PlannedChangesAwarePass) {
-                        pass.analyze(passDir, results.toList())
+                val result = recordTiming("pass", pass.name) {
+                    if (pass is OutcomeGatePass) {
+                        if (dryRun) pass.analyze(passDir, results.toList()) else pass.apply(passDir, results.toList())
+                    } else if (dryRun) {
+                        if (pass is PlannedChangesAwarePass) {
+                            pass.analyze(passDir, results.toList())
+                        } else {
+                            pass.analyze(passDir)
+                        }
                     } else {
-                        pass.analyze(passDir)
+                        pass.apply(passDir)
                     }
-                } else {
-                    pass.apply(passDir)
                 }
 
                 // Filter by confidence (lower ordinal = higher confidence)
@@ -75,7 +81,9 @@ class Pipeline(
                     for (gate in sortedPasses.drop(index + 1).filterIsInstance<OutcomeGatePass>()) {
                         val gateDir = if (gate.migratesBuildRoot) projectDir else modDir
                         if (!(migrationContext?.let { gate.isApplicable(gateDir, it) } ?: gate.isApplicable(gateDir))) continue
-                        val outcome = if (dryRun) gate.analyze(gateDir, results.toList()) else gate.apply(gateDir, results.toList())
+                        val outcome = recordTiming("pass", gate.name) {
+                            if (dryRun) gate.analyze(gateDir, results.toList()) else gate.apply(gateDir, results.toList())
+                        }
                         results.add(outcome.copy(changes = outcome.changes.filter { it.confidence.ordinal <= minConfidence.ordinal }))
                         logger.info { "Outcome gate '${gate.name}' after the aborted pipeline: ${outcome.notes.joinToString("; ") { it.text }}" }
                         outcome.errors.forEach { logger.warn { "  - $it" } }
@@ -107,6 +115,16 @@ class Pipeline(
                 original.addSuppressed(failedCleanup)
             }
         }
+    }
+}
+
+private inline fun <T> recordTiming(scope: String, name: String, run: () -> T): T {
+    val start = System.nanoTime()
+    try {
+        return run()
+    } finally {
+        val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+        logger.info { "modporter_timing scope=$scope elapsed_ms=$elapsedMillis name=$name" }
     }
 }
 

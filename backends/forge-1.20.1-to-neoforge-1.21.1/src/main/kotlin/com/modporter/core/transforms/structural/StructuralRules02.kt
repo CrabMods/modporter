@@ -5049,10 +5049,12 @@ internal data class JavaTypeBlock(
 )
 
 internal fun StructuralRefactorPass.detectModIdsFromText(text: String): Set<String> {
+    if (!text.contains("@Mod")) return emptySet()
+    val executableCode = maskJavaCommentsAndLiterals(text)
+    if (!executableCode.contains("@Mod")) return emptySet()
     val candidates = linkedSetOf<String>()
     val code = maskJavaComments(text)
-    val executableCode = maskJavaCommentsAndLiterals(text)
-    val typeBlocks = javaTypeBlocks(text, executableCode)
+    val typeBlocks by lazy(LazyThreadSafetyMode.NONE) { javaTypeBlocks(text, executableCode) }
     Regex("""@Mod\s*\(\s*(?:value\s*=\s*)?"([^"]+)"\s*\)""")
         .findAll(code)
         .filter { match ->
