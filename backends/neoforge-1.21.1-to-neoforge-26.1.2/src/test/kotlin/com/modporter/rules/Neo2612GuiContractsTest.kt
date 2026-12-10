@@ -121,6 +121,154 @@ class Neo2612GuiContractsTest {
         files.forEach { (file, code) -> put(root, "src/main/java/example/$file", code) }
     }
 
+
+    private val selectionListApi = mapOf(
+        "net/minecraft/client/gui/components/AbstractSelectionList.java" to """
+            package net.minecraft.client.gui.components;
+            public class AbstractSelectionList {
+                protected int getScrollbarPosition() { return 0; }
+                public int getRight() { return 50; }
+            }
+        """,
+        "net/minecraft/client/gui/components/ObjectSelectionList.java" to """
+            package net.minecraft.client.gui.components;
+            public class ObjectSelectionList extends AbstractSelectionList {}
+        """
+    )
+
+    @Test fun selectionListScrollbarMigratesVirtualSlotAndKeepsLookalikes() {
+        val input = """
+            package example;
+            import net.minecraft.client.gui.components.ObjectSelectionList;
+            import java.util.function.IntSupplier;
+            public class Panel extends ObjectSelectionList {
+                @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                int paint() { return this.getScrollbarPosition(); }
+                int base() { return super.getScrollbarPosition(); }
+                IntSupplier bound() { return this::getScrollbarPosition; }
+                int getScrollbarPosition(int x) { return x; }
+                int other(Foreign foreign) { return getScrollbarPosition(2) + foreign.getScrollbarPosition(); }
+                IntSupplier foreignRef(Foreign foreign) { return foreign::getScrollbarPosition; }
+            }
+            class Sibling extends ObjectSelectionList {
+                protected int scrollBarX(int x) { return x; }
+            }
+            class Foreign {
+                int getScrollbarPosition() { return 17; }
+                int scrollBarX() { return 42; }
+            }
+        """.trimIndent()
+        val root = project("scrollbar", mapOf("Panel.java" to input))
+        val result = pass(root, selectionListApi)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertEquals(input
+            .replace("protected int getScrollbarPosition()", "protected int scrollBarX()")
+            .replace("this.getScrollbarPosition()", "this.scrollBarX()")
+            .replace("super.getScrollbarPosition()", "super.scrollBarX()")
+            .replace("this::getScrollbarPosition", "this::scrollBarX"),
+            root.resolve("src/main/java/example/Panel.java").readText())
+    }
+
+    @Test fun selectionListScrollbarRefusesSameOwnerDoubleSlotBeforeWrite() {
+        val input = """
+            package example;
+            import net.minecraft.client.gui.components.ObjectSelectionList;
+            public class Panel extends ObjectSelectionList {
+                @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                protected int scrollBarX() { return 17; }
+            }
+        """.trimIndent()
+        val root = project("scrollbar-collision", mapOf("Panel.java" to input))
+        val result = pass(root, selectionListApi)
+        assertContains(result.errors.joinToString(), "existing example.Panel.scrollBarX()")
+        assertTrue(result.changes.isEmpty())
+        assertEquals(input, root.resolve("src/main/java/example/Panel.java").readText())
+    }
+
+    @Test fun selectionListScrollbarDetectsOverridingSlotAcrossFilesButKeepsTargetOnlyTwin() {
+        val panel = """
+            package example;
+            import net.minecraft.client.gui.components.ObjectSelectionList;
+            public class Panel extends ObjectSelectionList {
+                int paint() { return this.getScrollbarPosition(); }
+            }
+        """.trimIndent()
+        val child = """
+            package example;
+            public class Child extends Panel {
+                protected int scrollBarX() { return 17; }
+            }
+        """.trimIndent()
+        val root = project("scrollbar-cross-file", mapOf("Panel.java" to panel, "Child.java" to child))
+        val result = pass(root, selectionListApi)
+        assertContains(result.errors.joinToString(), "existing example.Child.scrollBarX()")
+        assertTrue(result.changes.isEmpty())
+        assertEquals(panel, root.resolve("src/main/java/example/Panel.java").readText())
+        assertEquals(child, root.resolve("src/main/java/example/Child.java").readText())
+
+        val targetOnly = """
+            package example;
+            import net.minecraft.client.gui.components.ObjectSelectionList;
+            public class TargetOnly extends ObjectSelectionList {
+                protected int scrollBarX() { return 17; }
+            }
+        """.trimIndent()
+        val twin = project("scrollbar-modern", mapOf("TargetOnly.java" to targetOnly))
+        val keep = pass(twin, selectionListApi)
+        assertTrue(keep.errors.isEmpty(), keep.errors.joinToString())
+        assertEquals(targetOnly, twin.resolve("src/main/java/example/TargetOnly.java").readText())
+    }
+
+    @Test fun selectionListScrollbarRefusesInterfaceAnonymousAndZeroArityVarargs() {
+        val prefix = "package example; import net.minecraft.client.gui.components.ObjectSelectionList; "
+        val cases = listOf(
+            "interface" to """
+                interface BaseSlot { default int scrollBarX() { return 17; } }
+                interface DerivedSlot extends BaseSlot {}
+                public class Panel extends ObjectSelectionList implements DerivedSlot {
+                    @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                }
+            """,
+            "anonymous" to """
+                public class Panel {
+                    ObjectSelectionList list = new ObjectSelectionList() {
+                        @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                        protected int scrollBarX() { return 17; }
+                    };
+                }
+            """,
+            "varargs-0" to """
+                public class Panel extends ObjectSelectionList {
+                    @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                    int scrollBarX(int... args) { return 17; }
+                    int draw() { return scrollBarX(); }
+                }
+            """
+        )
+        for ((label, chunk) in cases) {
+            val source = prefix + chunk.trimIndent()
+            val root = project("scrollbar-$label", mapOf("Panel.java" to source))
+            val result = pass(root, selectionListApi)
+            assertContains(result.errors.joinToString(), "Cannot preserve scrollbar hook dispatch", label)
+            assertTrue(result.changes.isEmpty(), label)
+            assertEquals(source, root.resolve("src/main/java/example/Panel.java").readText(), label)
+        }
+
+        val source = prefix + """
+            interface ForeignSlot { default int scrollBarX() { return 17; } }
+            public class Panel extends ObjectSelectionList {
+                @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                int scrollBarX(int... args) { return 17; }
+                int draw() { return scrollBarX(1); }
+            }
+        """.trimIndent()
+        val root = project("scrollbar-varargs-with-argument", mapOf("Panel.java" to source))
+        val keep = pass(root, selectionListApi)
+        assertTrue(keep.errors.isEmpty(), keep.errors.joinToString())
+        assertEquals(source.replace("getScrollbarPosition()", "scrollBarX()"),
+            root.resolve("src/main/java/example/Panel.java").readText())
+    }
+
     @Test fun guiOutlineKeepsNativeOwnerAndEvaluationOrder() {
         val root = project("outline", mapOf("Panel.java" to """
             package example;

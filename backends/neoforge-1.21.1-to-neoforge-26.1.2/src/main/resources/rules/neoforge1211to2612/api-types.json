@@ -2354,6 +2354,15 @@
       "targetScope": "net.minecraft.client.Minecraft.getInstance()"
     },
     {
+      "owner": "net.minecraft.client.gui.components.AbstractSelectionList",
+      "name": "getScrollbarPosition",
+      "parameters": [],
+      "targetName": "scrollBarX",
+      "targetSource": "neoforge-26.1.2.126-sources.jar!/net/neoforged/neoforge/client/gui/LoadingErrorScreen.java",
+      "targetSourceSha256": "6a753ac45b915d12e827f1e48dae17fbb6094955f1f01f08a0a36345979959cd",
+      "overrides": true
+    },
+    {
       "owner": "net.minecraft.client.gui.GuiGraphics",
       "name": "renderOutline",
       "parameters": ["int", "int", "int", "int", "int"],
