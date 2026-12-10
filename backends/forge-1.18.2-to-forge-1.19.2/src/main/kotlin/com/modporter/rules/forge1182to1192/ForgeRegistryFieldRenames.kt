@@ -17,11 +17,12 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Renamed typed handles for the same Forge registry keys. */
-internal class ForgeRegistryFieldRenames : Pass {
+internal class ForgeRegistryFieldRenames(private val supported: Set<String>? = null) : Pass {
     override val name = "Forge registry handle renames"
     override val order = 13
     private val registry = "net.minecraftforge.registries.ForgeRegistries"
     private val renames = mapOf("ENTITIES" to "ENTITY_TYPES", "BLOCK_ENTITIES" to "BLOCK_ENTITY_TYPES")
+        .filterKeys { supported == null || it in supported }
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
     override fun apply(projectDir: Path) = migrate(projectDir, true)

@@ -1,15 +1,16 @@
 # id	displayName	provider	location	ref	subdir	required	dependencies
-constructionwand	ConstructionWand	git	https://github.com/Theta-Dev/ConstructionWand.git	1.20	.	true	-
-instantworldmirror	InstantWorldMirror	git	https://github.com/crabsatellite/InstantWorldMirror.git	1.20.1	.	true	-
-hotbath	HotBath	git	https://github.com/crabsatellite/hotBath.git	1.20.1	.	true	-
-showercore	ShowerCore	git	https://github.com/crabsatellite/ShowerCore.git	1.20.1	.	true	hotbath
-sakura	Sakura Mod	git	https://github.com/0999312/Sakura_mod.git	1.20.1	.	true	-
-twilightforest	Twilight Forest	git	https://github.com/TeamTwilight/twilightforest.git	1.20.1	.	true	-
-aether	The Aether	git	https://github.com/The-Aether-Team/The-Aether.git	1.20.1-develop	.	true	-
-beyondtheveil	Beyond the Veil	git	https://github.com/valeriotor/Beyond-The-Veil.git	1.20	.	true	-
-starmeowcraft	StarMeowCraft	git	https://github.com/rawchickenNEG/StarMeowCraft.git	master	.	true	-
-create	Create	git	https://github.com/Creators-of-Create/Create.git	mc1.20.1/dev	.	true	-
-worldedit	WorldEdit	git	https://github.com/EngineHub/WorldEdit.git	b04ab0e267285e51bcc064a25cf429f10f9b4aba	.	true	-
+# Public regression baseline verified in the v0.5.1 strict matrix. Advance pins in a separate validation.
+constructionwand	ConstructionWand	git	https://github.com/Theta-Dev/ConstructionWand.git	bc64f11a7d799e921995821878a031bcfde4e22a	.	true	-
+instantworldmirror	InstantWorldMirror	git	https://github.com/crabsatellite/InstantWorldMirror.git	eeeafdb6d998260c04324018024b52d6cc53a07d	.	true	-
+hotbath	HotBath	git	https://github.com/crabsatellite/hotBath.git	7d284519936b53c125756d95cb6ea3db4545a46a	.	true	-
+showercore	ShowerCore	git	https://github.com/crabsatellite/ShowerCore.git	2f17206e9cb2615670577c3d72b3c5c674e2d9bc	.	true	hotbath
+sakura	Sakura Mod	git	https://github.com/0999312/Sakura_mod.git	0201301e5aa371d7f0816b1d786ca89e99936912	.	true	-
+twilightforest	Twilight Forest	git	https://github.com/TeamTwilight/twilightforest.git	1bc3a4c21213bc443967e92125613cb9ef47891e	.	true	-
+aether	The Aether	git	https://github.com/The-Aether-Team/The-Aether.git	2f0be3a51bae2f434fbf5b5c0aecc56b50f921b7	.	true	-
+beyondtheveil	Beyond the Veil	git	https://github.com/valeriotor/Beyond-The-Veil.git	f86887c1001e8aacb9366756f3be0366c6c39fe0	.	true	-
+starmeowcraft	StarMeowCraft	git	https://github.com/rawchickenNEG/StarMeowCraft.git	77c9f63b73a78b9302ffaf3801a7766563908321	.	true	-
+create	Create	snapshot	-	d6a7482014bf52793ea6d949019142a0c8337e5496f6f282411fb752a85324e9	.	true	-
+worldedit	WorldEdit	prepared-worldedit	https://github.com/EngineHub/WorldEdit.git	b04ab0e267285e51bcc064a25cf429f10f9b4aba	.	true	-
 radios	Radios	missing	-	-	.	false	-
 leaningtower	LeaningTower	missing	-	-	.	false	-
 villagertourism	VillagerTourism	missing	-	-	.	false	-

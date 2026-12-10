@@ -33,5 +33,16 @@
     "validationProfile": "forge-1.19.2",
     "status": "EXPERIMENTAL",
     "note": "Opt-in translation-only resource metadata support. Full Java, build, data and native gameplay migration are not implemented."
+  },
+  {
+    "id": "forge-1.18.1-to-forge-1.19.2",
+    "from": "forge@1.18.1",
+    "to": "forge@1.19.2",
+    "rulePacks": [
+      "forge1181-forge1192-common"
+    ],
+    "validationProfile": "forge-1.19.2",
+    "status": "EXPERIMENTAL",
+    "note": "Pinned Forge 39.0.36 source, common chat, registry-handle and join-event source edits only. Original block-entity save behavior and native validation are not migrated."
   }
 ]

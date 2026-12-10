@@ -34,6 +34,14 @@
     "gradleDistributionSha256": "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
   },
   {
+    "platform": "forge@1.18.1",
+    "javaRelease": 17,
+    "mappingMode": "mojang-mapped",
+    "loaderVersion": "39.0.36",
+    "minecraftRange": "[1.18.1]",
+    "loaderRange": "[39.0.36]"
+  },
+  {
     "platform": "forge@1.18.2",
     "javaRelease": 17,
     "mappingMode": "mojang-mapped",

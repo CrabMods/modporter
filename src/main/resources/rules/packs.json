@@ -35,5 +35,11 @@
     "revision": 14,
     "from": "forge@1.18.2",
     "to": "forge@1.19.2"
+  },
+  {
+    "id": "forge1181-forge1192-common",
+    "revision": 1,
+    "from": "forge@1.18.1",
+    "to": "forge@1.19.2"
   }
 ]

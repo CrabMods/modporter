@@ -75,3 +75,12 @@ constructors used UniformInt, including an experience draw for a default
 zero range, whereas Silk Touch skipped the draw. The fixture verifies
 two-block and caller RNG isolation. It does not launch a block break or
 assert seed-for-seed parity across the two entire game engines.
+
+The explicitly selected `forge@1.18.1` source profile pins Forge 39.0.36 and
+has its own experimental edge to 1.19.2. The narrower common pack only
+changes translatable components, the block-entity registry handle, and
+join-world events. It never treats a 1.18.1 project as a 1.18.2 project,
+changes build metadata, or switches old BlockEntity save hooks.
+`replay_declared_1181.py` verifies those limits using the pinned original
+Advancement Book project as an external witness, including rejection of
+the wrong source version.

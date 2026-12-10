@@ -647,6 +647,48 @@ class Forge1182ToForge1192RouteTest {
         assertEquals(original, Files.readString(collision))
     }
 
+    @Test
+    fun forge1181UsesItsPinnedOptInCommonSubsetAndLeavesThePrimaryRouteUntouched() {
+        val source = PlatformCoordinate("forge", "1.18.1")
+        val target = PlatformCoordinate("forge", "1.19.2")
+        val patchPlan = MigrationRoutes.planner.plan(source, target)
+        assertFailsWith<IllegalArgumentException> { MigrationEngine.context(patchPlan) }
+        val patchContext = MigrationEngine.context(patchPlan, allowExperimental = true)
+        assertEquals(source, patchContext.source.coordinate)
+        assertEquals("39.0.36", patchContext.source.loaderVersion)
+        assertEquals("[1.18.1]", patchContext.source.minecraftRange)
+        assertEquals("forge-1.18.1-to-forge-1.19.2", patchPlan.steps.single().id)
+        assertEquals("forge-1.18.2-to-forge-1.19.2", plan.steps.single().id)
+        val oldSource = """
+            import net.minecraft.network.chat.TranslatableComponent;
+            import net.minecraft.network.chat.TextComponent;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.event.entity.EntityJoinWorldEvent;
+            import net.minecraftforge.event.entity.living.LivingDeathEvent;
+            class Demo {
+                Object a() { return new TranslatableComponent("key"); }
+                Object b() { return new TextComponent("other"); }
+                Object entities = ForgeRegistries.BLOCK_ENTITIES;
+                Object join(EntityJoinWorldEvent event) { return event.getWorld(); }
+                Object other(LivingDeathEvent event) { return event.getEntityLiving(); }
+                Object save(Object payload) { return payload; }
+            }
+        """.trimIndent()
+        val file = java(workspace, "exact-patch-common", oldSource)
+        val root = workspace.resolve("exact-patch-common")
+        val options = PipelineOptions(offline = true)
+        assertEquals(4, MigrationEngine.run(root, patchContext, options, dryRun = true).totalChanges)
+        assertEquals(oldSource, Files.readString(file))
+        assertEquals(4, MigrationEngine.run(root, patchContext, options).totalChanges)
+        val expected = oldSource.replace("net.minecraft.network.chat.TranslatableComponent", "net.minecraft.network.chat.Component")
+            .replace("new TranslatableComponent(", "Component.translatable(")
+            .replace("ForgeRegistries.BLOCK_ENTITIES", "ForgeRegistries.BLOCK_ENTITY_TYPES")
+            .replace("EntityJoinWorldEvent", "EntityJoinLevelEvent")
+            .replace("event.getWorld()", "event.getLevel()")
+        assertEquals(expected, Files.readString(file))
+        assertEquals(0, MigrationEngine.run(root, patchContext, options).totalChanges)
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)

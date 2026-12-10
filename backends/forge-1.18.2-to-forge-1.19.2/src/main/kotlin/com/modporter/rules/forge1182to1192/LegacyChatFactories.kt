@@ -22,7 +22,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** The exact Minecraft chat constructors removed between the source and target profiles. */
-internal class LegacyChatFactories : Pass {
+internal class LegacyChatFactories(private val supported: Set<String>? = null) : Pass {
     override val name = "Forge chat constructor factories"
     override val order = 10
 
@@ -33,7 +33,7 @@ internal class LegacyChatFactories : Pass {
     private val apis = listOf(
         Api("TextComponent", "literal", "forge-chat-literal-factory"),
         Api("TranslatableComponent", "translatable", "forge-chat-translatable-factory"),
-    )
+    ).filter { supported == null || it.simpleName in supported }
     private val component = "net.minecraft.network.chat.Component"
     private val stableReceivers = setOf("append", "setStyle", "withStyle")
 

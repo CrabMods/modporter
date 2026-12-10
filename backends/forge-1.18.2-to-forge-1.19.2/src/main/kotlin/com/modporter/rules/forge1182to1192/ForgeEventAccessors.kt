@@ -23,7 +23,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Adapts direct access to the same event payload on exact typed Forge callback parameters. */
-internal class ForgeEventAccessors : Pass {
+internal class ForgeEventAccessors(private val supported: Set<String>? = null) : Pass {
     override val name = "Forge typed event accessors"
     override val order = 14
 
@@ -48,7 +48,7 @@ internal class ForgeEventAccessors : Pass {
             setOf("PlayerEvent.PlayerLoggedInEvent", "PlayerEvent.StartTracking"), mapOf("getPlayer" to "getEntity")),
         Api("net.minecraftforge.event.entity.living.LivingDeathEvent", "net.minecraftforge.event.entity.living.LivingDeathEvent",
             setOf("LivingDeathEvent"), mapOf("getEntityLiving" to "getEntity")),
-    )
+    ).filter { supported == null || it.source in supported }
 
     private data class Edit(val start: Int, val end: Int, val value: String)
     private class Refusal : IllegalArgumentException()
