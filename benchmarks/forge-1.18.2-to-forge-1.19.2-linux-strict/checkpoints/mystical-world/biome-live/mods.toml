@@ -1,0 +1,8 @@
+modLoader="javafml"
+loaderVersion="[43,)"
+license="MIT"
+[[mods]]
+modId="nativebiomeprobe"
+version="1.0.0"
+displayName="Native Biome Registration Probe"
+description="Temporary scoped diagnostic only"

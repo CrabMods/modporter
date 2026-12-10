@@ -1,0 +1,11 @@
+# Native Forge biome registration scope only
+
+Source-only: these are original, synthetic benchmark sources under MIT; no stock Forge/Mojang classes, upstream artwork, or binaries. Existing `biome-native` notes hold the exact BiomeEligibility, CompatibleFeatureModifier and NativeSelectionSmoke sources (not the later instrumented variant). Compile these three and ForgeBiomeRegistrationProbe with genuine Forge 1.19.2-43.5.0 officially mapped JDK 17 SDK; use official ForgeAutoRenamingTool 2.0.4 and the inverted target mappings for SRG; place the supplied mods.toml in META-INF. Remap an authored fixture only. Use a fresh isolated loopback Forge43.5.0 dedicated test per operator authorization.
+
+Positive native launch emitted NATIVE_BIOME_FIXTURE_ACTIVE: one real Forge codec registration, no unintended alias, two independent biome namespaces. Forge then reported a flat-generator configuration without required layers and exited on signal 9 before Ready. Do not count server Ready, worldgeneration parity, save/reopen, or full mod level. Raw output SHA-256 5f3640f94ec4006e9f2a62ef2977ed2cdeeeaf705ac7ddcab2412cd8e12aa709. Exact positive source SHA-256 26b65505d1398a9fee97dc5fe69ac13abf89893382c5e5155d7f24d3d61df2e5; metadata SHA-256 e7dfb9cc7c83a5d192247b7793d8d171c4862db8ab327043d63808ef273f4535. Exact native positive SRG fixture SHA-256 9712a9bcc1779bc207cf5a9094d5a7f8179e6fb44efa4f4896cbbdc987e7ea9e. Class SHA-256 values:
+- portable/fixture/BiomeEligibility.class: aafc9e9390a0007e77f15a5b2403b25e7ad7096643931a1c17a00cfb044bb088
+- portable/fixture/CompatibleFeatureModifier.class: ac6e11999f6db78ef2a912446956db978874a976599b9edc9346b037edc077bb
+- portable/fixture/ForgeBiomeRegistrationProbe.class: df062fe2db2c3e4063a0ab433b67e8e8ce93d58671bfaed62df37aeb5eecb3d2
+- portable/fixture/NativeSelectionSmoke.class: bb8ccade6be39b56a6a0e2628f877ac34bc1c002310133d546be503352ee6edf
+
+Independent LegacyConfigPolicy and LegacyConfigPolicySmoke scopes verify the historical enabled/type/denial, empty-list and realm rules in actual JDK 17, not in native biome loads. 16,384 feature and 12,288 spawn cases, plus parsing probes. Raw SHA-256 65f38fd4c5a4b7c91349f23e26ca036f062c46a1bf8700a97c9f33c291f889d3. Sources SHA-256 2041f3dda1440005e7752c3382401daf543df5068cae4e170538921556f4812c and 89b6c046db8569e02ee89b0094dcda287335ab0c7848d3ca43489a630ffe0813.
