@@ -155,6 +155,46 @@ def properties(tree):
     return result
 
 
+def loader_release_parts(literal):
+    """Fabric's common numeric release subset: missing components mean zero."""
+    if not isinstance(literal, str) or len(literal) > 43 or not PIN.fullmatch(literal):
+        return None
+    pieces = literal.split(".")
+    if any(len(piece) > 10 for piece in pieces):
+        return None
+    parts = tuple(int(piece) for piece in pieces)
+    if any(part > 2_147_483_647 for part in parts):
+        return None
+    return parts + (0,) * (4 - len(parts))
+
+
+def game_exact_prefix(predicate, game):
+    # Fabric treats a bare version and =version as the same exact predicate.
+    # Admit only the selected coordinate, not author ranges, other releases,
+    # or normalized aliases (including trailing zeros).
+    if predicate == game:
+        return ""
+    if predicate == "=" + game:
+        return "="
+    return None
+
+
+def loader_manifest_report(props, depends):
+    build = props.get("loader_version")
+    predicate = depends.get("fabricloader")
+    lower = predicate[2:] if isinstance(predicate, str) and predicate.startswith(">=") else None
+    build_parts, lower_parts = loader_release_parts(build), loader_release_parts(lower)
+    if build_parts is None or lower_parts is None:
+        assessment = "UNREVIEWED"
+    elif build_parts < lower_parts:
+        assessment = "SOURCE_PIN_BELOW_AUTHORED_MINIMUM"
+    elif build != lower:
+        assessment = "SEPARATE_AUTHORED_MINIMUM_REQUIRES_TARGET_REVIEW"
+    else:
+        assessment = "MATCHING_REVIEWED_SOURCE_SHAPE"
+    return {"build_pin": build, "authored_predicate": predicate, "source_assessment": assessment}
+
+
 def inspect(tree):
     """Build/resource shape discovery; never executes the source project's build."""
     props = properties(tree)
@@ -205,6 +245,7 @@ def inspect(tree):
         "loom_plugin": plugin,
         "entrypoint_kinds": integrations,
         "dependencies": sorted(dependencies),
+        "loader_requirement": loader_manifest_report(props, dependencies),
         "mixin_declarations": doc.get("mixins", []),
         "has_access_widener": "accessWidener" in doc or "classTweaker" in doc,
         "java_sources": sorted(p for p in tree if p.endswith(".java")),
@@ -632,6 +673,23 @@ def blockers(tree, facts):
         check_authored_breaks(facts, facts["metadata"])
     except Refused as err:
         reasons.append(str(err))
+    # Authors may compile on a newer Loader than
+    # their own published compatibility floor. Do not treat that distinction
+    # as a proven runtime guarantee, or silently replace the authored value.
+    if facts["loader_requirement"]["source_assessment"] != "MATCHING_REVIEWED_SOURCE_SHAPE":
+        reasons.append({
+            "UNREVIEWED": "Fabric Loader build pin and authored minimum need a single reviewed numeric >= requirement",
+            "SOURCE_PIN_BELOW_AUTHORED_MINIMUM": "source Fabric Loader build pin is below the authored minimum",
+            "SEPARATE_AUTHORED_MINIMUM_REQUIRES_TARGET_REVIEW": "independent authored Fabric Loader minimum needs target compatibility review",
+        }[facts["loader_requirement"]["source_assessment"]])
+    descriptor = facts["metadata"]
+    platform_depends = json_object(tree[descriptor].contents, descriptor).get("depends", {})
+    source = facts["minecraft"]
+    if game_exact_prefix(platform_depends.get("minecraft"), source) is None:
+        reasons.append(f"source manifest needs explicit reviewed minecraft dependency {source!r} or {'=' + source!r}")
+    java_requirement = ">=" + str(JAVA[source])
+    if platform_depends.get("java") != java_requirement:
+        reasons.append(f"source manifest needs explicit reviewed java dependency {java_requirement!r}")
     if metadata_build_policy(layout, facts["minecraft"]) is None:
         reasons.append("unreviewed Gradle build shape")
     if SETTINGS not in tree or shape(decode(tree, SETTINGS)) != shape(settings_template(facts["mod"])):
@@ -647,6 +705,10 @@ def prepare(tree, target: str, lock_raw: bytes):
     reasons = blockers(tree, facts)
     require(not reasons, "; ".join(reasons))
     lock = targets[target]
+    exact_target_loader = loader_release_parts(lock["loader"])
+    author_loader = loader_release_parts(facts["loader_requirement"]["authored_predicate"][2:])
+    require(exact_target_loader is not None, f"{target}: target Loader is outside the reviewed numeric release subset")
+    require(exact_target_loader >= author_loader, f"{target}: target Loader is below the authored minimum")
     previous = None
     if source == "1.21.1":
         require(RECEIPT in tree, "second hop requires an actual first-hop Fabric output")
@@ -688,8 +750,11 @@ def prepare(tree, target: str, lock_raw: bytes):
     require(environment != "client" or "server" not in facts["entrypoint_kinds"],
             "dedicated-server entrypoint cannot be declared by a client-only mod")
     depends = doc.get("depends")
-    expected_depends = {"minecraft": source, "fabricloader": ">=" + raw_prop["loader_version"], "java": ">=" + str(JAVA[source])}
-    require(depends == expected_depends, "source manifest dependencies need exact version and matching Java/loader")
+    prefix = game_exact_prefix(depends.get("minecraft"), source)
+    expected_depends = {"minecraft": (prefix or "") + source, "fabricloader": ">=" + raw_prop["loader_version"],
+                        "java": ">=" + str(JAVA[source])}
+    require(prefix is not None and depends == expected_depends,
+            "source manifest dependencies need exact version and matching Java/loader")
     ep = doc.get("entrypoints")
     require(isinstance(ep, dict) and ep and set(ep) <= set(ENTRYPOINT_API),
             "expected literal supported Fabric Loader entrypoints")
@@ -747,7 +812,7 @@ public final class {owner} implements {api} {{
             props_text, n = re.subn(rf"(?m)^([ \t]*{re.escape(k)}[ \t]*=[ \t]*)[^\s]+(?=[ \t]*\r?$)",
                                     lambda m: m[1] + v, props_text)
             require(n == 1, f"cannot rewrite {k} exactly once")
-    doc["depends"] = {"minecraft": target, "fabricloader": ">=" + lock["loader"], "java": ">=" + str(JAVA[target])}
+    doc["depends"] = {"minecraft": prefix + target, "fabricloader": ">=" + lock["loader"], "java": ">=" + str(JAVA[target])}
     wrapper = decode(tree, WRAPPER)
     supported_wrapper = {"distributionBase", "distributionPath", "distributionUrl", "networkTimeout",
                          "validateDistributionUrl", "zipStoreBase", "zipStorePath", "distributionSha256Sum"}

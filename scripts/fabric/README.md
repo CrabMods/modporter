@@ -142,3 +142,17 @@ negative dependency, not a `conflicts` warning or a new dependency
 installation. Other operator shapes, platform/self bounds and other
 dependency kinds remain outside this rule. Source migration does not
 decide which mods are installed or run Loader's dependency resolver.
+
+The read-only source report separates the Gradle Loader build pin from the
+author's Fabric Loader runtime predicate. The minimal automatic route still
+requires the existing matching source contract. A wider author-declared
+runtime range needs separate target compatibility evidence; the route does
+not infer that broader support or narrow it to the value it builds with.
+For already supported inputs, an exact target SDK pin below the authored
+minimum now refuses rather than writing a weaker runtime constraint.
+
+For the exact Minecraft dependency, a bare source coordinate and the
+same coordinate prefixed by `=` have the same Loader meaning. The route
+preserves the author's spelling style on both hops. Missing constraints,
+version ranges, prereleases, suffixed declarations, and alternate
+coordinates are not admitted by this exact-route rule.
