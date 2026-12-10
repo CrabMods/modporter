@@ -138,9 +138,11 @@ Public candidate repositories are published only when a mod's complete license
 
 ## Architecture & Building from Source
 
+The [backend directories](backends) are named for the full source-to-target route.
+
 - **Versioned route engine**: `inspect`, `routes`, `plan`, and `port` bind each
   run to explicit source/target platform profiles ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
-- **Frontend isolation**: `backends/neoforge-26.1.2` compiles independently
+- **Frontend isolation**: `backends/neoforge-1.21.1-to-neoforge-26.1.2` compiles independently
   with relocated `JavaParser 3.28.2`, Javassist, and Guava so legacy Java 21
   parsing remains isolated.
 - **Owner-resolved AST rules**: Transformations resolve receiver/owner types

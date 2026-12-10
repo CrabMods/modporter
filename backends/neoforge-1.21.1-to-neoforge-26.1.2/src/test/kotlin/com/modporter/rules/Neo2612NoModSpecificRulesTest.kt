@@ -31,7 +31,7 @@ class Neo2612NoModSpecificRulesTest {
 
     private fun backendRoot(): Path {
         val cwd = Path.of("").toAbsolutePath().normalize()
-        val candidate = cwd.resolve("backends/neoforge-26.1.2")
+        val candidate = cwd.resolve("backends/neoforge-1.21.1-to-neoforge-26.1.2")
         return if (Files.isDirectory(candidate)) candidate else cwd
     }
 

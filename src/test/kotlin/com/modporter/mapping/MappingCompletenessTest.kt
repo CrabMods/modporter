@@ -18,6 +18,11 @@ import kotlin.test.assertTrue
  */
 class MappingCompletenessTest {
 
+    private fun mainKotlinSourceRoots(projectRoot: Path): List<Path> = listOf(
+        projectRoot.resolve("src/main/kotlin"),
+        projectRoot.resolve("$FORGE_ROUTE_MAIN/kotlin")
+    )
+
     @Test
     fun `all text replacements have unique IDs`() {
         val db = MappingDatabase.loadDefault()
@@ -98,7 +103,7 @@ class MappingCompletenessTest {
     fun `auto pipeline detection does not fall back to registered defaults`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val registrySource = projectRoot
-            .resolve("src/main/kotlin/com/modporter/registry/PipelineRegistry.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/registry/PipelineRegistry.kt")
             .readText()
         val cliSource = projectRoot
             .resolve("src/main/kotlin/com/modporter/cli/Main.kt")
@@ -374,12 +379,11 @@ class MappingCompletenessTest {
     @Test
     fun `default production migration code has no mod specific rule remnants`() {
         val projectRoot = Path.of("").toAbsolutePath()
-        val scannedRoots = listOf(
-            projectRoot.resolve("src/main/kotlin"),
-            projectRoot.resolve("src/main/resources/mappings/forge2neo")
+        val scannedRoots = mainKotlinSourceRoots(projectRoot) + listOf(
+            projectRoot.resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo")
         )
         val excludedFiles = setOf(
-            "src/main/resources/mappings/forge2neo/neoforge-deps.json"
+            "$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/neoforge-deps.json"
         )
         val forbidden = listOf(
             "twilightforest",
@@ -462,7 +466,7 @@ class MappingCompletenessTest {
     @Test
     fun `third party API migration markers are declared API surfaces`() {
         val projectRoot = Path.of("").toAbsolutePath()
-        val apiSurfaceFile = projectRoot.resolve("src/main/resources/mappings/forge2neo/api-surfaces.json")
+        val apiSurfaceFile = projectRoot.resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/api-surfaces.json")
         data class ApiSurface(
             val id: String,
             val markers: List<String>,
@@ -481,7 +485,8 @@ class MappingCompletenessTest {
                 id = id,
                 markers = markers,
                 ruleIdPrefixes = json["ruleIdPrefixes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
-                allowedFiles = json["allowedFiles"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty()
+                allowedFiles = json["allowedFiles"]?.jsonArray
+                    ?.map { "$FORGE_ROUTE_ROOT/${it.jsonPrimitive.content}" }?.toSet().orEmpty()
             )
         }
         val malformed = surfaces
@@ -490,13 +495,12 @@ class MappingCompletenessTest {
 
         assertTrue(malformed.isEmpty(), "API surfaces must have ids, markers, and allowed files: $malformed")
 
-        val scannedRoots = listOf(
-            projectRoot.resolve("src/main/kotlin"),
-            projectRoot.resolve("src/main/resources/mappings/forge2neo")
+        val scannedRoots = mainKotlinSourceRoots(projectRoot) + listOf(
+            projectRoot.resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo")
         )
         val excludedFiles = setOf(
-            "src/main/resources/mappings/forge2neo/api-surfaces.json",
-            "src/main/resources/mappings/forge2neo/neoforge-deps.json"
+            "$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/api-surfaces.json",
+            "$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/neoforge-deps.json"
         )
         val declaredThirdPartyRoots = surfaces
             .flatMap { it.markers }
@@ -629,7 +633,7 @@ class MappingCompletenessTest {
         val projectRoot = Path.of("").toAbsolutePath()
         val structuralSource = StructuralRuleSources.text
         val resourceSource = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
 
         fun functionBody(source: String, startMarker: String, endMarker: String): String {
@@ -893,7 +897,7 @@ class MappingCompletenessTest {
     @Test
     fun `production kotlin sources do not contain TODO placeholder or reflection fallback debt`() {
         val projectRoot = Path.of("").toAbsolutePath()
-        val allowedReflectionMigrator = "src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt"
+        val allowedReflectionMigrator = "$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt"
         val forbidden = listOf(
             "TODO" to Regex("""\bTODO\b"""),
             "FIXME" to Regex("""\bFIXME\b"""),
@@ -906,7 +910,7 @@ class MappingCompletenessTest {
         )
         val admittedLegacyPreimages = mapOf<String, Pair<String, Regex>>(
         )
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -948,7 +952,7 @@ class MappingCompletenessTest {
     fun `old dependency wrapper normalization is coordinate agnostic`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun normalizeOldDependencyWrappers")
         assertTrue(start >= 0, "normalizeOldDependencyWrappers is missing")
@@ -984,7 +988,7 @@ class MappingCompletenessTest {
     fun `legacy tree grower migration preserves subclass override logic`() {
         val source = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val forbidden = listOf(
             "dead helper source generator" to "legacyTreeGrowerHelperSource",
@@ -1015,7 +1019,7 @@ class MappingCompletenessTest {
             "split TODO regex bypass" to "T(?:ODO)"
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -1301,7 +1305,7 @@ class MappingCompletenessTest {
     fun `particle options codec migration uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateParticleOptionsCodecs")
         assertTrue(start >= 0, "migrateParticleOptionsCodecs is missing")
@@ -1339,7 +1343,7 @@ class MappingCompletenessTest {
     fun `particle deserializer class removal uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun removeParticleDeserializerClass")
         assertTrue(start >= 0, "removeParticleDeserializerClass is missing")
@@ -1370,7 +1374,7 @@ class MappingCompletenessTest {
     fun `particle type registration migration rewrites executable source only`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateParticleTypeRegistrations")
         assertTrue(start >= 0, "migrateParticleTypeRegistrations is missing")
@@ -1405,7 +1409,7 @@ class MappingCompletenessTest {
     fun `particle network codec migration uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateParticleNetworkCodecs")
         assertTrue(start >= 0, "migrateParticleNetworkCodecs is missing")
@@ -1444,7 +1448,7 @@ class MappingCompletenessTest {
     fun `jade tooltip element helper migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateJadeTooltipElementHelper")
         assertTrue(start >= 0, "migrateJadeTooltipElementHelper is missing")
@@ -1480,7 +1484,7 @@ class MappingCompletenessTest {
     fun `network hooks open screen migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val cleanupStart = textPass.indexOf("private fun cleanupImports")
         assertTrue(cleanupStart >= 0, "cleanupImports is missing")
@@ -1540,7 +1544,7 @@ class MappingCompletenessTest {
     fun `client only build detection ignores comments and strings`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
 
         fun functionBody(startMarker: String, endMarker: String): String {
@@ -1593,7 +1597,7 @@ class MappingCompletenessTest {
     fun `entity visibility reflection migration uses executable method evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateEntityVisibilityReflectionHooks")
         assertTrue(start >= 0, "migrateEntityVisibilityReflectionHooks is missing")
@@ -1647,7 +1651,7 @@ class MappingCompletenessTest {
     fun `restore non itemstack getTag migration uses executable type evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun restoreNonItemStackGetTagCalls")
         assertTrue(start >= 0, "restoreNonItemStackGetTagCalls is missing")
@@ -1699,7 +1703,7 @@ class MappingCompletenessTest {
     fun `modify baking result model resource migration uses executable lambda evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateModifyBakingResultModelLocations")
         assertTrue(start >= 0, "migrateModifyBakingResultModelLocations is missing")
@@ -1745,7 +1749,7 @@ class MappingCompletenessTest {
     fun `client color handler mixin retarget uses executable import evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateClientEventPackageTargets")
         assertTrue(start >= 0, "migrateClientEventPackageTargets is missing")
@@ -1789,7 +1793,7 @@ class MappingCompletenessTest {
     fun `split tick phase cleanup uses executable phase evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun cleanupSplitTickPhaseChecks")
         assertTrue(start >= 0, "cleanupSplitTickPhaseChecks is missing")
@@ -1831,7 +1835,7 @@ class MappingCompletenessTest {
     fun `noParticlesOnBreak block property migration uses executable call evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateBlockPropertiesNoParticlesOnBreak")
         assertTrue(start >= 0, "migrateBlockPropertiesNoParticlesOnBreak is missing")
@@ -1870,7 +1874,7 @@ class MappingCompletenessTest {
     fun `creative selected tab reflection migration uses method local evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateCreativeModeInventorySelectedTabReflection")
         assertTrue(start >= 0, "migrateCreativeModeInventorySelectedTabReflection is missing")
@@ -1904,7 +1908,7 @@ class MappingCompletenessTest {
     fun `add layers renderer reflection migration uses method local evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateEntityRenderersAddLayersReflection")
         assertTrue(start >= 0, "migrateEntityRenderersAddLayersReflection is missing")
@@ -1938,7 +1942,7 @@ class MappingCompletenessTest {
     fun `obfuscation method handle migration binds source declared fields`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateObfuscationReflectionMethodHandles")
         assertTrue(start >= 0, "migrateObfuscationReflectionMethodHandles is missing")
@@ -1974,7 +1978,7 @@ class MappingCompletenessTest {
     fun `class for name isInstance migration uses try local executable evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun rewriteClassForNameIsInstanceChecks")
         assertTrue(start >= 0, "rewriteClassForNameIsInstanceChecks is missing")
@@ -2009,7 +2013,7 @@ class MappingCompletenessTest {
     fun `season helper reflection migration uses masked method local evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun rewriteSeasonStateReflectionWithoutReflection")
         assertTrue(start >= 0, "rewriteSeasonStateReflectionWithoutReflection is missing")
@@ -2052,7 +2056,7 @@ class MappingCompletenessTest {
     fun `redundant class for name removal uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun removeRedundantClassForNameOnClassObjects")
         assertTrue(start >= 0, "removeRedundantClassForNameOnClassObjects is missing")
@@ -2085,7 +2089,7 @@ class MappingCompletenessTest {
     fun `class for name presence migration uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun rewriteClassForNamePresenceChecksWithoutReflection")
         assertTrue(start >= 0, "rewriteClassForNamePresenceChecksWithoutReflection is missing")
@@ -2120,7 +2124,7 @@ class MappingCompletenessTest {
     fun `class for name enum valueOf migration uses executable try evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun rewriteClassForNameEnumValueOf")
         assertTrue(start >= 0, "rewriteClassForNameEnumValueOf is missing")
@@ -2155,7 +2159,7 @@ class MappingCompletenessTest {
     fun `string API verification migration uses executable method body evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun rewriteStringApiVerificationWithoutReflection")
         assertTrue(start >= 0, "rewriteStringApiVerificationWithoutReflection is missing")
@@ -2191,7 +2195,7 @@ class MappingCompletenessTest {
     fun `reflected optional dependency scan ignores comments and literals`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun reflectedBinaryClassNames")
         assertTrue(start >= 0, "reflectedBinaryClassNames is missing")
@@ -2224,8 +2228,8 @@ class MappingCompletenessTest {
     fun `java comment and literal masks handle text blocks`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val maskImplementations = listOf(
-            "BuildSystemPass" to projectRoot.resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt").readText(),
-            "ResourceMigrator" to projectRoot.resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt").readText(),
+            "BuildSystemPass" to projectRoot.resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt").readText(),
+            "ResourceMigrator" to projectRoot.resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt").readText(),
             "StructuralRefactorPass" to StructuralRuleSources.text
         )
 
@@ -2537,12 +2541,12 @@ class MappingCompletenessTest {
         val projectRoot = Path.of("").toAbsolutePath()
         val matchers = listOf(
             "TextReplacementPass" to Triple(
-                projectRoot.resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt"),
+                projectRoot.resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt"),
                 "private fun findMatchingBrace",
                 "private data class ParticleField"
             ),
             "ResourceMigrator" to Triple(
-                projectRoot.resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt"),
+                projectRoot.resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt"),
                 "private fun findMatchingJavaBrace",
                 "private fun migrateRecipeResultEntries"
             )
@@ -2572,7 +2576,7 @@ class MappingCompletenessTest {
     fun `build system delimiter scanners ignore comments and literals`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
 
         val closingStart = source.indexOf("fun findClosing")
@@ -2621,7 +2625,7 @@ class MappingCompletenessTest {
     fun `mods toml dependency migrations are bounded to dependency tables`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
 
         fun bodyBetween(startMarker: String, endMarker: String): String {
@@ -2669,7 +2673,7 @@ class MappingCompletenessTest {
     fun `resource missing item model collection uses executable registration evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = source.indexOf("private fun detectRegisteredItems")
         assertTrue(start >= 0, "detectRegisteredItems is missing")
@@ -2705,7 +2709,7 @@ class MappingCompletenessTest {
     fun `forbidden reflection detection ignores comments and literals`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun detectForbiddenReflection")
         assertTrue(start >= 0, "detectForbiddenReflection is missing")
@@ -2736,7 +2740,7 @@ class MappingCompletenessTest {
     fun `required access transformer collection uses typed source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun collectRequiredAccessTransformerEntries")
         assertTrue(start >= 0, "collectRequiredAccessTransformerEntries is missing")
@@ -2785,7 +2789,7 @@ class MappingCompletenessTest {
     fun `structure pool reflection to access transformer migration uses executable rewrite evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
 
         fun functionBody(name: String): String {
@@ -2848,7 +2852,7 @@ class MappingCompletenessTest {
     fun `pending block entity reflection to access transformer migration uses executable method evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migratePendingBlockEntityReflectionFields")
         assertTrue(start >= 0, "migratePendingBlockEntityReflectionFields is missing")
@@ -2897,7 +2901,7 @@ class MappingCompletenessTest {
     fun `access transformer migration does not derive members from comments`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateAccessTransformerLine")
         assertTrue(start >= 0, "migrateAccessTransformerLine is missing")
@@ -3048,7 +3052,7 @@ class MappingCompletenessTest {
             "registryAccess elvis fallback" to Regex("\\?:\\s*\"[^\"\\r\\n]*registryAccess\\(\\)\"")
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -3075,7 +3079,7 @@ class MappingCompletenessTest {
             "capability level inference helper" to Regex("""inferLevelVariableForCapability""")
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -3127,7 +3131,7 @@ class MappingCompletenessTest {
 
     @Test
     fun `mmlib recipe base relocation does not infer target package from package suffixes`() {
-        val source = Path.of("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+        val source = Path.of("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .toAbsolutePath()
             .readText()
         val start = source.indexOf("private fun detectLocalRecipeBasePackage")
@@ -3461,7 +3465,7 @@ class MappingCompletenessTest {
     fun `loot condition codec migrations do not synthesize member names from json keys`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun inferLootConditionCodecField")
         assertTrue(start >= 0, "inferLootConditionCodecField is missing")
@@ -3488,7 +3492,7 @@ class MappingCompletenessTest {
     fun `loot type registry codec migrations require proven codec owners`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateLootTypeRegistryCodecConstructors")
         assertTrue(start >= 0, "migrateLootTypeRegistryCodecConstructors is missing")
@@ -3523,7 +3527,7 @@ class MappingCompletenessTest {
     fun `loot codec migrations use executable structure and comment masked serializers`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateLootSerializerCodecs")
         assertTrue(start >= 0, "migrateLootSerializerCodecs is missing")
@@ -3564,7 +3568,7 @@ class MappingCompletenessTest {
     fun `condition serializer codec migrations use executable structure`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun javaTopLevelTypeName")
         assertTrue(start >= 0, "javaTopLevelTypeName is missing")
@@ -3610,7 +3614,7 @@ class MappingCompletenessTest {
     fun `removed tag manager migration uses executable source evidence and preserves unsupported shapes`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateRemovedTagManagerAccess")
         assertTrue(start >= 0, "migrateRemovedTagManagerAccess is missing")
@@ -3653,7 +3657,7 @@ class MappingCompletenessTest {
     fun `java method helpers use executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun legacyMethodBodySpan")
         assertTrue(start >= 0, "legacyMethodBodySpan is missing")
@@ -3690,7 +3694,7 @@ class MappingCompletenessTest {
     fun `loot conditional function codec migrations do not synthesize member names`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun inferLootConditionalFunctionCodecField")
         assertTrue(start >= 0, "inferLootConditionalFunctionCodecField is missing")
@@ -3716,7 +3720,7 @@ class MappingCompletenessTest {
     fun `loot entity and int function codec migrations do not use local variable member fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun inferEntityTypeAndIntLootFunctionCodecField")
         assertTrue(start >= 0, "inferEntityTypeAndIntLootFunctionCodecField is missing")
@@ -3744,7 +3748,7 @@ class MappingCompletenessTest {
             "eventBus elvis fallback" to "?: \"eventBus\""
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -5652,7 +5656,7 @@ class MappingCompletenessTest {
             "literal minecraft mod id elvis fallback" to "?: $quotedMinecraftStringLiteral"
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -5687,7 +5691,7 @@ class MappingCompletenessTest {
             "legacy first metadata mod id reader" to "private fun readFirstModId"
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -5715,7 +5719,7 @@ class MappingCompletenessTest {
             "generated fuel fallback asset name" to "nitrogen_fuel_fuel"
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -6442,7 +6446,7 @@ class MappingCompletenessTest {
     fun `text replacements must not inject holder lookup provider fallbacks`() {
         val mappings = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/resources/mappings/forge2neo/text-replacements.json")
+            .resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/text-replacements.json")
             .readText()
         val offenders = listOf(
             "RegistryAccess.EMPTY" to Regex(""""replacement"\s*:\s*"[^"]*RegistryAccess\.EMPTY""").containsMatchIn(mappings),
@@ -8266,10 +8270,10 @@ class MappingCompletenessTest {
     fun `model render packed color text migration is not a raw json replacement`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val replacements = projectRoot
-            .resolve("src/main/resources/mappings/forge2neo/text-replacements.json")
+            .resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/text-replacements.json")
             .readText()
         val textPass = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateModelRenderPackedColorText")
         assertTrue(start >= 0, "migrateModelRenderPackedColorText is missing")
@@ -8308,7 +8312,7 @@ class MappingCompletenessTest {
     fun `inventory recipe holder interface migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateInventoryRecipeHolderInterface")
         assertTrue(start >= 0, "migrateInventoryRecipeHolderInterface is missing")
@@ -8343,7 +8347,7 @@ class MappingCompletenessTest {
     fun `registry object wildcard holder migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateRemainingRegistryObjectWildcardHolders")
         assertTrue(start >= 0, "migrateRemainingRegistryObjectWildcardHolders is missing")
@@ -8375,7 +8379,7 @@ class MappingCompletenessTest {
     fun `partial nbt ingredient migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migratePartialNbtIngredients")
         assertTrue(start >= 0, "migratePartialNbtIngredients is missing")
@@ -8409,7 +8413,7 @@ class MappingCompletenessTest {
     fun `single item recipe result migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateSingleItemRecipeBuilderResults")
         assertTrue(start >= 0, "migrateSingleItemRecipeBuilderResults is missing")
@@ -8446,7 +8450,7 @@ class MappingCompletenessTest {
     fun `dyeable leather external color migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val collectStart = textPass.indexOf("private fun collectLegacyDyeableLeatherItemClasses")
         assertTrue(collectStart >= 0, "collectLegacyDyeableLeatherItemClasses is missing")
@@ -8519,7 +8523,7 @@ class MappingCompletenessTest {
     fun `legacy enchantment category runtime migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateEnchantmentCategoryRuntimeChecks")
         assertTrue(start >= 0, "migrateEnchantmentCategoryRuntimeChecks is missing")
@@ -8584,7 +8588,7 @@ class MappingCompletenessTest {
     fun `resource mod id detection does not infer constant owners from file names`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun detectJavaModIds")
         assertTrue(start >= 0, "detectJavaModIds is missing")
@@ -8630,7 +8634,7 @@ class MappingCompletenessTest {
     fun `custom enchantment key detection uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun migrateCustomEnchantmentData")
         assertTrue(start >= 0, "migrateCustomEnchantmentData is missing")
@@ -8666,7 +8670,7 @@ class MappingCompletenessTest {
     fun `custom recipe codec hint collection uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
 
         fun functionBody(name: String): String {
@@ -8739,7 +8743,7 @@ class MappingCompletenessTest {
             "metadata mod id project directory fallback" to Regex("""projectMetadataModId\(projectDir\)[\s\S]{0,180}projectDir\.fileName\.toString\(\)""")
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -8766,7 +8770,7 @@ class MappingCompletenessTest {
             "package tail mod id fallback" to Regex("""packageName\.substringAfterLast\('\.'\)""")
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -8790,7 +8794,7 @@ class MappingCompletenessTest {
     fun `resource string constant resolution does not use qualified tail fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun resolveJavaStringExpression")
         assertTrue(start >= 0, "resolveJavaStringExpression is missing")
@@ -8814,7 +8818,7 @@ class MappingCompletenessTest {
     fun `resource string constant collection uses executable declarations`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun collectJavaStringConstants")
         assertTrue(start >= 0, "collectJavaStringConstants is missing")
@@ -8853,7 +8857,7 @@ class MappingCompletenessTest {
     fun `code awarded advancement detection does not infer constant owners from file names`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun detectCodeAwardedAdvancements")
         assertTrue(start >= 0, "detectCodeAwardedAdvancements is missing")
@@ -8882,10 +8886,10 @@ class MappingCompletenessTest {
         val projectRoot = Path.of("").toAbsolutePath()
         val sources = listOf(
             "ResourceMigrator" to projectRoot
-                .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+                .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
                 .readText(),
             "TextReplacementPass" to projectRoot
-                .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+                .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
                 .readText()
         )
 
@@ -8939,7 +8943,7 @@ class MappingCompletenessTest {
     fun `production java declaration scans do not use ambiguous modifier whitespace regex`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val forbidden = Regex("""\(\?:public\|protected\|private\|abstract\|final(?:\|static)?\|\\s\)\*""")
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) }
                 .filter { it.extension == "kt" }
@@ -8960,7 +8964,7 @@ class MappingCompletenessTest {
     fun `resource java type resolution does not use global simple name fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun resolveSimpleJavaType")
         assertTrue(start >= 0, "resolveSimpleJavaType is missing")
@@ -8994,7 +8998,7 @@ class MappingCompletenessTest {
     fun `code awarded advancement detection uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun detectCodeAwardedAdvancements")
         assertTrue(start >= 0, "detectCodeAwardedAdvancements is missing")
@@ -9037,7 +9041,7 @@ class MappingCompletenessTest {
             "constant qualified tail fallback" to Regex("""constants\[[^\]\r\n]*substringAfterLast\('\.'\)[^\]\r\n]*]""")
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -9147,7 +9151,7 @@ class MappingCompletenessTest {
     fun `custom enchantment data migrations do not resolve references by qualified tail fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val forbidden = listOf(
             "category qualified tail fallback" to Regex("""categories\[[^\]\r\n]*substringAfterLast\('\.'\)[^\]\r\n]*]"""),
@@ -9169,7 +9173,7 @@ class MappingCompletenessTest {
     fun `custom enchantment data migrations do not use global simple reference fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private data class LegacyReferenceIndex")
         assertTrue(start >= 0, "LegacyReferenceIndex is missing")
@@ -9205,7 +9209,7 @@ class MappingCompletenessTest {
     fun `custom enchantment class sources do not use global simple name fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun resolveLegacyClassReference")
         assertTrue(start >= 0, "resolveLegacyClassReference is missing")
@@ -9239,7 +9243,7 @@ class MappingCompletenessTest {
     fun `custom enchantment Java source evidence uses executable source`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
 
         fun functionBody(name: String): String {
@@ -9350,7 +9354,7 @@ class MappingCompletenessTest {
     fun `custom enchantment data migrations do not infer declaration owners from java file names`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun detectLegacyJavaModIds")
         assertTrue(start >= 0, "detectLegacyJavaModIds is missing")
@@ -9378,7 +9382,7 @@ class MappingCompletenessTest {
     fun `custom enchantment class derivation uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
 
         fun functionBody(name: String): String {
@@ -9453,7 +9457,7 @@ class MappingCompletenessTest {
     fun `custom enchantment effect derivation uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
 
         fun functionBody(name: String): String {
@@ -9999,7 +10003,7 @@ class MappingCompletenessTest {
     fun `title screen update indicator cleanup uses executable class declarations`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun removeUnusedTitleScreenUpdateIndicatorClasses")
         assertTrue(start >= 0, "removeUnusedTitleScreenUpdateIndicatorClasses is missing")
@@ -10947,7 +10951,7 @@ class MappingCompletenessTest {
     fun `build mod id helpers do not scan arbitrary constant references`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val helpers = listOf(
             "inferModIdExpression",
@@ -11009,7 +11013,7 @@ class MappingCompletenessTest {
     fun `custom stat migration does not infer owner or namespace from first matches`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateCustomStatRegistration")
         assertTrue(start >= 0, "migrateCustomStatRegistration is missing")
@@ -11044,7 +11048,7 @@ class MappingCompletenessTest {
     fun `build mod id helpers use executable Java evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
 
         fun functionBody(name: String): String {
@@ -11183,7 +11187,7 @@ class MappingCompletenessTest {
     fun `tier incorrect tag resources require source namespace evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val migrationStart = source.indexOf("private fun migrateTierSortingRegistryCall")
         assertTrue(migrationStart >= 0, "migrateTierSortingRegistryCall is missing")
@@ -11228,7 +11232,7 @@ class MappingCompletenessTest {
     fun `tier sorting registry migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val tierStart = textPass.indexOf("private fun migrateTierSortingRegistryTiers")
         assertTrue(tierStart >= 0, "migrateTierSortingRegistryTiers is missing")
@@ -11279,11 +11283,10 @@ class MappingCompletenessTest {
     @Test
     fun `default migration surfaces do not retreat to manual handling`() {
         val projectRoot = Path.of("").toAbsolutePath()
-        val scannedRoots = listOf(
+        val scannedRoots = mainKotlinSourceRoots(projectRoot) + listOf(
             projectRoot.resolve("README.md"),
             projectRoot.resolve("docs"),
-            projectRoot.resolve("src/main/kotlin"),
-            projectRoot.resolve("src/main/resources/mappings/forge2neo")
+            projectRoot.resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo")
         )
         val forbidden = listOf(
             "manual" to Regex("""\bmanual\b""", RegexOption.IGNORE_CASE),
@@ -11463,7 +11466,7 @@ class MappingCompletenessTest {
         val projectRoot = Path.of("").toAbsolutePath()
         val structural = StructuralRuleSources.text
         val text = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
 
         fun functionBody(source: String, name: String): String {

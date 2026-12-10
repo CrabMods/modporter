@@ -154,12 +154,12 @@
         val projectRoot = Path.of("").toAbsolutePath()
         val matchers = listOf(
             "TextReplacementPass" to Triple(
-                projectRoot.resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt"),
+                projectRoot.resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt"),
                 "private fun findMatchingBrace",
                 "private data class ParticleField"
             ),
             "ResourceMigrator" to Triple(
-                projectRoot.resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt"),
+                projectRoot.resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt"),
                 "private fun findMatchingJavaBrace",
                 "private fun migrateRecipeResultEntries"
             )
@@ -189,7 +189,7 @@
     fun `build system delimiter scanners ignore comments and literals`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
 
         val closingStart = source.indexOf("fun findClosing")
@@ -238,7 +238,7 @@
     fun `mods toml dependency migrations are bounded to dependency tables`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
 
         fun bodyBetween(startMarker: String, endMarker: String): String {
@@ -286,7 +286,7 @@
     fun `resource missing item model collection uses executable registration evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = source.indexOf("private fun detectRegisteredItems")
         assertTrue(start >= 0, "detectRegisteredItems is missing")
@@ -322,7 +322,7 @@
     fun `forbidden reflection detection ignores comments and literals`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun detectForbiddenReflection")
         assertTrue(start >= 0, "detectForbiddenReflection is missing")
@@ -353,7 +353,7 @@
     fun `required access transformer collection uses typed source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun collectRequiredAccessTransformerEntries")
         assertTrue(start >= 0, "collectRequiredAccessTransformerEntries is missing")
@@ -402,7 +402,7 @@
     fun `structure pool reflection to access transformer migration uses executable rewrite evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
 
         fun functionBody(name: String): String {
@@ -465,7 +465,7 @@
     fun `pending block entity reflection to access transformer migration uses executable method evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migratePendingBlockEntityReflectionFields")
         assertTrue(start >= 0, "migratePendingBlockEntityReflectionFields is missing")
@@ -514,7 +514,7 @@
     fun `access transformer migration does not derive members from comments`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateAccessTransformerLine")
         assertTrue(start >= 0, "migrateAccessTransformerLine is missing")
@@ -665,7 +665,7 @@
             "registryAccess elvis fallback" to Regex("\\?:\\s*\"[^\"\\r\\n]*registryAccess\\(\\)\"")
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -692,7 +692,7 @@
             "capability level inference helper" to Regex("""inferLevelVariableForCapability""")
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -744,7 +744,7 @@
 
     @Test
     fun `mmlib recipe base relocation does not infer target package from package suffixes`() {
-        val source = Path.of("src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
+        val source = Path.of("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt")
             .toAbsolutePath()
             .readText()
         val start = source.indexOf("private fun detectLocalRecipeBasePackage")
@@ -1078,7 +1078,7 @@
     fun `loot condition codec migrations do not synthesize member names from json keys`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun inferLootConditionCodecField")
         assertTrue(start >= 0, "inferLootConditionCodecField is missing")
@@ -1105,7 +1105,7 @@
     fun `loot type registry codec migrations require proven codec owners`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateLootTypeRegistryCodecConstructors")
         assertTrue(start >= 0, "migrateLootTypeRegistryCodecConstructors is missing")
@@ -1140,7 +1140,7 @@
     fun `loot codec migrations use executable structure and comment masked serializers`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun migrateLootSerializerCodecs")
         assertTrue(start >= 0, "migrateLootSerializerCodecs is missing")

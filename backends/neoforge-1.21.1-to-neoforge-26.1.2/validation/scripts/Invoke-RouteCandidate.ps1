@@ -662,7 +662,7 @@ if (-not [string]::IsNullOrEmpty($DatagenBaseline)) {
         Copy-Item -LiteralPath $DatagenBaseline -Destination $baselineCopy
         if ((Get-Sha256 $baselineCopy) -cne $DatagenBaselineSha256) { throw '1.21.1 data run baseline record copy differs' }
         $log = Join-Path $evidenceRoot 'datagen-equivalence.log'
-        $airTemplate = Join-Path (Split-Path -Parent (Split-Path -Parent $Verifier)) 'backends/neoforge-26.1.2/src/main/resources/rules/neoforge1211to2612/LegacyAirLootItem.java.template'
+        $airTemplate = Join-Path (Split-Path -Parent $validationRoot) 'src/main/resources/rules/neoforge1211to2612/LegacyAirLootItem.java.template'
         $trimPatternBindings = Join-Path (Split-Path -Parent $airTemplate) 'vanilla-trim-patterns.json'
         & $python -B -I (Join-Path $PSScriptRoot 'datagen_equivalence.py') --baseline $baselineCopy `
             --candidate (Join-Path $ModuleRoot 'src\generated\resources') --project $ModuleRoot --air-loot-template $airTemplate --trim-pattern-bindings $trimPatternBindings `
