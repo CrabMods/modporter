@@ -31,7 +31,7 @@
       "forge1710-forge189"
     ],
     "validationProfile": "forge-1.8.9-legacy-strict7",
-    "status": "PLANNED",
-    "note": "Legacy Forge is under development; the benchmark suite is not yet strictly verified."
+    "status": "EXPERIMENTAL",
+    "note": "Development support is currently limited to RF Windmills 0.7c. Full strict acceptance is pending."
   }
 ]

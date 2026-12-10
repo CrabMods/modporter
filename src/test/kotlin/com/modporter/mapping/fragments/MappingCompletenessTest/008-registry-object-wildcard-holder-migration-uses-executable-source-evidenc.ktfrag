@@ -3,7 +3,7 @@
     fun `registry object wildcard holder migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateRemainingRegistryObjectWildcardHolders")
         assertTrue(start >= 0, "migrateRemainingRegistryObjectWildcardHolders is missing")
@@ -35,7 +35,7 @@
     fun `partial nbt ingredient migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migratePartialNbtIngredients")
         assertTrue(start >= 0, "migratePartialNbtIngredients is missing")
@@ -69,7 +69,7 @@
     fun `single item recipe result migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateSingleItemRecipeBuilderResults")
         assertTrue(start >= 0, "migrateSingleItemRecipeBuilderResults is missing")
@@ -106,7 +106,7 @@
     fun `dyeable leather external color migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val collectStart = textPass.indexOf("private fun collectLegacyDyeableLeatherItemClasses")
         assertTrue(collectStart >= 0, "collectLegacyDyeableLeatherItemClasses is missing")
@@ -179,7 +179,7 @@
     fun `legacy enchantment category runtime migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateEnchantmentCategoryRuntimeChecks")
         assertTrue(start >= 0, "migrateEnchantmentCategoryRuntimeChecks is missing")
@@ -244,7 +244,7 @@
     fun `resource mod id detection does not infer constant owners from file names`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun detectJavaModIds")
         assertTrue(start >= 0, "detectJavaModIds is missing")
@@ -290,7 +290,7 @@
     fun `custom enchantment key detection uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun migrateCustomEnchantmentData")
         assertTrue(start >= 0, "migrateCustomEnchantmentData is missing")
@@ -326,7 +326,7 @@
     fun `custom recipe codec hint collection uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
 
         fun functionBody(name: String): String {
@@ -399,7 +399,7 @@
             "metadata mod id project directory fallback" to Regex("""projectMetadataModId\(projectDir\)[\s\S]{0,180}projectDir\.fileName\.toString\(\)""")
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -426,7 +426,7 @@
             "package tail mod id fallback" to Regex("""packageName\.substringAfterLast\('\.'\)""")
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -450,7 +450,7 @@
     fun `resource string constant resolution does not use qualified tail fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun resolveJavaStringExpression")
         assertTrue(start >= 0, "resolveJavaStringExpression is missing")
@@ -474,7 +474,7 @@
     fun `resource string constant collection uses executable declarations`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun collectJavaStringConstants")
         assertTrue(start >= 0, "collectJavaStringConstants is missing")
@@ -513,7 +513,7 @@
     fun `code awarded advancement detection does not infer constant owners from file names`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun detectCodeAwardedAdvancements")
         assertTrue(start >= 0, "detectCodeAwardedAdvancements is missing")
@@ -542,10 +542,10 @@
         val projectRoot = Path.of("").toAbsolutePath()
         val sources = listOf(
             "ResourceMigrator" to projectRoot
-                .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+                .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
                 .readText(),
             "TextReplacementPass" to projectRoot
-                .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+                .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
                 .readText()
         )
 
@@ -599,7 +599,7 @@
     fun `production java declaration scans do not use ambiguous modifier whitespace regex`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val forbidden = Regex("""\(\?:public\|protected\|private\|abstract\|final(?:\|static)?\|\\s\)\*""")
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) }
                 .filter { it.extension == "kt" }
@@ -620,7 +620,7 @@
     fun `resource java type resolution does not use global simple name fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun resolveSimpleJavaType")
         assertTrue(start >= 0, "resolveSimpleJavaType is missing")
@@ -654,7 +654,7 @@
     fun `code awarded advancement detection uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val resourceMigrator = projectRoot
-            .resolve("src/main/kotlin/com/modporter/resources/ResourceMigrator.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/resources/ResourceMigrator.kt")
             .readText()
         val start = resourceMigrator.indexOf("private fun detectCodeAwardedAdvancements")
         assertTrue(start >= 0, "detectCodeAwardedAdvancements is missing")
@@ -697,7 +697,7 @@
             "constant qualified tail fallback" to Regex("""constants\[[^\]\r\n]*substringAfterLast\('\.'\)[^\]\r\n]*]""")
         )
 
-        val offenders = Files.walk(projectRoot.resolve("src/main/kotlin")).use { stream ->
+        val offenders = mainKotlinSourceRoots(projectRoot).stream().flatMap { Files.walk(it) }.use { stream ->
             stream
                 .filter { Files.isRegularFile(it) && it.extension == "kt" }
                 .flatMap { file ->
@@ -807,7 +807,7 @@
     fun `custom enchantment data migrations do not resolve references by qualified tail fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val forbidden = listOf(
             "category qualified tail fallback" to Regex("""categories\[[^\]\r\n]*substringAfterLast\('\.'\)[^\]\r\n]*]"""),
@@ -829,7 +829,7 @@
     fun `custom enchantment data migrations do not use global simple reference fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private data class LegacyReferenceIndex")
         assertTrue(start >= 0, "LegacyReferenceIndex is missing")
@@ -865,7 +865,7 @@
     fun `custom enchantment class sources do not use global simple name fallback`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun resolveLegacyClassReference")
         assertTrue(start >= 0, "resolveLegacyClassReference is missing")
@@ -899,7 +899,7 @@
     fun `custom enchantment Java source evidence uses executable source`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
 
         fun functionBody(name: String): String {
@@ -1010,7 +1010,7 @@
     fun `custom enchantment data migrations do not infer declaration owners from java file names`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = source.indexOf("private fun detectLegacyJavaModIds")
         assertTrue(start >= 0, "detectLegacyJavaModIds is missing")
@@ -1038,7 +1038,7 @@
     fun `custom enchantment class derivation uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
 
         fun functionBody(name: String): String {
@@ -1113,7 +1113,7 @@
     fun `custom enchantment effect derivation uses executable source evidence`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val source = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
 
         fun functionBody(name: String): String {

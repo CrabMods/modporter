@@ -496,7 +496,7 @@
     fun `text replacements must not inject holder lookup provider fallbacks`() {
         val mappings = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/resources/mappings/forge2neo/text-replacements.json")
+            .resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/text-replacements.json")
             .readText()
         val offenders = listOf(
             "RegistryAccess.EMPTY" to Regex(""""replacement"\s*:\s*"[^"]*RegistryAccess\.EMPTY""").containsMatchIn(mappings),

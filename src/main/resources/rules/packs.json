@@ -35,6 +35,7 @@
     "revision": 10,
     "from": "forge@1.7.10",
     "to": "forge@1.8.9",
+    "previewOnProjectCopy": true,
     "validationPatterns": [
       "cpw.mods.fml."
     ]

@@ -65,16 +65,16 @@ class LegacyForgeRouteEvidenceTest {
         assertFailsWith<IllegalArgumentException> { detection.resolve(PlatformCoordinate.parse("neoforge@1.21.1")) }
     }
 
-    @Test fun plannedLegacyRouteNeverProducesAnOutputUntilImplemented() {
+    @Test fun experimentalLegacyRouteRequiresExplicitOptIn() {
         val source = temp.resolve("legacy").createDirectories()
         source.resolve("build.gradle").writeText("apply plugin: 'forge'\nminecraft { version = '1.7.10-10.13.4.1614' }\n")
         val plan = MigrationRoutes.planner.plan(sourceCoordinate, targetCoordinate)
-        assertEquals(RouteStatus.PLANNED, plan.steps.single().status)
+        assertEquals(RouteStatus.EXPERIMENTAL, plan.steps.single().status)
         assertEquals(8, PlatformProfiles.get(targetCoordinate).javaRelease)
         val out = temp.resolve("must-not-exist")
         assertFailsWith<UsageError> {
             PortCommand().parse(listOf("--src", "$source", "--out", "$out", "--from", "$sourceCoordinate",
-                "--to", "$targetCoordinate", "--experimental"))
+                "--to", "$targetCoordinate"))
         }
         assertFalse(out.exists())
     }

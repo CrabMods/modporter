@@ -11,7 +11,7 @@ replacement field; it is listed under `intersections` with every tag NeoForge na
 NeoForge's order (the legacy set is the members common to all of them).
 
     python scripts/forge_tag_renames.py --forge-sources forge-1.20.1-...-sources.jar \\
-        --neoforge-sources neoforge-21.1....-sources.jar --output src/main/resources/mappings/forge2neo/tag-field-renames.json
+        --neoforge-sources neoforge-21.1....-sources.jar --output backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/tag-field-renames.json
 """
 from __future__ import annotations
 

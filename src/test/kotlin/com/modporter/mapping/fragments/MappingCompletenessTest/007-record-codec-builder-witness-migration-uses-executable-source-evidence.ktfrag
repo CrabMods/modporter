@@ -1126,10 +1126,10 @@
     fun `model render packed color text migration is not a raw json replacement`() {
         val projectRoot = Path.of("").toAbsolutePath()
         val replacements = projectRoot
-            .resolve("src/main/resources/mappings/forge2neo/text-replacements.json")
+            .resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo/text-replacements.json")
             .readText()
         val textPass = projectRoot
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateModelRenderPackedColorText")
         assertTrue(start >= 0, "migrateModelRenderPackedColorText is missing")
@@ -1168,7 +1168,7 @@
     fun `inventory recipe holder interface migration uses executable source evidence`() {
         val textPass = Path.of("")
             .toAbsolutePath()
-            .resolve("src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
+            .resolve("$FORGE_ROUTE_MAIN/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt")
             .readText()
         val start = textPass.indexOf("private fun migrateInventoryRecipeHolderInterface")
         assertTrue(start >= 0, "migrateInventoryRecipeHolderInterface is missing")

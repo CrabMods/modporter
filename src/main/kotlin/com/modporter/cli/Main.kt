@@ -214,6 +214,7 @@ class ValidateCommand : CliktCommand(
         .path(mustExist = true, canBeFile = false)
         .required()
 
+    private val experimental by option("--experimental", help = "Validate an experimental migration route").flag()
     private val from by option("--from", help = "Source loader@Minecraft version of the applied route")
     private val to by option("--to", help = "Target loader@Minecraft version of the applied route")
     private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
@@ -225,7 +226,9 @@ class ValidateCommand : CliktCommand(
             }
             val source = com.modporter.platforms.PlatformCoordinate.parse(from!!)
             val target = com.modporter.platforms.PlatformCoordinate.parse(to!!)
-            val context = MigrationEngine.context(com.modporter.routes.MigrationRoutes.planner.plan(source, target))
+            val context = MigrationEngine.context(
+                com.modporter.routes.MigrationRoutes.planner.plan(source, target), allowExperimental = experimental
+            )
             com.modporter.platforms.ProjectInspector.inspect(src).resolve(target)
             echo("Validating residual references at: $src (route: ${context.route.id})")
             context.route.rulePacks.flatMap { com.modporter.rules.RulePacks.descriptor(it).validationPatterns }.distinct()

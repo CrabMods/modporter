@@ -28,7 +28,7 @@ non-zero when a claim does not hold. ``invokes`` prints what one method invokes 
 Usage::
 
     python scripts/mixin_target_facts.py generate --jar <neoforge-1.21.1.jar> \
-        --javap <jdk21>/bin/javap --output-dir src/main/resources/mappings/forge2neo
+        --javap <jdk21>/bin/javap --output-dir backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo
     python scripts/mixin_target_facts.py verify --jar <neoforge-1.21.1.jar> \
         --legacy-jar <forge-1.20.1 mapped_official.jar> --javap <jdk21>/bin/javap
 """
@@ -49,7 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from target_members import parse_class  # noqa: E402  (sibling script)
 
 ROOT = Path(__file__).resolve().parent.parent
-MAPPINGS = ROOT / "src/main/resources/mappings/forge2neo"
+MAPPINGS = ROOT / "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo"
 SRG_TABLE = MAPPINGS / "srg-mojang-1.20.1.tsv.gz"
 MOVES = MAPPINGS / "legacy-mixin-member-moves.json"
 
