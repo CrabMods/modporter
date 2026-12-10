@@ -9,14 +9,17 @@ import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 internal object BlockStatePropertyCalls {
     private const val OLD_OWNER = "net.minecraft.block.state.IBlockState"
     private const val OLD_PROPERTY = "net.minecraft.block.properties.IProperty"
+    private const val OLD_UNLISTED_OWNER = "net.minecraftforge.common.property.IExtendedBlockState"
+    private const val OLD_UNLISTED_PROPERTY = "net.minecraftforge.common.property.IUnlistedProperty"
     const val RULE_ID = "forge1122-1165.block-state-property-calls"
 
     data class Edit(val call: MethodCallExpr, val replacement: String)
-    data class Result(val edits: List<Edit>, val unresolved: List<MethodCallExpr>)
+    data class Result(val edits: List<Edit>, val unresolved: List<MethodCallExpr>, val unlisted: List<MethodCallExpr>)
 
     fun inspect(unit: CompilationUnit): Result {
         val edits = mutableListOf<Edit>()
         val unresolved = mutableListOf<MethodCallExpr>()
+        val unlisted = mutableListOf<MethodCallExpr>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val replacement = when (call.nameAsString to call.arguments.size) {
                 "getValue" to 1 -> "get"
@@ -35,11 +38,13 @@ internal object BlockStatePropertyCalls {
                 unresolved += call
                 continue
             }
-            if (isExactSourceMethod(method, call.nameAsString, call.arguments.size)) {
+            if (isExactSourceMethod(method, call.nameAsString, call.arguments.size, OLD_OWNER, OLD_PROPERTY)) {
                 edits += Edit(call, replacement)
+            } else if (isExactSourceMethod(method, call.nameAsString, call.arguments.size, OLD_UNLISTED_OWNER, OLD_UNLISTED_PROPERTY)) {
+                unlisted += call
             }
         }
-        return Result(edits, unresolved)
+        return Result(edits, unresolved, unlisted)
     }
 
     fun apply(result: Result) {
@@ -47,10 +52,10 @@ internal object BlockStatePropertyCalls {
         for ((call, replacement) in result.edits) call.setName(replacement)
     }
 
-    private fun isExactSourceMethod(method: ResolvedMethodDeclaration, name: String, arity: Int): Boolean {
+    private fun isExactSourceMethod(method: ResolvedMethodDeclaration, name: String, arity: Int, owner: String, propertyName: String): Boolean {
         if (method.isStatic || method.name != name || method.numberOfParams != arity) return false
-        if (method.declaringType().qualifiedName != OLD_OWNER) return false
+        if (method.declaringType().qualifiedName != owner) return false
         val property = method.getParam(0).type
-        return property.isReferenceType && property.asReferenceType().qualifiedName == OLD_PROPERTY
+        return property.isReferenceType && property.asReferenceType().qualifiedName == propertyName
     }
 }

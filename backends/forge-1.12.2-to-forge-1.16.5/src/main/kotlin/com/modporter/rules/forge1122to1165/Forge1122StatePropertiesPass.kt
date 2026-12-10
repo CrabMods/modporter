@@ -27,6 +27,7 @@ import java.util.jar.JarFile
 
 internal class Forge1122StatePropertiesPass(
     private val sourceAbiPath: String? = System.getenv(SOURCE_ABI_ENV),
+    private val sourceDependencyManifest: String? = System.getenv(SOURCE_DEPENDENCIES_ENV),
 ) : ProjectScopedPass {
     override val name = "Forge 1.12.2 BlockState property API"
     override val order = 85
@@ -48,7 +49,13 @@ internal class Forge1122StatePropertiesPass(
                 "Select a Java module with a local src/main/java"
             }
             // Authenticated platform owners precede project source; the latter resolves authored types.
-            val solver = CombinedTypeSolver(JarTypeSolver(abi), JavaParserTypeSolver(source), ReflectionTypeSolver())
+            val dependencyRoots = PinnedSourceRoots.read(sourceDependencyManifest)
+            require(dependencyRoots.none { it.root == source.toRealPath() }) { "Dependency manifest repeats project Java source" }
+            val solver = CombinedTypeSolver()
+            solver.add(JarTypeSolver(abi))
+            solver.add(JavaParserTypeSolver(source))
+            dependencyRoots.forEach { solver.add(JavaParserTypeSolver(it.root)) }
+            solver.add(ReflectionTypeSolver())
             val parser = JavaParser(ParserConfiguration().setCharacterEncoding(UTF_8)
                 .setSymbolResolver(JavaSymbolSolver(solver)))
             val files = Files.walk(source).use { entries ->
@@ -69,6 +76,9 @@ internal class Forge1122StatePropertiesPass(
                     continue
                 }
                 val calls = BlockStatePropertyCalls.inspect(unit)
+                calls.unlisted.forEach {
+                    skipped += "$file:${it.begin.map { p -> p.line }.orElse(0)} native unlisted model state requires a separate IModelData migration: ${it.nameAsString}"
+                }
                 calls.unresolved.forEach { skipped += "$file:${it.begin.map { p -> p.line }.orElse(0)} unresolved: $it" }
                 if (calls.edits.isEmpty()) continue
 
@@ -161,6 +171,7 @@ internal class Forge1122StatePropertiesPass(
                 outputs += file to LexicalPreservingPrinter.print(unit)
             }
             // No writes on a refused compiler input or failed source tree scan.
+            dependencyRoots.forEach { it.verify() }
             if (apply && errors.isEmpty()) {
                 outputs.forEach { (file, body) -> Files.writeString(file, body, UTF_8) }
             }
@@ -172,7 +183,9 @@ internal class Forge1122StatePropertiesPass(
 
     companion object {
         const val SOURCE_ABI_ENV = "MODPORTER_FORGE1122_SOURCE_ABI"
-        private const val SOURCE_ABI_SHA = "b6ded4c2aa2562b99b6221969486858ef7f92cac82ceabaa6076e43c6933f6ec"
+        const val SOURCE_DEPENDENCIES_ENV = "MODPORTER_FORGE1122_SOURCE_DEPENDENCIES"
+        private const val SERVER_ABI_SHA = "b6ded4c2aa2562b99b6221969486858ef7f92cac82ceabaa6076e43c6933f6ec"
+        private const val CLIENT_ABI_SHA = "af1585360cf9bafa0f8c19feb587ada7a6a20362c022252edb0961c16551401d"
         private const val TRAPDOOR = "net.minecraft.block.BlockTrapDoor"
         private val TYPES = mapOf(
             "net.minecraft.block.state.IBlockState" to "net.minecraft.block.BlockState",
@@ -196,10 +209,14 @@ internal class Forge1122StatePropertiesPass(
                     digest.update(buffer, 0, n)
                 }
             }
-            require(java.util.HexFormat.of().formatHex(digest.digest()) == SOURCE_ABI_SHA) {
+            val actualSha = java.util.HexFormat.of().formatHex(digest.digest())
+            require(actualSha == SERVER_ABI_SHA || actualSha == CLIENT_ABI_SHA) {
                 "The Forge 1.12.2 named source ABI does not match the verified Forge 2859 SHA-256"
             }
             JarFile(path.toFile()).use { jar ->
+                if (actualSha == CLIENT_ABI_SHA) {
+                    require(jar.getJarEntry("net/minecraft/block/Block\$1.class") != null) { "Missing authentic client Block nested class" }
+                }
                 for (owner in TYPES.keys) {
                     require(jar.getJarEntry(owner.replace('.', '/') + ".class") != null) {
                         "Missing authenticated source owner $owner"
