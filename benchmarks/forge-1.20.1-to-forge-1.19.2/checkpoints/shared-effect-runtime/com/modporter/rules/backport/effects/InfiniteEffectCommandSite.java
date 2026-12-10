@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 public final class InfiniteEffectCommandSite {
     private static final Pattern ID = Pattern.compile("(?:[a-z0-9_.-]+:)?[a-z0-9/_.-]+");
     private record Token(String text, int start, int end) {}
-    public record Site(int commandStart, int commandEnd, String target, String existingEffectId) {}
+    public record Site(int commandStart, int commandEnd, int verbEnd, int durationStart, int durationEnd, String target, String existingEffectId) {}
     private InfiniteEffectCommandSite() {}
 
     /** Only emit a rewrite plan when the exact target registry is supplied and already owns the effect. */
@@ -44,7 +44,7 @@ public final class InfiniteEffectCommandSite {
             if (!amp.matches("[0-9]{1,3}") || Integer.parseInt(amp)>255) return Optional.empty();
         }
         if (arguments==7 && !tokens.get(i+6).text().matches("(?:true|false)")) return Optional.empty();
-        return Optional.of(new Site(tokens.get(i).start(),tokens.get(i).end(),target,effect));
+        return Optional.of(new Site(tokens.get(i).start(),tokens.get(i).end(),tokens.get(i+1).end(),tokens.get(i+4).start(),tokens.get(i+4).end(),target,effect));
     }
 
     private static boolean target(String s) {
