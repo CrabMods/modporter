@@ -17,10 +17,14 @@ public final class ExactEntityGoalDraws {
                     if (Double.doubleToRawLongBits(source.nextDouble()) != Double.doubleToRawLongBits(target.nextDouble()))
                         throw new AssertionError("coordinate draw or order");
                 }
+                float oldPitch = (source.nextFloat() - source.nextFloat()) * 0.2F + 1.0F;
+                float newPitch = (target.nextFloat() - target.nextFloat()) * 0.2F + 1.0F;
+                if (Float.floatToRawIntBits(oldPitch) != Float.floatToRawIntBits(newPitch))
+                    throw new AssertionError("two-draw pitch arithmetic");
                 if (source.nextInt() != target.nextInt()) throw new AssertionError("caller continuation");
                 samples++;
             }
         }
-        System.out.println("EXACT_ENTITY_GOAL_DRAWS sequences=" + samples + " equivalentSeed=true worldSeedClaim=false");
+        System.out.println("EXACT_ENTITY_GOAL_DRAWS sequences=" + samples + " equivalentSeed=true pitch=true worldSeedClaim=false");
     }
 }

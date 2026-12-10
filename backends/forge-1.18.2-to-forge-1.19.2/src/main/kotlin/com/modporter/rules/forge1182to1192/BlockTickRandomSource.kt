@@ -9,7 +9,9 @@ import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
@@ -78,7 +80,7 @@ internal class BlockTickRandomSource : Pass {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                 val source = Files.readString(file)
                 if ("java.util.Random" !in source || ("animateTick" !in source && "getRandom" !in source &&
-                        "shouldPlace" !in source && ruleTestPackage !in source)) continue
+                        "shouldPlace" !in source && "this.random" !in source && ruleTestPackage !in source)) continue
                 val parsed = parser.parse(source)
                 if (!parsed.isSuccessful || Regex("\\r(?!\\n)").containsMatchIn(source)) {
                     skipped += "${project.relativize(file)}: cannot resolve callback in invalid or unsupported Java"
@@ -155,8 +157,43 @@ internal class BlockTickRandomSource : Pass {
                     return receiver.typeAsString == outer.nameAsString &&
                         inner.typeParameters.none { it.nameAsString == outer.nameAsString }
                 }
-                for (method in unit.findAll(MethodDeclaration::class.java)) {
+                val unitMethods = unit.findAll(MethodDeclaration::class.java)
+                fun privateEntityRandomHelper(method: MethodDeclaration, body: BlockStmt): Parameter? {
+                    if (!method.isPrivate || !method.isStatic || !method.type.isPrimitiveType ||
+                        method.typeParameters.isNotEmpty() || method.annotations.isNotEmpty()) return null
+                    val parameter = method.parameters.singleOrNull() ?: return null
+                    if (parameter.typeAsString != "Random" || parameter.isVarArgs || parameter.annotations.isNotEmpty()) return null
+                    val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+                    if (owner.parentNode.orElse(null) !== unit || owner.isInterface ||
+                        owner.implementedTypes.any { !exactNativeAncestor(it.nameWithScope, "$entity.animal.FlyingAnimal") })
+                        return null
+                    val superclass = owner.extendedTypes.singleOrNull()?.nameWithScope ?: return null
+                    if ((entityOwners + "$entity.TamableAnimal").none { exactNativeAncestor(superclass, it) } ||
+                        owner.fields.any { field -> field.variables.any { it.nameAsString == "random" } }) return null
+                    val methodName = method.nameAsString
+                    if (unitMethods.count { it.nameAsString == methodName } != 1 ||
+                        unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == methodName } ||
+                        unit.findAll(StringLiteralExpr::class.java).any { it.asString() == methodName } ||
+                        unit.imports.any { it.isStatic && (it.isAsterisk || it.name.identifier == methodName) }) return null
+                    val sites = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == methodName }
+                    if (sites.isEmpty() || sites.any { call ->
+                            val caller = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                            val arg = call.arguments.singleOrNull() as? FieldAccessExpr
+                            val self = arg?.scope as? ThisExpr
+                            caller == null || caller.isStatic || caller.parentNode.orElse(null) !== owner ||
+                                call.scope.isPresent || call.typeArguments.isPresent ||
+                                arg?.nameAsString != "random" || self == null || self.typeName.isPresent
+                        }) return null
+                    if (!stableDraws(body, parameter.nameAsString) ||
+                        body.findAll(VariableDeclarator::class.java).any { it.nameAsString == parameter.nameAsString }) return null
+                    return parameter
+                }
+                for (method in unitMethods) {
                     val body = method.body.orElse(null) ?: continue
+                    privateEntityRandomHelper(method, body)?.let { provided ->
+                        record(provided.type, "forge-native-entity-random-private-helper",
+                            "Accept the same exclusively native RNG in the private helper")
+                    }
                     val locals = body.findAll(VariableDeclarator::class.java)
                     val producers = method.parameters.filter { p ->
                         !p.isVarArgs && nativeProducers[p.typeAsString]?.let { exactImport(p.typeAsString, it) } == true

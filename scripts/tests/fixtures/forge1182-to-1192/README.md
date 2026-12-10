@@ -165,3 +165,11 @@ template data, or world generation settings.
 
 `compare_template_predicates.py <old-javap> <target-javap>` checks all three
 operations against old publisher-pinned and exact target class bodies.
+
+The private same-class primitive helper case additionally resolves all call
+sites to the native entity `this.random` field. It keeps the helper's body
+and all call sites unchanged. Public or overloaded helpers, independently
+supplied RNGs, method references, possible reflection strings, escapes and
+Gaussian draws do not qualify. The equal-seed native fixture also checks
+two consecutive floating-point draws and their pitch arithmetic, then
+reads the continuation to detect changes in consumption.

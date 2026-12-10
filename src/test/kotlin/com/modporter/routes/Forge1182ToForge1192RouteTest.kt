@@ -683,6 +683,50 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun privateEntityHelperAcceptsOnlySoleNativeFieldCallersAndKeepsArithmetic() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import java.util.Random;
+            import net.minecraft.world.entity.animal.Animal;
+            class Example extends Animal {
+                float pitch() { return scale(this.random); }
+                private static float scale(Random random) {
+                    return (random.nextFloat() - random.nextFloat()) * 0.2F + 1.0F;
+                }
+            }
+        """.trimIndent()
+        val path = java(workspace, "native-entity-private-entropy", original)
+        val project = workspace.resolve("native-entity-private-entropy")
+        assertEquals(1, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(path))
+        assertEquals(1, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(original.replace("Random random", "net.minecraft.util.RandomSource random"), Files.readString(path))
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        val flying = original.replace("import net.minecraft.world.entity.animal.Animal;",
+            "import net.minecraft.world.entity.*; import net.minecraft.world.entity.animal.FlyingAnimal;")
+            .replace("extends Animal", "extends TamableAnimal implements FlyingAnimal")
+        Files.writeString(path, flying)
+        assertEquals(1, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(flying.replace("Random random", "net.minecraft.util.RandomSource random"), Files.readString(path))
+        for (input in listOf(
+            flying.replace("net.minecraft.world.entity.animal.FlyingAnimal", "custom.FlyingAnimal"),
+            original.replace("net.minecraft.world.entity.animal.Animal", "custom.Animal"),
+            original.replace("private static float", "public static float"),
+            original.replace("class Example extends Animal {", "class Example extends Animal { Random random;"),
+            original.replace("float pitch()", "float other() { return scale(new Random()); } float pitch()"),
+            original.replace("float pitch()", "void inspect() { consume(Example::scale); } float pitch()"),
+            original.replace("float pitch()", "void inspect() { consume(\"scale\"); } float pitch()"),
+            original.replace("random.nextFloat()", "random.nextGaussian()"),
+            original.replace("return (random", "consume(random); return (random"),
+        )) {
+            Files.writeString(path, input)
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            assertEquals(input, Files.readString(path))
+        }
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
