@@ -77,14 +77,55 @@ import kotlin.test.assertEquals
 class RealModBenchmarkTest {
     private val readmeSnapshotStart = "<!-- MODPORTER:BENCHMARK-SNAPSHOT:START -->"
     private val readmeSnapshotEnd = "<!-- MODPORTER:BENCHMARK-SNAPSHOT:END -->"
+    private val exactGitCommit = Regex("[0-9a-fA-F]{40}")
 
     @Test
     @Timeout(value = 12, unit = TimeUnit.HOURS)
     @EnabledIfEnvironmentVariable(named = "MODPORTER_REAL_MOD_TEST", matches = "true")
     fun `real mod benchmark manifest`() {
         val repoRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
-        val options = BenchmarkOptions.fromEnvironment()
-        val reportRoot = prepareBenchmarkReportRoot(repoRoot, options.runId)
+        val environmentOptions = BenchmarkOptions.fromEnvironment()
+        val scope = System.getProperty("modporter.benchmark.scope", "public-regression")
+        val publicManifest = repoRoot.resolve("src/test/resources/benchmarks/real-mods.tsv")
+        val privateManifest = if (scope == "private") {
+            Path.of(checkNotNull(System.getProperty("modporter.benchmark.privateManifest"))).toRealPath()
+                .also { require(!it.startsWith(repoRoot.toRealPath())) }
+        } else null
+        val privateRunDir = privateManifest?.let {
+            Path.of(checkNotNull(System.getProperty("modporter.benchmark.privateRunDir"))).toRealPath()
+                .also { runDir -> require(runDir.parent == it.parent && !runDir.startsWith(repoRoot.toRealPath())) }
+        }
+
+        val baselineCases = if (privateManifest == null) loadCases(publicManifest) else emptyList()
+        val trackingBranches = if (scope == "public-tracking") {
+            BenchmarkSourceManifests.publicTracking(baselineCases, publicManifest.resolveSibling("public-tracking.tsv"))
+        } else emptyMap()
+        val allCases = when (scope) {
+            "public-regression" -> baselineCases
+            "public-tracking" -> baselineCases.map { case ->
+                trackingBranches[case.id]?.let { case.copy(provider = "git-branch", ref = it) } ?: case
+            }
+            "private" -> BenchmarkSourceManifests.privateCases(checkNotNull(privateManifest), repoRoot.toRealPath())
+            else -> error("Unknown benchmark scope: $scope")
+        }
+        val options = if (scope == "public-regression") environmentOptions else {
+            val configuredCases = System.getProperty("modporter.benchmark.cases")?.split(',')?.map { it.trim() }
+            if (scope == "public-tracking" && configuredCases != null) {
+                require(configuredCases.all { it in trackingBranches }) {
+                    "The requested public tracking cases must be in public-tracking.tsv"
+                }
+            }
+            val selectedIds = configuredCases ?: if (scope == "public-tracking") trackingBranches.keys.toList()
+                else allCases.map { it.id }
+            selectedBenchmarkOptions(environmentOptions, scope, selectedIds, privateRunDir)
+        }
+        if (!isWindows() && (options.runServer || options.runGameTestServer)) {
+            require(options.runId != null) { "Headless server validation requires a unique benchmark run ID" }
+        }
+        val cases = selectCases(allCases, options.caseIds)
+        assertTrue(cases.isNotEmpty(), "Benchmark manifest should contain at least one case")
+        val reportRoot = if (privateRunDir == null) prepareBenchmarkReportRoot(repoRoot, options.runId)
+            else Files.createDirectory(privateRunDir.resolve("benchmark"))
         val tempRoot = reportRoot.resolve("tmp")
         val sourceRoot = tempRoot.resolve("sources")
         val workRoot = tempRoot.resolve("work")
@@ -98,25 +139,43 @@ class RealModBenchmarkTest {
         workRoot.createDirectories()
         artifactRoot.createDirectories()
 
-        val allCases = loadCases(repoRoot.resolve("src/test/resources/benchmarks/real-mods.tsv"))
-        val cases = selectCases(
-            allCases,
-            options.caseIds
-        )
-        assertTrue(cases.isNotEmpty(), "Benchmark manifest should contain at least one case")
+        for (case in cases.filter { scope == "public-regression" && it.provider == "snapshot" }) {
+            val localKey = localSourceOverrideKey(case.id)
+            val hasLocalSource = !System.getenv(localKey).isNullOrBlank()
+            val trackingExperiment = !options.strictRuntime && !System.getenv(gitOverrideKey(case.id)).isNullOrBlank()
+            require(hasLocalSource || trackingExperiment) {
+                "Set $localKey to the verified ${case.displayName} source snapshot (SHA-256 ${case.ref})"
+            }
+        }
 
         val outcomes = try {
+            // Take one set of input identities at the start of a tracking or private run.
+            val preparedSources = if (scope == "public-regression") emptyMap() else cases.associate { case ->
+                case.id to prepareSource(case, repoRoot, sourceRoot, reportsDir, options)
+            }
             val clientSmokeWorldFixture = if (options.runClientWorld) {
                 prepareClientSmokeWorldFixture(tempRoot, reportsDir, options)
             } else {
                 ClientSmokeWorldFixture(null, CheckResult.notRun("MODPORTER_BENCHMARK_RUNCLIENTWORLD=false"))
             }
             cases.map { case ->
+                val prepared = preparedSources[case.id]
+                    ?: prepareSource(case, repoRoot, sourceRoot, reportsDir, options)
+                if (options.resolveOnly || prepared.status != null || prepared.path == null) {
+                    return@map BenchmarkOutcome(
+                        case = case,
+                        source = prepared.sourceLabel,
+                        outputDir = null,
+                        status = prepared.status ?: if (prepared.path != null) Status.PASS else Status.FAIL,
+                        note = if (options.resolveOnly && prepared.path != null) "Source resolved; validation not run"
+                            else prepared.note
+                    )
+                }
                 val publishArtifacts = cases.any { it.dependencies.contains(case.id) }
                 runCase(
                     case,
+                    prepared,
                     repoRoot,
-                    sourceRoot,
                     workRoot,
                     artifactRoot,
                     reportsDir,
@@ -152,6 +211,37 @@ class RealModBenchmarkTest {
         if (updateReadmeBenchmarkSnapshot(repoRoot, allCases, outcomes, options)) {
             println("README benchmark snapshot updated with resolved Git commit hashes")
         }
+    }
+
+    private fun selectedBenchmarkOptions(
+        environment: BenchmarkOptions,
+        scope: String,
+        caseIds: List<String>,
+        privateRunDir: Path?
+    ): BenchmarkOptions {
+        val requestedGate = System.getProperty("modporter.benchmark.gate", if (isWindows()) "strict" else "candidate")
+        require(requestedGate in setOf("strict", "candidate")) { "Benchmark gate must be strict or candidate" }
+        val resolveOnly = System.getProperty("modporter.benchmark.resolveonly", "false").toBooleanStrict()
+        val strictRuntime = requestedGate == "strict" && !resolveOnly
+        require(!strictRuntime || isWindows()) { "The full client Strict gate requires Windows; use candidate on Linux" }
+        return environment.copy(
+            strictRuntime = strictRuntime,
+            strict = true,
+            handsOff = !resolveOnly,
+            compile = !resolveOnly,
+            runServer = !resolveOnly,
+            runGameTestServer = !resolveOnly,
+            runClient = strictRuntime,
+            runClientWorld = strictRuntime,
+            logClean = !resolveOnly,
+            updateReadme = false,
+            caseIds = caseIds,
+            runId = privateRunDir?.fileName?.toString() ?: environment.runId
+                ?: "tracking-${java.util.UUID.randomUUID()}",
+            scope = scope,
+            resolveOnly = resolveOnly,
+            privateOutputRoot = privateRunDir?.resolve("benchmark")
+        )
     }
 
     @Test
@@ -353,7 +443,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allows external dependency optional mixin warning only with project absence evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks external dependency optional mixin warning even with project absence evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/aether")
         projectDir.createDirectories()
         projectDir.resolve("gradle.properties").writeText("mod_id=aether\n")
@@ -366,10 +456,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected external dependency mixin warning to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("config 'quark_integrations.mixins.json' was loaded from dependency 'quark'") },
-            "Expected machine evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("config 'quark_integrations.mixins.json' was loaded from dependency 'quark'") },
+            "Expected machine evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -395,7 +485,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allows external mixin warning with classpath config evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks external mixin warning with classpath config evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/aether")
         val moddevDir = projectDir.resolve("build/moddev")
         val dependencyJar = tempDir.resolve("quark.jar")
@@ -420,10 +510,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected classpath-proven external mixin warning to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("config 'quark_integrations.mixins.json' was found in external runtime jar for dependency 'quark'") },
-            "Expected classpath evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("config 'quark_integrations.mixins.json' was found in external runtime jar for dependency 'quark'") },
+            "Expected classpath evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -467,7 +557,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allows external mixin warning with loaded mod dependency evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks external mixin warning with loaded mod dependency evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/aether")
         projectDir.createDirectories()
         projectDir.resolve("gradle.properties").writeText("mod_id=aether\n")
@@ -487,10 +577,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected loaded-mod dependency evidence to allow external mixin warning: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("runtime Mod List and active build dependency evidence") },
-            "Expected loaded-mod dependency evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("runtime Mod List and active build dependency evidence") },
+            "Expected loaded-mod dependency evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -522,7 +612,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allows external dependency config correction with active dependency evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks external dependency config correction with active dependency evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/aether")
         projectDir.createDirectories()
         projectDir.resolve("gradle.properties").writeText("mod_id=aether\n")
@@ -539,10 +629,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected external config correction to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("config 'quark-common.toml' is tracked for loaded external mod 'quark'") },
-            "Expected active dependency evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("config 'quark-common.toml' is tracked for loaded external mod 'quark'") },
+            "Expected active dependency evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -583,7 +673,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allows external dependency mob category warning only without source reference`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks external dependency mob category warning with dependency evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/aether")
         projectDir.createDirectories()
         projectDir.resolve("gradle.properties").writeText("mod_id=aether\n")
@@ -603,10 +693,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected external dependency mob warning to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("entity 'quark:stoneling' belongs to external dependency namespace 'quark'") },
-            "Expected machine evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("entity 'quark:stoneling' belongs to external dependency namespace 'quark'") },
+            "Expected machine evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -629,7 +719,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit summarizes repeated allowed issues without hiding evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit reports every repeated functional warning with source evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         projectDir.createDirectories()
         projectDir.resolve("gradle.properties").writeText("mod_id=example\n")
@@ -652,25 +742,14 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected repeated external dependency warnings to remain allowlisted")
-        assertTrue(
-            audit.allowedIssues.size == 2,
-            "Repeated warnings should be grouped by identical machine evidence, got: ${audit.allowedIssues}"
-        )
-        assertTrue(
-            audit.allowedIssues.any {
-                it.contains("3 occurrences") &&
-                    it.contains("entity 'external:scout' belongs to external dependency namespace 'external'")
-            },
-            "Expected repeated external entity evidence to be summarized with count, got: ${audit.allowedIssues}"
-        )
-        assertTrue(
-            audit.allowedIssues.any {
-                it.startsWith("line ") &&
-                    it.contains("entity 'external:burrower' belongs to external dependency namespace 'external'")
-            },
-            "Single warnings should retain their direct line evidence, got: ${audit.allowedIssues}"
-        )
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
+        assertEquals(4, audit.findings.size, audit.findings.toString())
+        assertEquals(3, audit.findings.count {
+            it.contains("entity 'external:scout' belongs to external dependency namespace 'external'")
+        }, audit.findings.toString())
+        assertTrue(audit.findings.any {
+            it.contains("entity 'external:burrower' belongs to external dependency namespace 'external'")
+        }, audit.findings.toString())
     }
 
     @Test
@@ -700,7 +779,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allows external dependency creative tab duplicate warning with dependency evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks external dependency creative tab duplicate warning with dependency evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/aether")
         projectDir.createDirectories()
         projectDir.resolve("gradle.properties").writeText("mod_id=aether\n")
@@ -723,10 +802,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected external dependency creative duplicate warning to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("duplicate item ids [quark:seed_pouch, quark:pathfinders_quill] belong to external dependency namespace(s) quark") },
-            "Expected machine evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("duplicate item ids [quark:seed_pouch, quark:pathfinders_quill] belong to external dependency namespace(s) quark") },
+            "Expected machine evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -763,7 +842,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allowlists source inherited creative tab duplicate only with source evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks source inherited creative tab duplicate even with source evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         val sourceDir = tempDir.resolve("sources/example")
         writeSourceInheritedCreativeDuplicateEvidence(projectDir, includeSubtypeFix = false)
@@ -778,10 +857,10 @@ class RealModBenchmarkTest {
         assertTrue(creativeTabDuplicateWarning(logFile.readText().lines(), 0)?.itemIds == listOf("example:variant_tool"))
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected source-inherited issue to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("input and converted sources duplicate creative-tab item id(s) example:variant_tool") },
-            "Expected allowlist evidence trace, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("input and converted sources duplicate creative-tab item id(s) example:variant_tool") },
+            "Expected source evidence, got: ${audit.findings}"
         )
     }
 
@@ -816,7 +895,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allowlists source inherited missing sound definition`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks source inherited missing sound definition`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         val sourceDir = tempDir.resolve("sources/example")
         writeMissingSoundEvidence(projectDir, includeMissingEventInSoundsJson = false)
@@ -828,10 +907,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected source-inherited missing sound to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("input and converted sources declare sound event 'example:entity.sentry.ambient'") },
-            "Expected source-inheritance evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("input and converted sources declare sound event 'example:entity.sentry.ambient'") },
+            "Expected source-inheritance evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -855,7 +934,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allowlists source inherited missing sound file`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks source inherited missing sound file`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         val sourceDir = tempDir.resolve("sources/example")
         writeMissingSoundFileEvidence(projectDir, includeSoundFile = false)
@@ -867,10 +946,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected source-inherited missing sound file to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("declare sound file 'example:entity/sentry/ambient'") },
-            "Expected sound-file evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("declare sound file 'example:entity/sentry/ambient'") },
+            "Expected sound-file evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -894,7 +973,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allowlists source inherited missing blockstate variant`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks source inherited missing blockstate variant`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         val sourceDir = tempDir.resolve("sources/example")
         writeBlockstateVariantEvidence(projectDir)
@@ -908,14 +987,14 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected source-inherited blockstate findings to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("none of their 4 variants covers 'active=false,facing=west,state=2'") },
-            audit.allowedIssues.toString()
+            audit.findings.any { it.contains("none of their 4 variants covers 'active=false,facing=west,state=2'") },
+            audit.findings.toString()
         )
         assertTrue(
-            audit.allowedIssues.any { it.contains("neither provides 'assets/minecraft/textures/server_front_on.png'") },
-            audit.allowedIssues.toString()
+            audit.findings.any { it.contains("neither provides 'assets/minecraft/textures/server_front_on.png'") },
+            audit.findings.toString()
         )
 
         // a variant the porter dropped is not inherited: the converted blockstate differs from the input
@@ -927,7 +1006,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allowlists source inherited missing item model`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks source inherited missing item model`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         val sourceDir = tempDir.resolve("sources/example")
         writeMissingModelEvidence(projectDir, includeModelFile = false)
@@ -939,10 +1018,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected source-inherited missing model to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("both omit model 'assets/example/models/item/descriptive_item.json'") },
-            "Expected missing-model evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("both omit model 'assets/example/models/item/descriptive_item.json'") },
+            "Expected missing-model evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -966,7 +1045,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allowlists source inherited malformed loot entry without name`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks source inherited malformed loot entry without name`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         val sourceDir = tempDir.resolve("sources/example")
         val malformed = """
@@ -1002,13 +1081,13 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected source-inherited malformed loot entry to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any {
+            audit.findings.any {
                 it.contains("source-inherited malformed loot-table entry") &&
                     it.contains("data/example/loot_table/blocks/crop.json")
             },
-            audit.allowedIssues.toString()
+            audit.findings.toString()
         )
     }
 
@@ -1062,7 +1141,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allows external dependency missing model with active dependency evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks external dependency missing model with active dependency evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         projectDir.createDirectories()
         projectDir.resolve("gradle.properties").writeText("mod_id=example\n")
@@ -1078,10 +1157,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected external dependency missing model to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("external dependency missing model warning") && it.contains("depmod") },
-            "Expected external dependency evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("external dependency missing model warning") && it.contains("depmod") },
+            "Expected external dependency evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -1104,7 +1183,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allows external dependency sound and logger warnings with dependency evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks external dependency sound and logger warnings with dependency evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/sakura")
         projectDir.createDirectories()
         projectDir.resolve("gradle.properties").writeText("mod_id=sakura\n")
@@ -1128,18 +1207,18 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected external dependency warnings to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("Patchouli/JEI integration warning") && it.contains("patchouli") },
-            "Expected Patchouli owner evidence, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("Patchouli/JEI integration warning") && it.contains("patchouli") },
+            "Expected Patchouli owner evidence, got: ${audit.findings}"
         )
         assertTrue(
-            audit.allowedIssues.any { it.contains("external dependency missing sound file warning") && it.contains("mysterious_mountain_lib") },
-            "Expected external sound file evidence, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("external dependency missing sound file warning") && it.contains("mysterious_mountain_lib") },
+            "Expected external sound file evidence, got: ${audit.findings}"
         )
         assertTrue(
-            audit.allowedIssues.any { it.contains("external dependency missing subtitle warning") && it.contains("mysterious_mountain_lib") },
-            "Expected external subtitle evidence, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("external dependency missing subtitle warning") && it.contains("mysterious_mountain_lib") },
+            "Expected external subtitle evidence, got: ${audit.findings}"
         )
     }
 
@@ -1172,7 +1251,7 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit allowlists source inherited texture mip size`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks source inherited texture mip size`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         val sourceDir = tempDir.resolve("sources/example")
         writeTextureMipEvidence(projectDir, width = 17, height = 17)
@@ -1184,10 +1263,10 @@ class RealModBenchmarkTest {
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
 
-        assertTrue(audit.findings.isEmpty(), "Expected source-inherited texture mip warning to be allowlisted: ${audit.findings}")
+        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
         assertTrue(
-            audit.allowedIssues.any { it.contains("inherited size 17x17") },
-            "Expected texture-size evidence in allowed issues, got: ${audit.allowedIssues}"
+            audit.findings.any { it.contains("inherited size 17x17") },
+            "Expected texture-size evidence in blocking findings, got: ${audit.findings}"
         )
     }
 
@@ -1390,6 +1469,17 @@ class RealModBenchmarkTest {
                 "Only the exact vanilla server overload notice is a host scheduling notice: $line -> $audit"
             )
         }
+    }
+
+    @Test
+    fun `runtime log audit distinguishes stock teleport ambiguity from a mod command ambiguity`(@TempDir tempDir: Path) {
+        val logFile = tempDir.resolve("command-warnings.log")
+        logFile.writeText("""
+            [12:00:00] [main/WARN] [minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]
+            [12:00:00] [main/WARN] [minecraft/Commands]: Ambiguity between arguments [mod, recipe] and [mod, reset] with inputs: [foo]
+        """.trimIndent())
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true)
+        assertTrue(audit.findings.single().contains("[mod, recipe]"), audit.findings.toString())
     }
 
     @Test
@@ -2520,8 +2610,8 @@ class RealModBenchmarkTest {
 
     private fun runCase(
         case: BenchmarkCase,
+        prepared: PreparedSource,
         repoRoot: Path,
-        sourceRoot: Path,
         workRoot: Path,
         artifactRoot: Path,
         reportsDir: Path,
@@ -2529,21 +2619,11 @@ class RealModBenchmarkTest {
         publishArtifacts: Boolean,
         clientSmokeWorldFixture: ClientSmokeWorldFixture
     ): BenchmarkOutcome {
-        val prepared = prepareSource(case, repoRoot, sourceRoot, reportsDir, options)
-        if (prepared.status != null || prepared.path == null) {
-            return BenchmarkOutcome(
-                case = case,
-                source = prepared.sourceLabel,
-                outputDir = null,
-                status = prepared.status ?: Status.FAIL,
-                note = prepared.note
-            )
-        }
-
+        val inputProject = checkNotNull(prepared.path)
         val outputDir = workRoot.resolve(case.id)
         return try {
             resetDirectory(outputDir, workRoot)
-            copyProjectFiltered(prepared.path, outputDir)
+            copyProjectFiltered(inputProject, outputDir)
 
             val pipelineResult = runPipeline(outputDir)
             // Gradle tasks run from the build root; the mod's sources, resources and run directory
@@ -2553,7 +2633,7 @@ class RealModBenchmarkTest {
 
             val strictReviewAdmission = StrictReviewValidationRegistry.admit(
                 repositoryRoot = repoRoot,
-                inputProjectDir = prepared.path,
+                inputProjectDir = inputProject,
                 convertedBuildRoot = outputDir,
                 convertedModDir = modDir,
                 result = pipelineResult,
@@ -2880,12 +2960,52 @@ class RealModBenchmarkTest {
         reportsDir: Path,
         options: BenchmarkOptions
     ): PreparedSource {
-        val localOverride = System.getenv(localSourceOverrideKey(case.id))?.takeIf { it.isNotBlank() }
-        if (localOverride != null) {
-            return prepareLocalSource(case, repoRoot, localOverride, "env:${localSourceOverrideKey(case.id)}")
+        val localKey = localSourceOverrideKey(case.id)
+        val gitKey = gitOverrideKey(case.id)
+        val localOverride = System.getenv(localKey)?.takeIf {
+            it.isNotBlank() && (options.scope == "public-regression" ||
+                (options.scope == "public-tracking" && case.provider in setOf("snapshot", "prepared-worldedit")))
+        }
+        val gitOverride = System.getenv(gitKey)?.takeIf { it.isNotBlank() && options.scope == "public-regression" }
+
+        if (options.scope == "private" && case.provider in setOf("snapshot", "snapshot-latest")) {
+            return stagePrivateSnapshot(case, repoRoot, sourceRoot, reportsDir, options.timeoutSeconds)
+        }
+        if (case.provider == "git-branch" && options.scope != "public-regression") {
+            return prepareTrackedGitSource(case, sourceRoot, reportsDir, options.timeoutSeconds)
         }
 
-        val gitOverride = System.getenv(gitOverrideKey(case.id))?.takeIf { it.isNotBlank() }
+        if (options.strictRuntime && (gitOverride != null ||
+                (localOverride != null && case.provider !in setOf("snapshot", "prepared-worldedit")))) {
+            return PreparedSource(null, "public-baseline:${case.id}", Status.FAIL,
+                "Source overrides for ${case.id} are only allowed in separate realModBenchmark experiments")
+        }
+
+        if (case.provider == "snapshot" && (localOverride != null || gitOverride == null)) {
+            if (localOverride == null) {
+                return PreparedSource(null, "snapshot:${case.ref}", Status.FAIL,
+                    "Set $localKey to the verified ${case.displayName} source snapshot (SHA-256 ${case.ref})")
+            }
+            val prepared = prepareLocalSource(case, repoRoot, localOverride, "env:$localKey")
+            val path = prepared.path ?: return prepared
+            val log = reportsDir.resolve("${case.id}-source-pin.log")
+            val verified = runProcess(
+                listOf(benchmarkPython(), "-B", repoRoot.resolve("scripts/verify_strict_acceptance.py").toString(),
+                    "--verify-source-snapshot", path.toString(), "--sha256", case.ref),
+                repoRoot, log, options.timeoutSeconds
+            )
+            return if (verified.status == CheckStatus.PASS) prepared else PreparedSource(
+                null, "env:$localKey", Status.FAIL, "Pinned source snapshot failed verification: $log"
+            )
+        }
+
+        if (case.provider == "prepared-worldedit" && gitOverride == null &&
+            (localOverride == null || options.strictRuntime)) {
+            return preparePinnedWorldEdit(case, repoRoot, reportsDir, options.timeoutSeconds, localOverride)
+        }
+        if (localOverride != null) {
+            return prepareLocalSource(case, repoRoot, localOverride, "env:$localKey")
+        }
         if (gitOverride != null) {
             val ref = System.getenv(refOverrideKey(case.id))?.takeIf { it.isNotBlank() } ?: case.ref
             return prepareGitSource(case, gitOverride, ref, sourceRoot, reportsDir, options.timeoutSeconds)
@@ -2893,13 +3013,92 @@ class RealModBenchmarkTest {
 
         return when (case.provider) {
             "local" -> prepareLocalSource(case, repoRoot, case.location, "local:${case.location}")
-            "git" -> prepareGitSource(case, case.location, case.ref, sourceRoot, reportsDir, options.timeoutSeconds)
+            "git" -> {
+                if (!exactGitCommit.matches(case.ref)) {
+                    PreparedSource(null, "public-baseline:${case.id}", Status.FAIL,
+                        "The public baseline requires a complete Git commit for ${case.id}")
+                } else {
+                    prepareGitSource(case, case.location, case.ref, sourceRoot, reportsDir, options.timeoutSeconds)
+                }
+            }
             "missing" -> {
                 val status = if (case.required) Status.FAIL else Status.SKIP
                 PreparedSource(null, "missing:${case.id}", status, "No source provider configured")
             }
             else -> PreparedSource(null, case.provider, Status.FAIL, "Unknown source provider '${case.provider}'")
         }
+    }
+
+    private fun stagePrivateSnapshot(
+        case: BenchmarkCase,
+        repoRoot: Path,
+        sourceRoot: Path,
+        reportsDir: Path,
+        timeoutSeconds: Long
+    ): PreparedSource {
+        val staged = sourceRoot.resolve(case.id)
+        val command = listOf(benchmarkPython(), "-B", repoRoot.resolve("scripts/verify_strict_acceptance.py").toString(),
+            "--stage-source-snapshot", case.location, "--output", staged.toString()) +
+            if (case.provider == "snapshot") listOf("--sha256", case.ref) else emptyList()
+        val log = reportsDir.resolve("${case.id}-source-pin.log")
+        val result = runProcess(command, repoRoot, log, timeoutSeconds)
+        if (result.status != CheckStatus.PASS) {
+            return PreparedSource(null, case.provider, Status.FAIL, "Private snapshot could not be verified: $log")
+        }
+        val sha = Json.parseToJsonElement(log.readText()).jsonObject.getValue("sha256").jsonPrimitive.content
+        return PreparedSource(staged, "snapshot:$sha", null, "OK")
+    }
+
+    private fun prepareTrackedGitSource(
+        case: BenchmarkCase,
+        sourceRoot: Path,
+        reportsDir: Path,
+        timeoutSeconds: Long
+    ): PreparedSource {
+        val branchRef = "refs/heads/${case.ref}"
+        val log = reportsDir.resolve("${case.id}-resolve.log")
+        val result = runProcess(
+            listOf("git", "ls-remote", "--exit-code", "--heads", "--", case.location, branchRef),
+            sourceRoot, log, timeoutSeconds
+        )
+        val commit = log.readText().lineSequence().map { it.trim().split('\t') }
+            .filter { it.size == 2 && it[1] == branchRef && exactGitCommit.matches(it[0]) }
+            .map { it[0] }.singleOrNull()
+        if (result.status != CheckStatus.PASS || commit == null) {
+            return PreparedSource(null, "git:${case.location}#${case.ref}", Status.FAIL,
+                "Tracking branch did not resolve to one exact commit: $log")
+        }
+        val prepared = prepareGitSource(case, case.location, commit, sourceRoot, reportsDir, timeoutSeconds)
+        return if (prepared.path == null) prepared else prepared.copy(
+            sourceLabel = "git:${case.location}#${case.ref}@$commit"
+        )
+    }
+
+    private fun benchmarkPython(): String = if (isWindows()) "python" else "python3"
+
+    private fun preparePinnedWorldEdit(
+        case: BenchmarkCase,
+        repoRoot: Path,
+        reportsDir: Path,
+        timeoutSeconds: Long,
+        localOverride: String?
+    ): PreparedSource {
+        val command = listOf(benchmarkPython(), "-B", repoRoot.resolve("scripts/prepare_worldedit_benchmark.py").toString(),
+            "--json-only") + if (localOverride == null) emptyList() else listOf("--output", localOverride, "--check")
+        val log = reportsDir.resolve("${case.id}-source-pin.log")
+        val result = runProcess(command, repoRoot, log, timeoutSeconds)
+        val label = "prepared-worldedit:${case.ref}"
+        if (result.status != CheckStatus.PASS) {
+            return PreparedSource(null, label, Status.FAIL, "Pinned Forge-only WorldEdit preparation failed: $log")
+        }
+        val prepared = Json.parseToJsonElement(log.readText()).jsonObject
+        val revision = prepared.getValue("upstream").jsonObject.getValue("commit").jsonPrimitive.content
+        val tree = prepared.getValue("preparedTree").jsonPrimitive.content
+        val path = Path.of(prepared.getValue("path").jsonPrimitive.content)
+        if (revision != case.ref || !exactGitCommit.matches(tree) || !path.isDirectory()) {
+            return PreparedSource(null, label, Status.FAIL, "Prepared WorldEdit does not match the pinned input: $log")
+        }
+        return PreparedSource(path, "$label@$tree", null, "OK")
     }
 
     private fun prepareLocalSource(
@@ -2943,6 +3142,10 @@ class RealModBenchmarkTest {
             )
         }
         val commit = resolvedGitCommit(cloneDir)
+        if (exactGitCommit.matches(ref) && !ref.equals(commit, ignoreCase = true)) {
+            logFile.toFile().appendText("\n[ModPorterBenchmark] expectedCommit=$ref actualCommit=$commit\n")
+            return PreparedSource(null, "git:$url#$ref", Status.FAIL, "Git checkout did not resolve to the pinned commit: $logFile")
+        }
         if (commit != null) {
             logFile.toFile().appendText("\n[ModPorterBenchmark] resolvedCommit=$commit\n")
         } else {
@@ -2966,7 +3169,7 @@ class RealModBenchmarkTest {
         logFile: Path,
         timeoutSeconds: Long
     ): CheckResult {
-        val exactCommit = Regex("[0-9a-fA-F]{40}").matches(ref)
+        val exactCommit = exactGitCommit.matches(ref)
         val commands = if (exactCommit) {
             listOf(
                 listOf("git", "init", cloneDir.toString()),
@@ -5011,20 +5214,21 @@ class RealModBenchmarkTest {
             val fatal = runtimeFatalPatterns.any { it.containsMatchIn(line) }
             val warning = failOnWarnings && runtimeWarningPatterns.any { it.containsMatchIn(line) }
             if (fatal || warning) {
-                val allowedIssue =
-                    flywheelJarJarEvidence?.allowedIssueAt(index)
-                        ?: allowedKnownUpstreamRuntimeIssue(lines, index, evidenceCache)
-                if (allowedIssue != null) {
-                    allowedIssues.add("line ${index + 1}: $allowedIssue")
+                val issue = flywheelJarJarEvidence?.allowedIssueAt(index)
+                    ?.let { RuntimeLogIssue(it, blocksAcceptance = false) }
+                    ?: classifyRuntimeLogIssue(lines, index, evidenceCache)
+                if (issue?.blocksAcceptance == false) {
+                    allowedIssues.add("line ${index + 1}: ${issue.detail}")
                     return@forEachIndexed
                 }
                 val kind = if (fatal) "fatal" else "warning"
                 val excerpt = if (trimmed.length <= 240) trimmed else trimmed.take(119) + "..." + trimmed.takeLast(118)
-                findings.add("$kind line ${index + 1}: $excerpt")
+                val evidence = issue?.let { " (${it.detail})" }.orEmpty()
+                findings.add("$kind line ${index + 1}: $excerpt$evidence")
             }
         }
 
-        return RuntimeLogAudit(findings.take(12), summarizeAllowedRuntimeIssues(allowedIssues))
+        return RuntimeLogAudit(findings, summarizeAllowedRuntimeIssues(allowedIssues))
     }
 
     private fun summarizeAllowedRuntimeIssues(allowedIssues: List<String>): List<String> {
@@ -5077,83 +5281,87 @@ class RealModBenchmarkTest {
 
     private fun isAllowedRuntimeLogNoise(lines: List<String>, index: Int, clientShutdownStarted: Boolean): Boolean {
         val line = lines[index]
-        return allowedRuntimeLogFragments.any { line.contains(it) } ||
+        val vanillaCommandText = line.replaceFirst(vanillaCommandWarningPrefix, "")
+        return vanillaCommandText in knownVanillaCommandAmbiguities ||
+            allowedRuntimeLogFragments.any { line.contains(it) } ||
             clientShutdownStarted && line.contains("[mojang/OpenAlUtil]: Stop: Invalid name parameter.") ||
             clientShutdownStarted &&
             line.contains("[minecraft/Connection]: Exception caught in connection") &&
             lines.getOrNull(index + 1)?.contains("java.nio.channels.ClosedChannelException") == true
     }
 
-    private fun allowedKnownUpstreamRuntimeIssue(
+    private data class RuntimeLogIssue(val detail: String, val blocksAcceptance: Boolean = true)
+
+    private fun classifyRuntimeLogIssue(
         lines: List<String>,
         index: Int,
         evidenceCache: RuntimeLogEvidenceCache
-    ): String? {
+    ): RuntimeLogIssue? {
         mojangPublicKeyNetworkTimeoutEvidence(lines, index)?.let {
-            return "external Mojang public-key lookup network timeout ($it)"
+            return RuntimeLogIssue("external Mojang public-key lookup network timeout ($it)", blocksAcceptance = false)
         }
         externalDependencyMissingMixinEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency optional mixin target warning ($it)"
+            return RuntimeLogIssue("external dependency optional mixin target warning ($it)")
         }
         externalDependencyMobCategoryEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency mob-category warning ($it)"
+            return RuntimeLogIssue("external dependency mob-category warning ($it)")
         }
         externalDependencyConfigCorrectionEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency config correction warning ($it)"
+            return RuntimeLogIssue("external dependency config correction warning ($it)")
         }
         externalDependencyCreativeTabDuplicateEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency creative-tab duplicate item warning ($it)"
+            return RuntimeLogIssue("external dependency creative-tab duplicate item warning ($it)")
         }
         externalDependencyMissingModelEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency missing model warning ($it)"
+            return RuntimeLogIssue("external dependency missing model warning ($it)")
         }
         externalDependencyPatchouliJeiKeybindingEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency Patchouli/JEI integration warning ($it)"
+            return RuntimeLogIssue("external dependency Patchouli/JEI integration warning ($it)")
         }
         externalDependencyMissingSoundFileEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency missing sound file warning ($it)"
+            return RuntimeLogIssue("external dependency missing sound file warning ($it)")
         }
         externalDependencyMissingSubtitleEvidence(lines, index, evidenceCache)?.let {
-            return "external dependency missing subtitle warning ($it)"
+            return RuntimeLogIssue("external dependency missing subtitle warning ($it)")
         }
         sourceInheritedCreativeTabDuplicateEvidence(lines, index, evidenceCache)?.let {
-            return "source-inherited creative-tab duplicate item warning ($it)"
+            return RuntimeLogIssue("source-inherited creative-tab duplicate item warning ($it)")
         }
         sourceInheritedMissingSoundEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited missing sound definition warning ($it)"
+            return RuntimeLogIssue("source-inherited missing sound definition warning ($it)")
         }
         sourceInheritedMissingSoundFileEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited missing sound file warning ($it)"
+            return RuntimeLogIssue("source-inherited missing sound file warning ($it)")
         }
         sourceInheritedMissingModelEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited missing model warning ($it)"
+            return RuntimeLogIssue("source-inherited missing model warning ($it)")
         }
         sourceInheritedMissingBlockstateVariantEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited missing blockstate variant warning ($it)"
+            return RuntimeLogIssue("source-inherited missing blockstate variant warning ($it)")
         }
         sourceInheritedMissingModelTextureEvidence(lines, index, evidenceCache)?.let {
-            return "source-inherited missing model texture warning ($it)"
+            return RuntimeLogIssue("source-inherited missing model texture warning ($it)")
         }
         sourceInheritedTextureMipEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited texture mip warning ($it)"
+            return RuntimeLogIssue("source-inherited texture mip warning ($it)")
         }
         sourceInheritedMalformedLootEntryEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited malformed loot-table entry ($it)"
+            return RuntimeLogIssue("source-inherited malformed loot-table entry ($it)")
         }
         sourceInheritedSlowDeferredWorkEvidence(lines[index], evidenceCache)?.let {
-            return "source-inherited slow deferred work warning ($it)"
+            return RuntimeLogIssue("source-inherited slow deferred work warning ($it)", blocksAcceptance = false)
         }
         externalModSlowDeferredWorkNotice(lines, index, evidenceCache)?.let {
-            return "host load-time notice, not a mod logic finding ($it)"
+            return RuntimeLogIssue("host load-time notice, not a mod logic finding ($it)", blocksAcceptance = false)
         }
         sourceInheritedGameTestServerLagEvidence(lines, index, evidenceCache)?.let {
-            return "source-inherited GameTest server lag warning ($it)"
+            return RuntimeLogIssue("source-inherited GameTest server lag warning ($it)", blocksAcceptance = false)
         }
         hostSchedulingServerLagNotice(lines[index])?.let {
-            return "host scheduling notice, not a mod logic finding ($it)"
+            return RuntimeLogIssue("host scheduling notice, not a mod logic finding ($it)", blocksAcceptance = false)
         }
         journeyMapSepiaColorModulatorEvidence(lines, index, evidenceCache)?.let {
-            return "pinned JourneyMap sepia shader metadata warning ($it)"
+            return RuntimeLogIssue("pinned JourneyMap sepia shader metadata warning ($it)")
         }
         return null
     }
@@ -6691,6 +6899,8 @@ class RealModBenchmarkTest {
             appendLine()
             appendLine("| Option | Value |")
             appendLine("|--------|-------|")
+            appendLine("| scope | ${options.scope} |")
+            appendLine("| resolveOnly | ${options.resolveOnly} |")
             appendLine("| strict | ${options.strict} |")
             appendLine("| strictRuntime | ${options.strictRuntime} |")
             appendLine("| handsOff | ${options.handsOff} |")
@@ -6779,6 +6989,8 @@ class RealModBenchmarkTest {
         val payload = linkedMapOf(
             "schema" to "modporter.real-mod-benchmark.telemetry.v1",
             "options" to linkedMapOf(
+                "scope" to options.scope,
+                "resolveOnly" to options.resolveOnly,
                 "strict" to options.strict,
                 "strictRuntime" to options.strictRuntime,
                 "handsOff" to options.handsOff,
@@ -6788,6 +7000,7 @@ class RealModBenchmarkTest {
                 "runClient" to options.runClient,
                 "runClientWorld" to options.runClientWorld,
                 "logClean" to options.logClean,
+                "runtimeWarningPolicy" to "functional-warnings-block.v1",
                 "keepWork" to options.keepWork,
                 "updateReadme" to options.updateReadme,
                 "runId" to options.runId,
@@ -7099,7 +7312,10 @@ class RealModBenchmarkTest {
         val caseIds: List<String>?,
         val timeoutSeconds: Long,
         val progressGraceSeconds: Long,
-        val runId: String? = null
+        val runId: String? = null,
+        val scope: String = "public-regression",
+        val resolveOnly: Boolean = false,
+        val privateOutputRoot: Path? = null
     ) {
         companion object {
             fun fromEnvironment(): BenchmarkOptions {
@@ -7157,7 +7373,9 @@ class RealModBenchmarkTest {
         fun telemetryFileName(): String = reportFileName().removeSuffix(".md") + ".json"
 
         fun outputRootLabel(): String =
-            runId?.let { "build/real-mod-benchmark/runs/$it" } ?: "build/real-mod-benchmark"
+            privateOutputRoot?.toString()
+                ?: runId?.let { "build/real-mod-benchmark/runs/$it" }
+                ?: "build/real-mod-benchmark"
     }
 
     private fun strictBenchmarkOptions(): BenchmarkOptions =
@@ -8027,16 +8245,20 @@ class RealModBenchmarkTest {
             Regex("""^WARN\s""")
         )
 
+        // These five stock teleport diagnostics are also emitted without a tested mod.
+        private val vanillaCommandWarningPrefix = Regex("""^\[\d{2}:\d{2}:\d{2}] \[(?:main|Server thread|Render thread)/WARN] """)
+        private val knownVanillaCommandAmbiguities = setOf(
+            "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]",
+            "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, targets] with inputs: [0.1 -0.5 .9, 0 0 0]",
+            "[minecraft/Commands]: Ambiguity between arguments [teleport, destination] and [teleport, targets] with inputs: [Player, 0123, @e, dd12be42-52a9-4a91-a8a1-11c01849e498]",
+            "[minecraft/Commands]: Ambiguity between arguments [teleport, targets] and [teleport, destination] with inputs: [Player, 0123, dd12be42-52a9-4a91-a8a1-11c01849e498]",
+            "[minecraft/Commands]: Ambiguity between arguments [teleport, targets, location] and [teleport, targets, destination] with inputs: [0.1 -0.5 .9, 0 0 0]"
+        )
+
         private val allowedRuntimeLogFragments = listOf(
             "Advanced terminal features are not available in this environment",
-            "[minecraft/Commands]: Ambiguity between arguments",
-            "could not be read. If this is a development environment you can ignore this message",
             "Assets URL 'union:",
             "Failed to process update information",
-            "Class version 65 required is higher than the class version supported by the current version of Mixin",
-            "Missing sound for event: minecraft:item.goat_horn.play",
-            "Missing sound for event: minecraft:entity.goat.screaming.horn_break",
-            "Shader rendertype_entity_translucent_emissive could not find sampler named Sampler2",
             "[mojang/YggdrasilMinecraftSessionService]: Couldn't look up profile properties",
             "Deprecated Gradle features were used in this build",
             "You can use '--warning-mode all'",

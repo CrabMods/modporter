@@ -1,3 +1,7 @@
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.UUID
+
 plugins {
     kotlin("jvm") version "1.9.22"
     kotlin("plugin.serialization") version "1.9.22"
@@ -183,6 +187,83 @@ tasks.register<Test>("strictRealModBenchmark") {
         showStandardStreams = true
         showExceptions = true
         showCauses = true
+    }
+}
+
+fun Test.configureSelectedBenchmark(scope: String) {
+    dependsOn("modporterTestingEnsure")
+    group = "verification"
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    maxHeapSize = System.getenv("MODPORTER_BENCHMARK_MAX_HEAP") ?: "4g"
+    extensions.configure<org.gradle.testing.jacoco.plugins.JacocoTaskExtension> {
+        isEnabled = false
+    }
+    environment("MODPORTER_REAL_MOD_TEST", "true")
+    defaultEnvironment("MODPORTER_BENCHMARK_TIMEOUT_SECONDS", "540")
+    systemProperty("modporter.benchmark.scope", scope)
+    for (option in listOf("Gate", "Cases", "ResolveOnly")) {
+        providers.gradleProperty("modporterBenchmark$option").orNull?.let {
+            systemProperty("modporter.benchmark.${option.lowercase()}", it)
+        }
+    }
+    filter {
+        includeTestsMatching("com.modporter.integration.RealModBenchmarkTest.real mod benchmark manifest")
+    }
+    outputs.upToDateWhen { false }
+    testLogging {
+        events("passed", "failed")
+    }
+}
+
+tasks.register<Test>("publicTrackingRealModBenchmark") {
+    description = "Checks the latest source-branch commits of the maintained public benchmark mods"
+    configureSelectedBenchmark("public-tracking")
+    testLogging {
+        showStandardStreams = true
+    }
+}
+
+tasks.register<Test>("privateRealModBenchmark") {
+    description = "Checks an explicitly selected external, private source manifest"
+    configureSelectedBenchmark("private")
+    doNotTrackState("Private benchmark reports are retained outside Gradle caches")
+    // The private mod's nested Gradle builds inherit this setting.
+    environment("GRADLE_OPTS", "${System.getenv("GRADLE_OPTS").orEmpty()} -Dorg.gradle.caching=false".trim())
+
+    val privateRunId = "private-" + UUID.randomUUID().toString()
+    val manifestPath = providers.provider {
+        val value = providers.gradleProperty("modporterPrivateManifest").orNull
+            ?: throw GradleException("Supply -PmodporterPrivateManifest with an external TSV file")
+        val manifest = file(value).toPath().toRealPath()
+        require(Files.isRegularFile(manifest) &&
+            !manifest.startsWith(projectDir.toPath().toRealPath())) {
+            "modporterPrivateManifest must be a file outside the public checkout"
+        }
+        manifest
+    }
+    // Keep the test framework's captured output alongside the private benchmark evidence.
+    val evidenceDir = layout.dir(manifestPath.map { it.parent.resolve(privateRunId).toFile() })
+    reports.junitXml.required.set(false)
+    reports.html.outputLocation.set(evidenceDir.map { it.dir("test-report") })
+    binaryResultsDirectory.set(evidenceDir.map { it.dir("test-results") })
+    testLogging {
+        showExceptions = false
+        showStandardStreams = false
+    }
+    doFirst {
+        val manifest = manifestPath.get()
+        val runDir = manifest.parent.resolve(privateRunId)
+        // Gradle can create the parent of its test output directories before this action.
+        Files.createDirectories(runDir)
+        require(Files.isDirectory(runDir, LinkOption.NOFOLLOW_LINKS) && runDir.toRealPath() == runDir &&
+            !Files.exists(runDir.resolve("benchmark"), LinkOption.NOFOLLOW_LINKS)) {
+            "Private benchmark run directory is linked or already in use"
+        }
+        logger.lifecycle("Private benchmark evidence directory: $runDir")
+        systemProperty("modporter.benchmark.privateManifest", manifest.toString())
+        systemProperty("modporter.benchmark.privateRunDir", runDir.toString())
     }
 }
 

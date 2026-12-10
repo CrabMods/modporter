@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import sys
 import zipfile
 
@@ -29,11 +31,9 @@ def file_record(path):
     return dict(path=str(path.resolve()), bytes=path.stat().st_size, sha256=sha(path))
 
 
-def verify_original_input(manifest_path):
-    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-    require(manifest["algorithm"] == "sha256-relative-nul-size-nul-file-sha256-lf-v1",
-            "Unknown original-input fingerprint algorithm")
-    root = Path(manifest["root"])
+def original_input_fingerprint(root):
+    """Fingerprint every file in the same format as the accepted Create snapshot."""
+    root = Path(root)
     require(root.is_dir() and not root.is_symlink(), "Original input root is missing or linked")
     digest = hashlib.sha256()
     count = total = 0
@@ -46,8 +46,50 @@ def verify_original_input(manifest_path):
         digest.update(f"{name}\0{len(payload)}\0{sha_bytes(payload)}\n".encode("utf-8"))
         count += 1
         total += len(payload)
-    require((count, total, digest.hexdigest()) ==
-            (manifest["files"], manifest["bytes"], manifest["sha256"]),
+    return dict(files=count, bytes=total, sha256=digest.hexdigest())
+
+
+def stage_source_snapshot(source, output, expected_sha256=None):
+    def require_unlinked(path, *, directory):
+        info = path.lstat()
+        attributes = getattr(info, "st_file_attributes", 0)
+        is_expected_kind = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+        require(is_expected_kind and not (attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                f"Snapshot contains a link or unsupported entry: {path}")
+
+    def raise_walk_error(error):
+        raise error
+
+    require_unlinked(source, directory=True)
+    source = source.resolve(strict=True)
+    output = output.resolve()
+    require(output != source and source not in output.parents, "Snapshot output must be outside the input")
+    output.mkdir()
+    for parent, directories, files in os.walk(source, followlinks=False, onerror=raise_walk_error):
+        parent = Path(parent)
+        target = output / parent.relative_to(source)
+        for dirname in directories:
+            require_unlinked(parent / dirname, directory=True)
+            (target / dirname).mkdir()
+        for filename in files:
+            path = parent / filename
+            require_unlinked(path, directory=False)
+            shutil.copy2(path, target / filename)
+    observed = original_input_fingerprint(output)
+    require(observed["files"] > 0, "Source snapshot is empty")
+    require(observed == original_input_fingerprint(source), "Source snapshot changed while it was staged")
+    if expected_sha256 is not None:
+        require(observed["sha256"] == expected_sha256,
+                f"Source snapshot differs: expected {expected_sha256}, got {observed['sha256']}")
+    return observed
+
+
+def verify_original_input(manifest_path):
+    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    require(manifest["algorithm"] == "sha256-relative-nul-size-nul-file-sha256-lf-v1",
+            "Unknown original-input fingerprint algorithm")
+    observed = original_input_fingerprint(manifest["root"])
+    require(observed == {key: manifest[key] for key in ("files", "bytes", "sha256")},
             "Original Create input changed after the run's baseline")
     return dict(manifest=file_record(manifest_path), **manifest)
 
@@ -501,6 +543,27 @@ def bind_candidate_payload(candidate, compiled_entries):
 
 
 def main():
+    if sys.argv[1:2] == ["--stage-source-snapshot"]:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--stage-source-snapshot", required=True, type=Path)
+        parser.add_argument("--output", required=True, type=Path)
+        parser.add_argument("--sha256")
+        args = parser.parse_args()
+        require(args.sha256 is None or re.fullmatch(r"[0-9a-f]{64}", args.sha256) is not None,
+                "Invalid source snapshot SHA-256")
+        print(json.dumps(stage_source_snapshot(args.stage_source_snapshot, args.output, args.sha256)))
+        return
+    if sys.argv[1:2] == ["--verify-source-snapshot"]:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--verify-source-snapshot", required=True, type=Path)
+        parser.add_argument("--sha256", required=True)
+        args = parser.parse_args()
+        require(re.fullmatch(r"[0-9a-f]{64}", args.sha256) is not None, "Invalid source snapshot SHA-256")
+        observed = original_input_fingerprint(args.verify_source_snapshot)
+        require(observed["sha256"] == args.sha256,
+                f"Source snapshot differs: expected {args.sha256}, got {observed['sha256']}")
+        print(json.dumps(dict(path=str(args.verify_source_snapshot), **observed)))
+        return
     if sys.argv[1:2] == ["--capture-inputs"]:
         parser = argparse.ArgumentParser()
         parser.add_argument("--capture-inputs", required=True, type=Path)
@@ -587,6 +650,8 @@ def main():
     telemetry = json.loads(args.telemetry.read_text(encoding="utf-8-sig"))
     require(telemetry["schema"] == "modporter.real-mod-benchmark.telemetry.v1", "Unexpected schema")
     options = telemetry["options"]
+    require(options.get("scope", "public-regression") == "public-regression" and not options.get("resolveOnly", False),
+            "Public Strict receipts require the public regression gate")
     require(options["runId"] == args.run_id, "Telemetry run id differs")
     require(options["outputRoot"].replace("\\", "/") == expected_output,
             "Telemetry output root differs")
@@ -595,6 +660,8 @@ def main():
     for key in ("strict", "strictRuntime", "handsOff", "compile", "runServer",
                 "runGameTestServer", "runClient", "runClientWorld", "logClean", "keepWork"):
         require(options[key] is True, f"Required strict option disabled: {key}")
+    require(options.get("runtimeWarningPolicy") == "functional-warnings-block.v1",
+            "Runtime log audit predates the functional warning policy")
     require(options["updateReadme"] is False, "Final run must not update README")
     require(options["requestedCases"] == expected, "Requested case order differs")
     require(options["resolvedCases"] == expected, "Resolved case order differs")
