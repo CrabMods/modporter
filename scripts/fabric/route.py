@@ -325,6 +325,28 @@ def reviewed_semver_base(value):
                 for part in value.partition("-")[2].split(".")))
 
 
+def check_authored_advisories(doc, facts, descriptor):
+    """Preserve exact wildcard soft declarations; never evaluate mod selection."""
+    excluded = {facts["mod"], "minecraft", "java", "fabricloader", "fabric", "fabric-api",
+                *facts["dependencies"]}
+    hard_negative = doc.get("breaks", {})
+    if isinstance(hard_negative, dict):
+        excluded.update(hard_negative)
+    seen = set()
+    for kind in ("recommends", "conflicts"):
+        if kind not in doc:
+            continue
+        declarations = doc[kind]
+        require(isinstance(declarations, dict) and 1 <= len(declarations) <= 16,
+                f"{descriptor}: {kind} must be a nonempty, bounded advisory map")
+        for mod_id, predicate in declarations.items():
+            require(MOD_ID.fullmatch(mod_id) and mod_id not in (excluded | seen)
+                    and not mod_id.startswith("fabric-"),
+                    f"{descriptor}: {kind} target must be a distinct optional third-party mod: {mod_id!r}")
+            require(predicate == "*", f"{descriptor}: {kind} only supports the literal wildcard '*'")
+            seen.add(mod_id)
+
+
 def check_authored_breaks(facts, descriptor):
     """Keep a reviewed strict upper bound unchanged; do not implement the resolver."""
     if "declared_breaks" not in facts:
@@ -819,6 +841,10 @@ def blockers(tree, facts):
         check_authored_contributors(descriptor_doc, descriptor)
     except Refused as err:
         reasons.append(str(err))
+    try:
+        check_authored_advisories(descriptor_doc, facts, descriptor)
+    except Refused as err:
+        reasons.append(str(err))
     platform_depends = descriptor_doc.get("depends", {})
     source = facts["minecraft"]
     if game_exact_prefix(platform_depends.get("minecraft"), source) is None:
@@ -890,7 +916,8 @@ def prepare(tree, target: str, lock_raw: bytes):
     policy, with_sources = source_build_policy(layout, source)
     doc = json_object(raw_metadata, meta_path)
     require(set(doc) <= {"schemaVersion", "id", "version", "name", "description", "authors", "contributors", "contact",
-                         "license", "icon", "environment", "entrypoints", "depends", "breaks"},
+                         "license", "icon", "environment", "entrypoints", "depends", "breaks",
+                         "recommends", "conflicts"},
             "unreviewed Fabric metadata fields")
     environment = doc.get("environment", "*")
     has_client = "client" in facts["entrypoint_kinds"]
