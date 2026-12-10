@@ -1,16 +1,41 @@
 package com.modporter.report
 
 import com.modporter.core.pipeline.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import kotlin.io.path.*
 import kotlin.test.assertTrue
+import kotlin.test.assertEquals
 
 class ReportGeneratorTest {
 
     @TempDir
     lateinit var tempDir: Path
+
+    @Test
+    fun ruleRefusalRemainsVisibleWhenNothingWasChanged() {
+        val result = PipelineResult(listOf(PassResult("Callback migration", emptyList(), refusals = listOf(
+            RuleRefusal("legacy-callback", Path.of("src/Mod.java"), 14, "cannot prove the original callback")
+        ))), dryRun = true)
+        val reportPath = tempDir.resolve("refused.md")
+        ReportGenerator().generate(result, reportPath)
+        val report = reportPath.readText()
+        assertTrue("| Callback migration | `legacy-callback` | — | 0 | 0 | 0 | 1 |" in report)
+        assertTrue("14 [legacy-callback] cannot prove the original callback" in report)
+        assertTrue("**Total errors**: 1" in report)
+
+        val ruleReportPath = tempDir.resolve("rules.json")
+        ReportGenerator().generateRuleReport(result, ruleReportPath)
+        val pass = Json.parseToJsonElement(ruleReportPath.readText()).jsonObject.getValue("passes").jsonArray.single().jsonObject
+        val refusal = pass.getValue("refusals").jsonArray.single().jsonObject
+        assertEquals("legacy-callback", refusal.getValue("ruleId").jsonPrimitive.content)
+        assertEquals("14", refusal.getValue("line").jsonPrimitive.content)
+    }
 
     private fun sampleResult(dryRun: Boolean = false): PipelineResult {
         val highChange = Change(

@@ -2,6 +2,9 @@ package com.modporter.report
 
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.RuleOutcome
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.nio.file.Path
 import kotlin.io.path.writeText
 
@@ -9,6 +12,23 @@ import kotlin.io.path.writeText
  * Generates detailed migration reports in Markdown format.
  */
 class ReportGenerator {
+
+    fun generateRuleReport(result: PipelineResult, outputPath: Path) {
+        val report = RuleReport(
+            schemaVersion = 1,
+            route = result.migrationContext?.route?.id,
+            dryRun = result.dryRun,
+            passes = result.passResults.map { pass ->
+                RulePassReport(pass.passName, "ran", pass.ruleOutcomes(), pass.errors,
+                    pass.skipped, pass.refusals.map { RuleRefusalReport(it.ruleId, it.file.toString(), it.line, it.reason) })
+            } + result.unrunPasses.map { pass ->
+                RulePassReport(pass.passName, pass.reason.name, pass.registeredRuleIds.sorted().map {
+                    RuleOutcome(it, registered = true, changes = 0, hiddenChanges = 0, accepted = 0, refused = 0)
+                })
+            }
+        )
+        outputPath.writeText(Json { prettyPrint = true; encodeDefaults = true }.encodeToString(RuleReport.serializer(), report))
+    }
 
     fun generate(result: PipelineResult, outputPath: Path) {
         val lowChangeCount = result.passResults.sumOf { it.lowConfidence }
@@ -43,10 +63,30 @@ class ReportGenerator {
                 appendLine(
                     "| ${passResult.passName} | ${passResult.changeCount} | " +
                         "${passResult.highConfidence} | ${passResult.mediumConfidence} | " +
-                        "${passResult.lowConfidence} | ${passResult.skipped.size} | ${passResult.errors.size} |"
+                        "${passResult.lowConfidence} | ${passResult.skipped.size} | ${passResult.errorCount} |"
                 )
             }
             appendLine()
+
+            appendLine("## Observed Rule Outcomes")
+            appendLine()
+            appendLine("Counts describe this input. An accepted match completed its rule's checks. Runtime acceptance is recorded separately.")
+            appendLine("A registered rule with zero outcomes has no recorded match or edit in this run.")
+            appendLine()
+            appendLine("| Pass | Rule | Registered | ${if (result.dryRun) "Proposed" else "Reported changes"} | Hidden by confidence | Accepted matches | Refused |")
+            appendLine("|------|------|------------|------------------|----------------------|------------------|---------|")
+            for (pass in result.passResults) {
+                for (rule in pass.ruleOutcomes()) {
+                    appendLine("| ${pass.passName} | `${rule.ruleId}` | ${if (rule.registered) "Yes" else "—"} | " +
+                        "${rule.changes} | ${rule.hiddenChanges} | ${rule.accepted} | ${rule.refused} |")
+                }
+            }
+            appendLine()
+            for (pass in result.unrunPasses) {
+                appendLine("- ${pass.passName}: ${pass.reason.name.lowercase().replace('_', ' ')} " +
+                    "(${pass.registeredRuleIds.size} registered rules).")
+            }
+            if (result.unrunPasses.isNotEmpty()) appendLine()
 
             // Evidence-bound decisions (dependency pins, dropped dependencies, excluded integrations).
             val notes = result.passResults.flatMap { pass -> pass.notes.map { pass.passName to it } }
@@ -112,10 +152,13 @@ class ReportGenerator {
                 appendLine("## Errors")
                 appendLine()
                 for (passResult in result.passResults) {
-                    if (passResult.errors.isNotEmpty()) {
+                    if (passResult.errorCount != 0) {
                         appendLine("### ${passResult.passName}")
                         for (error in passResult.errors) {
                             appendLine("- $error")
+                        }
+                        for (refusal in passResult.refusals) {
+                            appendLine("- $refusal")
                         }
                         appendLine()
                     }
@@ -146,3 +189,19 @@ class ReportGenerator {
         outputPath.writeText(report)
     }
 }
+
+@Serializable
+private data class RuleReport(val schemaVersion: Int, val route: String?, val dryRun: Boolean, val passes: List<RulePassReport>)
+
+@Serializable
+private data class RulePassReport(
+    val pass: String,
+    val status: String,
+    val rules: List<RuleOutcome>,
+    val errors: List<String> = emptyList(),
+    val skipped: List<String> = emptyList(),
+    val refusals: List<RuleRefusalReport> = emptyList()
+)
+
+@Serializable
+private data class RuleRefusalReport(val ruleId: String, val file: String, val line: Int, val reason: String)

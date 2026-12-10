@@ -21,6 +21,62 @@ class Neo2612EntityCompatContractsTest {
     private fun put(root: Path, name: String, source: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(source) }
 
     @Test
+    fun `fuel queries that already have a context plan receive exactly one fuel argument`() {
+        val project = temp.resolve("fuel-mod")
+        val stubs = temp.resolve("fuel-api")
+        put(project, "gradle.properties", "mod_id=example\n")
+        mapOf(
+            "net/minecraft/world/level/Level.java" to "package net.minecraft.world.level; public class Level {}",
+            "net/minecraft/world/level/block/entity/BlockEntity.java" to """
+                package net.minecraft.world.level.block.entity;
+                public class BlockEntity { protected net.minecraft.world.level.Level level; }
+            """,
+            "net/minecraft/world/item/ItemStack.java" to """
+                package net.minecraft.world.item;
+                public class ItemStack { public int getBurnTime(net.minecraft.world.item.crafting.RecipeType<?> type) { return 0; } }
+            """,
+            "net/minecraft/world/item/crafting/RecipeType.java" to "package net.minecraft.world.item.crafting; public interface RecipeType<T> {}"
+        ).forEach { (name, source) -> put(stubs, name, source.trimIndent()) }
+        val block = put(project, "src/main/java/example/FuelBlock.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            class FuelBlock extends BlockEntity {
+                int fuelTicks(ItemStack stack) { return stack.getBurnTime(null); }
+            }
+        """.trimIndent())
+        val train = put(project, "src/main/java/example/RailFuel.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.Level;
+            class RailFuel {
+                ItemStack first, second;
+                int burnFuel() { return first.getBurnTime(null) + second.getBurnTime(null); }
+            }
+            class FuelCaller {
+                int tick(RailFuel rail, Level level) { return rail.burnFuel(); }
+            }
+        """.trimIndent())
+        val solver = CombinedTypeSolver()
+        val parser = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(stubs, parser))
+        solver.add(JavaParserTypeSolver(project.resolve("src/main/java"), parser))
+        solver.add(ReflectionTypeSolver())
+        val source = PlatformCoordinate("neoforge", "1.21.1")
+        val target = PlatformCoordinate("neoforge", "26.1.2")
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(source, target), allowExperimental = true)
+        val result = Neo2612ApiTypesPass(context, { parser }, { solver }).apply(project)
+        assertEquals(0, result.errorCount, (result.errors + result.refusals).joinToString())
+        assertContains(block.readText(), "stack.getBurnTime(null, this.level.fuelValues())")
+        val output = train.readText()
+        val owner = com.github.javaparser.StaticJavaParser.parse(output).getClassByName("RailFuel").orElseThrow()
+        assertEquals(listOf("modporterFuelValues"), owner.getMethodsByName("burnFuel").single().parameters.map { it.nameAsString })
+        assertContains(output, "first.getBurnTime(null, modporterFuelValues) + second.getBurnTime(null, modporterFuelValues)")
+        assertContains(output, "rail.burnFuel(level.fuelValues())")
+    }
+
+    @Test
     fun `migrates Mob isSunBurnTick, canAttackType, wantsToPickUp, InventoryCarrier, getNearbyEntities, NeutralMob, Snowball, burnTime, Ingredient of, and INSTANT_EFFECT`() {
         val project = temp.resolve("proj-ent")
         val api = temp.resolve("api-ent")

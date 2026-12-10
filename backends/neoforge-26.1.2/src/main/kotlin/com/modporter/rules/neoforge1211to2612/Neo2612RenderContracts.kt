@@ -127,6 +127,7 @@ internal class Neo2612RenderContracts(
     private val stageHandledCalls = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Node, Boolean>())
     private val touchedUnits = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompilationUnit, Boolean>())
     private val lateSkyTexUnits = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompilationUnit, Boolean>())
+    private val packedRgbCalls = java.util.IdentityHashMap<CompilationUnit, MutableList<MethodCallExpr>>()
     private val lateFieldRemovals = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<FieldDeclaration, Boolean>())
     private val lateCustomRenderTypeClasses = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
     private val lateRenderStateShardUnits = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompilationUnit, Boolean>())
@@ -283,6 +284,17 @@ internal class Neo2612RenderContracts(
             .filter { it in lateFieldRemovals }
             .map { field -> { field.remove(); Unit } }
             .toMutableList()
+        for (call in packedRgbCalls[unit].orEmpty().asReversed()) {
+            actions += {
+                check(call.findCompilationUnit().orElse(null) === unit) { "Packed RGB call no longer has its source binding: $call" }
+                val rgb = MethodCallExpr(StaticJavaParser.parseExpression("net.minecraft.util.ARGB"), "vector3fFromRGB24")
+                    .addArgument(call.getArgument(0).clone())
+                val vector = ObjectCreationExpr()
+                    .setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.phys.Vec3"))
+                    .addArgument(rgb)
+                check(call.replace(vector)) { "Cannot apply packed RGB conversion: $call" }
+            }
+        }
         if (unit in lateSkyTexUnits) {
             actions += {
                 for (call in unit.findAll(MethodCallExpr::class.java).toList()) {
@@ -2195,16 +2207,9 @@ internal class Neo2612RenderContracts(
                     (methodOwner(call) == "net.minecraft.world.phys.Vec3" || call.scope.orElse(null)?.toString() == "Vec3")
                 ) {
                     touchedUnits += unit
-                    actions += {
-                        if (call.parentNode.isPresent) {
-                            val rgbArg = call.getArgument(0).clone()
-                            call.replace(
-                                StaticJavaParser.parseExpression(
-                                    "new net.minecraft.world.phys.Vec3(net.minecraft.util.ARGB.vector3fFromRGB24($rgbArg))"
-                                )
-                            )
-                        }
-                    }
+                    // The RGB argument can contain separately bound source calls. Wrap it only
+                    // after those actions have run on the original live expression.
+                    packedRgbCalls.getOrPut(unit) { mutableListOf() }.add(call)
                 }
                 "getStarBrightness" -> if (call.arguments.size == 1 && methodOwner(call) == clientLevelFqn) {
                     val sc = call.scope.orElse(null) ?: continue

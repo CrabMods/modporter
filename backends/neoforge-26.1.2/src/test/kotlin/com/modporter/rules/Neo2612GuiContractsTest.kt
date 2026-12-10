@@ -157,7 +157,7 @@ class Neo2612GuiContractsTest {
             public class Editor implements GuiEventListener {
                 @Override public boolean charTyped(char value, int modifiers) {
                     if ((modifiers & (GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_SUPER | GLFW.GLFW_MOD_ALT)) != 0) return false;
-                    return Character.isDigit(value);
+                    return ("input:" + value).equals("input:a");
                 }
                 boolean send(char value, int flags) { return this.charTyped(value, flags); }
             }
@@ -182,13 +182,18 @@ class Neo2612GuiContractsTest {
         LexicalPreservingPrinter.setup(unit)
         val mixins = Neo2612GeneratedMixins()
         val migration = Neo2612LegacyScreenInput(true, source, mixins)
-        migration.plan(unit, solver).actions.forEach { it() }
+        val matches = mutableListOf<Int>()
+        migration.plan(unit, solver) { matches += it.range.orElseThrow().begin.line }.actions.forEach { it() }
+        assertEquals(2, matches.size)
         val output = LexicalPreservingPrinter.print(unit)
         assertContains(output, "LegacyCharacterModifiers.modifiers(modporterInput)")
         assertContains(output, "LegacyCharacterModifiers.event(value, flags)")
+        assertContains(output, "char value = (char) modporterInput.codepoint();")
+        assertContains(output, "\"input:\" + value")
         val hook = mixins.registered(source).single()
         assertEquals(Neo2612GeneratedMixins.Side.CLIENT, hook.side)
-        assertContains(hook.source, "LegacyCharacterModifiers.nativeEvent(codepoint)")
+        assertContains(hook.source, "LegacyCharacterModifiers.captureNativeEvent(constructor.call(codepoint))")
+        assertContains(hook.source, "@WrapOperation")
         assertEquals(1, migration.generated().size)
     }
 
@@ -228,7 +233,7 @@ class Neo2612GuiContractsTest {
         val parser = JavaParser(config)
         val unit = parser.parse(source.resolve("src/main/java/example/TestScreen.java")).result.orElseThrow()
         LexicalPreservingPrinter.setup(unit)
-        val plan = Neo2612LegacyScreenInput(true).plan(unit, solver)
+        val plan = Neo2612LegacyScreenInput(true, source).plan(unit, solver)
         assertEquals(2, plan.handlers.size)
         assertEquals(3, plan.calls.size)
         plan.actions.forEach { it() }
@@ -243,7 +248,7 @@ class Neo2612GuiContractsTest {
         assertEquals(listOf("0", "0"), button.arguments.map { it.toString() })
         assertEquals("false", synthetic.getArgument(1).toString())
         val character = screen.getMethodsByName("charTyped").single()
-        assertEquals("int value = modporterInput.codepoint();", character.body.orElseThrow().getStatement(0).toString())
+        assertContains(character.body.orElseThrow().toString(), "char value = (char) modporterInput.codepoint();")
         assertTrue(character.body.orElseThrow().toString().contains("super.charTyped(modporterInput)"))
         assertTrue(character.body.orElseThrow().toString().contains("Character.toString(value)"))
     }

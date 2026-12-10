@@ -2,6 +2,7 @@ package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.resolution.TypeSolver
 import java.nio.file.Path
 
@@ -54,7 +55,8 @@ class Neo2612GeneralContracts {
         replaced: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false },
         reprints: MutableList<com.github.javaparser.ast.expr.Expression> = mutableListOf(),
         inventoryRenderCall: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false },
-        projectDeclaredTypes: Set<String> = emptySet()): List<() -> Unit> {
+        projectDeclaredTypes: Set<String> = emptySet(),
+        ownsPromotedField: (FieldDeclaration) -> Boolean = { false }): List<() -> Unit> {
         val entityKinds = Neo2612EntityKinds.plan(unit)
         entityKinds.mapNotNull { it.first as? com.github.javaparser.ast.expr.InstanceOfExpr }.forEach { kindPatterns += it }
         val spawnerWrapperWeights = unit.imports.any { it.nameAsString == "net.minecraft.util.random.WeightedEntry.Wrapper" } &&
@@ -69,7 +71,8 @@ class Neo2612GeneralContracts {
             reloadListeners.plan(project, unit, types) + handSlots.plan(project, unit, types) + jeiTooltips.plan(project, unit, types) + randomPatches.plan(project, unit, types) + Neo2612BlockTagRenames.plan(unit, types) + propertyCopies.plan(project, unit, types) +
             weights + lootAndWorldgen.plan(project, unit, types)
         val planned = shared + Neo2612WorldAndUiContracts.plan(project, unit, types) +
-            serverAndDatagen.plan(project, unit, types, reprints, replaced) + batchA26ClientAndCompat.plan(project, unit, types, reprints, inventoryRenderCall) +
+            serverAndDatagen.plan(project, unit, types, reprints, replaced, ownsPromotedField) +
+            batchA26ClientAndCompat.plan(project, unit, types, reprints, inventoryRenderCall) +
             Neo2612ExternalCreateInterop.plan(unit, types, projectDeclaredTypes)
         return planned.withIndex().sortedWith(compareByDescending<IndexedValue<Pair<Node, () -> Unit>>> { depth(it.value.first) }
             .thenBy { it.index }).map { it.value.second }

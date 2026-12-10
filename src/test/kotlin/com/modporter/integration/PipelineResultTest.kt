@@ -4,9 +4,29 @@ import com.modporter.core.pipeline.*
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PipelineResultTest {
+
+    @Test
+    fun everyPassReceivesTheSameAbsoluteProjectPath() {
+        val input = Path.of(".", "unused", "..")
+        val expected = input.toAbsolutePath().normalize()
+        val rule = object : ProjectScopedPass {
+            override val name = "Source ownership"
+            override val order = 1
+            override fun analyze(projectDir: Path): PassResult {
+                assertEquals(expected, projectDir)
+                return PassResult(name, emptyList())
+            }
+            override fun apply(projectDir: Path) = analyze(projectDir)
+            override fun finishProject(projectDir: Path) {
+                assertEquals(expected, projectDir)
+            }
+        }
+        assertEquals(0, Pipeline(listOf(rule), dryRun = true).run(input).totalErrors)
+    }
 
     @Test
     fun `summary contains all pass names`() {
@@ -127,5 +147,67 @@ class PipelineResultTest {
 
         assertEquals(1, result.totalErrors)
         assertEquals("test error", result.passResults[0].errors[0])
+    }
+
+    @Test
+    fun `rule refusal survives confidence filtering and blocks a downstream outcome gate`() {
+        val refusal = RuleRefusal("preserve-callback", Path.of("Sample.java"), 12, "callback writes to an unknown owner")
+        val rule = object : ProjectScopedPass {
+            override val name = "Callback migration"
+            override val order = 1
+            override fun analyze(projectDir: Path) = PassResult(name, emptyList(), refusals = listOf(refusal))
+            override fun apply(projectDir: Path) = analyze(projectDir)
+            override fun finishProject(projectDir: Path) = Unit
+        }
+        val gate = object : OutcomeGatePass {
+            override val name = "Acceptance"
+            override val order = 2
+            override fun analyze(projectDir: Path) = error("requires preceding pass outcomes")
+            override fun apply(projectDir: Path) = error("requires preceding pass outcomes")
+            override fun analyze(projectDir: Path, precedingResults: List<PassResult>): PassResult {
+                assertEquals(refusal, precedingResults.single().refusals.single())
+                return PassResult(name, emptyList(), notes = listOf(ReportNote("Acceptance", "blocked")))
+            }
+            override fun apply(projectDir: Path, precedingResults: List<PassResult>) = analyze(projectDir, precedingResults)
+        }
+        for (dryRun in listOf(false, true)) {
+            val result = Pipeline(listOf(rule, gate), Confidence.HIGH, dryRun).run(Path.of("."))
+            assertEquals(1, result.totalErrors)
+            assertEquals("blocked", result.passResults.last().notes.single().text)
+        }
+    }
+
+    @Test
+    fun unmatchedAndUnfinishedRulesHaveDistinctOutcomes() {
+        val file = Path.of("Sample.java")
+        val executed = object : Pass {
+            override val name = "Migration"
+            override val order = 1
+            override val registeredRuleIds = setOf("callback", "unobserved")
+            override fun analyze(projectDir: Path): PassResult {
+                val execution = RuleExecution()
+                execution.match("callback", file, 1).accept()
+                execution.match("callback", file, 2)
+                return execution.recordIn(PassResult(name, listOf(
+                    Change(file, 1, "preserve callback", "before", "after", Confidence.MEDIUM, "callback")
+                )))
+            }
+            override fun apply(projectDir: Path) = analyze(projectDir)
+        }
+        val blocked = object : Pass by executed {
+            override val name = "Later pass"
+            override val order = 2
+            override fun analyze(projectDir: Path): PassResult = error("earlier refusal must block execution")
+        }
+        val result = Pipeline(listOf(executed, blocked), Confidence.HIGH, dryRun = true).run(Path.of("."))
+        val pass = result.passResults.single()
+        assertEquals(1, result.totalErrors)
+        assertEquals(2, pass.refusals.single().line)
+        assertEquals(listOf(
+            RuleOutcome("callback", true, 0, 1, 1, 1),
+            RuleOutcome("unobserved", true, 0, 0, 0, 0)
+        ), pass.ruleOutcomes())
+        assertEquals(PassSkipReason.EARLIER_FAILURE, result.unrunPasses.single().reason)
+        assertFalse(result.unrunPasses.single().registeredRuleIds.isEmpty())
     }
 }

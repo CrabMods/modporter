@@ -480,7 +480,7 @@
                 detectModIdsFromText.contains("val candidates = linkedSetOf<String>()") &&
                 detectModIdsFromText.contains("val code = maskJavaComments(text)") &&
                 detectModIdsFromText.contains("val executableCode = maskJavaCommentsAndLiterals(text)") &&
-                detectModIdsFromText.contains("val typeBlocks = javaTypeBlocks(text, executableCode)") &&
+                detectModIdsFromText.contains("javaTypeBlocks(text, executableCode)") &&
                 detectModIdsFromText.contains(".findAll(code)") &&
                 detectModIdsFromText.contains("javaTypeBlockForModAnnotation(match.range.last, typeBlocks)") &&
                 detectModIdsFromText.contains("javaStaticFinalStringConstant(code, executableCode, owner, constName, typeBlocks)") &&

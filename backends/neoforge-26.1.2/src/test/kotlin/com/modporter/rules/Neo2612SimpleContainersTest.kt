@@ -158,6 +158,9 @@ class Neo2612SimpleContainersTest {
             """.trimIndent(),
             "snownee/jade/api/ui/IElement.java" to "package snownee.jade.api.ui; public interface IElement {}",
             "net/minecraft/world/phys/Vec3.java" to "package net.minecraft.world.phys; public class Vec3 { public static Vec3 fromRGB24(int c) { return null; } }",
+            "net/minecraft/world/level/biome/Biome.java" to "package net.minecraft.world.level.biome; public class Biome { public int getSkyColor() { return 0; } }",
+            "net/minecraft/core/BlockPos.java" to "package net.minecraft.core; public class BlockPos { public int getX() { return 0; } }",
+            "net/minecraft/client/Camera.java" to "package net.minecraft.client; public class Camera { public net.minecraft.core.BlockPos getBlockPosition() { return null; } }",
             "net/minecraft/client/gui/GuiGraphics.java" to "package net.minecraft.client.gui; public class GuiGraphics {}",
             "net/minecraft/client/gui/screens/Screen.java" to "package net.minecraft.client.gui.screens; public class Screen { protected void renderBlurredBackground(float p) {} public void renderTransparentBackground(net.minecraft.client.gui.GuiGraphics g) {} }",
             "net/minecraft/client/gui/components/AbstractWidget.java" to "package net.minecraft.client.gui.components; public class AbstractWidget { public void onClick(double x, double y) {} protected void onDrag(double x, double y, double dx, double dy) {} }"
@@ -166,9 +169,11 @@ class Neo2612SimpleContainersTest {
         val tex = put(project, "src/main/java/example/ExampleTextures.java", """
             package example;
             import com.mojang.blaze3d.platform.NativeImage;
+            import net.minecraft.client.Camera;
             import net.minecraft.client.renderer.RenderType;
             import net.minecraft.client.renderer.RenderStateShard;
             import net.minecraft.client.renderer.texture.DynamicTexture;
+            import net.minecraft.world.level.biome.Biome;
             import net.minecraft.world.phys.Vec3;
             import snownee.jade.api.ui.IElement;
 
@@ -180,6 +185,8 @@ class Neo2612SimpleContainersTest {
                     DynamicTexture a = new DynamicTexture(16, 16, true);
                     return new DynamicTexture(img);
                 }
+                public Vec3 skyColor(Biome biome) { return Vec3.fromRGB24(biome.getSkyColor()); }
+                public Vec3 cameraColor(Camera camera) { return Vec3.fromRGB24(camera.getBlockPosition().getX()); }
                 public RenderType outline() {
                     return RenderType.create("o", null, null, 256, false, false,
                         RenderType.CompositeState.builder()
@@ -218,6 +225,9 @@ class Neo2612SimpleContainersTest {
         assertTrue(texOut.contains("net.minecraft.util.ARGB.toABGR(img.getPixel(0, 0))"), texOut)
         assertTrue(texOut.contains("img.setPixelABGR(0, 0, p)"), texOut)
         assertTrue(texOut.contains("ARGB.vector3fFromRGB24(p)"), texOut)
+        assertTrue(texOut.contains("LegacySkyCloudsCompat.getSkyColor(biome)"), texOut)
+        assertTrue(texOut.contains("ARGB.vector3fFromRGB24(camera.blockPosition().getX())"), texOut)
+        assertFalse(texOut.contains("biome.getSkyColor()"), texOut)
         assertTrue(texOut.contains("new DynamicTexture(\"modporter_dynamic_texture\", 16, 16, true)"), texOut)
         assertTrue(texOut.contains("() -> \"modporter_dynamic_texture\", img)"), texOut)
         assertTrue(texOut.contains("LegacyRenderStateShard.OutlineProperty.IS_OUTLINE"), texOut)

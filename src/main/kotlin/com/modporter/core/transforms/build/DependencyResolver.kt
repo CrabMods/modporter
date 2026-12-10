@@ -88,6 +88,9 @@ class DependencyResolver(
     fun targetVersionProperties(): List<KnownDepVersionProperty> =
         knownDeps.flatMap { it.versionProperties }
 
+    internal fun targetRecipeListStackShapes(): List<DependencyRecipeListStackShape> =
+        knownDeps.flatMap { it.recipeListStackShapes }
+
     fun targetVersionPropertiesForBuild(buildText: String): List<KnownDepVersionProperty> {
         val dependencyBlocks = gradleDependencyDeclarationBlocks(buildText)
         return knownDeps
@@ -453,8 +456,20 @@ data class KnownDep(
     val removeConfigurations: List<String> = emptyList(),
     val mavenUrl: String? = null,
     val status: String = "unavailable",
-    val notes: String = ""
+    val notes: String = "",
+    val recipeListStackShapes: List<DependencyRecipeListStackShape> = emptyList()
 )
+
+@Serializable
+data class DependencyRecipeListStackShape(
+    val serializer: String,
+    val listField: String,
+    val stackFields: Set<String>,
+    val evidence: List<DependencyRecipeShapeEvidence>
+)
+
+@Serializable
+data class DependencyRecipeShapeEvidence(val coordinate: String, val artifactSha256: String, val recipePath: String)
 
 @Serializable
 data class ArtifactRename(

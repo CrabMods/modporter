@@ -1,3 +1,13 @@
+        val generatedTextureDir = projectDir.resolve("src/generated/resources/assets/resmod/textures/item")
+        generatedTextureDir.createDirectories()
+        generatedTextureDir.resolve("sample_item.png").writeText("png")
+
+        val db = MappingDatabase.loadDefault()
+        ResourceMigrationPass(db).apply(projectDir)
+
+        assertFalse(projectDir.resolve("src/generated/resources/assets/resmod/models/item/sample_item.json").exists())
+        assertTrue(mainModelDir.resolve("sample_item.json").exists())
+    }
 
     @Test
     fun `registered item without matching texture does not guess model texture from class names`() {

@@ -144,6 +144,23 @@ Public candidate repositories are published only when a mod's complete license
 | **Sakura Mod** | MIT | [CrabMods/sakura-modporter-port](https://github.com/CrabMods/sakura-modporter-port) | [`1.21.1`](https://github.com/CrabMods/sakura-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/sakura-modporter-port/releases) |
 | **WorldEdit (Forge)** | GPL-3.0 | [CrabMods/worldedit-modporter-port](https://github.com/CrabMods/worldedit-modporter-port) | [`1.21.1`](https://github.com/CrabMods/worldedit-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/worldedit-modporter-port/releases) |
 
+## Sharing Demos and Ports
+
+ModPorter is a general-purpose migration tool built around reusable rules. If
+you share a demo or publish a port, follow the original project's code and asset
+licenses, credit the original authors, and link to ModPorter as the migration
+tool. Clearly label independent ports as unofficial and identify who published
+them. Please respect the maintainers' update plans and give them space to decide
+whether to adopt a port.
+
+**Reporting issues.** When possible, check whether the same issue occurs in the
+original mod or one of its dependencies. Report issues introduced during migration,
+or cases where the cause is unclear, through
+[ModPorter Issues](https://github.com/CrabMods/modporter/issues). Include the
+original source revision, target Minecraft and loader versions, ModPorter version,
+steps to reproduce, and relevant transformation report or logs. If the issue also
+occurs upstream, use that project's usual reporting process.
+
 ## Architecture & Building from Source
 
 - **Versioned route engine**: `inspect`, `routes`, `plan`, and `port` bind each

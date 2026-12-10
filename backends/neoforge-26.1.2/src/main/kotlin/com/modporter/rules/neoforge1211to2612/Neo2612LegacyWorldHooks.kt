@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -22,10 +23,15 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 import java.nio.file.Path
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /** World-bound hooks migrated structurally to native 26.1.2 signatures. */
 internal class Neo2612LegacyWorldHooks(private val project: Path? = null) {
     private val modId: String? by lazy { project?.let { Neo2612ModMetadata.modIdOrNull(it) } }
+    private val ownedFuelQueries = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+
+    fun ownsFuelQuery(call: MethodCallExpr): Boolean = call in ownedFuelQueries
 
     fun plan(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
         val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return emptyList()
@@ -367,18 +373,33 @@ internal class Neo2612LegacyWorldHooks(private val project: Path? = null) {
             }
         }
 
-        // stack.getBurnTime(null) -> add FuelValues argument; burnFuel() -> pass FuelValues.
+        // Pass the proven fuel context to the queries handled by this plan.
+        val fuelParameters = IdentityHashMap<MethodDeclaration, String>()
+        val hasLevelField by lazy {
+            runCatching {
+                owner.resolve().allFields.singleOrNull { it.name == "level" && !it.isStatic }
+                    ?.type?.describe() == "net.minecraft.world.level.Level"
+            }.getOrDefault(false)
+        }
         for (fuel in calls.filter { it.nameAsString == "getBurnTime" && it.arguments.size == 1 && it.getArgument(0).isNullLiteralExpr }) {
             val method = fuel.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            val sourceOwner = runCatching { Neo2612Resolution.method(fuel, types).declaringType().qualifiedName }.getOrNull()
+            if (sourceOwner !in setOf("net.minecraft.world.item.ItemStack", "net.neoforged.neoforge.common.extensions.IItemStackExtension")) continue
             if (method.nameAsString == "burnFuel" && method.parameters.isEmpty()) {
-                actions += {
-                    method.addParameter("net.minecraft.world.level.block.entity.FuelValues", "modporterFuelValues")
-                    fuel.addArgument(NameExpr("modporterFuelValues"))
+                val lookup = fuelParameters.getOrPut(method) {
+                    val names = method.findAll(SimpleName::class.java).mapTo(mutableSetOf()) { it.identifier }
+                    var name = "modporterFuelValues"
+                    var suffix = 0
+                    while (name in names) name = "modporterFuelValues${++suffix}"
+                    val parameter = name
+                    actions += { method.addParameter("net.minecraft.world.level.block.entity.FuelValues", parameter) }
+                    parameter
                 }
-            } else if (method.parameters.any { it.typeAsString == "Level" } ||
-                owner.findAll(NameExpr::class.java).any { it.nameAsString == "level" }) {
-                val lvlExpr = method.parameters.firstOrNull { it.typeAsString == "Level" }?.nameAsString ?: "level"
-                actions += { fuel.addArgument(StaticJavaParser.parseExpression("$lvlExpr.fuelValues()")); Unit }
+                ownedFuelQueries += fuel
+                actions += { fuel.addArgument(NameExpr(lookup)) }
+            } else if (!method.isStatic && method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) === owner && hasLevelField) {
+                ownedFuelQueries += fuel
+                actions += { fuel.addArgument(StaticJavaParser.parseExpression("this.level.fuelValues()")) }
             }
         }
         for (call in calls.filter { it.nameAsString == "burnFuel" && it.arguments.isEmpty() }) {

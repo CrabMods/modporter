@@ -1,7 +1,9 @@
 package com.modporter.resources
 
 import com.modporter.core.pipeline.*
+import com.modporter.core.transforms.build.DependencyResolver
 import com.modporter.mapping.MappingDatabase
+import com.modporter.platforms.SourceMask
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 import mu.KotlinLogging
@@ -1633,13 +1635,14 @@ class ResourceMigrationPass(
                     if (isRecipeFile && content.contains("\"result\"")) {
                         val newContent = migrateRecipeResultEntries(content, recipeCodecHints)
                         if (newContent != content) {
+                            val oldContent = content
                             content = newContent
                             modified = true
                             changes.add(Change(
                                 file = file, line = 0,
-                                description = "Minecraft recipe result entries: \"item\" -> \"id\"",
-                                before = "\"result\": {\"item\": \"mod:item\"}",
-                                after = "\"result\": {\"id\": \"mod:item\"}",
+                                description = "Migrate recipe item stacks to the target codec shape",
+                                before = oldContent,
+                                after = newContent,
                                 confidence = Confidence.HIGH,
                                 ruleId = "res-recipe-result-entry-id"
                             ))
@@ -2289,8 +2292,32 @@ class ResourceMigrationPass(
                 )
             }
         }
-        val dependencyHints = collectDependencyRecipeDataShapeHints(projectDir)
-        return sourceHints + dependencyHints
+        return sourceHints + collectDependencyRecipeDataShapeHints(projectDir) + pinnedExternalRecipeCodecHints(projectDir)
+    }
+
+    private fun pinnedExternalRecipeCodecHints(projectDir: Path): RecipeDataCodecHints {
+        val declaration = Regex("""\b(implementation|api|compileOnly|runtimeOnly|modImplementation)\s*\(?\s*["']([^"']+)["']""")
+        val coordinates = listOf("build.gradle", "build.gradle.kts")
+            .map(projectDir::resolve).filter { it.isRegularFile() }
+            .flatMap { file ->
+                val source = file.readText()
+                val code = SourceMask.mask(source)
+                declaration.findAll(source)
+                    .filter { code.startsWith(it.groupValues[1], it.range.first) }
+                    .map { it.groupValues[2] }.toList()
+            }.toSet()
+        if (coordinates.isEmpty()) return RecipeDataCodecHints.EMPTY
+
+        // Build rewriting already selected the target coordinate. The published recipe
+        // shape can therefore be applied before Gradle has downloaded the artifact.
+        val entries = linkedMapOf<String, MutableMap<String, MutableSet<String>>>()
+        for (shape in DependencyResolver(offlineMode = true, target = targetProfile.coordinate).targetRecipeListStackShapes()) {
+            if (shape.evidence.any { it.coordinate in coordinates }) {
+                entries.getOrPut(shape.serializer) { linkedMapOf() }
+                    .getOrPut(shape.listField) { linkedSetOf() }.addAll(shape.stackFields)
+            }
+        }
+        return RecipeDataCodecHints(itemStackListEntryFieldsByType = entries)
     }
 
     private fun collectDependencyRecipeDataShapeHints(projectDir: Path): RecipeDataCodecHints {
@@ -2416,7 +2443,7 @@ class ResourceMigrationPass(
     private fun collectGradleCoordinateDependencies(content: String): List<String> {
         val coordinates = linkedSetOf<String>()
         val quotePattern = Regex("""['"]([A-Za-z0-9_.-]+(?:\.[A-Za-z0-9_.-]+)*:[A-Za-z0-9_.-]+:[^'"\s)]+)['"]""")
-        for (match in quotePattern.findAll(content)) {
+        for (match in quotePattern.findAll(SourceMask.mask(content, literals = false))) {
             coordinates += match.groupValues[1].substringBeforeLast('@')
         }
         return coordinates.toList()

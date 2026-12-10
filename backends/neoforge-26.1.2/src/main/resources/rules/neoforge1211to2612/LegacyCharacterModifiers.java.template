@@ -5,6 +5,7 @@ import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Predicate;
 import net.minecraft.client.input.CharacterEvent;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWCharCallbackI;
@@ -42,13 +43,26 @@ public final class LegacyCharacterModifiers {
         };
     }
 
-    public static CharacterEvent nativeEvent(int codepoint) {
+    public static CharacterEvent captureNativeEvent(CharacterEvent event) {
         Modifiers captured = ACTIVE.get();
-        return remember(new CharacterEvent(codepoint), captured == null ? UNKNOWN : captured);
+        return remember(event, captured == null ? UNKNOWN : captured);
     }
 
     public static CharacterEvent event(int codepoint, int modifiers) {
         return remember(new CharacterEvent(codepoint), new Modifiers(true, modifiers));
+    }
+
+    public static boolean dispatch(CharacterEvent event, Predicate<CharacterEvent> callback) {
+        if (Character.isBmpCodePoint(event.codepoint())) return callback.test(event);
+        Modifiers captured = lookup(event);
+        boolean handled = false;
+        // 1.21.1 invokes the screen once per UTF-16 unit, even if the first callback handled it.
+        for (char unit : Character.toChars(event.codepoint())) {
+            CharacterEvent part = new CharacterEvent(unit);
+            if (captured != null) remember(part, captured);
+            handled |= callback.test(part);
+        }
+        return handled;
     }
 
     private static synchronized CharacterEvent remember(CharacterEvent event, Modifiers modifiers) {
@@ -57,9 +71,13 @@ public final class LegacyCharacterModifiers {
         return event;
     }
 
-    public static synchronized int modifiers(CharacterEvent event) {
+    private static synchronized Modifiers lookup(CharacterEvent event) {
         clearCollected();
-        Modifiers modifiers = EVENTS.get(new EventIdentity(event, null));
+        return EVENTS.get(new EventIdentity(event, null));
+    }
+
+    public static int modifiers(CharacterEvent event) {
+        Modifiers modifiers = lookup(event);
         // Events constructed by native target callers outside the legacy transport have no modifier payload.
         if (modifiers == null) return 0;
         if (!modifiers.captured()) throw new IllegalStateException("GLFW character event lacked its modifier callback");

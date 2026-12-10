@@ -27,6 +27,15 @@ body:
     attributes:
       label: Generated research port
       description: Repository, branch, and candidate version when applicable.
+  - type: dropdown
+    id: reproduction_scope
+    attributes:
+      label: Where does the issue occur?
+      description: Compare the same behavior in the original mod or dependency if you can.
+      options:
+        - Only in the migrated project
+        - Also occurs in the original mod or a dependency
+        - Unknown or not yet compared
   - type: textarea
     id: reproduce
     attributes:

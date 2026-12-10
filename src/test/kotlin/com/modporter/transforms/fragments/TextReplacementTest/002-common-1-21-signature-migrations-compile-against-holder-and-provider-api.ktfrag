@@ -1,4 +1,37 @@
 
+                @Override
+                protected Codec<? extends ChunkGenerator> codec() {
+                    return CODEC;
+                }
+
+                @Override
+                public void createStructures(RegistryAccess registryAccess, ChunkGeneratorStructureState structureState,
+                                             StructureManager structureManager, ChunkAccess chunk,
+                                             StructureTemplateManager structureTemplateManager) {
+                }
+
+                @Override
+                public CompletableFuture<ChunkAccess> fillFromNoise(Executor executor, Blender blender, RandomState random, StructureManager structureManager, ChunkAccess chunk) {
+                    return CompletableFuture.completedFuture(chunk);
+                }
+            }
+        """.trimIndent())
+
+        val db = MappingDatabase.loadDefault()
+        val pass = TextReplacementPass(db)
+        pass.apply(projectDir)
+
+        val transformed = projectDir.resolve("src/main/java/com/example/TestMod.java").readText()
+
+        assertTrue(transformed.contains("import com.mojang.serialization.MapCodec;"))
+        assertTrue(transformed.contains("DeferredRegister<MapCodec<? extends ChunkGenerator>> CHUNK_GENERATORS"))
+        assertTrue(transformed.contains("DeferredHolder<MapCodec<? extends ChunkGenerator>, MapCodec<TestMod>> TEST_GENERATOR"))
+        assertTrue(transformed.contains("public static final MapCodec<TestMod> CODEC = RecordCodecBuilder.mapCodec"))
+        assertTrue(transformed.contains("protected MapCodec<? extends ChunkGenerator> codec()"))
+        assertTrue(transformed.contains("StructureTemplateManager structureTemplateManager)"))
+        assertTrue(transformed.contains("fillFromNoise(Blender blender, RandomState random, StructureManager structureManager, ChunkAccess chunk)"))
+    }
+
     @Test
     fun `common 1_21 signature migrations compile against holder and provider APIs`() {
         val projectDir = createTestFile("""
@@ -569,12 +602,12 @@
         assertTrue(result.changes.any { it.ruleId == "text-custom-enchantment-data" })
         assertTrue(result.changes.any { it.ruleId == "text-custom-enchantment-item-tag" })
         assertTrue(fireReact.contains(""""supported_items": "#minecraft:enchantable/armor""""))
-        assertTrue(fireReact.contains(""""type": "minecraft:ignite""""))
+        assertTrue(fireReact.contains(""""example:modporter/post_hurt/fire_react""""))
         assertTrue(fireReact.contains(""""example:chill_aura""""))
         assertTrue(fireReact.contains(""""minecraft:thorns""""))
-        assertTrue(chillAura.contains(""""type": "minecraft:apply_mob_effect""""))
-        assertTrue(chillAura.contains(""""to_apply": "example:frosty""""))
-        assertTrue(chillAura.contains(""""min_duration": 10.0"""))
+        assertTrue(chillAura.contains(""""example:modporter/post_hurt/chill_aura""""))
+        assertTrue(srcDir.resolve("FireReactEnchantment.java").readText().contains("random.nextInt(level) * 3"))
+        assertTrue(srcDir.resolve("ChillAuraEnchantment.java").readText().contains("doChillAuraEffect(entity, 200, level - 1"))
         assertTrue(destruction.contains(""""supported_items": "#example:enchantable/block_and_chain""""))
         assertTrue(destruction.contains(""""slots": [
     "hand"

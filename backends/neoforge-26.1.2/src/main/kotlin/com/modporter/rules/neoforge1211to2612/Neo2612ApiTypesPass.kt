@@ -159,10 +159,12 @@ class Neo2612ApiTypesPass(
     private val targetXaeroWorldMapPinned: Boolean = false,
     private val targetFlywheelModelsPinned: Boolean = false,
     private val hasCutoutAtlasConsumer: Boolean = false,
-    private val targetGeckoLibPinned: Boolean = false
+    private val targetGeckoLibPinned: Boolean = false,
+    private val sourceArtifacts: () -> List<Path> = { emptyList() }
 ) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
+    override val registeredRuleIds = setOf(Neo2612LegacyScreenInput.CHARACTER_RULE_ID, Neo2612Datagen.PROMOTED_FIELD_RULE_ID)
     init { general.bindMixins(mixins) }
     private val delta = loadDelta().also {
         require(it.from == context.source.platform && it.to == context.target.platform && it.targetLoaderVersion == context.target.loaderVersion)
@@ -183,11 +185,12 @@ class Neo2612ApiTypesPass(
         equipmentAssets?.outputs?.clear()
         cutoutAtlas.request(project, null)
         legacyGeometry.request(project, null)
-        val result = processBound(project, write)
-        if (result.errors.isNotEmpty()) {
+        val ruleExecution = RuleExecution()
+        val result = ruleExecution.recordIn(processBound(project, write, ruleExecution))
+        if (result.errorCount != 0) {
             mixins.reset(project); widenings.reset(project); tags.reset(); equipmentAssets?.outputs?.clear(); cutoutAtlas.request(project, null); legacyGeometry.request(project, null)
         }
-        return result
+        return result.copy(registeredRuleIds = registeredRuleIds)
     }
 
     /** Datagen lookup sites the data run does not reach (computed by [Neo2612Datagen.prepare]); an early
@@ -284,7 +287,7 @@ class Neo2612ApiTypesPass(
         }
     }
 
-    private fun processBound(project: Path, write: Boolean): PassResult {
+    private fun processBound(project: Path, write: Boolean, ruleExecution: RuleExecution): PassResult {
         gameTestStructures?.required?.clear()
         mixins.reset(project)
         if (!needsSymbols(project)) return PassResult(name, emptyList())
@@ -605,7 +608,7 @@ class Neo2612ApiTypesPass(
         val customRendererItemNames = libraryReplicas.customRendererHolderNames(sourceUnits.values.map { it.second }, replicas.customRendererItems) + blockEntityRenderers.customRendererItemNames
         val gameTests = try {
             Neo2612GameTests(project, sourceUnits.map { (file, input) -> input.second to unitRoots.getValue(file) }, types(), mixins, gameTestStructures,
-                delta.types.filter { it.from != it.to && !it.to.contains("@MODID@") }.associate { it.from to it.to })
+                delta.types.filter { it.from != it.to && !it.to.contains("@MODID@") }.associate { it.from to it.to }, sourceArtifacts())
         } catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove GameTest registrations: ${failure.message}"))
         }
@@ -726,6 +729,8 @@ class Neo2612ApiTypesPass(
         val legacyNeighborOrigins = Neo2612LegacyNeighborOrigins(project, mixins, blockCallbacks.usesOriginMixins)
         val jeiCallbacks = Neo2612JeiCallbacks(enabled = true)
         val legacyScreenInput = Neo2612LegacyScreenInput(enabled = true, project = project, mixins = mixins)
+        val characterMatches = linkedMapOf<Path, MutableList<Pair<Node, RuleExecution.Match>>>()
+        val datagenMatches = mutableListOf<RuleExecution.Match>()
         val legacyRecipeIdentity = Neo2612LegacyRecipeIdentity()
         val legacyCraftingRecipes = Neo2612LegacyCraftingRecipes(project)
         val legacyFluidRecipes = Neo2612LegacyFluidRecipes(project)
@@ -825,7 +830,7 @@ class Neo2612ApiTypesPass(
                     actions += recipeBook.plan(unit, types())
                     // Plan the whole-expression families while every source node is still bound, before type deltas claim patterns.
                     val generalActions = general.plan(project, unit, types(), { itemRecipes.replaces(it) || emptyIngredients.ownsCall(it) },
-                        reprintExpressions, gui::ownsInventoryCall, projectDeclaredTypes)
+                        reprintExpressions, gui::ownsInventoryCall, projectDeclaredTypes, datagen::ownsPromotedField)
                     val variableTypes = mutableListOf<VariableTypeProjection>()
                     val wildcardTypes = mutableListOf<WildcardTypeProjection>()
                     val mixinUnit = Neo2612EntityRendering.isMixinUnit(unit)
@@ -1088,7 +1093,10 @@ class Neo2612ApiTypesPass(
                     actions.addAll(typeLoopStart, renamedReferences)
                     val scopedHelmet = helmetOverlay.plan(unit)
                     scopedHelmet?.let { actions += it.apply }
-                    val inputPlan = legacyScreenInput.plan(unit, types())
+                    val inputPlan = legacyScreenInput.plan(unit, types()) { node ->
+                        characterMatches.getOrPut(file) { mutableListOf() } += node to ruleExecution.match(
+                            Neo2612LegacyScreenInput.CHARACTER_RULE_ID, file, node.range.orElse(null)?.begin?.line ?: 1)
+                    }
                     for (call in unit.findAll(MethodCallExpr::class.java)) {
                         if (scopedHelmet?.consumed?.any { it === call } == true) continue
                         if (call in inputPlan.calls) continue
@@ -1339,7 +1347,7 @@ class Neo2612ApiTypesPass(
                     actions += jeiCallbacks.plan(unit)
                     actions += legacyMenuSupport.plan(unit)
                     actions += legacyGuiFinish.plan(unit)
-                    actions += legacyClientGraphics.plan(unit, types())
+                    actions += legacyClientGraphics.plan(unit, types(), gui::ownsScreenInit)
                     actions += legacyObjectLists.plan(unit)
                     actions += legacyGuiVisuals.plan(unit)
                     actions += legacyModelPreviews.plan(unit)
@@ -1404,13 +1412,18 @@ class Neo2612ApiTypesPass(
                     actions += itemInterfaces.plan(unit)
                     actions += plainItemHits.plan(unit)
                     actions += itemBaseDescriptions.plan(unit)
-                    actions += itemRecipes.plan(unit)
+                    val legacyWorldHookActions = legacyWorldHooks.plan(unit, types())
+                    actions += itemRecipes.plan(unit, legacyWorldHooks::ownsFuelQuery)
                     actions += armour.plan(unit)
                     reprintExpressions += armour.reprints(unit)
                     actions += gameTests.plan(unit, reprintExpressions)
                     actions += libraryDatagen.plan(project, unit, types(), projectUnits, datagen.linkedContracts)
                     actions += datagenRegistries.plan(unit)
-                    actions += datagen.plan(project, unit, reprintExpressions)
+                    val earlyFieldReads = mutableListOf<() -> Unit>()
+                    actions += datagen.plan(project, unit, reprintExpressions, earlyFieldReads) { read ->
+                        datagenMatches += ruleExecution.match(Neo2612Datagen.PROMOTED_FIELD_RULE_ID, file,
+                            read.range.orElseThrow().begin.line)
+                    }
                     actions += tags.plan(project, unit)
                     actions += legacyTagAppenders.plan(unit, tagAppenderBase)
                     actions += nbt.plan(project, unit, types(), projectUnits)
@@ -1465,7 +1478,7 @@ class Neo2612ApiTypesPass(
                     actions += legacyFluidEnvironment.plan(unit)
                     actions += legacyRenderTypes.plan(unit)
                     actions += catnipSimpleActions.plan(unit)
-                    actions += legacyWorldHooks.plan(unit, types())
+                    actions += legacyWorldHookActions
                     actions += legacyInteractionPackets.plan(unit)
                     actions += legacyBlockParticles.plan(unit)
                     actions += legacyBlockEntityVisibility.plan(unit)
@@ -1481,7 +1494,7 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612BatchA26ClientAndCompatContracts.planLateDatapackRecordItemStackCodecs(unit, projectUnits)
                     actions += Neo2612BatchA26ClientAndCompatContracts.planLateCustomDataChildMutationWriteback(unit)
                     val semanticTransport = earlyRenderActions.isNotEmpty() || actions.size > apiActionCount
-                    boundUnits += BoundJavaUnit(file, before, unit, actions, reprintExpressions,
+                    boundUnits += BoundJavaUnit(file, before, unit, earlyFieldReads + actions, reprintExpressions,
                         semanticTransport, visualActions.isNotEmpty())
                 } catch (failure: Exception) {
                     // A rule's own refusal names its shape; any other failure also names the rule frame it escaped from.
@@ -1584,6 +1597,7 @@ class Neo2612ApiTypesPass(
                         patternRenames, patternOperandGetters, patternOperandReplacements,
                         sharedVariableTypes, sharedFieldTypes, creationTypeRenames
                     )
+                    datagen.verifyPromotedReads(unit)
                     if (damageOverrides.plan(unit).isNotEmpty() || bound.actions.isNotEmpty() || bound.reprints.isNotEmpty() || fieldsToReprint.isNotEmpty() || constructorIds.actions(unit).isNotEmpty() || itemRecipes.lateActions(unit).isNotEmpty() ||
                         blockTooltips.lateActions(unit).isNotEmpty() || entityLootQueries.lateActions(unit).isNotEmpty() || entityPhysical.lateActions(unit).isNotEmpty() || entityReferences.lateActions(unit).isNotEmpty() || ownership.lateActions(unit).isNotEmpty() || projectileConstructors.lateActions(unit).isNotEmpty() || itemInterfaces.lateActions(unit).isNotEmpty() || entityAi.lateActions(unit).isNotEmpty() || entityCompat.lateActions(unit).isNotEmpty() || modFilePacks.lateActions(unit).isNotEmpty() || lifecycle.lateActions(unit).isNotEmpty()) {
                         // The lexical printer can drop a comment next to a rewritten node; restore it before the statement.
@@ -1677,9 +1691,24 @@ class Neo2612ApiTypesPass(
                 )
             }
         }
-        if (write && errors.isEmpty()) {
-            updates.forEach { (file, after) -> file.parent.createDirectories(); file.writeText(after) }
-            retirements.forEach { it.deleteExisting() }
+        if (errors.isEmpty()) {
+            for ((file, matches) in characterMatches) {
+                val unit = sourceUnits.getValue(file).second
+                for ((node, match) in matches) {
+                    if (file in updates && Neo2612LegacyScreenInput.isTransportedCharacterInput(node, unit)) continue
+                    val reason = "Character input contract produced no verified source output"
+                    match.refuse(reason)
+                    errors += "$file: $reason"
+                }
+            }
+            if (errors.isEmpty()) {
+                if (write) {
+                    updates.forEach { (file, after) -> file.parent.createDirectories(); file.writeText(after) }
+                    retirements.forEach { it.deleteExisting() }
+                }
+                characterMatches.values.forEach { matches -> matches.forEach { (_, match) -> match.accept() } }
+                datagenMatches.forEach { it.accept() }
+            }
         }
         // Resource definitions may name the generated item model only when its source is emitted.
         legacyItemModels?.type = if (errors.isEmpty()) blockEntityRenderers.legacyItemModelType else null

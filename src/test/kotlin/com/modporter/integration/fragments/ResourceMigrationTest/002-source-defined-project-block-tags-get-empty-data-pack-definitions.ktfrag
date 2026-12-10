@@ -1,4 +1,29 @@
 
+        val db = MappingDatabase.loadDefault()
+        val result = ResourceMigrationPass(db).apply(projectDir)
+
+        val lootModifier = projectDir.resolve("src/main/resources/data/resmod/loot_modifiers/grass_seeds.json").readText()
+        assertTrue(
+            result.changes.any { it.ruleId == "res-glm-loot-conditions-121" },
+            "Global loot modifier condition migration rule should be recorded"
+        )
+        assertTrue(
+            result.changes.any { it.ruleId == "res-legacy-resource-id-renames-121" },
+            "Legacy resource id rename rule should be recorded"
+        )
+        assertTrue(lootModifier.contains(""""conditions":"""))
+        assertTrue(lootModifier.contains(""""condition": "minecraft:random_chance""""))
+        assertTrue(lootModifier.contains(""""condition": "minecraft:inverted""""))
+        assertTrue(lootModifier.contains(""""condition": "minecraft:match_tool""""))
+        assertTrue(lootModifier.contains(""""condition": "minecraft:any_of""""))
+        assertTrue(lootModifier.contains(""""condition": "neoforge:loot_table_id""""))
+        assertTrue(lootModifier.contains(""""condition": "minecraft:block_state_property""""))
+        assertTrue(lootModifier.contains(""""block": "minecraft:short_grass""""))
+        assertFalse(lootModifier.contains(""""neoforge:conditions""""))
+        assertFalse(lootModifier.contains("minecraft:alternative"))
+        assertFalse(lootModifier.contains("minecraft:grass"))
+    }
+
     @Test
     fun `source defined project block tags get empty data pack definitions`() {
         val projectDir = setupResourceProject()
@@ -1173,13 +1198,3 @@
         val mainModelDir = projectDir.resolve("src/main/resources/assets/resmod/models/item")
         mainModelDir.createDirectories()
         mainModelDir.resolve("sample_item.json").writeText("""{"parent":"minecraft:item/generated"}""")
-        val generatedTextureDir = projectDir.resolve("src/generated/resources/assets/resmod/textures/item")
-        generatedTextureDir.createDirectories()
-        generatedTextureDir.resolve("sample_item.png").writeText("png")
-
-        val db = MappingDatabase.loadDefault()
-        ResourceMigrationPass(db).apply(projectDir)
-
-        assertFalse(projectDir.resolve("src/generated/resources/assets/resmod/models/item/sample_item.json").exists())
-        assertTrue(mainModelDir.resolve("sample_item.json").exists())
-    }

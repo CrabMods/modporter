@@ -863,7 +863,7 @@
                 body.contains("source.substring(absoluteRange) != match.value") &&
                 body.contains("return applyStringEdits(source, edits)") &&
                 source.contains("val executableSource = maskJavaCommentsAndLiterals(source)") &&
-                source.contains("pattern.findAll(executableSource)") &&
+                source.contains("inclusiveMethodHeader.findAll(executableSource)") &&
                 source.contains("findMatchingBrace(executableSource, openBrace)"),
             "UseOnContext item component migration must derive context and call sites from the same executable method"
         )

@@ -1728,12 +1728,17 @@ internal fun StructuralRefactorPass.legacyBannerPatternEntries(initializerTail: 
 
 internal data class JavaMethodRange(val name: String, val header: String, val range: IntRange)
 
-internal fun StructuralRefactorPass.javaMethodRanges(source: String): List<JavaMethodRange> {
-    val pattern = Regex(
-        """(?m)^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:public|protected|private)\s+(?:static\s+)?(?:<[^>{};]+>\s*)?[\w<>\[\].?,\s]+\s+([A-Za-z_$][\w$]*)\s*\([^;{}]*\)\s*(?:throws\s+[^{;]+)?\{"""
-    )
+private val explicitMethodHeader = Regex(
+    """(?m)^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:public|protected|private)\s+(?:static\s+)?(?:<[^>{};]+>\s*)?[\w<>\[\].?,\s]+\s+([A-Za-z_$][\w$]*)\s*\([^;{}]*\)\s*(?:throws\s+[^{;]+)?\{"""
+)
+
+internal fun StructuralRefactorPass.javaMethodRanges(source: String): List<JavaMethodRange> =
+    sourceAnalysis?.explicitMethodRanges?.getOrPut(source) { scanJavaMethodRanges(source) }
+        ?: scanJavaMethodRanges(source)
+
+private fun StructuralRefactorPass.scanJavaMethodRanges(source: String): List<JavaMethodRange> {
     val executableSource = maskJavaCommentsAndLiterals(source)
-    return pattern.findAll(executableSource).mapNotNull { match ->
+    return explicitMethodHeader.findAll(executableSource).mapNotNull { match ->
         val openBrace = executableSource.indexOf('{', match.range.last)
         val closeBrace = if (openBrace >= 0) findMatchingBrace(executableSource, openBrace) else -1
         if (openBrace < 0 || closeBrace < 0) return@mapNotNull null

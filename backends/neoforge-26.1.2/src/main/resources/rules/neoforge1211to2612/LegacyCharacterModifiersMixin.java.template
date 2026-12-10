@@ -2,13 +2,14 @@
 package @PACKAGE@;
 
 import @HELPER@;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.platform.Window;
 import net.minecraft.client.KeyboardHandler;
 import net.minecraft.client.input.CharacterEvent;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyArgs;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.invoke.arg.Args;
 
 @Mixin(KeyboardHandler.class)
@@ -20,9 +21,9 @@ public abstract class LegacyCharacterModifiersMixin {
         args.set(2, LegacyCharacterModifiers.observe(window.handle(), args.get(2)));
     }
 
-    @Redirect(method = "lambda$setup$2(JI)V", at = @At(value = "NEW",
+    @WrapOperation(method = "lambda$setup$2(JI)V", at = @At(value = "NEW",
         target = "(I)Lnet/minecraft/client/input/CharacterEvent;"), require = 1)
-    private CharacterEvent modporter$captureModifiers(int codepoint) {
-        return LegacyCharacterModifiers.nativeEvent(codepoint);
+    private CharacterEvent modporter$captureModifiers(int codepoint, Operation<CharacterEvent> constructor) {
+        return LegacyCharacterModifiers.captureNativeEvent(constructor.call(codepoint));
     }
 }

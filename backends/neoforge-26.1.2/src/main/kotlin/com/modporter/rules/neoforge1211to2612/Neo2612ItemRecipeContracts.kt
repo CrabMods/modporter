@@ -128,7 +128,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
 
     init { lootModifiers(units); legacyFoodValueCarriers(units); foodFields(units) }
 
-    fun plan(unit: CompilationUnit): List<() -> Unit> {
+    fun plan(unit: CompilationUnit, ownsFuelQuery: (MethodCallExpr) -> Boolean = { false }): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         Neo2612CookingAndIngredientTemplates.plan(unit, types).takeIf { it.isNotEmpty() }?.let { late.getOrPut(unit) { mutableListOf() } += it }
         itemNameBlockItems(unit)
@@ -160,7 +160,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         } else ingredientValues(unit, actions)
         tools(unit, actions)
         actions += materials.plan(unit)
-        burnTimes(unit, actions)
+        burnTimes(unit, actions, ownsFuelQuery)
         prepareDescriptions()
         actions += descriptionPlans[unit].orEmpty()
         actions += crossUnit[unit].orEmpty()
@@ -740,7 +740,9 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 "net.minecraft.world.effect.MobEffectInstance" && directInstance.anonymousClassBody.isEmpty &&
                 directInstance.arguments.all { constant(it) || idempotent(it) }
             val effectExpr: Expression = if (validDirect) {
-                directInstance!!.clone()
+                // Keep the live source value until consumable() copies it, after
+                // the member rewrites inside its constructor arguments have run.
+                directInstance!!
             } else {
                 returnedExpr?.let(::resolveConstantMobEffectCall)
                     ?: throw IllegalArgumentException("Food effect needs a MobEffectInstance built from constants on every call: $step")
@@ -2249,7 +2251,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
      * an unchanged source override would silently stop overriding. The override keeps its body and ignores the new
      * FuelValues operand, which only the default implementation reads.
      */
-    private fun burnTimes(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+    private fun burnTimes(unit: CompilationUnit, actions: MutableList<() -> Unit>, ownsFuelQuery: (MethodCallExpr) -> Boolean) {
         for (method in unit.findAll(MethodDeclaration::class.java).filter { it.nameAsString == "getBurnTime" && it.parameters.size == 2 }) {
             val resolved = runCatching { method.resolve() }.getOrNull() ?: continue
             if (resolved.declaringType().allAncestors.none { it.qualifiedName == ITEM }) continue
@@ -2263,7 +2265,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         }
         // 1.21.1 ItemStack#getBurnTime(RecipeType) (1 arg) -> getBurnTime(recipeType, level.fuelValues()).
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getBurnTime" && it.arguments.size == 1 && it.scope.isPresent }) {
-            if (call in replacedCalls) continue
+            if (call in replacedCalls || ownsFuelQuery(call)) continue
             val resolved = runCatching { types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve() }.getOrNull() ?: continue
             if (resolved.declaringType().qualifiedName !in setOf(ITEM_STACK, STACK_EXTENSION)) continue
             val levelExpr = resolveInScopeLevel(call)

@@ -2230,8 +2230,12 @@ class MappingCompletenessTest {
         )
 
         val offenders = maskImplementations.mapNotNull { (label, source) ->
-            val start = source.indexOf("private fun maskJavaCommentsAndLiterals")
-            if (start < 0) return@mapNotNull "$label is missing maskJavaCommentsAndLiterals"
+            val implementation = if (label == "StructuralRefactorPass") {
+                assertTrue(source.contains("getOrPut(source) { maskStructuralJava(source) } ?: maskStructuralJava(source)"))
+                "maskStructuralJava"
+            } else "maskJavaCommentsAndLiterals"
+            val start = source.indexOf("private fun $implementation")
+            if (start < 0) return@mapNotNull "$label is missing $implementation"
             val end = source.indexOf("\n    private fun", start + 1).let {
                 if (it < 0) source.length else it
             }
@@ -4424,7 +4428,7 @@ class MappingCompletenessTest {
                 body.contains("source.substring(absoluteRange) != match.value") &&
                 body.contains("return applyStringEdits(source, edits)") &&
                 source.contains("val executableSource = maskJavaCommentsAndLiterals(source)") &&
-                source.contains("pattern.findAll(executableSource)") &&
+                source.contains("inclusiveMethodHeader.findAll(executableSource)") &&
                 source.contains("findMatchingBrace(executableSource, openBrace)"),
             "UseOnContext item component migration must derive context and call sites from the same executable method"
         )
@@ -5303,9 +5307,10 @@ class MappingCompletenessTest {
 
         assertTrue(
             body.contains("val executableCode = maskJavaCommentsAndLiterals(source)") &&
-                body.contains("""executableCode.contains("Mth.sin(")""") &&
-                body.contains("""executableCode.contains("Mth.cos(")""") &&
-                body.contains("val methodPattern = Regex(\"\"\"(?m)^[ \\t]*") &&
+                body.contains("""executableCode.lastIndexOf("Mth.sin(")""") &&
+                body.contains("""executableCode.lastIndexOf("Mth.cos(")""") &&
+                body.contains("val methodPattern = Regex(\"\"\"(?m)^") &&
+                body.contains("[ \\t]*+") &&
                 body.contains("methodPattern.find(executableCode, cursor)") &&
                 body.contains("findMatchingBrace(executableCode, openBrace)") &&
                 body.contains("val methodExecutableText = executableCode.substring(methodRange)") &&
@@ -9466,23 +9471,18 @@ class MappingCompletenessTest {
         }
 
         val exclusiveSet = functionBody("deriveLegacyExclusiveSet")
-        val igniteEffect = functionBody("derivePostHurtIgniteEffect")
-        val mobEffect = functionBody("derivePostHurtMobEffect")
+        val mobEffect = functionBody("checkPostHurtEffectReference")
         val methodCalls = functionBody("legacyMethodCalls")
         val damageBonus = functionBody("deriveDamageBonusEffect")
-        val chance = functionBody("legacyRandomChancePerLevel")
         val forbidden = listOf(
             "raw exclusive-set reference scan" to (exclusiveSet to Regex("""\.findAll\(body\)""")),
-            "raw ignite effect containment" to (igniteEffect to Regex("""body\.contains\("setSecondsOnFire\("\)""")),
-            "raw ignite effect scan" to (igniteEffect to Regex("""\.find\(body\)""")),
             "raw helper body effect containment" to (mobEffect to Regex("""legacyMethodBody\(source,\s*call\.name\)[\s\S]{0,120}\?\.contains\("new MobEffectInstance\("\)""")),
             "raw helper effect reference scan" to (mobEffect to Regex("""\.find\(helperBody\)""")),
             "raw method call scan" to (methodCalls to Regex("""pattern\.findAll\(source\)""")),
             "raw method call open paren" to (methodCalls to Regex("""source\.indexOf\('\(',\s*match\.range\.first\)""")),
             "raw method call delimiter" to (methodCalls to Regex("""findMatchingDelimiter\(source""")),
             "raw method call argument extraction" to (methodCalls to Regex("""splitTopLevelArguments\(source\.substring""")),
-            "raw damage bonus return scan" to (damageBonus to Regex("""\.find\(body\)""")),
-            "raw random chance scan" to (chance to Regex("""\.find\(source\)"""))
+            "partial damage bonus return scan" to (damageBonus to Regex("""\.find\("""))
         )
         val offenders = forbidden
             .filter { (_, scoped) -> scoped.second.containsMatchIn(scoped.first) }
@@ -9491,25 +9491,18 @@ class MappingCompletenessTest {
         assertTrue(
             exclusiveSet.contains("val executableBody = maskJavaCommentsAndLiterals(body)") &&
                 exclusiveSet.contains(".findAll(executableBody)") &&
-                igniteEffect.contains("val executableBody = maskJavaCommentsAndLiterals(body)") &&
-                igniteEffect.contains("executableBody.contains(\"setSecondsOnFire(\")") &&
-                igniteEffect.contains(".find(executableBody)") &&
                 mobEffect.contains("call.executableArguments[3].contains(\"shouldHit\")") &&
                 mobEffect.contains("maskJavaCommentsAndLiterals(it).contains(\"new MobEffectInstance(\")") &&
                 mobEffect.contains("val executableHelperBody = maskJavaCommentsAndLiterals(helperBody)") &&
                 mobEffect.contains(".find(executableHelperBody)") &&
-                mobEffect.contains("helperCall.executableArguments[1].trim().toDoubleOrNull()") &&
-                mobEffect.contains("parseLegacyAmplifierExpression(helperCall.executableArguments[2].trim())") &&
                 methodCalls.contains("val executableSource = maskJavaCommentsAndLiterals(source)") &&
                 methodCalls.contains("pattern.findAll(executableSource)") &&
                 methodCalls.contains("executableSource.indexOf('(', match.range.first)") &&
                 methodCalls.contains("findMatchingDelimiter(executableSource, openParen, '(', ')')") &&
                 methodCalls.contains("executableArguments = splitTopLevelArguments(executableSource.substring(openParen + 1, closeParen))") &&
                 damageBonus.contains("val executableBody = maskJavaCommentsAndLiterals(body)") &&
-                damageBonus.contains(".find(executableBody)") &&
-                chance.contains("val executableSource = maskJavaCommentsAndLiterals(source)") &&
-                chance.contains(".find(executableSource)"),
-            "Custom enchantment effect derivation must prove helper calls, effects, chance, damage, and exclusions from executable Java"
+                damageBonus.contains(".matchEntire(executableBody.trim())"),
+            "Custom enchantment rules must bind source effect references and prove the entire damage expression"
         )
         assertTrue(
             offenders.isEmpty(),
@@ -11163,7 +11156,7 @@ class MappingCompletenessTest {
                 detectModIdsFromText.contains("val candidates = linkedSetOf<String>()") &&
                 detectModIdsFromText.contains("val code = maskJavaComments(text)") &&
                 detectModIdsFromText.contains("val executableCode = maskJavaCommentsAndLiterals(text)") &&
-                detectModIdsFromText.contains("val typeBlocks = javaTypeBlocks(text, executableCode)") &&
+                detectModIdsFromText.contains("javaTypeBlocks(text, executableCode)") &&
                 detectModIdsFromText.contains(".findAll(code)") &&
                 detectModIdsFromText.contains("javaTypeBlockForModAnnotation(match.range.last, typeBlocks)") &&
                 detectModIdsFromText.contains("javaStaticFinalStringConstant(code, executableCode, owner, constName, typeBlocks)") &&

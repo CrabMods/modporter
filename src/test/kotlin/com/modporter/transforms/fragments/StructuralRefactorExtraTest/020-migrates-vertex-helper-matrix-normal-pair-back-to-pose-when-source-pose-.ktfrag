@@ -1,3 +1,6 @@
+        assertFalse(entity.contains("import net.minecraft.network.protocol.game.ClientGamePacketListener;"), entity)
+        assertFalse(entity.contains("import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;"), entity)
+    }
 
     @Test
     fun `migrates vertex helper matrix normal pair back to pose when source pose is available`() {

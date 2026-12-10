@@ -2,6 +2,7 @@ package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
@@ -17,6 +18,42 @@ import kotlin.test.assertTrue
 
 class Neo2612LegacyClientGraphicsTest {
     @TempDir lateinit var project: Path
+
+    @Test fun `screen initialization keeps both dimensions when another rule owns its client argument`() {
+        project.resolve("gradle.properties").writeText("mod_id=example\n")
+        val sdk = project.resolve("sdk")
+        val netClient = sdk.resolve("net/minecraft/client").createDirectories()
+        netClient.resolve("Minecraft.java").writeText("package net.minecraft.client; public class Minecraft {}")
+        netClient.resolve("gui/screens").createDirectories().resolve("Screen.java").writeText("""
+            package net.minecraft.client.gui.screens;
+            import net.minecraft.client.Minecraft;
+            public class Screen {
+                protected Minecraft minecraft;
+                protected void init(Minecraft client, int width, int height) {}
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(JavaParserTypeSolver(sdk), ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = LexicalPreservingPrinter.setup(parser.parse("""
+            package example;
+            import net.minecraft.client.gui.screens.Screen;
+            class Probe extends Screen {
+                void draw() {
+                    init(minecraft, 100, 200);
+                    init(minecraft, 300, 400);
+                }
+            }
+        """.trimIndent()).result.orElseThrow())
+        val claimed = unit.findAll(MethodCallExpr::class.java).first()
+        val generalActions = Neo2612LegacyClientGraphics(project).plan(unit, types, ownsScreenInit = { it === claimed })
+        claimed.arguments.removeAt(0)
+        assertTrue(generalActions.size == 1)
+        generalActions.forEach { it() }
+        val output = Neo2612PrintedSource.printVerified(unit, parser) { LexicalPreservingPrinter.print(unit) }.source
+        assertContains(output, "init(100, 200);")
+        assertContains(output, "init(300, 400);")
+    }
 
     @Test fun `client graphics calls preserve receiver and argument order`() {
         project.resolve("gradle.properties").writeText("mod_id=example\n")

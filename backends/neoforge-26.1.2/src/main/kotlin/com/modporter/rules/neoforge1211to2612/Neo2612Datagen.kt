@@ -20,6 +20,9 @@ import kotlin.io.path.*
 
 /** Thread target registry lookups through project helpers instead of using global datagen state. */
 class Neo2612Datagen {
+    companion object {
+        internal const val PROMOTED_FIELD_RULE_ID = "neo2612-datagen-promoted-field-read"
+    }
     private val needsLookup = linkedMapOf<String, String>()
     private val needsRegistries = mutableSetOf<String>()
     private val directLookupSeeds = mutableSetOf<String>()
@@ -697,6 +700,7 @@ class Neo2612Datagen {
     private var legacyItemModelGenerators = false
 
     fun prepare(project: Path, parser: JavaParser, types: TypeSolver) {
+        expectedPromotedReads.clear()
         sourceTypes = types
         trims = null
         trimMaterials = emptyMap()
@@ -1833,7 +1837,8 @@ class Neo2612Datagen {
         }
     }
 
-    fun plan(project: Path, unit: CompilationUnit, reprints: MutableList<Expression> = mutableListOf()): List<() -> Unit> {
+    fun plan(project: Path, unit: CompilationUnit, reprints: MutableList<Expression>,
+             earlyFieldReads: MutableList<() -> Unit>, onPromotedRead: (Expression) -> Unit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         planModelFolders(unit, actions)
         planPackOutputRecipePaths(unit, actions)
@@ -2114,7 +2119,7 @@ class Neo2612Datagen {
             }
         }
         planReferenceLambdas(unit, actions)
-        planPromotedFieldRewrites(unit, actions)
+        planPromotedFieldRewrites(unit, earlyFieldReads, actions, onPromotedRead)
         planRecipeIds(project, unit, actions)
         val defaultsHelper = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyDatagenDefaults"
         actions += datagenStacks?.plan(unit, defaultsHelper, ::registryContext).orEmpty()
@@ -2749,7 +2754,24 @@ class Neo2612Datagen {
     private fun keptFieldParam(node: com.github.javaparser.ast.Node): String? =
         enclosingPromotedField(node)?.takeIf { it.key in keptPromotedFields }?.paramName
 
-    private fun planPromotedFieldRewrites(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+    fun ownsPromotedField(field: FieldDeclaration): Boolean =
+        keptPromotedFields.isNotEmpty() && field.range.isPresent &&
+            promotableByDeclSite[siteKey(field)]?.key in keptPromotedFields
+
+    private val expectedPromotedReads = java.util.IdentityHashMap<CompilationUnit, MutableMap<String, Int>>()
+
+    fun verifyPromotedReads(unit: CompilationUnit) {
+        val expected = expectedPromotedReads[unit] ?: return
+        val actual = unit.findAll(MethodCallExpr::class.java).asSequence()
+            .filter { it.nameAsString in expected && it.arguments.size == 1 }
+            .groupingBy { it.nameAsString }.eachCount()
+        require(actual == expected) {
+            "Promoted datagen field reads changed after rewriting: expected $expected, retained $actual"
+        }
+    }
+
+    private fun planPromotedFieldRewrites(unit: CompilationUnit, earlyFieldReads: MutableList<() -> Unit>,
+                                          actions: MutableList<() -> Unit>, onPromotedRead: (Expression) -> Unit) {
         if (keptPromotedFields.isEmpty()) return
         val keptByRead = mutableMapOf<String, PromotedField>()
         val keptByDecl = mutableMapOf<String, PromotedField>()
@@ -2776,42 +2798,85 @@ class Neo2612Datagen {
             keptByRead[siteKey(fieldAccess)]?.let { rewriteReads += fieldAccess to it }
         }
         for ((expr, pf) in rewriteReads) {
+            onPromotedRead(expr)
             val parent = expr.findAncestor(MethodDeclaration::class.java).orElse(null)
             val registry = callbackLookup(expr) ?: parent?.let { lookup(it) } ?: initializerLookup(expr)
                 ?: throw IllegalArgumentException("Promoted datagen field read has no lookup in its context: $expr")
-            actions += {
+            val expected = expectedPromotedReads.getOrPut(unit) { linkedMapOf() }
+            expected[pf.helperName] = (expected[pf.helperName] ?: 0) + 1
+            // Replace the source-bound read before other actions copy or reprint its enclosing expression.
+            earlyFieldReads += bindPromotedFieldRead(unit, expr) { read ->
                 val scope: Expression? = when {
-                    expr is FieldAccessExpr -> expr.scope.clone()
-                    enclosingHasOwner(expr, pf.ownerQname) -> null
+                    read is FieldAccessExpr -> read.scope.clone()
+                    enclosingHasOwner(read, pf.ownerQname) -> null
                     else -> StaticJavaParser.parseExpression(pf.ownerQname)
                 }
-                val replacement = MethodCallExpr(scope, pf.helperName).addArgument(StaticJavaParser.parseExpression(registry))
-                check(expr.replace(replacement))
+                MethodCallExpr(scope, pf.helperName).addArgument(StaticJavaParser.parseExpression(registry))
             }
         }
         for (field in unit.findAll(FieldDeclaration::class.java)) {
             val pf = keptByDecl[siteKey(field)] ?: continue
+            val fieldName = field.getVariable(0).nameAsString
             actions += {
-                val variable = field.getVariable(0)
-                val initializer = variable.initializer.orElseThrow()
-                val method = MethodDeclaration()
-                field.modifiers.filter { it.keyword != com.github.javaparser.ast.Modifier.Keyword.FINAL }
-                    .forEach { method.addModifier(it.keyword) }
-                method.setType(variable.type.clone())
-                method.setName(pf.helperName)
-                method.addParameter(
-                    StaticJavaParser.parseType("net.minecraft.core.HolderGetter<net.minecraft.world.item.Item>"),
-                    pf.paramName
-                )
-                val placeholder = NullLiteralExpr()
-                method.setBody(com.github.javaparser.ast.stmt.BlockStmt(com.github.javaparser.ast.NodeList.nodeList<com.github.javaparser.ast.stmt.Statement>(
-                    com.github.javaparser.ast.stmt.ReturnStmt(placeholder)
-                )))
-                field.comment.ifPresent { method.setComment(it.clone()) }
-                field.annotations.forEach { method.addAnnotation(it.clone()) }
-                check(placeholder.replace(initializer))
-                check(field.replace(method))
+                promoteDatagenField(unit, pf.ownerQname, fieldName, pf.helperName, pf.paramName)
             }
         }
+    }
+}
+
+/** Earlier rewrites may replace the field's AST node while retaining its declaration identity. */
+internal fun promoteDatagenField(unit: CompilationUnit, ownerName: String, fieldName: String,
+                                 helperName: String, parameterName: String) {
+    val owner = unit.findAll(ClassOrInterfaceDeclaration::class.java)
+        .singleOrNull { it.fullyQualifiedName.orElse(null) == ownerName }
+        ?: throw IllegalArgumentException("Cannot rebind promoted datagen field owner $ownerName")
+    val field = owner.fields.singleOrNull { it.variables.any { variable -> variable.nameAsString == fieldName } }
+        ?: throw IllegalArgumentException("Cannot rebind promoted datagen field $ownerName.$fieldName")
+    require(field.isStatic && field.variables.size == 1) {
+        "Promoted datagen field $ownerName.$fieldName changed its declaration shape"
+    }
+    val variable = field.getVariable(0)
+    val initializer = variable.initializer.orElseThrow {
+        IllegalArgumentException("Promoted datagen field $ownerName.$fieldName lost its initializer")
+    }
+    val method = MethodDeclaration()
+    field.modifiers.filter { it.keyword != com.github.javaparser.ast.Modifier.Keyword.FINAL }
+        .forEach { method.addModifier(it.keyword) }
+    method.setType(variable.type.clone())
+    method.setName(helperName)
+    method.addParameter(StaticJavaParser.parseType("net.minecraft.core.HolderGetter<net.minecraft.world.item.Item>"), parameterName)
+    val placeholder = NullLiteralExpr()
+    method.setBody(com.github.javaparser.ast.stmt.BlockStmt(com.github.javaparser.ast.NodeList.nodeList<com.github.javaparser.ast.stmt.Statement>(
+        com.github.javaparser.ast.stmt.ReturnStmt(placeholder)
+    )))
+    field.comment.ifPresent { method.setComment(it.clone()) }
+    field.annotations.forEach { method.addAnnotation(it.clone()) }
+    check(placeholder.replace(initializer)) { "Cannot transport the initializer of $ownerName.$fieldName" }
+    val location = owner.members.indexOfFirst { it === field }
+    check(location >= 0) { "Promoted datagen field $ownerName.$fieldName is no longer a member" }
+    owner.members[location] = method
+}
+
+/** Preserve a proven field read across an earlier clone or reparse of its enclosing expression. */
+internal fun bindPromotedFieldRead(unit: CompilationUnit, original: Expression, replacement: (Expression) -> Expression): () -> Unit {
+    val origin = original.range.orElseThrow { IllegalArgumentException("Promoted datagen read has no source range: $original") }
+    val method = original.findAncestor(MethodDeclaration::class.java).orElse(null)
+    val spelling = original.toString()
+    fun methodReads(owner: MethodDeclaration) = owner.findAll(original.javaClass).filter {
+        it.toString() == spelling && it.findAncestor(MethodDeclaration::class.java).orElse(null) === owner
+    }
+    val uniqueSourceRead = method != null && methodReads(method).singleOrNull() === original
+    return apply@{
+        if (original.findCompilationUnit().orElse(null) === unit && original.replace(replacement(original))) return@apply
+        val sameRange = unit.findAll(original.javaClass).filter { it.range.orElse(null) == origin && it.toString() == spelling }
+        // A parsed replacement has fresh ranges. Only use an unchanged method
+        // identity and a spelling that was unique in the source and target body.
+        val candidates = if (sameRange.isEmpty() && uniqueSourceRead && method?.findCompilationUnit()?.orElse(null) === unit) {
+            methodReads(requireNotNull(method))
+        } else sameRange
+        val live = candidates.singleOrNull() ?: throw IllegalArgumentException(
+            "Cannot rebind promoted datagen field read '$spelling' at $origin after an earlier edit; found ${candidates.size} matching sites"
+        )
+        check(live.replace(replacement(live))) { "The rebound datagen read '$live' at $origin is no longer attached" }
     }
 }

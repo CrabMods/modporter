@@ -2,6 +2,7 @@ package com.modporter.core.pipeline
 
 import mu.KotlinLogging
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 
 private val logger = KotlinLogging.logger {}
 
@@ -18,43 +19,47 @@ class Pipeline(
     /**
      * Run all applicable passes on the project.
      */
-    fun run(projectDir: Path): PipelineResult {
-        logger.info { "Starting $pipelineName pipeline on: $projectDir" }
+    fun run(projectDir: Path): PipelineResult =
+        recordTiming("pipeline", pipelineName) { runPasses(projectDir) }
+
+    private fun runPasses(projectDir: Path): PipelineResult {
+        val project = projectDir.toAbsolutePath().normalize()
+        logger.info { "Starting $pipelineName pipeline on: $project" }
         logger.info { "Mode: ${if (dryRun) "DRY RUN" else "APPLY"}, Min confidence: $minConfidence" }
 
         val sortedPasses = passes.sortedBy { it.order }
         val results = mutableListOf<PassResult>()
+        val unrunPasses = mutableListOf<UnrunPass>()
         var pipelineFailure: Throwable? = null
         try {
-            val modDir = GradleModLayout.modModule(projectDir)
-            if (modDir != projectDir) logger.info { "Multi-project build: migrating mod module $modDir" }
+            val modDir = GradleModLayout.modModule(project)
+            if (modDir != project) logger.info { "Multi-project build: migrating mod module $modDir" }
             for ((index, pass) in sortedPasses.withIndex()) {
-                val passDir = if (pass.migratesBuildRoot) projectDir else modDir
+                val passDir = if (pass.migratesBuildRoot) project else modDir
                 val applicable = migrationContext?.let { pass.isApplicable(passDir, it) } ?: pass.isApplicable(passDir)
                 if (!applicable) {
                     logger.info { "Skipping pass '${pass.name}' (not applicable)" }
+                    unrunPasses += UnrunPass(pass.name, PassSkipReason.NOT_APPLICABLE, pass.registeredRuleIds)
                     continue
                 }
 
                 logger.info { "Running pass ${pass.order}: ${pass.name}" }
 
-                val result = if (pass is OutcomeGatePass) {
-                    if (dryRun) pass.analyze(passDir, results.toList()) else pass.apply(passDir, results.toList())
-                } else if (dryRun) {
-                    if (pass is PlannedChangesAwarePass) {
-                        pass.analyze(passDir, results.toList())
+                val result = recordTiming("pass", pass.name) {
+                    if (pass is OutcomeGatePass) {
+                        if (dryRun) pass.analyze(passDir, results.toList()) else pass.apply(passDir, results.toList())
+                    } else if (dryRun) {
+                        if (pass is PlannedChangesAwarePass) {
+                            pass.analyze(passDir, results.toList())
+                        } else {
+                            pass.analyze(passDir)
+                        }
                     } else {
-                        pass.analyze(passDir)
+                        pass.apply(passDir)
                     }
-                } else {
-                    pass.apply(passDir)
                 }
 
-                // Filter by confidence (lower ordinal = higher confidence)
-                // HIGH=0, MEDIUM=1, LOW=2 — keep changes with ordinal <= minConfidence ordinal
-                val filtered = result.copy(
-                    changes = result.changes.filter { it.confidence.ordinal <= minConfidence.ordinal }
-                )
+                val filtered = summarizePass(pass, result)
 
                 results.add(filtered)
                 logger.info {
@@ -62,29 +67,40 @@ class Pipeline(
                     "(${filtered.highConfidence} high, ${filtered.mediumConfidence} medium, ${filtered.lowConfidence} low)"
                 }
 
-                if (filtered.errors.isNotEmpty()) {
-                    logger.warn { "Pass '${pass.name}' had ${filtered.errors.size} errors" }
+                if (filtered.errorCount != 0) {
+                    logger.warn { "Pass '${pass.name}' had ${filtered.errorCount} blocking findings" }
                     filtered.errors.forEach { logger.warn { "  - $it" } }
+                    filtered.refusals.forEach { logger.warn { "  - $it" } }
                 }
                 if (filtered.skipped.isNotEmpty()) {
                     logger.warn { "Pass '${pass.name}' skipped ${filtered.skipped.size} source shapes" }
                     filtered.skipped.forEach { logger.warn { "  - $it" } }
                 }
-                if (pass is ProjectScopedPass && pass.abortOnErrors && filtered.errors.isNotEmpty()) {
+                if (filtered.refusals.isNotEmpty() || (pass is ProjectScopedPass && pass.abortOnErrors && filtered.errorCount != 0)) {
                     // Outcome gates after the aborting pass still record that they did not run.
-                    for (gate in sortedPasses.drop(index + 1).filterIsInstance<OutcomeGatePass>()) {
-                        val gateDir = if (gate.migratesBuildRoot) projectDir else modDir
-                        if (!(migrationContext?.let { gate.isApplicable(gateDir, it) } ?: gate.isApplicable(gateDir))) continue
-                        val outcome = if (dryRun) gate.analyze(gateDir, results.toList()) else gate.apply(gateDir, results.toList())
-                        results.add(outcome.copy(changes = outcome.changes.filter { it.confidence.ordinal <= minConfidence.ordinal }))
+                    for (gate in sortedPasses.drop(index + 1)) {
+                        if (gate !is OutcomeGatePass) {
+                            unrunPasses += UnrunPass(gate.name, PassSkipReason.EARLIER_FAILURE, gate.registeredRuleIds)
+                            continue
+                        }
+                        val gateDir = if (gate.migratesBuildRoot) project else modDir
+                        if (!(migrationContext?.let { gate.isApplicable(gateDir, it) } ?: gate.isApplicable(gateDir))) {
+                            unrunPasses += UnrunPass(gate.name, PassSkipReason.NOT_APPLICABLE, gate.registeredRuleIds)
+                            continue
+                        }
+                        val outcome = recordTiming("pass", gate.name) {
+                            if (dryRun) gate.analyze(gateDir, results.toList()) else gate.apply(gateDir, results.toList())
+                        }
+                        results.add(summarizePass(gate, outcome))
                         logger.info { "Outcome gate '${gate.name}' after the aborted pipeline: ${outcome.notes.joinToString("; ") { it.text }}" }
                         outcome.errors.forEach { logger.warn { "  - $it" } }
+                        outcome.refusals.forEach { logger.warn { "  - $it" } }
                     }
                     break
                 }
             }
 
-            return PipelineResult(results, dryRun, pipelineName, migrationContext)
+            return PipelineResult(results, dryRun, pipelineName, migrationContext, unrunPasses)
         } catch (failure: Throwable) {
             pipelineFailure = failure
             throw failure
@@ -93,7 +109,7 @@ class Pipeline(
             for (pass in sortedPasses.asReversed()) {
                 if (pass !is ProjectScopedPass) continue
                 try {
-                    pass.finishProject(projectDir)
+                    pass.finishProject(project)
                 } catch (failure: Throwable) {
                     val previous = cleanupFailure
                     if (previous == null) cleanupFailure = failure
@@ -108,19 +124,43 @@ class Pipeline(
             }
         }
     }
+
+    private fun summarizePass(pass: Pass, result: PassResult): PassResult {
+        val (visible, hidden) = result.changes.partition { it.confidence.ordinal <= minConfidence.ordinal }
+        return result.copy(
+            changes = visible,
+            registeredRuleIds = result.registeredRuleIds + pass.registeredRuleIds,
+            hiddenRuleChanges = hidden.groupingBy { it.ruleId }.eachCount()
+        )
+    }
+}
+
+private inline fun <T> recordTiming(scope: String, name: String, run: () -> T): T {
+    val start = System.nanoTime()
+    try {
+        return run()
+    } finally {
+        val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+        logger.info { "modporter_timing scope=$scope elapsed_ms=$elapsedMillis name=$name" }
+    }
 }
 
 /**
  * Aggregate result of the entire pipeline run.
  */
+enum class PassSkipReason { NOT_APPLICABLE, EARLIER_FAILURE }
+
+data class UnrunPass(val passName: String, val reason: PassSkipReason, val registeredRuleIds: Set<String>)
+
 data class PipelineResult(
     val passResults: List<PassResult>,
     val dryRun: Boolean,
     val pipelineName: String = "ModPorter",
-    val migrationContext: com.modporter.routes.MigrationContext? = null
+    val migrationContext: com.modporter.routes.MigrationContext? = null,
+    val unrunPasses: List<UnrunPass> = emptyList()
 ) {
     val totalChanges get() = passResults.sumOf { it.changeCount }
-    val totalErrors get() = passResults.sumOf { it.errors.size }
+    val totalErrors get() = passResults.sumOf { it.errorCount }
     val totalSkipped get() = passResults.sumOf { it.skipped.size }
 
     fun summary(): String = buildString {

@@ -203,7 +203,26 @@
       ],
       "mavenUrl": null,
       "status": "available",
-      "notes": "Farmer's Delight CurseMaven: 8083481 exposes NeoForge Holder-based ModEffects for 1.21.1 and can be staged for runtime recipe-condition checks"
+      "notes": "Farmer's Delight CurseMaven: 8083481 exposes NeoForge Holder-based ModEffects for 1.21.1 and can be staged for runtime recipe-condition checks",
+      "recipeListStackShapes": [
+        {
+          "serializer": "farmersdelight:cutting",
+          "listField": "result",
+          "stackFields": ["item"],
+          "evidence": [
+            {
+              "coordinate": "curse.maven:farmers-delight-398521:8083481",
+              "artifactSha256": "8ff438d62e1fce61542945fae45975d823e04bd6e73a07a121ea05ce2f03de7",
+              "recipePath": "data/farmersdelight/recipe/cutting/apple_pie.json"
+            },
+            {
+              "coordinate": "maven.modrinth:farmers-delight:1.21.1-1.3.4",
+              "artifactSha256": "139ad7696462c89c03eea463f805abffa552526c5dadaadae221dd9624cb197c",
+              "recipePath": "data/farmersdelight/recipe/cutting/apple_pie.json"
+            }
+          ]
+        }
+      ]
     },
     {
       "forgePrefix": "curse.maven:construction-wand-399558",

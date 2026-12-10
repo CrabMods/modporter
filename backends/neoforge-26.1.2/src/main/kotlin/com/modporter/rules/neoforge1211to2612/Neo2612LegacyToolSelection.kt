@@ -11,6 +11,11 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 
 /** Carry the schematic tray and value settings cursor texture modulation into the target GUI extractor. */
 internal class Neo2612LegacyToolSelection(private val targetPonderPinned: Boolean) {
+    private val ownedScreenInits = java.util.Collections.newSetFromMap(
+        java.util.IdentityHashMap<MethodCallExpr, Boolean>()
+    )
+
+    fun ownsScreenInit(call: MethodCallExpr): Boolean = call in ownedScreenInits
     fun matches(unit: CompilationUnit): Boolean {
         val owner = unit.primaryType.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
         return isToolSelectionScreen(owner) || isIconTable(owner) || isValueSettingsScreen(owner)
@@ -126,6 +131,7 @@ internal class Neo2612LegacyToolSelection(private val targetPonderPinned: Boolea
             draw to prior.arguments.map(Any::toString)
         }
         val init = calls.single { it.nameAsString == "init" }
+        ownedScreenInits += init
         val minecraftAssignment = owner.constructors.single().body.statements.single { it.toString() == "this.minecraft = Minecraft.getInstance();" }
         val states = calls.filter { it.scope.orElse(null)?.toString() == "RenderSystem" }
         require(states.all { it.nameAsString in setOf("setShaderColor", "enableBlend", "disableBlend") })

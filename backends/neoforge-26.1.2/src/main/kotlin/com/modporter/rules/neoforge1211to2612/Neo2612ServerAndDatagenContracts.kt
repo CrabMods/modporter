@@ -6,6 +6,7 @@ import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.RecordDeclaration
@@ -85,7 +86,8 @@ internal class Neo2612ServerAndDatagenContracts {
         unit: CompilationUnit,
         types: TypeSolver,
         reprints: MutableList<Expression> = mutableListOf(),
-        replaced: (MethodCallExpr) -> Boolean = { false }
+        replaced: (MethodCallExpr) -> Boolean = { false },
+        ownsPromotedField: (FieldDeclaration) -> Boolean = { false }
     ): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
         val skipped: MutableSet<Node> = Collections.newSetFromMap(IdentityHashMap())
@@ -95,7 +97,7 @@ internal class Neo2612ServerAndDatagenContracts {
         planRecipeAndBuilderCompat(project, unit, types, skipped, actions, replaced)
         planBiomes(project, unit, types, skipped, typeEdits, actions)
         planAdvancementsAndPredicates(project, unit, types, skipped, typeEdits, actions, reprints)
-        planLootProviderStaticPredicates(unit, types, actions)
+        planLootProviderStaticPredicates(unit, types, actions, ownsPromotedField)
         planDatagenProviders(project, unit, types, skipped, typeEdits, actions)
         planFurnaces(project, unit, types, actions)
         planItemsBlocksAndEntities(project, unit, types, skipped, typeEdits, reprints, actions)
@@ -856,16 +858,17 @@ internal class Neo2612ServerAndDatagenContracts {
     private fun planLootProviderStaticPredicates(
         unit: CompilationUnit,
         types: TypeSolver,
-        actions: MutableList<Pair<Node, () -> Unit>>
+        actions: MutableList<Pair<Node, () -> Unit>>,
+        ownsPromotedField: (FieldDeclaration) -> Boolean
     ) {
         val lootBases = setOf("net.minecraft.data.loot.BlockLootSubProvider", "net.minecraft.data.loot.EntityLootSubProvider")
         for (decl in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
             if (decl.isInterface) continue
             val resolved = runCatching { decl.resolve() }.getOrNull() ?: continue
             if (lootBases.none { base -> isSubtype(resolved, base) }) continue
-            val staticMethodsByName = decl.methods.filter { it.isStatic }.associateBy { it.nameAsString }
             for (field in decl.fields) {
                 if (!field.isPrivate || !field.isStatic || field.variables.size != 1) continue
+                if (ownsPromotedField(field)) continue
                 val variable = field.variables[0]
                 val init = variable.initializer.orElse(null) ?: continue
                 val ofCalls = init.findAll(MethodCallExpr::class.java).filter { ofCall ->

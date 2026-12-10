@@ -81,6 +81,13 @@ preserving existing `ProjectScopedPass` and `PlannedChangesAwarePass` contracts.
 Reports record the route, profile, rule-pack revisions, and source evidence.
 A named validation profile describes a separate native gate, not a passing test.
 
+Every reported source change names its rule. When a rule recognizes a source
+construct but cannot transport its semantics, it can emit a blocking refusal
+with the same rule identity, the input location and the reason. Both apply and
+dry run carry refusals through the pipeline, and confidence filters preserve
+them. Reports count observed changes and refusals by rule for the current input.
+Native acceptance remains bound to the concrete artifact and tested behavior.
+
 ## Frontend isolation and semantic source facts
 
 Version backends implement the host `RulePackProvider` service interface. The
@@ -198,6 +205,25 @@ preparation receipts. Declaring configurations and candidate transitivity are
 preserved. Neighboring artifact names and another target version cannot inherit
 a pin. The generated report identifies candidate provenance. See
 [PORT_CANDIDATES.md](PORT_CANDIDATES.md) for the local schema and workflow.
+
+## Rule execution feedback
+
+Both `port` and `analyze` accept `--rule-report <file.json>`. The shared pipeline
+includes registered IDs, reported edits, edits hidden by the confidence filter,
+accepted source matches, and refusals. A refusal carries a rule ID, source
+location, and reason. It stops subsequent migration passes, and applicable
+outcome gates receive the failure. The report distinguishes passes that ran,
+passes that were inapplicable, and passes blocked by an earlier failure.
+
+The legacy text mapping inventory comes from the rules the pass loads. Older
+imperative transforms still contribute edits and errors through their existing
+reporting. To track a semantic contract, register its ID on the pass, open a
+source match as soon as its owner and shape are proven, and accept the match
+after the planned output passes the rule's checks. An unresolved match becomes
+a refusal. Legacy enchantment post-hurt callbacks, 26.1.2 character input
+transport, and promoted datagen field reads use this contract. A registered rule with zero recorded outcomes
+supplies no evidence that the benchmark exercised it. Runtime and behavioral
+evidence comes from the corresponding validation gates and route regressions.
 
 ## Validation and next extension
 

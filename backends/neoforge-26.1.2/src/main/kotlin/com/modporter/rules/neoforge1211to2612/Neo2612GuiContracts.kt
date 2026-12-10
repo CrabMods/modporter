@@ -47,6 +47,8 @@ class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612Gener
 
     internal fun ownsFluidBox(call: MethodCallExpr): Boolean = blockAnimations.ownsFluidBox(call)
 
+    internal fun ownsScreenInit(call: MethodCallExpr): Boolean = toolSelection.ownsScreenInit(call)
+
     internal fun claimedDispatcherCalls(): Set<MethodCallExpr> = pose.claimedDispatcherCalls
 
     internal fun ownsInventoryCall(call: MethodCallExpr): Boolean = pose.ownsInventoryCall(call)

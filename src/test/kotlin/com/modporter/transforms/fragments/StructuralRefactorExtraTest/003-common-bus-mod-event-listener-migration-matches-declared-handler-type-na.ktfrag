@@ -1,3 +1,5 @@
+        assertTrue(transformed.trimEnd().endsWith("}"), transformed)
+    }
 
     @Test
     fun `common bus mod event listener migration matches declared handler type names`() {

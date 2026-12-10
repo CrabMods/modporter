@@ -611,11 +611,11 @@
                 listOf("git", "init", cloneDir.toString()),
                 listOf("git", "-C", cloneDir.toString(), "remote", "add", "origin", url),
                 listOf("git", "-C", cloneDir.toString(), "fetch", "--depth", "1", "origin", ref),
-                listOf("git", "-C", cloneDir.toString(), "checkout", "--detach", "FETCH_HEAD")
+                listOf("git", "-C", cloneDir.toString(), "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD")
             )
         } else {
             listOf(buildList {
-                addAll(listOf("git", "clone", "--depth", "1"))
+                addAll(listOf("git", "-c", "core.autocrlf=false", "clone", "--depth", "1"))
                 if (ref != "-") addAll(listOf("--branch", ref))
                 addAll(listOf(url, cloneDir.toString()))
             })

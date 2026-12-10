@@ -1041,8 +1041,12 @@
         )
 
         val offenders = maskImplementations.mapNotNull { (label, source) ->
-            val start = source.indexOf("private fun maskJavaCommentsAndLiterals")
-            if (start < 0) return@mapNotNull "$label is missing maskJavaCommentsAndLiterals"
+            val implementation = if (label == "StructuralRefactorPass") {
+                assertTrue(source.contains("getOrPut(source) { maskStructuralJava(source) } ?: maskStructuralJava(source)"))
+                "maskStructuralJava"
+            } else "maskJavaCommentsAndLiterals"
+            val start = source.indexOf("private fun $implementation")
+            if (start < 0) return@mapNotNull "$label is missing $implementation"
             val end = source.indexOf("\n    private fun", start + 1).let {
                 if (it < 0) source.length else it
             }

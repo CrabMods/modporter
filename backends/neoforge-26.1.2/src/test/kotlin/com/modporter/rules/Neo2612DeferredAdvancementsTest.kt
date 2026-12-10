@@ -1,6 +1,7 @@
 package com.modporter.rules
 
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
 import com.modporter.core.pipeline.PassResult
@@ -8,6 +9,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612GeneralContracts
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -19,6 +21,43 @@ import kotlin.test.*
 
 /** Advancement item predicates deferred into the data run, and the removed NeoForge advancement provider. */
 class Neo2612DeferredAdvancementsTest {
+    @Test
+    fun promotedDatagenReadSurvivesAnEarlierArgumentClone() {
+        val unit = com.github.javaparser.StaticJavaParser.parse(
+            "class Fixture { void loot() { emit(HAS_SHEARS); } }"
+        )
+        val call = unit.findFirst(com.github.javaparser.ast.expr.MethodCallExpr::class.java).orElseThrow()
+        val original = call.getArgument(0)
+        val transport = com.modporter.rules.neoforge1211to2612.bindPromotedFieldRead(unit, original) {
+            com.github.javaparser.StaticJavaParser.parseExpression("modporterField_HAS_SHEARS(items)")
+        }
+        call.setArgument(0, com.github.javaparser.StaticJavaParser.parseExpression("HAS_SHEARS"))
+        transport()
+        assertTrue(call.toString().contains("emit(modporterField_HAS_SHEARS(items))"), call.toString())
+        kotlin.test.assertFailsWith<IllegalArgumentException> { transport() }
+    }
+
+    @Test
+    fun promotedDatagenFieldUsesTheLiveRewrittenDeclaration() {
+        val unit = StaticJavaParser.parse("""
+            class Fixture {
+                private static final ItemPredicate STYLE = test(ORIGINAL);
+            }
+            class Other {
+                private static final ItemPredicate STYLE = unrelated();
+            }
+        """.trimIndent())
+        val owner = unit.getClassByName("Fixture").orElseThrow()
+        val before = owner.fields.single()
+        owner.members[0] = StaticJavaParser.parseBodyDeclaration("private static final ItemPredicate STYLE = test(items, ORIGINAL);")
+        assertFalse(owner.fields.single() === before)
+        com.modporter.rules.neoforge1211to2612.promoteDatagenField(unit, "Fixture", "STYLE", "modporterField_STYLE", "items")
+        val helper = owner.getMethodsByName("modporterField_STYLE").single()
+        assertContains(helper.body.orElseThrow().toString(), "return test(items, ORIGINAL);")
+        assertTrue(owner.fields.isEmpty())
+        assertContains(unit.getClassByName("Other").orElseThrow().fields.single().toString(), "unrelated()")
+    }
+
     @TempDir lateinit var temp: Path
     private fun put(root: Path, path: String, value: String) = root.resolve(path).also { it.parent.createDirectories(); it.writeText(value.trimIndent()) }
 
@@ -489,6 +528,66 @@ class Neo2612DeferredAdvancementsTest {
         assertTrue(setup.readText().contains("(DataProvider.Factory<LegacyAdvancementProvider>) output -> new LegacyAdvancementProvider(output, registries, helper, java.util.List.of(new Advs()))"), setup.readText())
         val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen")
         assertTrue(generated.resolve("LegacyAdvancementProvider.java").exists() && generated.resolve("LegacyGeneratedResources.java").exists())
+    }
+
+    @Test fun `loot predicate fallback yields a field claimed by datagen`() {
+        val stubs = temp.resolve("loot-predicate-api").createDirectories()
+        api.forEach { (path, text) -> put(stubs, path, text) }
+        put(stubs, "net/minecraft/data/loot/BlockLootSubProvider.java", """
+            package net.minecraft.data.loot;
+            public abstract class BlockLootSubProvider {
+                protected final net.minecraft.core.HolderLookup.Provider registries = null;
+            }
+        """)
+        put(stubs, "net/minecraft/world/level/storage/loot/predicates/LootItemCondition.java", """
+            package net.minecraft.world.level.storage.loot.predicates;
+            public interface LootItemCondition { interface Builder {} }
+        """)
+        put(stubs, "net/minecraft/world/level/storage/loot/predicates/MatchTool.java", """
+            package net.minecraft.world.level.storage.loot.predicates;
+            public class MatchTool {
+                public static LootItemCondition.Builder toolMatches(net.minecraft.advancements.critereon.ItemPredicate.Builder item) { return null; }
+            }
+        """)
+        val project = temp.resolve("loot-predicate-project").createDirectories()
+        put(project, "gradle.properties", "mod_id=example")
+        val java = put(project, "src/main/java/example/ToolLoot.java", """
+            package example;
+            import net.minecraft.advancements.critereon.ItemPredicate;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.data.loot.BlockLootSubProvider;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import net.minecraft.world.level.storage.loot.predicates.MatchTool;
+            public class ToolLoot extends BlockLootSubProvider {
+                private static final TagKey<Item> TAG = TagKey.create(Registries.ITEM, ResourceLocation.fromNamespaceAndPath("example", "tools"));
+                private static final LootItemCondition.Builder TOOL = MatchTool.toolMatches(ItemPredicate.Builder.item().of(TAG));
+                public LootItemCondition.Builder condition() { return TOOL; }
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val configuration = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(stubs, configuration))
+        solver.add(JavaParserTypeSolver(project.resolve("src/main/java"), configuration))
+        solver.add(ReflectionTypeSolver())
+        val parser = com.github.javaparser.JavaParser(configuration)
+
+        val unclaimed = parser.parse(java).result.orElseThrow()
+        Neo2612GeneralContracts().plan(project, unclaimed, solver).forEach { it() }
+        val fallback = unclaimed.getClassByName("ToolLoot").orElseThrow()
+        assertTrue(fallback.getFieldByName("TOOL").isEmpty, unclaimed.toString())
+        assertEquals(1, fallback.getMethodsByName("modporter\$TOOL").size, unclaimed.toString())
+
+        val claimed = parser.parse(java).result.orElseThrow()
+        val owner = claimed.getClassByName("ToolLoot").orElseThrow()
+        val field = owner.getFieldByName("TOOL").orElseThrow()
+        Neo2612GeneralContracts().plan(project, claimed, solver, ownsPromotedField = { it === field }).forEach { it() }
+        assertTrue(owner.getFieldByName("TOOL").orElseThrow() === field, claimed.toString())
+        assertTrue(owner.getMethodsByName("modporter\$TOOL").isEmpty(), claimed.toString())
+        assertContains(owner.getMethodsByName("condition").single().toString(), "return TOOL;")
     }
 
     @Test fun `static datagen ingredient fields promote into helper methods and fail when read at runtime`() {

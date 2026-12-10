@@ -97,7 +97,7 @@ class Neo2612ItemFamilyContractsTest {
             }
         """)
         put(api, "net/minecraft/world/effect/MobEffectInstance.java", "package net.minecraft.world.effect; public class MobEffectInstance { public MobEffectInstance(Object effect, int duration, int amplifier) {} }")
-        put(api, "net/minecraft/world/effect/MobEffects.java", "package net.minecraft.world.effect; public class MobEffects { public static final Object HASTE = null; }")
+        put(api, "net/minecraft/world/effect/MobEffects.java", "package net.minecraft.world.effect; public class MobEffects { public static final Object HASTE = null; public static final Object CONFUSION = null; }")
         put(api, "net/minecraft/world/food/FoodProperties.java", """
             package net.minecraft.world.food;
             public record FoodProperties(int nutrition, float saturation, boolean canAlwaysEat, float eatSeconds,
@@ -266,7 +266,7 @@ class Neo2612ItemFamilyContractsTest {
                         .effect(() -> new MobEffectInstance(MobEffects.HASTE, 200, 0), 0.5F).alwaysEdible().build());
                 }
                 static Item.Properties plain() { return new Item.Properties().food(new FoodProperties.Builder().nutrition(4).build()); }
-                public static final FoodProperties DRINK = (new FoodProperties.Builder()).nutrition(6).effect(() -> new MobEffectInstance(MobEffects.HASTE, 20 * 10, 1), 1.0F).build();
+                public static final FoodProperties DRINK = (new FoodProperties.Builder()).nutrition(6).effect(() -> new MobEffectInstance(MobEffects.CONFUSION, 20 * 10, 1), 1.0F).build();
                 static Item.Properties drink() { return new Item.Properties().food(DRINK); }
                 static Item.Properties stew() { return new Item.Properties().food(new FoodProperties.Builder().nutrition(6).usingConvertsTo(net.minecraft.world.item.Items.IRON_INGOT).build()); }
             }
@@ -280,7 +280,7 @@ class Neo2612ItemFamilyContractsTest {
         assertTrue(output.contains("food(new FoodProperties.Builder().nutrition(4).build())"), output)
         assertTrue(output.contains("public static final FoodProperties DRINK = (new FoodProperties.Builder()).nutrition(6).build(); " +
             "public static final net.minecraft.world.item.component.Consumable DRINK_MODPORTER_CONSUMABLE = net.minecraft.world.item.component.Consumables.defaultFood()" +
-            ".onConsume(new net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect(new MobEffectInstance(MobEffects.HASTE, 20 * 10, 1), 1.0F)).build();"), output)
+            ".onConsume(new net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect(new MobEffectInstance(MobEffects.NAUSEA, 20 * 10, 1), 1.0F)).build();"), output)
         assertTrue(output.contains("food(DRINK, example.Foods.DRINK_MODPORTER_CONSUMABLE)"), output)
         assertTrue(output.contains("return new Item.Properties().food(new FoodProperties.Builder().nutrition(6).build()).usingConvertsTo(net.minecraft.world.item.Items.IRON_INGOT);"), output)
     }

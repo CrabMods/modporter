@@ -10,12 +10,15 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedMethodLikeDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
+import com.modporter.platforms.SourceMask
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.DataInputStream
 import java.nio.file.Path
 import java.util.IdentityHashMap
 import java.util.Locale
 import java.util.zip.GZIPInputStream
+import java.util.zip.ZipFile
 import kotlin.io.path.*
 
 @Serializable
@@ -43,7 +46,8 @@ class Neo2612GameTestStructures {
  */
 class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUnit, Path>>, private val types: TypeSolver,
     mixins: Neo2612GeneratedMixins,
-    private val structures: Neo2612GameTestStructures? = null, private val typeRenames: Map<String, String> = emptyMap()) {
+    private val structures: Neo2612GameTestStructures? = null, private val typeRenames: Map<String, String> = emptyMap(),
+    sourceArtifacts: List<Path> = emptyList()) {
     private val data = Json.decodeFromString<GameTestContracts>(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/gametest-contracts.json"))
         .bufferedReader().use { it.readText() })
     private data class BoundTest(val id: String, val structure: String, val environment: String, val call: String, val source: String,
@@ -57,6 +61,33 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
     private val untypedBlockLookups = linkedSetOf<Path>()
     private val modIds = linkedMapOf<Path, String>()
     private val reflective = Neo2612ReflectiveGameTests(project, units, mixins)
+    private val multiReleasePrefix = Regex("^META-INF/versions/[0-9]+/")
+    private val sourceMethods = sourceMethodNames(sourceArtifacts, units.map { it.first })
+
+    /** Include removed methods by indexing the original compile SDK, with full resolution as the fallback. */
+    private fun sourceMethodNames(artifacts: List<Path>, units: List<CompilationUnit>): Set<String>? {
+        if (artifacts.isEmpty()) return null
+        val packages = data.frameworkPackages.mapTo(mutableSetOf()) { it.replace('.', '/') }
+        val eventPath = data.registerEvent.replace('.', '/')
+        if (units.any { unit ->
+                val owner = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+                owner in data.frameworkPackages || unit.types.any { it.fullyQualifiedName.orElse(null) == data.registerEvent }
+            }) return null
+        return runCatching {
+            val seen = mutableSetOf<String>()
+            val names = mutableSetOf<String>()
+            for (artifact in artifacts) ZipFile(artifact.toFile()).use { zip ->
+                for (entry in zip.entries().asSequence()) {
+                    val path = multiReleasePrefix.replaceFirst(entry.name, "").removeSuffix(".class")
+                    if (!entry.name.endsWith(".class") || path.substringBeforeLast('/') !in packages && path != eventPath) continue
+                    val type = zip.getInputStream(entry).use { javassist.bytecode.ClassFile(DataInputStream(it)) }
+                    seen += type.name
+                    type.methods.mapTo(names) { it.name }
+                }
+            }
+            names.takeIf { data.helper in seen && data.registerEvent in seen }
+        }.getOrNull()
+    }
 
     init {
         val errors = mutableListOf<String>()
@@ -81,7 +112,9 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
                 actions.getOrPut(unit) { mutableListOf() } += mixinBinding
                 continue
             }
-            val text = unit.toString()
+            // Reflective registration is planned above. Words in captions, embedded examples and comments
+            // cannot introduce a statically bound GameTest member.
+            val text = SourceMask.mask(unit.toString())
             if (!text.contains("gametest", ignoreCase = true) && names.none { it.containsMatchIn(text) }) continue
             fun fail(node: Node, message: String) { errors += "$message: ${describe(node)}" }
             val handledAnnotations = java.util.Collections.newSetFromMap(IdentityHashMap<AnnotationExpr, Boolean>())
@@ -166,9 +199,11 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
             }
             for (call in unit.findAll(MethodCallExpr::class.java)) {
                 if (reflective.handles(call)) continue
+                if (sourceMethods != null && call.nameAsString !in sourceMethods) continue
                 if (!bindUntypedBlockLookup(unit, root, call)) checkTargetMember(call)?.let { fail(call, it) }
             }
             for (reference in unit.findAll(MethodReferenceExpr::class.java)) {
+                if (sourceMethods != null && reference.identifier != "new" && reference.identifier !in sourceMethods) continue
                 if (!reflective.handles(reference)) checkTargetMember(reference)?.let { fail(reference, it) }
             }
             for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {

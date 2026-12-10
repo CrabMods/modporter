@@ -26,7 +26,8 @@ internal class Neo2612LegacyClientGraphics(private val project: Path) {
     private val pkg by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.client" }
     private var used = false
 
-    fun plan(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
+    fun plan(unit: CompilationUnit, types: TypeSolver,
+             ownsScreenInit: (MethodCallExpr) -> Boolean = { false }): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         actions += windowRedirects(unit)
         actions += initialCycleValues(unit, types)
@@ -36,6 +37,7 @@ internal class Neo2612LegacyClientGraphics(private val project: Path) {
             val owner = method.declaringType().qualifiedName
             val parameters = (0 until method.numberOfParams).map { method.getParam(it).type.describe() }
             if (owner == SCREEN && method.name == "init" && parameters == listOf(MINECRAFT, "int", "int")) {
+                if (ownsScreenInit(call)) continue
                 val receiver = call.scope.orElse(null)
                 val client = call.getArgument(0)
                 val ownMinecraft = when (client) {
