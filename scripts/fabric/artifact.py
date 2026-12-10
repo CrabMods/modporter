@@ -13,7 +13,7 @@ import os
 from zipfile import BadZipFile, ZipFile
 import struct
 
-from .route import (BUILD, HASH, MOD_FILE, RECEIPT, decode, digest, inspect, json_object,
+from .route import (BUILD, HASH, MOD_FILE, PACK_METADATA, RECEIPT, client_pack_document, decode, digest, inspect, json_object,
                     owned_locale_files, owned_texture_files, pin_lock, render_json, require, source_layout, tree_digest)
 
 H1_FROM = "fabric@1.20.1"
@@ -134,12 +134,15 @@ def _expected_owned_assets(tree, mod_id: str):
     def projection(eligible):
         return {path[len(root) + 1:]: tree[path].contents
                 for root in layout.resources for path in eligible if path.startswith(root + "/")}
+    client_pack = client_pack_document(tree, layout, "1.21.1")
     return (projection(owned_locale_files(tree, layout, mod_id)),
-            projection(owned_texture_files(tree, layout, mod_id)))
+            projection(owned_texture_files(tree, layout, mod_id)),
+            None if client_pack is None else tree[client_pack[0]].contents)
 
 
 def _inspect_primary_jar(archive, expected_metadata: dict,
-                         expected_locales: dict[str, bytes], expected_textures: dict[str, bytes]) -> None:
+                         expected_locales: dict[str, bytes], expected_textures: dict[str, bytes],
+                         expected_pack: bytes | None) -> None:
     label = "first-hop primary Fabric JAR"
     try:
         with ZipFile(archive) as z:
@@ -188,6 +191,11 @@ def _inspect_primary_jar(archive, expected_metadata: dict,
                 icon = meta["icon"]
                 require(member(icon).startswith(b"\x89PNG\r\n\x1a\n"),
                         f"{label}: invalid packaged icon")
+            if expected_pack is not None:
+                aliases = [name for name in members if name.rstrip("/").casefold() == PACK_METADATA]
+                require(aliases == [PACK_METADATA], f"{label}: missing or ambiguous root pack.mcmeta")
+                require(member(PACK_METADATA) == expected_pack,
+                        f"{label}: root pack.mcmeta bytes do not match replayed source")
             # Only the authored namespace's ordinary lang files are certified
             # byte-preserving. Other resources may be legitimately transformed.
             prefix = f"assets/{expected_metadata['id']}/lang/"

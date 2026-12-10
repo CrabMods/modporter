@@ -70,6 +70,21 @@ provenance, licensing or visual equivalence, and never supplies vanilla
 textures. As with other rule changes, earlier handoff fingerprints stay
 bound to the earlier revision.
 
+When a single active root `pack.mcmeta` explicitly describes the input
+version's **client** resource-pack format (15 at Minecraft 1.20.1 or
+34 at 1.21.1), the producer can project that metadata to the exact
+target release. It preserves the literal authored description and root,
+updates 15 to 34 and then uses exact `min_format: [84, 0]` and
+`max_format: [84, 0]` for 26.1.2. It does not synthesize missing metadata.
+This covers only reviewed client assets, not data packs, filters, overlays,
+arbitrary pack ranges or an old placeholder whose format differs from the
+input game. Never widen an authored compatibility declaration silently.
+If this metadata was emitted, optional H1 archive evidence must contain
+the same bytes at the unique archive root path. The Java 26.1.2 schema
+follows the [official pack metadata specification](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-9)
+and [26.1 resource format](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-1);
+this is not an assertion about native pack loading or rendered output.
+
 ### Unified ModPorter route
 
 Both Fabric hops are experimental whole-project routes in the main ModPorter

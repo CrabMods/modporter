@@ -21,6 +21,9 @@ BASIC_PROPERTY = re.compile(r"([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*([^\s]+)[ \
 # No mutable Gradle output or trusted provenance sidecar is eligible for transformation.
 RECEIPT = ".modporter-fabric-receipt.json"
 MOD_FILE = "src/main/resources/fabric.mod.json"
+PACK_METADATA = "pack.mcmeta"
+CLIENT_PACK_VERSION = {"1.20.1": 15, "1.21.1": 34, "26.1.2": (84, 0)}
+MAX_PACK_METADATA = 64 * 1024
 SKIP = {".git", ".gradle", "build", "run", "runs", "out", ".idea"}
 BUILD = "build.gradle"
 SETTINGS = "settings.gradle"
@@ -480,6 +483,52 @@ def owned_texture_files(tree, layout, mod_id):
     return allowed
 
 
+def client_pack_document(tree, layout, source):
+    """Classic, explicit own-version client pack metadata, excluding overlays and data."""
+    # Includes case aliases rooted in any of the active resource source roots.
+    paths = [name for name in tree if any(
+        name.casefold() == f"{root}/{PACK_METADATA}".casefold() for root in layout.resources)]
+    if not paths:
+        return None
+    require(len(paths) == 1 and any(paths[0] == root + "/" + PACK_METADATA for root in layout.resources),
+            "pack.mcmeta needs one uniquely spelled active main resource owner")
+    path = paths[0]
+    payload = tree[path].contents
+    require(len(payload) <= MAX_PACK_METADATA, f"{path}: pack metadata exceeds its size limit")
+    try:
+        doc = json_object(payload, path)
+    except RecursionError as error:
+        raise Refused(f"{path}: pack metadata exceeds the supported shape") from error
+    pack = doc.get("pack")
+    require(set(doc) == {"pack"} and isinstance(pack, dict)
+            and set(pack) == {"description", "pack_format"} and isinstance(pack["description"], str),
+            f"{path}: only a single-format client resource pack with a literal description is reviewed")
+    require(type(pack["pack_format"]) is int and pack["pack_format"] == CLIENT_PACK_VERSION[source],
+            f"{path}: author declared pack_format does not match the {source} client resource-pack format; review compatibility before changing it")
+    return path, pack["description"]
+
+
+def migrate_client_pack_metadata(tree, layout, source, target, owned_assets, descriptor_icon):
+    selected = client_pack_document(tree, layout, source)
+    if selected is None:
+        return None
+    path, description = selected
+    active = []
+    for name in tree:
+        for root in layout.resources:
+            if name.startswith(root + "/"):
+                relative = name[len(root) + 1:]
+                if relative.casefold().startswith(("assets/", "data/")):
+                    active.append(name)
+    require(active and set(active) <= owned_assets | descriptor_icon,
+            f"{path}: migration requires reviewed client assets only, with no data packs or unsupported resource layouts")
+    version = CLIENT_PACK_VERSION[target]
+    fmt = {"pack_format": version} if type(version) is int else {
+        "min_format": list(version), "max_format": list(version)
+    }
+    return path, render_json({"pack": {"description": description, **fmt}})
+
+
 def blockers(tree, facts):
     layout = source_layout(decode(tree, BUILD))
     reasons = []
@@ -587,15 +636,19 @@ public final class {owner} implements {api} {{
 
     allowed = {BUILD, SETTINGS, PROPERTIES, WRAPPER, wrapper_jar, "gradlew", "gradlew.bat", meta_path,
                "LICENSE", "LICENSE.md", "README.md", ".gitignore", ".gitattributes"} | entrypoint_paths
+    descriptor_icon = set()
     if "icon" in doc:
         icon = doc["icon"]
         require(isinstance(icon, str) and re.fullmatch(r"assets/[a-z0-9_-]+(?:/[a-z0-9_/-]+)?\.png", icon)
                 and all(icon.split("/")), "unreviewed metadata icon")
         packaged = active_file(layout, tree, "resources", icon,
                                "declared metadata icon missing from packaged resources")
-        allowed.add(packaged)
-    allowed |= owned_locale_files(tree, layout, facts["mod"])
-    allowed |= owned_texture_files(tree, layout, facts["mod"])
+        descriptor_icon.add(packaged)
+    owned_assets = owned_locale_files(tree, layout, facts["mod"]) | owned_texture_files(tree, layout, facts["mod"])
+    pack = migrate_client_pack_metadata(tree, layout, source, target, owned_assets, descriptor_icon)
+    allowed |= owned_assets | descriptor_icon
+    if pack is not None:
+        allowed.add(pack[0])
     if previous is not None:
         allowed.add(RECEIPT)
     unknown = sorted(set(tree) - allowed)
@@ -640,6 +693,8 @@ public final class {owner} implements {api} {{
     declarations = "".join(line if line.endswith("\n") else line + "\n" for line in layout.declarations)
     replacement = {BUILD: (build_template(target) + declarations).encode(), meta_path: render_json(doc),
                    PROPERTIES: props_text.encode(), WRAPPER: wrapper.encode()}
+    if pack is not None:
+        replacement[pack[0]] = pack[1]
     output = {k: v for k, v in tree.items() if k != RECEIPT}
     for path, data in replacement.items():
         output[path] = Entry(data, tree[path].mode)
