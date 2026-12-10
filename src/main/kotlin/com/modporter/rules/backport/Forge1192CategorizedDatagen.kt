@@ -46,6 +46,7 @@ internal object Forge1192CategorizedDatagen : PlannedChangesAwarePass {
     internal fun reviewed(root:Path,write:Boolean,jar:String?,hash:String?)=plan(root,write,emptyList(),jar,hash)
 
     private fun plan(root0:Path,write:Boolean,prior:List<PassResult>,jarPath:String?,digest:String?):PassResult {
+        if(Forge1192ProviderClosurePass.requested(System.getenv(Forge1192ProviderClosurePass.BUNDLE),System.getenv(Forge1192ProviderClosurePass.BUNDLE_SHA)))return PassResult(name,emptyList())
         if(jarPath.isNullOrBlank()&&digest.isNullOrBlank())return PassResult(name,emptyList())
         return runCatching {
             require(!jarPath.isNullOrBlank()&&digest?.matches(Regex("[0-9a-f]{64}"))==true){"Set both $JAR_ENV and $SHA_ENV."}

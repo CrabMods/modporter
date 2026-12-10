@@ -16,6 +16,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192CreativeTabMembership,
         Forge1192GradlePins,
         Forge1192RegistryOwners,
+        Forge1192ProviderClosurePass,
         Forge1192CategorizedDatagen,
         Forge1192CustomRecipes,
         Forge1192ModelProvidersDatagen,
