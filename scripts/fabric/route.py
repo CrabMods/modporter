@@ -229,6 +229,9 @@ def inspect(tree):
         witness, _ = client_initializer_fact(tree, layout, entrypoints["client"])
         entrypoint_report["client_entrypoint"] = witness
     layout_report = {}
+    build_shape, with_sources = source_build_policy(layout, version)
+    if with_sources:
+        layout_report["sources_archive"] = "AUTHOR_DECLARED_DEVELOPMENT_ONLY"
     setting = settings_policy(tree, mod_id)
     if setting == "directory-root-name":
         archive = stable_archive_base(props)
@@ -236,7 +239,7 @@ def inspect(tree):
             "root_name": "DIRECTORY_NAME",
             "declared_archive_base": archive,
             "stable_archive_role": archive is not None and
-                                   metadata_build_policy(layout, version) in ARCHIVE_PROFILES,
+                                   build_shape in ARCHIVE_PROFILES,
         }
     if layout.declarations or layout.ambiguous:
         layout_report["source_layout"] = {
@@ -347,7 +350,8 @@ def check_authored_breaks(facts, descriptor):
         raise Refused(f"{descriptor}: breaks predicate for {mod_id!r} needs one strict semantic version upper bound")
 
 
-def build_template(stage: str, *, versioned_metadata=False, archive_assignment="", license_copy=""):
+def build_template(stage: str, *, versioned_metadata=False, archive_assignment="", license_copy="",
+                   with_sources=False):
     native = stage == "26.1.2"
     java = JAVA[stage]
     plugin = NATIVE if native else REMAP
@@ -356,6 +360,7 @@ def build_template(stage: str, *, versioned_metadata=False, archive_assignment="
     version = (RESOURCE_VERSION_PROJECT + "\n" + RESOURCE_VERSION_BLOCK.rstrip("\n")
                if versioned_metadata else "version = project.mod_version")
     archive_line = archive_assignment + "\n" if archive_assignment else ""
+    sources_line = "\n    withSourcesJar()" if with_sources else ""
     return f"""plugins {{
     id '{plugin}' version "${{loom_version}}"
 }}
@@ -373,28 +378,43 @@ tasks.withType(JavaCompile).configureEach {{
     options.release = {java}
 }}
 java {{
-    toolchain.languageVersion = JavaLanguageVersion.of({java})
+    toolchain.languageVersion = JavaLanguageVersion.of({java}){sources_line}
 }}
 {license_copy}"""
 
 
-def metadata_build_policy(layout, stage):
-    """Return a previously reviewed whole-build shape, not a Groovy predicate."""
+def source_build_policy(layout, stage):
+    """Return the known build shape plus its separately owned source-archive switch."""
     tokens = shape(layout.remaining_build)
-    if tokens == shape(build_template(stage)):
+    for with_sources in (False, True):
+        result = _metadata_build_shape(tokens, stage, with_sources)
+        if result is not None:
+            return result, with_sources
+    return None, False
+
+
+def _metadata_build_shape(tokens, stage, with_sources):
+    def matches(**options):
+        return tokens == shape(build_template(stage, with_sources=with_sources, **options))
+
+    if matches():
         return "literal"
-    if tokens == shape(build_template(stage, versioned_metadata=True)):
+    if matches(versioned_metadata=True):
         return "game-suffix"
     assignments = (ARCHIVE_NAME, LEGACY_ARCHIVE_NAME) if stage == "1.20.1" else (ARCHIVE_NAME,)
+    copies = (LICENSE_COPY, LEGACY_LICENSE_COPY) if stage == "1.20.1" else (LICENSE_COPY,)
     for assignment in assignments:
-        if tokens == shape(build_template(stage, versioned_metadata=True, archive_assignment=assignment)):
+        if matches(versioned_metadata=True, archive_assignment=assignment):
             return "game-suffix-archive"
-        copies = (LICENSE_COPY, LEGACY_LICENSE_COPY) if stage == "1.20.1" else (LICENSE_COPY,)
         for copy in copies:
-            if tokens == shape(build_template(stage, versioned_metadata=True,
-                                              archive_assignment=assignment, license_copy=copy)):
+            if matches(versioned_metadata=True, archive_assignment=assignment, license_copy=copy):
                 return "game-suffix-archive-license"
     return None
+
+
+def metadata_build_policy(layout, stage):
+    """Return the previously reviewed packaging/source version grammar only."""
+    return source_build_policy(layout, stage)[0]
 
 
 def packaged_metadata(doc, raw, path, props, policy):
@@ -840,7 +860,7 @@ def prepare(tree, target: str, lock_raw: bytes):
             "a declared main source root is a file")
     meta_path = active_file(layout, tree, "resources", "fabric.mod.json", "missing active Fabric metadata")
     raw_metadata = tree[meta_path].contents
-    policy = metadata_build_policy(layout, source)
+    policy, with_sources = source_build_policy(layout, source)
     doc = json_object(raw_metadata, meta_path)
     require(set(doc) <= {"schemaVersion", "id", "version", "name", "description", "authors", "contact",
                          "license", "icon", "environment", "entrypoints", "depends", "breaks"},
@@ -947,7 +967,8 @@ public final class {owner} implements {api} {{
     declarations = "".join(line if line.endswith("\n") else line + "\n" for line in layout.declarations)
     out_build = build_template(target, versioned_metadata=(policy != "literal"),
                                archive_assignment=ARCHIVE_NAME if policy in ARCHIVE_PROFILES else "",
-                               license_copy=LICENSE_COPY if policy == "game-suffix-archive-license" else "")
+                               license_copy=LICENSE_COPY if policy == "game-suffix-archive-license" else "",
+                               with_sources=with_sources)
     rendered_metadata = render_json(doc)
     if policy != "literal":
         packaged_metadata(doc, rendered_metadata, meta_path, props_new, policy)

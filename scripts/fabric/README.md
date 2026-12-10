@@ -177,3 +177,11 @@ migration tool. Archive evidence must include the one exact
 `LICENSE_<archives_base_name>` entry and its original bytes. The rule does
 not infer publication, add a license block where none existed, or cover
 arbitrary Gradle copy, rename or licensing discussion.
+
+A reviewed build may retain the original exact `java.withSourcesJar()`
+declaration. This tracks a distinct developer source archive and never
+creates it by default. It does not authorize external publication or
+support custom API classifiers. H1 still requires the primary runtime
+JAR independently of any source archive; neither a sources JAR nor a
+renamed version can substitute for the required runtime metadata and
+compiled entrypoint classes.
