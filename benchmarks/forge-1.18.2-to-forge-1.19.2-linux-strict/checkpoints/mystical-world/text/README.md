@@ -1,0 +1,10 @@
+# Mystical World target text API component (benchmark only)
+
+Upstream MIT code notice is retained in MYSTICAL-WORLD-LICENSE, SHA-256 `83e4dd21429a91fb7cea67a476032a9641425e5355df2e0f589a738b6ec9fd2c`. No upstream art included. Based on pinned author Forge 1.19.2 commit `8dea774557babd7e13ba8d8ec519b8cc3c61805c` (the 1.18 author reference `8ca03f2a922ab42ee90b63bf918dc92571c11841` has the same authored Java in this scope). The two-source patch applies with `git apply --check` against the unchanged author tree, patch SHA-256 `f7f3f355ff76474b616f6aea6f592d8d50e29ef654976c377104f562f576d557`. This is not a production ModPorter rule.
+
+- The original TooltipItem SHA-256 is `7cfb4f95ccb2baf5a9ed22d11d8ecabede9c5871a51b5f8b57972641b9e15805`; candidate is `9b7b2206624170205fbf50b9289d8e2d3d4470e430338059638b3a93ee97727b`.
+- The original WakefulEffect SHA-256 is `0382bbe6e09451260c9fc01477bbbad268ae1011bed3166416232e27c04a7f9a`; candidate is `d96e2800b1011351f396b9e6951fdf75db2c632a229ceb5402ede9d4a021fcfc`.
+- Actual Linux Temurin 17.0.19+10 direct `javac --release 17 -proc:none` compiled both whole candidate classes against mapped Forge 1.19.2-43.5.0, SDK SHA-256 `7a0f1e5fd0ae189c8c725091f7341cc0c954a5667fe2f8a46b81cb9857bf5c53` plus its genuine libraries. Actual javap output SHA `e9f966dc28d61811df88a9940bc5187a431541550a96627ba666b1c605f53fb7` confirms Component.literal/translatable and Player.sendSystemMessage(Component), keeping the old NIL-UUID notification intent as a non-player system message; the rest statistic reset is unchanged in source.
+- ExactTextSmoke.java SHA-256 is `3a6cfda362cbe11543a5be778a1bf6cb8fde23692040363ab12c611f257408fd`. It contains an exact projection of the two changed authored tooltip expressions. Compile and run it on the same SDK/libs to check a blank row, exact translation key, no new arguments, and yellow style under 3 inputs including an unrelated fixture key. Actual Linux process EXIT0, raw SHA `f109f7d5e5f5a4d0fafbbaacc70eed8756e411285f548d6f1e1e70ffbebca67c`.
+
+This is limited authored-component evidence, not player delivery, screen rendering, native Forge server/gameplay or Linux Strict.

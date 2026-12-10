@@ -1,0 +1,35 @@
+--- a/src/main/java/mysticmods/mysticalworld/items/TooltipItem.java
++++ b/src/main/java/mysticmods/mysticalworld/items/TooltipItem.java
+@@ -26,7 +26,7 @@
+   public void appendHoverText(ItemStack stack, @Nullable Level worldIn, List<Component> tooltip, TooltipFlag flagIn) {
+     super.appendHoverText(stack, worldIn, tooltip, flagIn);
+ 
+-    tooltip.add(new TextComponent(""));
+-    tooltip.add(new TranslatableComponent(translationKey).setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.YELLOW))));
++    tooltip.add(Component.literal(""));
++    tooltip.add(Component.translatable(translationKey).setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.YELLOW))));
+   }
+ }
+--- a/src/main/java/mysticmods/mysticalworld/effects/WakefulEffect.java
++++ b/src/main/java/mysticmods/mysticalworld/effects/WakefulEffect.java
+@@ -1,10 +1,9 @@
+ package mysticmods.mysticalworld.effects;
+ 
+ import net.minecraft.ChatFormatting;
+-import net.minecraft.Util;
+ import net.minecraft.network.chat.Style;
+ import net.minecraft.network.chat.TextColor;
+-import net.minecraft.network.chat.TranslatableComponent;
++import net.minecraft.network.chat.Component;
+ import net.minecraft.stats.Stats;
+ import net.minecraft.world.effect.InstantenousMobEffect;
+ import net.minecraft.world.effect.MobEffectCategory;
+@@ -21,7 +20,7 @@
+     if (entity instanceof Player) {
+       Player player = (Player) entity;
+       player.resetStat(Stats.CUSTOM.get(Stats.TIME_SINCE_REST));
+-      player.sendMessage(new TranslatableComponent("message.dandelion_cordial").setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.YELLOW))), Util.NIL_UUID);
++      player.sendSystemMessage(Component.translatable("message.dandelion_cordial").setStyle(Style.EMPTY.withColor(TextColor.fromLegacyFormat(ChatFormatting.YELLOW))));
+     }
+   }
+ }
