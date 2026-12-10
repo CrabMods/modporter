@@ -65,6 +65,9 @@ class PortCommand : CliktCommand(
         .path(mustExist = true, canBeDir = false)
     private val fabricSdkLock by option("--fabric-sdk-lock", help = "Exact SDK lock for the experimental Fabric source provider")
         .path(mustExist = true, canBeDir = false)
+    private val fabricYarnClassPreflight by option(
+        "--fabric-yarn-class-preflight", help = "Add reviewed Yarn class-only evidence to refused Fabric dry-runs"
+    ).path(mustExist = true, canBeDir = false)
     private val original by option("--original", help = "Original 1.20.1 tree for replay on the second Fabric hop")
         .path(mustExist = true, canBeFile = false)
 
@@ -108,8 +111,11 @@ class PortCommand : CliktCommand(
                 throw UsageError("The Fabric source backend does not support --port-catalog, --add-tool-credit, --min-confidence filtering, or --report; its exact JSON receipt is printed.")
             }
             val lock = fabricSdkLock ?: throw UsageError("This experimental Fabric route requires --fabric-sdk-lock")
+            if (fabricYarnClassPreflight != null && !dryRun) {
+                throw UsageError("--fabric-yarn-class-preflight is read-only; pass --dry-run")
+            }
             val result = migrationUsage {
-                MigrationEngine.runProject(context, ProjectRouteInput(src, projectDir, lock, original, dryRun))
+                MigrationEngine.runProject(context, ProjectRouteInput(src, projectDir, lock, original, dryRun, fabricYarnClassPreflight))
             }
             echo(result.trimEnd())
             return
@@ -117,6 +123,7 @@ class PortCommand : CliktCommand(
         if (fabricSdkLock != null || original != null) {
             throw UsageError("--fabric-sdk-lock and --original are only for the Fabric source provider")
         }
+        if (fabricYarnClassPreflight != null) throw UsageError("--fabric-yarn-class-preflight is only for the Fabric source provider")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
 
         if (!dryRun && confidence != Confidence.LOW) {

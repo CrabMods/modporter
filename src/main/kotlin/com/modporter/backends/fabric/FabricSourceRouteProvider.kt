@@ -18,13 +18,17 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
         require(context.source.coordinate.loader == "fabric" && context.target.coordinate.loader == "fabric")
         require(!Files.isSymbolicLink(input.source)) { "Fabric input must not be a symlink" }
         require(input.dryRun || input.output != null) { "Fabric port needs an output directory" }
+        val mapping = input.yarnClassPreflight
+        require(mapping == null || (input.dryRun && input.original == null)) {
+            "Yarn class preflight is only for a first-hop Fabric dry-run"
+        }
         val work = try {
             Files.createTempDirectory("modporter-fabric-provider-")
         } catch (e: IOException) {
             throw IllegalArgumentException("Fabric source provider needs a writable Java temporary directory", e)
         }
         try {
-            for (name in payload) {
+            for (name in if (mapping == null) payload else payload + mappingPayload) {
                 val resource = requireNotNull(javaClass.getResourceAsStream("/modporter/fabric-source/$name")) {
                     "Bundled Fabric source provider resource is missing: $name"
                 }
@@ -39,11 +43,12 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
                 "import sys,runpy; from pathlib import Path; " +
                     "assert sys.version_info >= (3,11), 'Fabric needs Python 3.11 or newer'; p=sys.argv.pop(1); " +
                     "sys.argv[0]=p; sys.path.insert(0,str(Path(p).parent)); runpy.run_path(p,run_name='__main__')",
-                work.resolve("fabric_port.py").toString(),
+                work.resolve(if (mapping == null) "fabric_port.py" else "fabric_yarn_route_preflight.py").toString(),
                 if (input.dryRun) "plan" else "port",
                 "--src", input.source.toAbsolutePath().toString(),
                 "--to", context.target.coordinate.minecraft,
                 "--lock", input.sdkLock.toAbsolutePath().toString())
+            mapping?.let { command += listOf("--mapping-input", it.toAbsolutePath().toString()) }
             input.original?.let { command += listOf("--original", it.toAbsolutePath().toString()) }
             if (!input.dryRun) command += listOf("--out", input.output!!.toAbsolutePath().toString())
             val process = try {
@@ -86,5 +91,6 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
         private val payload = listOf(
             "fabric_port.py", "fabric/__init__.py", "fabric/artifact.py", "fabric/catalog.py", "fabric/route.py"
         )
+        private val mappingPayload = listOf("fabric_yarn_classes.py", "fabric_yarn_route_preflight.py")
     }
 }

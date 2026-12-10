@@ -64,3 +64,32 @@ The older standalone Python interface (including `chain` and handoff options)
 remains available without changed output or receipt contracts. Unsupported
 whole-project flags (e.g. the other backends' dependency candidate catalog)
 are not silently applied. Build, GameTest and Strict are separately gated.
+
+
+### Opt-in Yarn class blocker detail
+
+On a Yarn-blocked first hop, add `--dry-run --fabric-yarn-class-preflight YARN.json`
+to the unified `port` command above. The route **still refuses** and attaches a
+`Yarn blocker detail` JSON line to its existing refusal. It does not write source.
+For example, `YARN.json` has this shape (replace digest placeholders with independently
+reviewed archive SHA-256 values):
+
+```json
+{
+  "contract": "modporter.fabric-yarn-class-preflight.v1",
+  "source": {"revision": "1.20.1+build.10", "archive": "old-yarn-v2.jar", "sha256": "SOURCE_DIGEST"},
+  "target": {"revision": "1.21.1+build.3", "archive": "new-yarn-v2.jar", "sha256": "TARGET_DIGEST"},
+  "descriptors": ["(Lnet/minecraft/example/First;)[Lnet/minecraft/example/Second;"]
+}
+```
+
+Both exact local official Tiny v2 archives and reviewed hashes are mandatory;
+relative archive paths are resolved from the JSON file. The source revision
+must match a supported textual Yarn declaration; no effective Gradle configuration is executed. The archive manifest names the
+Minecraft version, not the Yarn build; callers independently bind each build
+coordinate to its hash. The report only joins the requested class types
+through one-to-one intermediary names. It does not prove the source uses those
+descriptors, any field or method exists, a Mixin can be applied, or the eventual
+Mojang-mapped target is compatible. Member, integration, dependency, Loom build
+and native acceptance gates remain unchanged. Omitting the option keeps the
+old route and handoff fingerprint unchanged.

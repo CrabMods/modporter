@@ -200,7 +200,10 @@ sourceSets.named("main") {
 
 tasks.processResources {
     from("scripts") {
-        include("fabric_port.py", "fabric/__init__.py", "fabric/artifact.py", "fabric/catalog.py", "fabric/route.py")
+        include(
+            "fabric_port.py", "fabric_yarn_classes.py", "fabric_yarn_route_preflight.py",
+            "fabric/__init__.py", "fabric/artifact.py", "fabric/catalog.py", "fabric/route.py"
+        )
         into("modporter/fabric-source")
     }
     val wrapperResourceName = "gradle-wrapper.payload"

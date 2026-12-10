@@ -15,6 +15,7 @@ data class ProjectRouteInput(
     val sdkLock: Path,
     val original: Path?,
     val dryRun: Boolean,
+    val yarnClassPreflight: Path? = null,
 )
 
 object ProjectRouteProviders {
