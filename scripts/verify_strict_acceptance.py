@@ -29,11 +29,9 @@ def file_record(path):
     return dict(path=str(path.resolve()), bytes=path.stat().st_size, sha256=sha(path))
 
 
-def verify_original_input(manifest_path):
-    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-    require(manifest["algorithm"] == "sha256-relative-nul-size-nul-file-sha256-lf-v1",
-            "Unknown original-input fingerprint algorithm")
-    root = Path(manifest["root"])
+def original_input_fingerprint(root):
+    """Fingerprint every file in the same format as the accepted Create snapshot."""
+    root = Path(root)
     require(root.is_dir() and not root.is_symlink(), "Original input root is missing or linked")
     digest = hashlib.sha256()
     count = total = 0
@@ -46,8 +44,15 @@ def verify_original_input(manifest_path):
         digest.update(f"{name}\0{len(payload)}\0{sha_bytes(payload)}\n".encode("utf-8"))
         count += 1
         total += len(payload)
-    require((count, total, digest.hexdigest()) ==
-            (manifest["files"], manifest["bytes"], manifest["sha256"]),
+    return dict(files=count, bytes=total, sha256=digest.hexdigest())
+
+
+def verify_original_input(manifest_path):
+    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    require(manifest["algorithm"] == "sha256-relative-nul-size-nul-file-sha256-lf-v1",
+            "Unknown original-input fingerprint algorithm")
+    observed = original_input_fingerprint(manifest["root"])
+    require(observed == {key: manifest[key] for key in ("files", "bytes", "sha256")},
             "Original Create input changed after the run's baseline")
     return dict(manifest=file_record(manifest_path), **manifest)
 
@@ -501,6 +506,17 @@ def bind_candidate_payload(candidate, compiled_entries):
 
 
 def main():
+    if sys.argv[1:2] == ["--verify-source-snapshot"]:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--verify-source-snapshot", required=True, type=Path)
+        parser.add_argument("--sha256", required=True)
+        args = parser.parse_args()
+        require(re.fullmatch(r"[0-9a-f]{64}", args.sha256) is not None, "Invalid source snapshot SHA-256")
+        observed = original_input_fingerprint(args.verify_source_snapshot)
+        require(observed["sha256"] == args.sha256,
+                f"Source snapshot differs: expected {args.sha256}, got {observed['sha256']}")
+        print(json.dumps(dict(path=str(args.verify_source_snapshot), **observed)))
+        return
     if sys.argv[1:2] == ["--capture-inputs"]:
         parser = argparse.ArgumentParser()
         parser.add_argument("--capture-inputs", required=True, type=Path)

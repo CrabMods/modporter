@@ -77,6 +77,7 @@ import kotlin.test.assertEquals
 class RealModBenchmarkTest {
     private val readmeSnapshotStart = "<!-- MODPORTER:BENCHMARK-SNAPSHOT:START -->"
     private val readmeSnapshotEnd = "<!-- MODPORTER:BENCHMARK-SNAPSHOT:END -->"
+    private val exactGitCommit = Regex("[0-9a-fA-F]{40}")
 
     @Test
     @Timeout(value = 12, unit = TimeUnit.HOURS)
@@ -104,6 +105,14 @@ class RealModBenchmarkTest {
             options.caseIds
         )
         assertTrue(cases.isNotEmpty(), "Benchmark manifest should contain at least one case")
+        for (case in cases.filter { it.provider == "snapshot" }) {
+            val localKey = localSourceOverrideKey(case.id)
+            val hasLocalSource = !System.getenv(localKey).isNullOrBlank()
+            val trackingExperiment = !options.strictRuntime && !System.getenv(gitOverrideKey(case.id)).isNullOrBlank()
+            require(hasLocalSource || trackingExperiment) {
+                "Set $localKey to the verified ${case.displayName} source snapshot (SHA-256 ${case.ref})"
+            }
+        }
 
         val outcomes = try {
             val clientSmokeWorldFixture = if (options.runClientWorld) {
@@ -2880,12 +2889,42 @@ class RealModBenchmarkTest {
         reportsDir: Path,
         options: BenchmarkOptions
     ): PreparedSource {
-        val localOverride = System.getenv(localSourceOverrideKey(case.id))?.takeIf { it.isNotBlank() }
-        if (localOverride != null) {
-            return prepareLocalSource(case, repoRoot, localOverride, "env:${localSourceOverrideKey(case.id)}")
+        val localKey = localSourceOverrideKey(case.id)
+        val gitKey = gitOverrideKey(case.id)
+        val localOverride = System.getenv(localKey)?.takeIf { it.isNotBlank() }
+        val gitOverride = System.getenv(gitKey)?.takeIf { it.isNotBlank() }
+
+        if (options.strictRuntime && (gitOverride != null ||
+                (localOverride != null && case.provider !in setOf("snapshot", "prepared-worldedit")))) {
+            return PreparedSource(null, "public-baseline:${case.id}", Status.FAIL,
+                "Source overrides for ${case.id} are only allowed in separate realModBenchmark experiments")
         }
 
-        val gitOverride = System.getenv(gitOverrideKey(case.id))?.takeIf { it.isNotBlank() }
+        if (case.provider == "snapshot" && (localOverride != null || gitOverride == null)) {
+            if (localOverride == null) {
+                return PreparedSource(null, "snapshot:${case.ref}", Status.FAIL,
+                    "Set $localKey to the verified ${case.displayName} source snapshot (SHA-256 ${case.ref})")
+            }
+            val prepared = prepareLocalSource(case, repoRoot, localOverride, "env:$localKey")
+            val path = prepared.path ?: return prepared
+            val log = reportsDir.resolve("${case.id}-source-pin.log")
+            val verified = runProcess(
+                listOf(benchmarkPython(), "-B", repoRoot.resolve("scripts/verify_strict_acceptance.py").toString(),
+                    "--verify-source-snapshot", path.toString(), "--sha256", case.ref),
+                repoRoot, log, options.timeoutSeconds
+            )
+            return if (verified.status == CheckStatus.PASS) prepared else PreparedSource(
+                null, "env:$localKey", Status.FAIL, "Pinned source snapshot failed verification: $log"
+            )
+        }
+
+        if (case.provider == "prepared-worldedit" && gitOverride == null &&
+            (localOverride == null || options.strictRuntime)) {
+            return preparePinnedWorldEdit(case, repoRoot, reportsDir, options.timeoutSeconds, localOverride)
+        }
+        if (localOverride != null) {
+            return prepareLocalSource(case, repoRoot, localOverride, "env:$localKey")
+        }
         if (gitOverride != null) {
             val ref = System.getenv(refOverrideKey(case.id))?.takeIf { it.isNotBlank() } ?: case.ref
             return prepareGitSource(case, gitOverride, ref, sourceRoot, reportsDir, options.timeoutSeconds)
@@ -2893,13 +2932,47 @@ class RealModBenchmarkTest {
 
         return when (case.provider) {
             "local" -> prepareLocalSource(case, repoRoot, case.location, "local:${case.location}")
-            "git" -> prepareGitSource(case, case.location, case.ref, sourceRoot, reportsDir, options.timeoutSeconds)
+            "git" -> {
+                if (!exactGitCommit.matches(case.ref)) {
+                    PreparedSource(null, "public-baseline:${case.id}", Status.FAIL,
+                        "The public baseline requires a complete Git commit for ${case.id}")
+                } else {
+                    prepareGitSource(case, case.location, case.ref, sourceRoot, reportsDir, options.timeoutSeconds)
+                }
+            }
             "missing" -> {
                 val status = if (case.required) Status.FAIL else Status.SKIP
                 PreparedSource(null, "missing:${case.id}", status, "No source provider configured")
             }
             else -> PreparedSource(null, case.provider, Status.FAIL, "Unknown source provider '${case.provider}'")
         }
+    }
+
+    private fun benchmarkPython(): String = if (isWindows()) "python" else "python3"
+
+    private fun preparePinnedWorldEdit(
+        case: BenchmarkCase,
+        repoRoot: Path,
+        reportsDir: Path,
+        timeoutSeconds: Long,
+        localOverride: String?
+    ): PreparedSource {
+        val command = listOf(benchmarkPython(), "-B", repoRoot.resolve("scripts/prepare_worldedit_benchmark.py").toString(),
+            "--json-only") + if (localOverride == null) emptyList() else listOf("--output", localOverride, "--check")
+        val log = reportsDir.resolve("${case.id}-source-pin.log")
+        val result = runProcess(command, repoRoot, log, timeoutSeconds)
+        val label = "prepared-worldedit:${case.ref}"
+        if (result.status != CheckStatus.PASS) {
+            return PreparedSource(null, label, Status.FAIL, "Pinned Forge-only WorldEdit preparation failed: $log")
+        }
+        val prepared = Json.parseToJsonElement(log.readText()).jsonObject
+        val revision = prepared.getValue("upstream").jsonObject.getValue("commit").jsonPrimitive.content
+        val tree = prepared.getValue("preparedTree").jsonPrimitive.content
+        val path = Path.of(prepared.getValue("path").jsonPrimitive.content)
+        if (revision != case.ref || !exactGitCommit.matches(tree) || !path.isDirectory()) {
+            return PreparedSource(null, label, Status.FAIL, "Prepared WorldEdit does not match the pinned input: $log")
+        }
+        return PreparedSource(path, "$label@$tree", null, "OK")
     }
 
     private fun prepareLocalSource(
@@ -2943,6 +3016,10 @@ class RealModBenchmarkTest {
             )
         }
         val commit = resolvedGitCommit(cloneDir)
+        if (exactGitCommit.matches(ref) && !ref.equals(commit, ignoreCase = true)) {
+            logFile.toFile().appendText("\n[ModPorterBenchmark] expectedCommit=$ref actualCommit=$commit\n")
+            return PreparedSource(null, "git:$url#$ref", Status.FAIL, "Git checkout did not resolve to the pinned commit: $logFile")
+        }
         if (commit != null) {
             logFile.toFile().appendText("\n[ModPorterBenchmark] resolvedCommit=$commit\n")
         } else {
@@ -2966,7 +3043,7 @@ class RealModBenchmarkTest {
         logFile: Path,
         timeoutSeconds: Long
     ): CheckResult {
-        val exactCommit = Regex("[0-9a-fA-F]{40}").matches(ref)
+        val exactCommit = exactGitCommit.matches(ref)
         val commands = if (exactCommit) {
             listOf(
                 listOf("git", "init", cloneDir.toString()),
