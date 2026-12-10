@@ -349,6 +349,51 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun singletonNativePredicateRetainsArgumentEvaluationOrderAndAvoidsAmbiguousNames() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import net.minecraft.world.level.levelgen.blockpredicates.BlockPredicate;
+            import net.minecraft.world.level.levelgen.placement.*;
+            class Test {
+                BlockPredicate example() { return BlockPredicate.matchesBlock(readBlock(), /* second */ offset()); }
+                Object custom(Other api) { return api.matchesBlock(readBlock(), offset()); }
+            }
+        """.trimIndent()
+        val path = java(workspace, "native-predicate", original)
+        val root = workspace.resolve("native-predicate")
+        val generated = root.resolve("src/main/java/com/modporter/compat/forge1192/LegacyBlockPredicates.java")
+        assertEquals(2, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(path))
+        assertEquals(false, Files.exists(generated))
+        assertEquals(2, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("BlockPredicate.matchesBlock(",
+            "com.modporter.compat.forge1192.LegacyBlockPredicates.matchesBlock("), Files.readString(path))
+        assertEquals(true, "return BlockPredicate.matchesBlocks(offset, block);" in Files.readString(generated))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, input) in listOf(
+            original.replace("net.minecraft.world.level.levelgen.blockpredicates.BlockPredicate", "example.BlockPredicate"),
+            original.replace("class Test {", "class Test extends Unknown {"),
+            original.replace("class Test {", "class Test { Other BlockPredicate;"),
+            original.replace("class Test {", "class Test { Other com;"),
+            original.replace("levelgen.placement.*", "levelgen.unknown.*"),
+            original.replace("readBlock(), /* second */ offset()", "readBlock()"),
+        ).withIndex()) {
+            val key = "native-predicate-negative-$i"
+            val other = java(workspace, key, input)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges, key)
+            assertEquals(input, Files.readString(other))
+        }
+        val collision = java(workspace, "native-predicate-existing-helper", original)
+        val owned = collision.parent.parent.resolve("com/modporter/compat/forge1192/LegacyBlockPredicates.java")
+        Files.createDirectories(owned.parent)
+        Files.writeString(owned, "// do not overwrite")
+        assertEquals(0, MigrationEngine.run(workspace.resolve("native-predicate-existing-helper"), context, options).totalChanges)
+        assertEquals(original, Files.readString(collision))
+        assertEquals("// do not overwrite", Files.readString(owned))
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)

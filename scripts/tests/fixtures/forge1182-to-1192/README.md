@@ -84,3 +84,17 @@ changes build metadata, or switches old BlockEntity save hooks.
 `replay_declared_1181.py` verifies those limits using the pinned original
 Advancement Book project as an external witness, including rejection of
 the wrong source version.
+
+### Native singleton block predicate
+
+The legacy factory's argument order is part of the Java call contract. The
+generated bridge evaluates `block` before `offset`, then calls the target
+singleton factory. The old mapped factory delegates with a single-element list
+to the native `MatchingBlocksPredicate`; the target factory builds the same
+native predicate type and tests the registered holder at the shifted position.
+Check the historical bytecode using the Minecraft 1.18.2 client and mapping
+identified by the publisher's version manifest.
+
+The scoped route test checks that the production bridge preserves argument
+order and refuses ambiguous bindings. Compiling the generated source against
+the target development SDK does not by itself prove a live FML or world run.
