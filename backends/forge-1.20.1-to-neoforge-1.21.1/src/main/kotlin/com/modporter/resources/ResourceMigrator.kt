@@ -1658,6 +1658,8 @@ class ResourceMigrationPass(
         changes: MutableList<Change>,
         errors: MutableList<String>
     ) {
+        val lexicalProjectRoot = projectDir.toAbsolutePath().normalize()
+        val canonicalProjectRoot = runCatching { projectDir.toRealPath() }.getOrNull()
         val codeAwardedAdvancements = detectCodeAwardedAdvancements(projectDir)
         val recipeCodecHints = collectRecipeDataCodecHints(projectDir)
         Files.walk(dataDir)
@@ -1680,7 +1682,17 @@ class ResourceMigrationPass(
                     // Forge recipe/loot conditions → NeoForge conditions
                     // Only rename "conditions" in non-advancement files (advancements use "conditions" for triggers)
                     if (isRecipeFile && content.contains("\"result\"")) {
-                        val newContent = migrateRecipeResultEntries(content, recipeCodecHints)
+                        val relative = dataDir.relativize(file)
+                        val ownsRecipeRoot = relative.nameCount >= 3 && relative.getName(1).toString() == "recipe" &&
+                            canonicalProjectRoot != null &&
+                            Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                            runCatching {
+                                val lexical = file.toAbsolutePath().normalize()
+                                val real = file.toRealPath()
+                                lexical.startsWith(lexicalProjectRoot) &&
+                                    real == canonicalProjectRoot.resolve(lexicalProjectRoot.relativize(lexical))
+                            }.getOrDefault(false)
+                        val newContent = migrateRecipeResultEntries(content, recipeCodecHints, ownsRecipeRoot)
                         if (newContent != content) {
                             content = newContent
                             modified = true
@@ -2944,12 +2956,38 @@ class ResourceMigrationPass(
 
     private fun migrateRecipeResultEntries(
         content: String,
-        recipeCodecHints: RecipeDataCodecHints = RecipeDataCodecHints.EMPTY
+        recipeCodecHints: RecipeDataCodecHints,
+        allowUnqualifiedVanillaCrafting: Boolean
     ): String {
         val root = parseResourceJson(content) ?: return content
         val result = migrateRecipeResultEntries(root, currentRecipeType = null, recipeCodecHints)
-        if (!result.changed) return content
-        return RESOURCE_JSON.encodeToString(JsonElement.serializer(), result.element) + "\n"
+        // An unqualified serializer ID is in minecraft, not the data pack's own namespace.
+        // Add only the known vanilla crafting root result; don't reinterpret a nested custom field.
+        val unqualified = if (allowUnqualifiedVanillaCrafting) {
+            migrateUnqualifiedVanillaCraftingResult(result.element)
+        } else {
+            JsonElementMigration(result.element, changed = false)
+        }
+        if (!result.changed && !unqualified.changed) return content
+        return RESOURCE_JSON.encodeToString(JsonElement.serializer(), unqualified.element) + "\n"
+    }
+
+    private fun migrateUnqualifiedVanillaCraftingResult(element: JsonElement): JsonElementMigration {
+        val root = element as? JsonObject ?: return JsonElementMigration(element, changed = false)
+        val type = root["type"] as? JsonPrimitive ?: return JsonElementMigration(element, changed = false)
+        if (!type.isString || (type.content != "crafting_shaped" && type.content != "crafting_shapeless")) {
+            return JsonElementMigration(element, changed = false)
+        }
+        val result = root["result"] as? JsonObject ?: return JsonElementMigration(element, changed = false)
+        val item = result["item"] as? JsonPrimitive ?: return JsonElementMigration(element, changed = false)
+        if (!item.isString || item.content.isEmpty() || "id" in result) {
+            return JsonElementMigration(element, changed = false)
+        }
+        val migrated = migrateRecipeResultValue(result)
+        if (!migrated.changed) return JsonElementMigration(element, changed = false)
+        val entries = LinkedHashMap(root)
+        entries["result"] = migrated.element
+        return JsonElementMigration(JsonObject(entries), changed = true)
     }
 
     private fun migrateRecipeResultEntries(
