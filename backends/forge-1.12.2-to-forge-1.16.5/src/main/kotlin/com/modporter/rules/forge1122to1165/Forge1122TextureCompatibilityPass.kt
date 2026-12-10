@@ -6,6 +6,7 @@ import com.github.javaparser.ast.AccessSpecifier
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -23,6 +24,7 @@ import java.util.HexFormat
 internal class Forge1122TextureCompatibilityPass(
     private val sourceAbi: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV),
     private val targetAbi: String? = System.getenv(Forge1165NativeEntityReceiver.TARGET_ABI_ENV),
+    private val dependencyManifest: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
     private val replace: (Path, ByteArray) -> Unit = ::replaceTextureFile,
 ) : ProjectScopedPass {
     override val name = "Forge 1.12.2 native texture and atlas bindings"
@@ -44,7 +46,7 @@ internal class Forge1122TextureCompatibilityPass(
             val candidates = Files.walk(javaRoot).use { walk ->
                 walk.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java") }
                     .sorted().map { p -> p to Files.readString(p) }
-                    .filter { (_, s) -> (s.contains("LOCATION_BLOCKS_TEXTURE") && s.contains("TextureMap")) ||
+                    .filter { (_, s) -> s.contains("renderEngine") || (s.contains("LOCATION_BLOCKS_TEXTURE") && s.contains("TextureMap")) ||
                         (s.contains("AbstractTexture") && (s.contains("blurLast") || s.contains("mipmapLast"))) }
                     .toList()
             }
@@ -55,7 +57,11 @@ internal class Forge1122TextureCompatibilityPass(
             if (targetHash == TARGET_SERVER)
                 return PassResult(name, emptyList(), skipped = listOf("Verified client ABI required for native texture changes"))
             require(targetHash == TARGET_CLIENT) { "Texture compatibility requires the verified Forge 1.16.5 client named ABI" }
-            val src = CombinedTypeSolver(JarTypeSolver(source), ReflectionTypeSolver())
+            val roots = PinnedSourceRoots.read(dependencyManifest)
+            require(roots.none { it.root == javaRoot.toRealPath() }) { "Duplicate texture source root" }
+            val src = CombinedTypeSolver(JarTypeSolver(source), JavaParserTypeSolver(javaRoot))
+            roots.forEach { src.add(JavaParserTypeSolver(it.root)) }
+            src.add(ReflectionTypeSolver())
             val dst = CombinedTypeSolver(JarTypeSolver(target), ReflectionTypeSolver())
             val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(src)))
             fun parsed(text: String) = parser.parse(text).let {
@@ -69,6 +75,12 @@ internal class Forge1122TextureCompatibilityPass(
                 require(p.toRealPath().startsWith(javaRoot.toRealPath()))
                 var current = old
                 var count = 0
+                if (old.contains("renderEngine")) {
+                    val manager = ForgeNativePublicFieldReads.plan(parsed(current), dst, MANAGER_READS)
+                    require(manager.held == null) { "${root.relativize(p)}: ${manager.held}" }
+                    current = manager.text ?: current
+                    count += manager.edits
+                }
                 if (old.contains("AbstractTexture") && (old.contains("blurLast") || old.contains("mipmapLast"))) {
                     val returned = ForgeNativeLocalReturn.plan(parsed(current), dst, GETTER)
                     require(returned.held == null) { "${root.relativize(p)}: ${returned.held}" }
@@ -126,6 +138,7 @@ internal class Forge1122TextureCompatibilityPass(
                 }
             }
             if (apply) {
+                roots.forEach { it.verify() }
                 originalAccess?.let { (path, before) ->
                     require(readOptional(path)?.contentEquals(before) == true) {
                         "Legacy texture AT changed after planning"
@@ -181,6 +194,11 @@ internal class Forge1122TextureCompatibilityPass(
         private const val RL = "net.minecraft.util.ResourceLocation"
         private const val TARGET_SERVER = "05789667ac7e0a807ca7b5e98917d95b5617d1bd7f0bdcab49b8d49fae01d2d2"
         private const val TARGET_CLIENT = "4989630b3ab57165bfcec6acd7a0a39cf716b2e13601fd4ee74b22a2a8cc24d8"
+        private val MANAGER_READS = listOf(
+            "net.minecraft.client.Minecraft",
+            "net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher",
+        ).map { owner -> ForgeNativePublicFieldReads.Binding(owner,
+            "renderEngine", "textureManager", TEX + "TextureManager") }
         private val GETTER = ForgeNativeLocalReturn.Binding(TEX + "TextureManager", "getTexture", listOf(RL),
             TEX + "ITextureObject", TEX + "Texture", TEX + "AbstractTexture")
         private val ATLAS_FIELD = ForgeNativeStaticValueMove.Binding(TEX + "TextureMap", "LOCATION_BLOCKS_TEXTURE",
