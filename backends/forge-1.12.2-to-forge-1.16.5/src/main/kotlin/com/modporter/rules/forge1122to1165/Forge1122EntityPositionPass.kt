@@ -2,6 +2,8 @@ package com.modporter.rules.forge1122to1165
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.Range
+import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
@@ -43,6 +45,9 @@ internal class Forge1165NativeEntityReceiver private constructor(private val sol
         }
     }
 
+    fun provesPlayerAlias(source: TypeSolver, alias: Forge1122NativePlayerPositionAlias): Boolean =
+        alias.proveNativeRoles(source, solver)
+
     companion object {
         const val TARGET_ABI_ENV = "MODPORTER_FORGE1165_TARGET_ABI"
         private const val ENTITY = "net.minecraft.entity.Entity"
@@ -83,7 +88,8 @@ internal class Forge1165NativeEntityReceiver private constructor(private val sol
 internal object EntityPositionTokenEdits {
     private data class Edit(val start: Int, val end: Int, val replacement: String)
 
-    fun apply(source: String, safe: List<Forge1122EntityPositionReads.Edit>): String {
+    fun apply(source: String, safe: List<Forge1122EntityPositionReads.Edit>,
+              aliases: List<Forge1122NativePlayerPositionAlias.Rename> = emptyList()): String {
         val lineStart = mutableListOf(0)
         var i = 0
         while (i < source.length) {
@@ -95,21 +101,21 @@ internal object EntityPositionTokenEdits {
                 '\n' -> lineStart += i
             }
         }
-        val edits = safe.map { (field, getter) ->
-            val span = field.name.range.orElseThrow()
-            check(span.begin.line == span.end.line) { "Position field name cannot cross source lines" }
+        fun point(span: Range, expected: String, replacement: String): Edit {
+            check(span.begin.line == span.end.line) { "Entity position/type token cannot cross source lines" }
             val offset = lineStart[span.begin.line - 1]
             val from = offset + span.begin.column - 1
             val until = offset + span.end.column
-            val expected = field.nameAsString
             check(from >= 0 && until <= source.length && until > from &&
                 source.substring(from, until) == expected) { "Position field token differed from decoded source" }
             check(source.getOrNull(from - 1)?.let { !Character.isJavaIdentifierPart(it) } != false &&
                 source.getOrNull(until)?.let { !Character.isJavaIdentifierPart(it) } != false) {
                 "Position field token has an unproved identifier boundary"
             }
-            Edit(from, until, "$getter()")
-        }.sortedBy { it.start }
+            return Edit(from,until,replacement)
+        }
+        val reads = safe.map { (field,getter) -> point(field.name.range.orElseThrow(),field.nameAsString,"$getter()") }
+        val edits = (reads + aliases.map { point(it.span,it.old,it.target) }).sortedBy { it.start }
         check(edits.zipWithNext().all { (a, b) -> a.end <= b.start }) { "Position token ranges overlap" }
         val result = StringBuilder(source)
         for (edit in edits.asReversed()) result.replace(edit.start, edit.end, edit.replacement)
@@ -120,7 +126,8 @@ internal object EntityPositionTokenEdits {
 internal class Forge1122EntityPositionPass(
     private val sourceAbi: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV),
     private val sourceDependencies: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
-    private val targetAbi: String? = System.getenv(Forge1165NativeEntityReceiver.TARGET_ABI_ENV)
+    private val targetAbi: String? = System.getenv(Forge1165NativeEntityReceiver.TARGET_ABI_ENV),
+    private val sourceBinaryAbis: String? = System.getenv(PinnedSourceBinaryAbi.ENV),
 ) : ProjectScopedPass {
     override val name = "Forge 1.12.2 native Entity position reads"
     override val order = 88
@@ -142,9 +149,13 @@ internal class Forge1122EntityPositionPass(
             require(Files.isDirectory(sources) && sources.startsWith(root))
             val dependencies = PinnedSourceRoots.read(sourceDependencies)
             require(dependencies.none { it.root == sources })
-            val solver = CombinedTypeSolver(JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(sourceAbi)),
-                JavaParserTypeSolver(sources))
-            dependencies.forEach { solver.add(JavaParserTypeSolver(it.root)) }
+            val binaryAbis = PinnedSourceBinaryAbi.read(sourceBinaryAbis)
+            val nativeSource = JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(sourceAbi))
+            fun sourcesFor(astRoot: Path) = JavaParserTypeSolver(astRoot, ParserConfiguration().setTabSize(1)
+                .setCharacterEncoding(UTF_8).setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
+            val solver = CombinedTypeSolver(nativeSource, sourcesFor(sources))
+            dependencies.forEach { solver.add(sourcesFor(it.root)) }
+            binaryAbis.forEach { solver.add(JarTypeSolver(it.jar)) }
             solver.add(ReflectionTypeSolver())
             val parser = JavaParser(ParserConfiguration().setTabSize(1).setCharacterEncoding(UTF_8)
                 .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8).setSymbolResolver(JavaSymbolSolver(solver)))
@@ -154,12 +165,39 @@ internal class Forge1122EntityPositionPass(
             val files = Files.walk(sources).use { entries -> entries.filter {
                 Files.isRegularFile(it, NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java")
             }.sorted().toList() }
+            // Preflight all mentions, including declarations in files that do not read a coordinate.
+            // Retain only lexical plans; do not keep multiple whole Java ASTs live.
+            val families = Forge1122NativePlayerPositionAlias.families
+            val verified = families.filter { witness?.provesPlayerAlias(nativeSource,it) == true }.toSet()
+            val plans = families.associateWith { mutableMapOf<Path, Pair<String, Forge1122NativePlayerPositionAlias.Plan>>() }
+            val held = mutableSetOf<Forge1122NativePlayerPositionAlias>()
+            for (file in files) {
+                val text = Files.readString(file, UTF_8)
+                val candidates = families.filter { text.contains(it.oldSimple) }
+                if (candidates.isEmpty()) continue
+                val parsed = parser.parse(text)
+                for (alias in candidates) {
+                    val plan = if (parsed.isSuccessful && parsed.result.isPresent) alias.plan(parsed.result.get())
+                        else Forge1122NativePlayerPositionAlias.Plan(emptyList(), "Native alias source could not be parsed")
+                    if (plan.held != null || (alias !in verified && plan.renames.isNotEmpty())) {
+                        skipped += "$file: " + (plan.held ?: "Exact old and target native player roles not observed: ${alias.oldName}")
+                        held += alias
+                    }
+                    plan.remaining.forEach { skipped += "$file: $it" }
+                    if (plan.renames.isNotEmpty()) plans.getValue(alias)[file] = text to plan
+                }
+            }
+            val enabled = families.filter { it in verified && it !in held }
             for (file in files) {
                 require(file.toRealPath().startsWith(sources))
                 val original = Files.readAllBytes(file)
                 val text = UTF_8.newDecoder().onMalformedInput(REPORT).onUnmappableCharacter(REPORT)
                     .decode(ByteBuffer.wrap(original)).toString()
-                if (!Regex("""\bpos[XYZ]\b""").containsMatchIn(text) && "\\u" !in text) continue
+                val active = enabled.associateWith { alias -> plans.getValue(alias)[file]?.let { (expected, plan) ->
+                    require(text == expected) { "Native alias source changed during preflight: $file" }
+                    plan
+                } }
+                if (active.values.none { it != null } && !Regex("""\bpos[XYZ]\b""").containsMatchIn(text) && "\\u" !in text) continue
                 val parsed = parser.parse(text)
                 if (!parsed.isSuccessful || parsed.result.isEmpty) {
                     errors += "$file: ${parsed.problems}"
@@ -173,12 +211,19 @@ internal class Forge1122EntityPositionPass(
                 val plan = Forge1122EntityPositionReads.inspect(unit)
                 plan.refused.forEach { (field, reason) -> skipped += "$file:${field.begin.map { it.line }.orElse(0)} $reason: $field" }
                 val safe = plan.edits.filter { (field, _) ->
-                    val accepted = witness?.supports(field) == true
+                    val accepted = witness?.supports(field) == true ||
+                        active.any { (alias, plan) ->
+                            alias.receiverMoves(field,plan) { declarationPath ->
+                                val canonical = runCatching { declarationPath.toRealPath() }.getOrNull()
+                                plans.getValue(alias)[canonical]?.second
+                            }
+                        }
                     if (!accepted) skipped += "$file:${field.begin.map { it.line }.orElse(0)} same source receiver has no proved target native Entity API: $field"
                     accepted
                 }
-                if (safe.isEmpty()) continue
-                val result = EntityPositionTokenEdits.apply(text, safe)
+                val renames = active.values.filterNotNull().flatMap { it.renames }
+                if (safe.isEmpty() && renames.isEmpty()) continue
+                val result = EntityPositionTokenEdits.apply(text,safe,renames)
                 val syntax = reparse.parse(result)
                 if (!syntax.isSuccessful || syntax.result.isEmpty) {
                     errors += "$file: targeted position token edits could not be reparsed: ${syntax.problems}"
@@ -186,9 +231,14 @@ internal class Forge1122EntityPositionPass(
                 }
                 for ((field, getter) in safe) changes += Change(file, field.begin.map { it.line }.orElse(0),
                     "Resolved native Entity position read", field.nameAsString, "$getter()", Confidence.HIGH, Forge1122EntityPositionReads.RULE)
+                for (rename in renames) changes += Change(file, rename.span.begin.line,
+                    "Resolved native player class role", rename.old, rename.target, Confidence.HIGH,
+                    if (rename.old.endsWith("EntityPlayerMP")) "forge1122-1165.native-server-player-type"
+                    else "forge1122-1165.native-base-player-type")
                 outputs += Output(file, original, result.toByteArray(UTF_8))
             }
             dependencies.forEach { it.verify() }
+            binaryAbis.forEach { it.verify() }
             if (write && errors.isEmpty()) commit(outputs)
         } catch (e: Exception) {
             errors += e.message ?: e.javaClass.name
