@@ -103,15 +103,30 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/modporter-inputs
 
+      - name: Check restored input archive bytes
+        id: verify-restored
+        if: steps.restore.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: python -B scripts/standalone_release_inputs.py "$RUNNER_TEMP/modporter-inputs" --verify-only
+
+      - name: Fetch pinned Gradle distributions
+        if: steps.verify-restored.outcome != 'success'
+        uses: CrabMods/modporter-dependencies@c7baec8cf2e958f923afd045641d7eb7c86a09f5
+        with:
+          mode: fetch
+          pipeline: modporter-release
+          directory: ${{ runner.temp }}/modporter-inputs
+
       - name: Verify restored bytes and download any missing archives
         id: prepare
         shell: bash
         env:
           RESTORED_RUN_ID: ${{ steps.lookup.outputs.run-id }}
-          RESTORE_OUTCOME: ${{ steps.restore.outcome }}
+          RESTORE_OUTCOME: ${{ steps.verify-restored.outcome }}
         run: |
           directory="$RUNNER_TEMP/modporter-inputs"
-          if [[ "$RESTORE_OUTCOME" == success ]] && python -B scripts/standalone_release_inputs.py "$directory" --verify-only; then
+          if [[ "$RESTORE_OUTCOME" == success ]]; then
             echo "run-id=$RESTORED_RUN_ID" >> "$GITHUB_OUTPUT"
           else
             python -B scripts/standalone_release_inputs.py "$directory"
@@ -199,6 +214,13 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/modporter-inputs
 
+      - name: Prepare Maven sources for the isolated release build
+        uses: CrabMods/modporter-dependencies@c7baec8cf2e958f923afd045641d7eb7c86a09f5
+        with:
+          mode: init
+          pipeline: modporter-release
+          output: ${{ runner.temp }}/modporter-dependencies.init.gradle
+
       - name: Verify SDK resolution and both routes from the JAR alone
         shell: pwsh
         env:
@@ -218,7 +240,7 @@ jobs:
             --work-dir (Join-Path $env:RUNNER_TEMP "modporter-cold") `
             --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/${{ matrix.id }}.json") `
             --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64 `
-            --public-central-mirror
+            --maven-init-script (Join-Path $env:RUNNER_TEMP "modporter-dependencies.init.gradle")
 
       - name: Upload standalone verification receipt
         uses: actions/upload-artifact@v7
