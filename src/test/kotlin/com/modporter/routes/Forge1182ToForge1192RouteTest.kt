@@ -549,6 +549,60 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun entityGoalRandomKeepsTheSameReceiverAndAdmittedDrawsOnly() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            package demo;
+            import java.util.Random;
+            import net.minecraft.world.entity.*;
+            import net.minecraft.world.entity.ai.goal.*;
+            public class Subject extends PathfinderMob {
+                class Nested extends Goal {
+                    void place() {
+                        Random entropy = getRandom();
+                        use(entropy.nextInt(3), entropy.nextInt(5));
+                    }
+                }
+                static class Child extends Goal {
+                    private final Subject owner;
+                    Child(Subject owner) { this.owner = owner; }
+                    void tick() {
+                        Random entropy = this.owner.getRandom();
+                        use(entropy.nextDouble(), entropy.nextDouble(), entropy.nextDouble());
+                    }
+                }
+            }
+        """.trimIndent()
+        val file = java(workspace, "entity-goal-random", original)
+        val project = workspace.resolve("entity-goal-random")
+        assertEquals(2, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(2, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(original.replace("Random entropy =", "net.minecraft.util.RandomSource entropy ="), Files.readString(file))
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        for (input in listOf(
+            original.replace("extends PathfinderMob", "extends Unknown"),
+            original.replace("extends Goal", "extends Unknown"),
+            original.replace("extends PathfinderMob {", "extends PathfinderMob { Random getRandom() { return null; }"),
+            original.replace("import net.minecraft.world.entity.*;", "import other.PathfinderMob;"),
+            original.replace("import net.minecraft.world.entity.*;", "import net.minecraft.world.entity.*; import other.*;"),
+            original.replace("use(entropy.nextInt(3), entropy.nextInt(5));", "use(entropy.nextGaussian());")
+                .replace("use(entropy.nextDouble(), entropy.nextDouble(), entropy.nextDouble());", "use(entropy);"),
+            original.replace("getRandom();", "foreign.getRandom();")
+                .replace("this.owner.foreign", "foreign"),
+        )) {
+            Files.writeString(file, input)
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            assertEquals(input, Files.readString(file))
+        }
+        Files.writeString(file, original)
+        Files.writeString(file.parent.resolve("Goal.java"), "package demo; class Goal {}")
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(original, Files.readString(file))
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)

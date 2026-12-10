@@ -7,8 +7,10 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -31,6 +33,9 @@ internal class BlockTickRandomSource : Pass {
         "Level" to "net.minecraft.world.level.Level",
         "LootContext" to "net.minecraft.world.level.storage.loot.LootContext",
     )
+    private val entity = "net.minecraft.world.entity"
+    private val goal = "$entity.ai.goal"
+    private val entityOwners = setOf("$entity.LivingEntity", "$entity.Mob", "$entity.PathfinderMob", "$entity.animal.Animal")
     private val target = "net.minecraft.util.RandomSource"
     private val signature = mapOf(
         "BlockState" to "net.minecraft.world.level.block.state.BlockState",
@@ -99,6 +104,52 @@ internal class BlockTickRandomSource : Pass {
                             call != null && call.scope.orElse(null) === use &&
                                 call.arguments.size in supportedCalls[call.nameAsString].orEmpty()
                         }
+                val wildcardPackages = unit.imports.filter { !it.isStatic && it.isAsterisk }.map { it.nameAsString }
+                val noGetRandomShadows = unit.findAll(MethodDeclaration::class.java).none { it.nameAsString == "getRandom" } &&
+                    unit.imports.none { it.isStatic && (it.isAsterisk || it.name.identifier == "getRandom") }
+                fun exactNativeAncestor(spelling: String, qualified: String): Boolean {
+                    val simple = qualified.substringAfterLast('.')
+                    if (simple in declaredNames) return false
+                    if (spelling == qualified || spelling == simple && exactImport(simple, qualified)) return true
+                    if (spelling != simple || imports[simple].orEmpty().isNotEmpty()) return false
+                    if (qualified.substringBeforeLast('.') !in wildcardPackages ||
+                        wildcardPackages.any { it !in setOf(entity, goal) }) return false
+                    // A same-package type takes priority over a wildcard import. Refuse it
+                    // even when the potential owner has an additional top-level declaration.
+                    return Files.list(file.parent).use { paths ->
+                        paths.filter { it.fileName.toString().endsWith(".java") }.allMatch { peer ->
+                            if (!Files.isRegularFile(peer, NOFOLLOW_LINKS)) return@allMatch false
+                            val other = parser.parse(Files.readString(peer))
+                            other.isSuccessful && other.result.orElseThrow().let {
+                                it.packageDeclaration.orElse(null)?.nameAsString ==
+                                    unit.packageDeclaration.orElse(null)?.nameAsString &&
+                                    it.types.none { type -> type.nameAsString == simple }
+                            }
+                        }
+                    }
+                }
+                fun nativeEntityGetter(method: MethodDeclaration, init: MethodCallExpr): Boolean {
+                    if (!noGetRandomShadows || method.isStatic) return false
+                    val inner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+                    val outer = inner.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+                    if (outer.parentNode.orElse(null) !== unit || inner.isInterface || outer.isInterface ||
+                        inner.implementedTypes.isNotEmpty() || outer.implementedTypes.isNotEmpty()) return false
+                    val current = inner.extendedTypes.singleOrNull()?.nameWithScope ?: return false
+                    val owner = outer.extendedTypes.singleOrNull()?.nameWithScope ?: return false
+                    if (!exactNativeAncestor(current, "$goal.Goal") || entityOwners.none { exactNativeAncestor(owner, it) }) return false
+                    val scope = init.scope.orElse(null)
+                    // A nonstatic Goal inner class can borrow the native entity's existing stream
+                    // lexically; Goal declares no getRandom in either native ABI.
+                    if (scope == null) return !inner.isStatic
+                    val fieldAccess = scope as? FieldAccessExpr ?: return false
+                    if ((fieldAccess.scope as? ThisExpr)?.typeName?.isPresent != false) return false
+                    val fields = inner.fields.flatMap { field ->
+                        if (field.isFinal && !field.isStatic) field.variables else emptyList()
+                    }
+                    val receiver = fields.singleOrNull { it.nameAsString == fieldAccess.nameAsString } ?: return false
+                    return receiver.typeAsString == outer.nameAsString &&
+                        inner.typeParameters.none { it.nameAsString == outer.nameAsString }
+                }
                 for (method in unit.findAll(MethodDeclaration::class.java)) {
                     val body = method.body.orElse(null) ?: continue
                     val locals = body.findAll(VariableDeclarator::class.java)
@@ -111,17 +162,21 @@ internal class BlockTickRandomSource : Pass {
                         if (local.typeAsString != "Random" || declaration.variables.size != 1 ||
                             declaration.annotations.isNotEmpty() || statement.parentNode.orElse(null) !== body) continue
                         val init = local.initializer.orElse(null) as? MethodCallExpr ?: continue
-                        val receiver = init.scope.orElse(null) as? NameExpr ?: continue
-                        if (init.nameAsString != "getRandom" || init.arguments.isNotEmpty() || init.typeArguments.isPresent ||
-                            receiver.nameAsString !in producers || locals.any { it.nameAsString == receiver.nameAsString } ||
-                            body.findAll(Parameter::class.java).any { it.nameAsString == receiver.nameAsString }) continue
+                        if (init.nameAsString != "getRandom" || init.arguments.isNotEmpty() || init.typeArguments.isPresent) continue
+                        val receiver = init.scope.orElse(null) as? NameExpr
+                        val suppliedProducer = receiver != null && receiver.nameAsString in producers &&
+                            locals.none { it.nameAsString == receiver.nameAsString } &&
+                            body.findAll(Parameter::class.java).none { it.nameAsString == receiver.nameAsString }
+                        val entityProducer = !suppliedProducer && nativeEntityGetter(method, init)
+                        if (!suppliedProducer && !entityProducer) continue
                         val rnd = local.nameAsString
                         if (locals.count { it.nameAsString == rnd } != 1 ||
                             method.parameters.any { it.nameAsString == rnd } || !stableDraws(body, rnd)) {
                             skipped += "${project.relativize(file)}: unsupported native getRandom result usage"
                             continue
                         }
-                        record(local.type, "forge-native-get-random-source", "Use target type of the native getRandom result")
+                        record(local.type, if (entityProducer) "forge-native-entity-get-random-source" else "forge-native-get-random-source",
+                            "Use target type of the native getRandom result")
                     }
                     val declaration = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
                     val base = declaration.extendedTypes.singleOrNull()?.nameWithScope ?: continue

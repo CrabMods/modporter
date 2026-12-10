@@ -127,3 +127,15 @@ competing imports and locally declared types leave the source unchanged.
 `ExactChatFactories.java` (compile/run against `FORGE1192_CP` as above)
 checks native literal/translation payload, style and JSON round trip. It does
 not prove packet delivery, visibility, or client rendering.
+
+### Native entity-owned goals
+
+A goal with exact native ancestry can resolve its lexical outer entity's
+getter, or a final field of that same source entity type. The old and new
+`LivingEntity.getRandom` return the existing entity field directly; the rule
+does not replace the receiver, allocate an RNG, or alter its consumers.
+Unknown owners, escapes, shadows and unproved draws remain unchanged.
+`ExactEntityGoalDraws.java` compares actual target LegacyRandomSource with
+Java Random across the admitted bounded and coordinate draw sequences. It
+compares equal seed inputs; it does not claim equal engine-generated seeds,
+AI ticks, or complete in-world behavior.
