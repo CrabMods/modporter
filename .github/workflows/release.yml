@@ -112,7 +112,7 @@ jobs:
 
       - name: Fetch pinned Gradle distributions
         if: steps.verify-restored.outcome != 'success'
-        uses: CrabMods/modporter-dependencies@8fbb8a9164326eb31eb762a7c1e964aff31fddae
+        uses: CrabMods/modporter-dependencies@d26640e1758e2fe2f673a1687d47bf1b42f7e780
         with:
           mode: fetch
           pipeline: modporter-release
@@ -215,7 +215,7 @@ jobs:
           path: ${{ runner.temp }}/modporter-inputs
 
       - name: Prepare Maven sources for the isolated release build
-        uses: CrabMods/modporter-dependencies@8fbb8a9164326eb31eb762a7c1e964aff31fddae
+        uses: CrabMods/modporter-dependencies@d26640e1758e2fe2f673a1687d47bf1b42f7e780
         with:
           mode: init
           pipeline: modporter-release
