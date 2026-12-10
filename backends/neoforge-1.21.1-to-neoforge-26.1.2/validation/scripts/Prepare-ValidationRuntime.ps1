@@ -497,9 +497,13 @@ if ($Lane -eq 'client') {
             } | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath (
                 Join-Path $fixturePack 'pack.mcmeta') -Encoding utf8
             $fixtureDestData = Join-Path $fixturePack 'data'
-            $roboOut = & robocopy $fixtureData $fixtureDestData /E /NFL /NDL /NJH /NJS /NC /NS /NP 2>&1
-            if ($LASTEXITCODE -gt 7) {
-                throw "Failed staging GameTest fixture datapacks (robocopy $LASTEXITCODE): $($roboOut -join ' ')"
+            if ($IsLinux) {
+                Copy-GameTestFixtureData -Source $fixtureData -Destination $fixtureDestData
+            } else {
+                $roboOut = & robocopy $fixtureData $fixtureDestData /E /NFL /NDL /NJH /NJS /NC /NS /NP 2>&1
+                if ($LASTEXITCODE -gt 7) {
+                    throw "Failed staging GameTest fixture datapacks (robocopy $LASTEXITCODE): $($roboOut -join ' ')"
+                }
             }
         }
     }

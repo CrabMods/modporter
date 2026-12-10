@@ -1,5 +1,27 @@
 # Pure helpers of Invoke-RouteCandidate.ps1 (dot-sourced; covered by tests/test_route_candidate.py).
 
+# Prefer the project's POSIX adapter when present, but never skip a declared
+# build entry merely because there is no Python counterpart.
+function Get-RouteGradleCommand([string]$Root, [string[]]$Arguments, [switch]$UseBuildEntry) {
+    $entry = Join-Path $Root 'mod-build.ps1'
+    if ($UseBuildEntry -and (Test-Path -LiteralPath $entry -PathType Leaf)) {
+        if ($IsLinux) {
+            $runner = Join-Path $Root 'scripts/run_gradle.py'
+            if (Test-Path -LiteralPath $runner -PathType Leaf) {
+                $python = (Get-Command python3 -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+                return @{ executable = $python; arguments = @('-B', $runner, '--project-root', $Root, 'gradle', '--') + $Arguments }
+            }
+        }
+        $pwsh = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        return @{ executable = $pwsh; arguments = @('-NoProfile', '-File', $entry, 'gradle') + $Arguments }
+    }
+    if ($IsLinux) {
+        $sh = (Get-Command sh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        return @{ executable = $sh; arguments = @((Join-Path $Root 'gradlew')) + $Arguments }
+    }
+    return @{ executable = (Join-Path $Root 'gradlew.bat'); arguments = $Arguments }
+}
+
 function Get-Sha256([string]$PathValue) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $PathValue).Hash.ToLowerInvariant()
 }

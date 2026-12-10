@@ -256,6 +256,101 @@ mandatory=true
         self.assertNotEqual(result.returncode, 0)
 
 
+@unittest.skipUnless(sys.platform.startswith('linux') and PWSH, 'Linux PowerShell 7 is required')
+class LinuxRouteTests(unittest.TestCase):
+    def invoke(self, command):
+        return subprocess.run([PWSH, '-NoProfile', '-NonInteractive', '-Command', command],
+                              capture_output=True, text=True, timeout=25)
+
+    def test_linux_honors_authored_build_entry_and_preserves_arguments_and_exit(self):
+        with tempfile.TemporaryDirectory(prefix='modporter linux route ') as directory:
+            project = Path(directory)
+            (project / 'mod-build.ps1').write_text(
+                'param([string]$Action, [Parameter(ValueFromRemainingArguments)] [string[]]$GradleArguments)\n'
+                '[ordered]@{ action = $Action; argv = $GradleArguments } | ConvertTo-Json -Compress\n'
+                'exit 37\n', encoding='utf-8')
+            command = (f". '{SUPPORT}'; "
+                       f"$p = Get-RouteGradleCommand -Root '{project}' -UseBuildEntry "
+                       "-Arguments @('build','literal argument; $HOME','--offline'); "
+                       "$argsForEntry = $p.arguments; & $p.executable @argsForEntry; exit $LASTEXITCODE")
+            result = self.invoke(command)
+            self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout),
+                             {'action': 'gradle', 'argv': ['build', 'literal argument; $HOME', '--offline']})
+
+            (project / 'scripts').mkdir()
+            (project / 'scripts' / 'run_gradle.py').write_text(
+                'import json, sys\nprint(json.dumps(sys.argv[1:]))\nraise SystemExit(42)\n', encoding='utf-8')
+            result = self.invoke(command)
+            self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout),
+                             ['--project-root', str(project), 'gradle', '--',
+                              'build', 'literal argument; $HOME', '--offline'])
+
+    def test_linux_wrapper_without_build_entry_preserves_arguments_and_exit(self):
+        with tempfile.TemporaryDirectory(prefix='modporter linux wrapper ') as directory:
+            project = Path(directory)
+            (project / 'gradlew').write_text("printf '%s\\n' \"$@\"\nexit 41\n", encoding='utf-8')
+            command = (f". '{SUPPORT}'; "
+                       f"$p = Get-RouteGradleCommand -Root '{project}' -UseBuildEntry "
+                       "-Arguments @('build','literal argument','--offline'); "
+                       "$argsForEntry = $p.arguments; & $p.executable @argsForEntry; exit $LASTEXITCODE")
+            result = self.invoke(command)
+            self.assertEqual(result.returncode, 41, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ['build', 'literal argument', '--offline'])
+
+    def test_headless_canonical_build_helper_propagates_offline_to_build_and_probe(self):
+        # Load only the production helper AST; do not execute the enclosing route.
+        command = (
+            "$ErrorActionPreference = 'Stop'; "
+            f"$ast = [System.Management.Automation.Language.Parser]::ParseFile('{RUNNER}', [ref]$null, [ref]$null); "
+            "$fn = $ast.Find({ param($node) "
+            "$node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and "
+            "$node.Name -ceq 'Invoke-CandidateGradle' }, $true); "
+            "if ($null -eq $fn) { throw 'Headless build helper not found' }; "
+            "Invoke-Expression $fn.Extent.Text; "
+            "function Get-GradleCommand([string]$Root,[string[]]$Arguments,[switch]$UseBuildEntry) "
+            "{ @{ executable = 'fixture'; arguments = $Arguments } }; "
+            "function Get-BuildEnvironment { @{} }; "
+            "function Invoke-HiddenProcess([string]$Exe,[string[]]$Arguments,[string]$Root,"
+            "[string]$Log,[hashtable]$Environment) { ConvertTo-Json -InputObject $Arguments -Compress }; "
+            "$ProjectRoot = 'fixture'; $cacheArguments = @('--offline'); "
+            "Invoke-CandidateGradle @('build','modporterRouteArchive') 'file'; "
+            "Invoke-CandidateGradle @('build','--continue') 'file'; "
+            "$cacheArguments = @(); Invoke-CandidateGradle @('build') 'file'"
+        )
+        result = self.invoke(command)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()],
+                         [['build', 'modporterRouteArchive', '--offline'],
+                          ['build', '--continue', '--offline'], ['build']])
+
+    def test_linux_gametest_fixture_copy_includes_empty_directories_and_refuses_links(self):
+        helper = ROOT / 'scripts' / 'GameTestDimensions.ps1'
+        with tempfile.TemporaryDirectory(prefix='modporter fixture ') as directory:
+            root = Path(directory)
+            source = root / 'data'
+            (source / 'nested' / 'empty').mkdir(parents=True)
+            (source / 'nested' / 'with space.nbt').write_bytes(b'\0\xfffixture')
+            (source / '.hidden').write_bytes(b'fixture dotfile')
+            dest = root / 'installed'
+            call = f"$ErrorActionPreference = 'Stop'; . '{helper}'; Copy-GameTestFixtureData '{source}'"
+            result = self.invoke(f"{call} '{dest}'")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((dest / 'nested' / 'empty').is_dir())
+            self.assertEqual((dest / 'nested' / 'with space.nbt').read_bytes(), b'\0\xfffixture')
+            self.assertEqual((dest / '.hidden').read_bytes(), b'fixture dotfile')
+            result = self.invoke(f"{call} '{dest}'")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('destination already exists', result.stderr)
+            (source / 'nested' / 'linked').symlink_to(dest, target_is_directory=True)
+            bad = root / 'refused'
+            result = self.invoke(f"{call} '{bad}'")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('must not contain links', result.stderr)
+            self.assertFalse(bad.exists())
+
+
 def publish_arguments(argv):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from test_port_catalog import port_catalog_args

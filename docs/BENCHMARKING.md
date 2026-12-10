@@ -227,3 +227,19 @@ active build dependency); the converted mod's own notice still needs matching in
 `enqueueWork` fingerprints.
 `strictRealModBenchmark` enables all of those gates. A mod should only be called successfully ported
 when that strict runtime benchmark passes.
+
+## Website acceptance records
+
+The full 26.1.2 route gate writes `website-benchmark-acceptance.json` from
+its sealed server, GameTest, client and native data evidence. The record
+binds the upstream revision, input kind, input inventory, producer JAR and
+candidate JAR. The gate updates `verifiedRuns` in `docs/tested-mods.json`
+for matching public catalog entries. The website reads these records from
+`main`, alongside the historical benchmark results.
+
+Public benchmark jobs can configure `-PublishWebsiteCatalog` to publish
+the generated catalog entry after a pass. The update is a fast-forward
+commit containing the catalog alone. Add `-AddPublicWebsiteEntry` for a
+job with publicly listed inputs to register a new mod from its publicly
+readable upstream commit. Each mod keeps the latest result for each route
+and input kind. Identical inputs and artifacts leave the catalog unchanged.

@@ -97,6 +97,11 @@ param(
 
     [string]$Verifier = '',
 
+    # The full strict receipt updates the local website catalog. Enable these
+    # for public benchmark jobs that can register new mods or publish to main.
+    [switch]$AddPublicWebsiteEntry,
+    [switch]$PublishWebsiteCatalog,
+
     # Resolve Gradle dependencies from the populated cache for every candidate gate.
     [switch]$Offline
 )
@@ -186,20 +191,7 @@ function Get-BuildEnvironment {
 }
 
 function Get-GradleCommand([string]$Root, [string[]]$Arguments, [switch]$UseBuildEntry) {
-    $entry = Join-Path $Root 'mod-build.ps1'
-    if ($UseBuildEntry -and (Test-Path -LiteralPath $entry -PathType Leaf)) {
-        if ($IsLinux) {
-            $runner = Join-Path $Root 'scripts/run_gradle.py'
-            return @{ executable = $python; arguments = @('-B', $runner, '--project-root', $Root, 'gradle', '--') + $Arguments }
-        }
-        $pwsh = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        return @{ executable = $pwsh; arguments = @('-NoProfile', '-File', $entry, 'gradle') + $Arguments }
-    }
-    if ($IsLinux) {
-        $sh = (Get-Command sh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        return @{ executable = $sh; arguments = @((Join-Path $Root 'gradlew')) + $Arguments }
-    }
-    return @{ executable = (Join-Path $Root 'gradlew.bat'); arguments = $Arguments }
+    return Get-RouteGradleCommand -Root $Root -Arguments $Arguments -UseBuildEntry:$UseBuildEntry
 }
 
 . (Join-Path $PSScriptRoot 'RouteCandidateSupport.ps1')
@@ -866,7 +858,7 @@ $jar = if ($LibraryGate) {
     # tasks are disabled by type and recorded: the accepted 1.21.1 baseline's standard is compile, jar, unit tests
     # and the runtime lanes.
     function Invoke-CandidateGradle([string[]]$GradleArgs, [string]$OutLog) {
-        $command = Get-GradleCommand $ProjectRoot $GradleArgs -UseBuildEntry
+        $command = Get-GradleCommand $ProjectRoot ($GradleArgs + $cacheArguments) -UseBuildEntry
         return Invoke-HiddenProcess $command.executable $command.arguments $ProjectRoot $OutLog (Get-BuildEnvironment)
     }
     $baseArguments = @('build', 'modporterRouteArchive', '--init-script', (Join-Path $PSScriptRoot 'route-archive.init.gradle'),
@@ -1045,4 +1037,12 @@ Invoke-Step 'acceptance' {
 
 $ledger.passed = $true
 Save-Ledger
+if (-not $LibraryGate) {
+    $catalogRecorder = Join-Path $PSScriptRoot '../../../../scripts/record_tested_mod.py'
+    $catalogArguments = @(if ($AddPublicWebsiteEntry) { '--add-public-entry' }) +
+        @(if ($PublishWebsiteCatalog) { '--publish' })
+    $websiteRecord = & $python -B $catalogRecorder --ledger $ledgerPath @catalogArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Strict acceptance passed, but its website record could not be generated' }
+    Write-Host $websiteRecord
+}
 [pscustomobject]@{ runId = $RunId; modId = $modId; passed = $true; acceptance = $receipt; ledger = $ledgerPath; lanes = $laneEvidence }
