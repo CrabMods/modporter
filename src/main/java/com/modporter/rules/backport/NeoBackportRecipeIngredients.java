@@ -18,7 +18,10 @@ final class NeoBackportRecipeIngredients {
     private static final String SHAPED = "minecraft:crafting_shaped";
     private static final String SHAPELESS = "minecraft:crafting_shapeless";
     private static final Pattern ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
-    private static final Set<String> CATEGORIES = Set.of("building","redstone","equipment","misc");
+    private static final Set<String> CATEGORIES = Set.of("building", "redstone", "equipment", "misc");
+    private static final Set<String> COOKING = Set.of("minecraft:smelting", "minecraft:blasting",
+        "minecraft:smoking", "minecraft:campfire_cooking");
+    private static final Set<String> COOKING_CATEGORIES = Set.of("food", "blocks", "misc");
     private static final Gson OUTPUT = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
     private static final long MAX_RECIPE_BYTES = 1_048_576;
     // Version-owned stock registry evidence already shared in the packaged engine.
@@ -130,15 +133,17 @@ final class NeoBackportRecipeIngredients {
     }
 
     private static String project(String before, Set<String> itemIdentity) throws IOException {
-        JsonObject recipe = readObject(before, "recipe");
+        JsonObject recipe = readObject(before, "recipe", true);
         String type = text(recipe.get("type"), "serializer id");
-        require(type.equals(SHAPED) || type.equals(SHAPELESS), "unsupported recipe serializer: " + type);
-        Set<String> allowed = type.equals(SHAPED)
-            ? Set.of("type","category","group","key","pattern","result","show_notification")
-            : Set.of("type","category","group","ingredients","result");
+        boolean cooking = COOKING.contains(type);
+        require(type.equals(SHAPED) || type.equals(SHAPELESS) || cooking, "unsupported recipe serializer: " + type);
+        Set<String> allowed = cooking ? Set.of("type","category","group","ingredient","result","experience","cookingtime") :
+            type.equals(SHAPED) ? Set.of("type","category","group","key","pattern","result","show_notification") :
+            Set.of("type","category","group","ingredients","result");
         require(allowed.containsAll(recipe.keySet()), "unknown recipe fields");
         if (recipe.has("group")) text(recipe.get("group"), "group");
-        if (recipe.has("category")) require(CATEGORIES.contains(text(recipe.get("category"), "category")), "unknown category");
+        if (recipe.has("category"))
+            require((cooking ? COOKING_CATEGORIES : CATEGORIES).contains(text(recipe.get("category"), "category")), "unknown category");
         if (recipe.has("show_notification")) {
             var n = recipe.get("show_notification");
             require(n.isJsonPrimitive() && n.getAsJsonPrimitive().isBoolean(), "non-boolean notification");
@@ -152,7 +157,20 @@ final class NeoBackportRecipeIngredients {
         // Preserve omitted or explicit single counts; no truncation or defaulting.
         if (result.has("count"))
             require(result.get("count").toString().equals("1"), "result count has no common stack-limit evidence");
-        if (type.equals(SHAPED)) {
+        if (cooking) {
+            require(recipe.has("category") && recipe.has("experience") && recipe.has("cookingtime"),
+                "cooking recipe needs explicit category, experience and time");
+            JsonElement xp = recipe.get("experience");
+            require(xp.isJsonPrimitive() && xp.getAsJsonPrimitive().isNumber(), "invalid cooking experience");
+            BigDecimal experience = xp.getAsBigDecimal();
+            require(experience.signum() >= 0 && experience.compareTo(BigDecimal.valueOf(1_000_000)) <= 0 &&
+                (experience.signum() == 0 || experience.floatValue() > 0) && Float.isFinite(experience.floatValue()),
+                "cooking experience is outside the proven finite nonnegative range");
+            JsonElement time = recipe.get("cookingtime");
+            require(time.isJsonPrimitive() && time.getAsJsonPrimitive().isNumber() && time.toString().matches("[1-9][0-9]{0,9}") &&
+                time.getAsBigDecimal().compareTo(BigDecimal.valueOf(Integer.MAX_VALUE)) <= 0, "invalid positive cooking time");
+            recipe.add("ingredient", ingredient(recipe.get("ingredient"), itemIdentity));
+        } else if (type.equals(SHAPED)) {
             JsonObject key = obj(recipe.get("key"), "key");
             JsonArray pattern = arr(recipe.get("pattern"), "pattern");
             require(!pattern.isEmpty() && pattern.size() <= 3, "unsupported pattern height");
@@ -212,16 +230,20 @@ final class NeoBackportRecipeIngredients {
     }
 
     private static JsonObject readObject(String text, String name) throws IOException {
+        return readObject(text, name, false);
+    }
+
+    private static JsonObject readObject(String text, String name, boolean recipe) throws IOException {
         try (var reader = new JsonReader(new StringReader(text))) {
             reader.setLenient(false);
-            JsonObject result = obj(read(reader, 0), name);
+            JsonObject result = obj(read(reader, 0, recipe, false), name);
             require(reader.peek() == JsonToken.END_DOCUMENT, "trailing JSON data");
             return result;
         }
     }
 
     /** Streaming with explicit duplicate rejection; an ordinary tree parser can discard duplicate input. */
-    private static JsonElement read(JsonReader reader, int depth) throws IOException {
+    private static JsonElement read(JsonReader reader, int depth, boolean recipe, boolean preserveNumberToken) throws IOException {
         require(depth <= 20, "JSON nesting exceeds review limit");
         return switch (reader.peek()) {
             case BEGIN_OBJECT -> {
@@ -230,7 +252,8 @@ final class NeoBackportRecipeIngredients {
                 while (reader.hasNext()) {
                     String member = reader.nextName();
                     require(!o.has(member), "duplicate JSON member: " + member);
-                    o.add(member, read(reader, depth + 1));
+                    // The cooking codec decodes a float; decimal normalization loses signed zero.
+                    o.add(member, read(reader, depth + 1, recipe, recipe && depth == 0 && member.equals("experience")));
                 }
                 reader.endObject();
                 yield o;
@@ -238,7 +261,7 @@ final class NeoBackportRecipeIngredients {
             case BEGIN_ARRAY -> {
                 var a = new JsonArray();
                 reader.beginArray();
-                while (reader.hasNext()) a.add(read(reader, depth + 1));
+                while (reader.hasNext()) a.add(read(reader, depth + 1, recipe, false));
                 reader.endArray();
                 yield a;
             }
@@ -246,7 +269,7 @@ final class NeoBackportRecipeIngredients {
             case NUMBER -> {
                 String n = reader.nextString();
                 require(n.length() <= 30 && !n.toLowerCase(Locale.ROOT).contains("e"), "unsupported numeric form");
-                yield new JsonPrimitive(new BigDecimal(n));
+                yield preserveNumberToken ? JsonParser.parseString(n) : new JsonPrimitive(new BigDecimal(n));
             }
             case BOOLEAN -> new JsonPrimitive(reader.nextBoolean());
             case NULL -> { reader.nextNull(); yield JsonNull.INSTANCE; }
