@@ -77,7 +77,11 @@ internal object Forge189LegacyRuntimeBootstrap {
             "} catch (java.lang.LinkageError modporterBlockReadLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy world block read capability failed\", " +
             "modporterBlockReadLinkage); }"
-        val check = Edit(bodyStart + 1, "", "$newline$braceIndent\t$worldCheck$rangedCheck$meleeCheck$blockCheck$newline$braceIndent")
+        val rayCheck = if (!profile.ray) "" else "$newline$braceIndent\ttry { " +
+            "com.modporter.runtime.forge1122.legacy.LegacyWorldRayTrace.requireRay(\"${ForgeLegacyWorldRayClosurePass.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterRayLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy ray capability failed\", modporterRayLinkage); }"
+        val check = Edit(bodyStart + 1, "", "$newline$braceIndent\t$worldCheck$rangedCheck$meleeCheck$blockCheck$rayCheck$newline$braceIndent")
         return listOf(loader, check)
     }
 

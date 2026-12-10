@@ -13,6 +13,16 @@ internal class Forge189ToForge1122RulePackProvider : RulePackProvider {
         require(context.allowExperimental) { "Forge 1.8.9 -> 1.12.2 source-only migration requires --experimental" }
         val sourceOnly = listOf(ForgeWorldGeneratorSignaturePass(), ForgeMathHelperSignaturePass(), ForgeBlocksStaticFieldPass(), ForgeEntityEventGetterPass(), ForgeEntityWorldFieldPass(), ForgeWorldSpawnEntityPass(), ForgeServerHandlerPlayerFieldPass(), ForgeEntityDistancePass(), ForgeDamageSourceAccessorPass(), ForgeWorldProviderDimensionPass(), ForgeItemsStaticFieldPass(), ForgeChatFormattingTextPass(), ForgeSharedAttributeFieldPass(), ForgeMaterialStaticFieldPass(), ForgeSharedAttributeNamePass(), ForgeVec3ScalarLocalPass(), ForgeNativeNavigatorClearPass(), ForgeDamageSourceSingletonFieldPass(), ForgeRenderItemMesherAliasPass(), ForgeBlockExpDropOverridePass(), ForgeCreativeBuildingTabPass(), ForgeModelBakeryVariantsOwnerPass(), ForgeBlockPosSpawnLocalPass(), ForgePlainPlayerChatPass(), ForgeLegacyTranslationFacadePass(), ForgeImmutableMeshVariantLocationsPass(), ForgeConstantNativeMesherRegistrationPass(), ForgeInventoryDisplayNameComponentsPass(), ForgeInventoryUsableCallbackPass(), ForgeNativeMinableClosurePass(), ForgeStepSoundPositionCallbackPass(), ForgeNativeRayOperandVectorsPass())
         val runtimePin = Forge189LegacyRuntimePin.resolve(options.portCandidates, context.target.coordinate)
-        return if (runtimePin == null) sourceOnly else sourceOnly + ForgeBlockPosNativeDifficultyPass(runtimePin)
+        if (runtimePin == null) return sourceOnly
+        val ordered = if (Forge189LegacyRuntimePin.profileFor(runtimePin.entry.coordinate)?.ray == true) {
+            // In the opted ray profile, prove the closed vector graph before the scalar-only
+            // rule diagnoses other old Vec3 uses. Default and prior profiles keep their order.
+            val operands = sourceOnly.filterIsInstance<ForgeNativeRayOperandVectorsPass>().single()
+            sourceOnly.toMutableList().apply {
+                remove(operands)
+                add(indexOfFirst { it is ForgeVec3ScalarLocalPass }, operands)
+            }
+        } else sourceOnly
+        return ordered + ForgeBlockPosNativeDifficultyPass(runtimePin)
     }
 }

@@ -117,7 +117,10 @@ internal class ForgeNativeRayOperandVectorsPass : Pass {
     }
 
     private data class Bound(val types: List<SimpleName>,val fields: List<SimpleName>)
-    private fun bind(u:CompilationUnit, trace:MethodCallExpr): Bound? {
+    internal fun hasExactTargetOperands(u: CompilationUnit, trace: MethodCallExpr): Boolean =
+        exactImport(u, newVec) != null && bind(u, trace, true) != null
+
+    private fun bind(u:CompilationUnit, trace:MethodCallExpr, converted: Boolean = false): Bound? {
         if (trace.nameAsString!="rayTraceBlocks" || trace.typeArguments.isPresent || trace.arguments.size!=5 ||
             trace.arguments.drop(2).map { (it as? BooleanLiteralExpr)?.value } != listOf(false,false,true)) return null
         val method=trace.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
@@ -139,7 +142,7 @@ internal class ForgeNativeRayOperandVectorsPass : Pass {
             return d
         }
         fun typeOf(v:VariableDeclarator):ClassOrInterfaceType? =
-            (v.type as? ClassOrInterfaceType)?.takeIf(::plainVector)
+            (v.type as? ClassOrInterfaceType)?.takeIf { plainVector(it, converted) }
         fun usedOnly(v:VariableDeclarator,vararg uses:Node):Boolean {
             val actual=method.findAll(NameExpr::class.java).filter { it.nameAsString==v.nameAsString }
             return actual.size==uses.size && actual.all { found -> uses.any { it===found } }
@@ -148,14 +151,14 @@ internal class ForgeNativeRayOperandVectorsPass : Pass {
         val end=declaration(trace.arguments[1]) ?: return null
         val endInit=end.initializer.orElse(null) as? MethodCallExpr ?: return null
         val startInit=start.initializer.orElse(null) as? ObjectCreationExpr ?: return null
-        if (!plainVector(startInit.type) || startInit.scope.isPresent || startInit.typeArguments.isPresent ||
+        if (!plainVector(startInit.type, converted) || startInit.scope.isPresent || startInit.typeArguments.isPresent ||
             startInit.anonymousClassBody.isPresent || startInit.arguments.size!=3 ||
             endInit.nameAsString!="addVector" || endInit.arguments.size!=3 || endInit.typeArguments.isPresent ||
             declaration(endInit.scope.orElse(null)) !== start || !usedOnly(start,trace.arguments[0],endInit.scope.get()) ||
             !usedOnly(end,trace.arguments[1])) return null
         val fields=mutableListOf<FieldAccessExpr>()
         var factor: String?=null
-        for ((idx,component) in listOf("xCoord","yCoord","zCoord").withIndex()) {
+        for ((idx,component) in (if (converted) listOf("x","y","z") else listOf("xCoord","yCoord","zCoord")).withIndex()) {
             val mul=endInit.arguments[idx] as? BinaryExpr ?: return null
             val field=mul.left as? FieldAccessExpr ?: return null
             if (mul.operator!=BinaryExpr.Operator.MULTIPLY || field.nameAsString!=component) return null
@@ -191,7 +194,7 @@ internal class ForgeNativeRayOperandVectorsPass : Pass {
             typeOf(end)?.name ?: return null,startInit.type.name)
         return Bound(types,fields.map { it.name })
     }
-    private fun plainVector(t:ClassOrInterfaceType)=t.nameAsString=="Vec3" && !t.scope.isPresent &&
+    private fun plainVector(t:ClassOrInterfaceType, converted: Boolean)=t.nameAsString==(if (converted) "Vec3d" else "Vec3") && !t.scope.isPresent &&
         !t.typeArguments.isPresent && t.annotations.isEmpty()
     private fun exactImport(u:CompilationUnit,fq:String):ImportDeclaration? =
         u.imports.filter { it.name.identifier==fq.substringAfterLast('.') }.singleOrNull()?.takeIf { it.nameAsString==fq }

@@ -169,6 +169,18 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
                 cohort.getOrPut(source) { mutableListOf() }.add(Edit(offset, change))
             }
         }
+        if (profile?.ray == true) {
+            val ray = ForgeLegacyWorldRayClosurePass(true).plan(project)
+            if (ray.result.errors.isNotEmpty() || ray.result.skipped.isNotEmpty()) {
+                return PassResult(name, emptyList(), ray.result.errors, ray.result.skipped)
+            }
+            val sourceByPath = sources.associateBy { it.path }
+            for ((file, offset, change) in ray.edits) {
+                val source = sourceByPath[file]
+                    ?: return PassResult(name, emptyList(), errors = listOf("Untracked authored ray cohort file"))
+                cohort.getOrPut(source) { mutableListOf() }.add(Edit(offset, change))
+            }
+        }
         if (cohort.isEmpty()) return PassResult(name, emptyList(), errors, skipped)
         val pin = sharedRuntime ?: return PassResult(name, emptyList(), errors, skipped)
         val selected = profile ?: return PassResult(name, emptyList(), errors =
