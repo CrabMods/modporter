@@ -186,6 +186,8 @@ internal class Forge1122StatePropertiesPass(
         const val SOURCE_DEPENDENCIES_ENV = "MODPORTER_FORGE1122_SOURCE_DEPENDENCIES"
         private const val SERVER_ABI_SHA = "b6ded4c2aa2562b99b6221969486858ef7f92cac82ceabaa6076e43c6933f6ec"
         private const val CLIENT_ABI_SHA = "af1585360cf9bafa0f8c19feb587ada7a6a20362c022252edb0961c16551401d"
+        // Stock legacy Forge 2705 / MCP snapshot_20171003, without project-defined AT.
+        private const val CLEAN_2705_ABI_SHA = "f0c78da010760ecf49df8ccde5d105a2a6a510c7770dc680a4ab1f1707579d2f"
         private const val TRAPDOOR = "net.minecraft.block.BlockTrapDoor"
         private val TYPES = mapOf(
             "net.minecraft.block.state.IBlockState" to "net.minecraft.block.BlockState",
@@ -197,7 +199,7 @@ internal class Forge1122StatePropertiesPass(
         )
 
         fun verifyAbi(setting: String?): Path {
-            require(!setting.isNullOrBlank()) { "Set $SOURCE_ABI_ENV to the verified Forge 2859 named native ABI" }
+            require(!setting.isNullOrBlank()) { "Set $SOURCE_ABI_ENV to the verified Forge 1.12.2 named native ABI" }
             val path = Path.of(setting).toRealPath()
             require(Files.isRegularFile(path)) { "Source ABI must be a regular JAR" }
             val digest = MessageDigest.getInstance("SHA-256")
@@ -210,11 +212,11 @@ internal class Forge1122StatePropertiesPass(
                 }
             }
             val actualSha = java.util.HexFormat.of().formatHex(digest.digest())
-            require(actualSha == SERVER_ABI_SHA || actualSha == CLIENT_ABI_SHA) {
-                "The Forge 1.12.2 named source ABI does not match the verified Forge 2859 SHA-256"
+            require(actualSha in setOf(SERVER_ABI_SHA, CLIENT_ABI_SHA, CLEAN_2705_ABI_SHA)) {
+                "The Forge 1.12.2 named source ABI does not match a verified named Forge 1.12.2 SHA-256"
             }
             JarFile(path.toFile()).use { jar ->
-                if (actualSha == CLIENT_ABI_SHA) {
+                if (actualSha == CLIENT_ABI_SHA || actualSha == CLEAN_2705_ABI_SHA) {
                     require(jar.getJarEntry("net/minecraft/block/Block\$1.class") != null) { "Missing authentic client Block nested class" }
                 }
                 for (owner in TYPES.keys) {
