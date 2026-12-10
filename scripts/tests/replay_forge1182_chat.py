@@ -84,6 +84,17 @@ DATAGEN_WITNESSES = (
      ((b"net.minecraftforge.forge.event.lifecycle.GatherDataEvent", b"net.minecraftforge.data.event.GatherDataEvent", 1),)),
 )
 
+ARMOR_PARENT = ("src/main/java/mysticmods/mysticalworld/items/modified/ModifiedArmorItem.java",
+                "e313db0256d4fa52ec8f2538321c401b3e89c7cdccfd591ad20088f77ab45e84")
+ARMOR_WITNESSES = (
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/items/AntlerHatItem.java",
+     "ea2b9828f8ce4e369a159d796bedf9913e71e23ad88be0c355e1e73f57f1f447", ()),
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/items/BeetleArmorItem.java",
+     "ca5221821f1edf11479bbe1191abffc40966635ee09c5e495f8f303d834db702", ()),
+)
+
 def expected(source, counts):
     root = b"net.minecraft.network.chat."
     target = b"import " + root + b"Component;"
@@ -106,7 +117,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", required=True, type=pathlib.Path,
                         help="folder with one <label>-source/<original relative path> per pinned input")
-    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event", "datagen"), default="chat")
+    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event", "datagen", "armor"), default="chat")
     parser.add_argument("--java", required=True)
     parser.add_argument("--classpath", required=True, help="ModPorter CLI and its runtime dependencies")
     parser.add_argument("--work-dir", type=pathlib.Path, required=True)
@@ -127,9 +138,10 @@ def main():
         registry = args.kind == "registry"
         event = args.kind == "event"
         datagen = args.kind == "datagen"
+        armor = args.kind == "armor"
         witnesses = {"chat": WITNESSES, "random": ANIMATION_WITNESSES + PRODUCER_WITNESSES,
                      "missing": MISSING_WITNESSES, "registry": REGISTRY_WITNESSES, "event": EVENT_WITNESSES,
-                     "datagen": DATAGEN_WITNESSES}[args.kind]
+                     "datagen": DATAGEN_WITNESSES, "armor": ARMOR_WITNESSES}[args.kind]
         for i, (label, repo, ref, path, sha, rules) in enumerate(witnesses):
             witness = args.sources / f"{label}-source" / path
             before = witness.read_bytes()
@@ -142,7 +154,23 @@ def main():
             shutil.copyfile(witness, data)
             (incoming / "build.gradle").write_text(
                 'dependencies { minecraft "net.minecraftforge:forge:1.18.2-40.1.0" }\n', encoding="utf-8")
-            if event or datagen:
+            if armor:
+                support_path, support_sha = ARMOR_PARENT
+                support = (args.sources / f"{label}-source" / support_path).read_bytes()
+                if hashlib.sha256(support).hexdigest() != support_sha:
+                    raise ValueError("Wrong authored armor superclass")
+                support_dest = incoming / support_path
+                support_dest.parent.mkdir(parents=True, exist_ok=True)
+                support_dest.write_bytes(support)
+                expected_bytes = before.replace(b"net.minecraftforge.client.IItemRenderProperties",
+                                                b"net.minecraftforge.client.extensions.common.IClientItemExtensions")
+                expected_bytes = expected_bytes.replace(b"IItemRenderProperties", b"IClientItemExtensions")
+                expected_bytes = expected_bytes.replace(b"getArmorModel(", b"getHumanoidArmorModel(")
+                expected_bytes = expected_bytes.replace(b"return ArmorModel.getModel(itemStack);",
+                    b"final HumanoidModel<?> modporterArmorResult = ArmorModel.getModel(itemStack);\n"
+                    b"        return modporterArmorResult == null ? _default : modporterArmorResult;")
+                count, label_text = 1, "preserved nullable armor hook=1"
+            elif event or datagen:
                 expected_bytes = before
                 count = 0
                 for old, new, expected_count in rules:

@@ -44,3 +44,9 @@ each old provider was scheduled. The new registration uses `true` only at
 the existing call site; an existing server/client guard is not moved,
 removed, or evaluated a second time. Compile/run `ExactDatagenDescriptors.java`
 to inspect the actual target method descriptors, not to run Forge datagen.
+
+`--kind armor` checks two original nullable humanoid armor callbacks
+including their checksum-pinned superclass. `ExactArmorFallbackProbe.java`
+uses a real target baked model and the new native hook to check the null and
+unchanged-model fallback cases with one evaluation each. Actual custom
+model property copying and client rendering still require a Forge launch.

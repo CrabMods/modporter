@@ -353,6 +353,54 @@ class Forge1182ToForge1192RouteTest {
         assertEquals(notNative, Files.readString(shadowed))
     }
 
+    @Test
+    fun nativeArmorExtensionEvaluatesOnceAndPreservesOldNullFallback() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import java.util.function.Consumer;
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraftforge.client.IItemRenderProperties;
+            class Demo extends ArmorItem {
+                @Override
+                public void initializeClient(Consumer<IItemRenderProperties> consumer) {
+                    consumer.accept(new IItemRenderProperties() {
+                        @Override
+                        public HumanoidModel<?> getArmorModel(LivingEntity entity, ItemStack stack, EquipmentSlot slot, HumanoidModel<?> fallback) {
+                            return originalFactory(stack);
+                        }
+                    });
+                }
+            }
+        """.trimIndent().replace("    ", "\t").replace("\n", "\r\n")
+        val file = java(workspace, "native-armor", original)
+        val root = workspace.resolve("native-armor")
+        assertEquals(1, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("net.minecraftforge.client.IItemRenderProperties", "net.minecraftforge.client.extensions.common.IClientItemExtensions")
+            .replace("IItemRenderProperties", "IClientItemExtensions").replace("getArmorModel(", "getHumanoidArmorModel(")
+            .replace("return originalFactory(stack);", "final HumanoidModel<?> modporterArmorResult = originalFactory(stack);\r\n"
+                + "\t".repeat(4) + "return modporterArmorResult == null ? fallback : modporterArmorResult;"),
+            Files.readString(file))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, negative) in listOf(
+            original.replace("net.minecraft.world.item.ArmorItem", "custom.ArmorItem"),
+            original.replace("return originalFactory(stack);", "if (stack == null) return null; return originalFactory(stack);"),
+            original.replace("consumer.accept(new", "external.accept(new"),
+            original.replace("return originalFactory(stack);", "return super.getArmorModel(entity, stack, slot, fallback);"),
+        ).withIndex()) {
+            val key = "native-armor-negative-$i"
+            val other = java(workspace, key, negative)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges, key)
+            assertEquals(negative, Files.readString(other), key)
+        }
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)
