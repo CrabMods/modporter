@@ -35,6 +35,23 @@ class Forge1710To189VanillaMembersTest {
         assertEquals(input, result.source)
     }
 
+    @Test fun usesTheStableMcpNameForTheTilePacketNbtGetter() {
+        val input = """
+            import net.minecraft.network.play.server.S35PacketUpdateTileEntity;
+            class Handler {
+                void read(S35PacketUpdateTileEntity inbound, OtherPacket unrelated) {
+                    consume(inbound.func_148857_g());
+                    consume(unrelated.func_148857_g());
+                }
+            }
+        """.trimIndent()
+        val result = Forge1710To189VanillaMembers.rewrite(input)
+        assertTrue(result.refused.isEmpty())
+        assertEquals(1, result.edits.size)
+        assertTrue("consume(inbound.getNbtCompound());" in result.source)
+        assertTrue("consume(unrelated.func_148857_g());" in result.source)
+    }
+
     @Test fun renamesOnlyTheVanillaBlockSetter() {
         val input = """
             import net.minecraft.block.Block;

@@ -42,7 +42,7 @@ internal class Forge1710To189VanillaMembersPass : Pass {
         val writes = linkedMapOf<Path, String>()
         Forge1710To189JavaLayout.javaFiles(project).forEach { file ->
             val source = Files.readString(file)
-            if ("stackTagCompound" !in source && "setBlockName" !in source) return@forEach
+            if ("stackTagCompound" !in source && "setBlockName" !in source && "func_148857_g" !in source) return@forEach
             val relative = project.relativize(file)
             val result = try {
                 Forge1710To189VanillaMembers.rewrite(source)
@@ -64,6 +64,7 @@ internal class Forge1710To189VanillaMembersPass : Pass {
 
 internal object Forge1710To189VanillaMembers {
     private const val stack = "net.minecraft.item.ItemStack"
+    private const val tilePacket = "net.minecraft.network.play.server.S35PacketUpdateTileEntity"
     private val blocks = setOf("net.minecraft.block.Block", "net.minecraft.block.BlockContainer")
     private val mutatingUnary = setOf(UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.PREFIX_DECREMENT,
         UnaryExpr.Operator.POSTFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT)
@@ -86,31 +87,36 @@ internal object Forge1710To189VanillaMembers {
                 imports.count { it.substringAfterLast('.') == simple } == 1)
         }
         fun Node.ancestors() = generateSequence(parentNode.orElse(null)) { it.parentNode.orElse(null) }.toList()
-        fun ownsStack(use: FieldAccessExpr): Boolean {
-            val receiver = use.scope as? NameExpr ?: return false
+        fun receiverType(use: Node, receiver: NameExpr): String? {
             val name = receiver.nameAsString
             val ancestors = use.ancestors()
             val owner = ancestors.filterIsInstance<TypeDeclaration<*>>().firstOrNull() as? ClassOrInterfaceDeclaration
-                ?: return false
+                ?: return null
             val inner = ancestors.takeWhile { it !== owner }
-            if (inner.any { it is ObjectCreationExpr && it.anonymousClassBody.isPresent }) return false
-            val callable = inner.filterIsInstance<CallableDeclaration<*>>().firstOrNull() ?: return false
+            if (inner.any { it is ObjectCreationExpr && it.anonymousClassBody.isPresent }) return null
+            val callable = inner.filterIsInstance<CallableDeclaration<*>>().firstOrNull() ?: return null
             val parameters = callable.findAll(Parameter::class.java).filter { it.nameAsString == name }
             val locals = callable.findAll(VariableDeclarator::class.java).filter { it.nameAsString == name }
             if (locals.isNotEmpty()) {
-                val binding = locals.singleOrNull() ?: return false
+                val binding = locals.singleOrNull() ?: return null
                 val statement = binding.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
-                    ?: return false
-                return parameters.isEmpty() && inner.filterIsInstance<BlockStmt>().any {
+                    ?: return null
+                val visible = parameters.isEmpty() && inner.filterIsInstance<BlockStmt>().any {
                     it === statement.parentNode.orElse(null)
-                } && statement.end.orElseThrow().isBefore(use.begin.orElseThrow()) && exact(binding.typeAsString, stack)
+                } && statement.end.orElseThrow().isBefore(use.begin.orElseThrow())
+                return binding.typeAsString.takeIf { visible }
             }
             if (parameters.isNotEmpty()) {
-                val binding = parameters.singleOrNull() ?: return false
-                return callable.parameters.any { it === binding } && !binding.isVarArgs && exact(binding.typeAsString, stack)
+                val binding = parameters.singleOrNull() ?: return null
+                return binding.typeAsString.takeIf { callable.parameters.any { it === binding } && !binding.isVarArgs }
             }
             return owner.getFieldByName(name).orElse(null)?.variables?.firstOrNull { it.nameAsString == name }
-                ?.typeAsString?.let { exact(it, stack) } == true
+                ?.typeAsString
+        }
+
+        fun ownsStack(use: FieldAccessExpr): Boolean {
+            val receiver = use.scope as? NameExpr ?: return false
+            return receiverType(use, receiver)?.let { exact(it, stack) } == true
         }
 
         val edits = mutableListOf<Edit>()
@@ -140,6 +146,12 @@ internal object Forge1710To189VanillaMembers {
         }
 
         for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString == "func_148857_g" && call.arguments.isEmpty()) {
+                val receiver = call.scope.orElse(null) as? NameExpr ?: continue
+                val type = receiverType(call, receiver) ?: continue
+                if (exact(type, tilePacket)) replace(call, "$receiver.getNbtCompound()")
+                continue
+            }
             if (call.nameAsString != "setBlockName" || call.arguments.size != 1) continue
             val receiver = call.scope.orElse(null)
             if (receiver != null && receiver !is ThisExpr && receiver !is SuperExpr) continue

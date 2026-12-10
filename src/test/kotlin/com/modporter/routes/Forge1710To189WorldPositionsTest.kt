@@ -52,6 +52,31 @@ class Forge1710To189WorldPositionsTest {
         assertTrue(Forge1710To189WorldPositions.rewrite(result.source).edits.isEmpty())
     }
 
+    @Test fun preservesTheOldSetBlockDefaultsMetadataAndNotificationFlags() {
+        val input = """
+            import net.minecraft.world.World;
+            class Demo {
+                void place(World world, Unrelated foreign) {
+                    world.setBlock(x(), y(), z(), block());
+                    world.setBlock(x(), y(), z(), block(), metadata(), flags());
+                    world.setBlockMetadataWithNotify(x(), y(), z(), metadata(), flags());
+                    foreign.setBlock(x(), y(), z(), block());
+                }
+            }
+        """.trimIndent()
+        val result = Forge1710To189WorldPositions.rewrite(input)
+        val pos = "new net.minecraft.util.BlockPos(x(), y(), z())"
+        assertEquals(3, result.edits.size)
+        assertTrue("modporterSetBlock(world, $pos, block(), 0, 3);" in result.source)
+        assertTrue("modporterSetBlock(world, $pos, block(), metadata(), flags());" in result.source)
+        assertTrue("modporterWriteBlockMetadata(world, $pos, metadata(), flags());" in result.source)
+        assertTrue("foreign.setBlock(x(), y(), z(), block());" in result.source)
+        assertTrue("world.getBlockState(position)" in result.source)
+        assertTrue("world.setBlockState(position, block.getStateFromMeta(metadata & 15), flags)" in result.source)
+        assertTrue("position.getY() >= 256" in result.source)
+        assertTrue(Forge1710To189WorldPositions.rewrite(result.source).edits.isEmpty())
+    }
+
     @Test fun neverGuessesAgainstShadowAndUnsupportedScopes() {
         val old = """
             import net.minecraft.world.World;
@@ -63,7 +88,7 @@ class Forge1710To189WorldPositionsTest {
                     worldObj.markBlockForUpdate(1, 2, 3);
                     getWorldObj().markBlockForUpdate(1, 2, 3);
                     world.getTileEntity(1, world.getBlock(1, 2, 3), 3);
-                    world.setBlockMetadataWithNotify(1, 2, 3, 4, 5);
+                    world.getTileEntity(0, 1, world.getBlock(1, 2, 3));
                 }
             }
         """.trimIndent()
