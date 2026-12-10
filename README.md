@@ -100,7 +100,7 @@ NeoForge conditions.
 | Mod | Pinned Source Input | `1.20.1 -> 1.21.1` | `1.21.1 -> 26.1.2` Exact-JAR Lanes | Highlighted Verification |
 | --- | --- | --- | --- | --- |
 | **ConstructionWand** | `Theta-Dev/ConstructionWand@bc64f11a` | Passed (`1/1` GameTest) | Server · GameTest · Client | End-to-end two-hop `1.20.1 -> 1.21.1 -> 26.1.2` |
-| **InstantWorldMirror** | `CrabMods/InstantWorldMirror@eeeafdb6` | Passed (`51/51` GameTests) | Server · GameTest · Client | Custom portals, rendering & chunk mirrors |
+| **InstantWorldMirror** | `CrabMods/InstantWorldMirror@eeeafdb6` | Passed (`51/51` GameTests) | Server · GameTest · Client | Two-hop run through a ModPorter-generated 1.21.1 project |
 | **HotBath** | `CrabMods/hotBath@7d284519` | Passed (`1/1` GameTest) | Server · GameTest · Client | Custom fluids, particles & block entities |
 | **ShowerCore** | `CrabMods/ShowerCore@2f17206e` | Passed (`155/155` GameTests) | Server · GameTest · Client | 155-case GameTest suite |
 | **Sakura Mod** | `0999312/Sakura_mod@0201301e` | Passed (`1/1` GameTest) | Server · GameTest · Client | `263/263` datagen equivalence vs `1.21.1` |
