@@ -6,8 +6,11 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.*
 import com.modporter.core.pipeline.*
 import com.modporter.platforms.PlatformProfile
 import kotlinx.serialization.json.*
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.Properties
 import java.util.concurrent.TimeUnit
@@ -49,10 +52,12 @@ class NeoForgeSourceClasspath(
             if (!required(GradleModLayout.modModule(projectDir))) return PassResult(name, emptyList())
             val javaHome = findJava(profile.javaRelease)
             val stage = projectDir.resolve(".modporter/source-sdk")
-            stage.createDirectories()
-            val init = stage.resolve("resolve.init.gradle")
+            // A project-owned launcher can reject untracked files in its Git worktree before Gradle runs.
+            // Keep the init script, manifest and redirected log outside that tree until the launcher succeeds.
+            val scratch = resolutionScratch(projectDir)
+            val init = scratch.resolve("resolve.init.gradle")
             init.writeBytes(requireNotNull(javaClass.getResourceAsStream("/platforms/neoforge/source-classpath.init.gradle")).use { it.readBytes() })
-            val manifest = stage.resolve("classpath-current.json")
+            val manifest = scratch.resolve("classpath-current.json")
             val leaf = GradleModLayout.modModule(projectDir)
             val taskPrefix = projectDir.toAbsolutePath().normalize().relativize(leaf.toAbsolutePath().normalize())
                 .joinToString(":").takeIf { it.isNotEmpty() }?.let { ":$it:" } ?: ":" // a root task path, never an unqualified name every subproject answers
@@ -68,28 +73,48 @@ class NeoForgeSourceClasspath(
             command += listOf("--init-script", init.toAbsolutePath().toString(), "${taskPrefix}modporterSourceClasspath",
                 "-Dmodporter.sourceClasspathOutput=${manifest.toAbsolutePath()}", "-Dorg.gradle.java.home=$javaHome", "--console=plain", "--no-daemon")
             if (offline) command += "--offline"
-            val log = stage.resolve("resolve-current.log")
+            val log = Files.createFile(scratch.resolve("resolve-current.log"))
             val builder = ProcessBuilder(command).directory(projectDir.toFile()).redirectErrorStream(true).redirectOutput(log.toFile())
             builder.environment()["JAVA_HOME"] = javaHome.toString()
             builder.environment()["PATH"] = javaHome.resolve("bin").toString() + java.io.File.pathSeparator + System.getenv("PATH").orEmpty()
-            val process = builder.start()
+            val process = try {
+                builder.start()
+            } catch (failure: IOException) {
+                throw IllegalStateException("Source classpath launcher could not start; see $log", failure)
+            }
             // Lead decision 4: stopped only after 600 s without new output, or after the overall cap; durations are recorded.
             val watchdog = ResolutionWatchdog()
             val waited = watchdog.await({ millis -> process.waitFor(millis, TimeUnit.MILLISECONDS) }, { log.toFile().length() })
             resolution = waited.record(watchdog.stallMillis, watchdog.capMillis)
-            stage.resolve("resolve-watchdog-current.json").writeText(Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), resolution!!) + "\n")
+            val watchdogRecord = scratch.resolve("resolve-watchdog-current.json")
+            watchdogRecord.writeText(Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), resolution!!) + "\n")
             if (!waited.exited) {
                 process.descendants().forEach { it.destroy() }
                 process.destroy()
                 error("Source classpath resolution ${waited.failure} after ${waited.elapsedMillis / 1000} s; see $log")
             }
-            require(process.exitValue() == 0 && manifest.exists()) { "Source classpath resolution failed; see $log" }
+            require(process.exitValue() == 0 && Files.isRegularFile(manifest, NOFOLLOW_LINKS)) {
+                "Source classpath resolution failed (exit ${process.exitValue()}); see $log"
+            }
             val document = Json.parseToJsonElement(manifest.readText()).jsonObject
             val loaderVersion = document.getValue("loaderVersion").jsonPrimitive.content
             this.loaderVersion = loaderVersion
             val game = profile.coordinate.minecraft
             val loaderPrefix = if (game.startsWith("1.")) game.removePrefix("1.") + "." else game + "."
             require(loaderVersion.startsWith(loaderPrefix)) { "Resolved NeoForge $loaderVersion does not match ${profile.platform}" }
+            try {
+                for (directory in listOf(stage.parent, stage)) {
+                    if (!Files.exists(directory, NOFOLLOW_LINKS)) Files.createDirectory(directory)
+                    require(Files.isDirectory(directory, NOFOLLOW_LINKS)) { "Source classpath evidence directory is not local: $directory; see $log" }
+                }
+                for (file in listOf(init, manifest, log, watchdogRecord)) {
+                    Files.copy(file, stage.resolve(file.fileName), REPLACE_EXISTING)
+                }
+            } catch (failure: IOException) {
+                throw IllegalStateException("Source classpath evidence could not be archived; see $log", failure)
+            }
+            // Keep a failed attempt's external diagnostics, but remove only this invocation's files after archival.
+            for (file in listOf(init, manifest, log, watchdogRecord, scratch)) runCatching { Files.deleteIfExists(file) }
             val configuration = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.valueOf("JAVA_${profile.javaRelease}"))
             val types = CombinedTypeSolver()
             configuration.setSymbolResolver(JavaSymbolSolver(types))
@@ -213,6 +238,22 @@ class NeoForgeSourceClasspath(
         } catch (failure: Exception) {
             PassResult(name, emptyList(), errors = listOf(failure.message ?: failure.javaClass.simpleName))
         }
+    }
+
+    private fun resolutionScratch(projectDir: Path): Path {
+        val project = projectDir.toRealPath()
+        val parent = Path.of(System.getProperty("java.io.tmpdir")).toRealPath()
+        require(!parent.startsWith(project) && generateSequence(parent) { it.parent }.none {
+            val marker = it.resolve(".git")
+            when {
+                Files.notExists(marker, NOFOLLOW_LINKS) -> false
+                // Some managed filesystems expose an empty protection directory named .git.
+                // A real .git directory has entries; do not read or follow worktree gitfiles.
+                Files.isDirectory(marker, NOFOLLOW_LINKS) -> Files.newDirectoryStream(marker).use { entries -> entries.iterator().hasNext() }
+                else -> true  // Includes Git worktree files, symlinks and indeterminate markers.
+            }
+        }) { "Source classpath needs a temporary directory outside the project and any Git worktree: $parent" }
+        return Files.createTempDirectory(parent, "modporter-source-classpath-")
     }
 
     fun parserConfiguration(): ParserConfiguration = ParserConfiguration()
