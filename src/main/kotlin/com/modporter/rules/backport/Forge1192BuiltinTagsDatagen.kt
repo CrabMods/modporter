@@ -25,12 +25,16 @@ import kotlin.io.path.writeText
 
 /** Advance only the reviewed vanilla static-registry tag provider constructor/callback and Forge registration pair. */
 internal object Forge1192BuiltinTagsDatagen : Pass {
-    override val name = "Forge 1.19.2 native built-in entity/fluid tag provider ownership"
+    override val name = "Forge 1.19.2 native built-in entity/fluid/sound tag provider ownership"
     override val order = 26
     private const val pack = "net.minecraft.data.PackOutput"
     private const val generator = "net.minecraft.data.DataGenerator"
     private const val event = "net.minecraftforge.data.event.GatherDataEvent"
     private val owners = setOf("net.minecraft.data.tags.EntityTypeTagsProvider", "net.minecraft.data.tags.FluidTagsProvider")
+    private const val genericTags = "net.minecraft.data.tags.TagsProvider"
+    private const val soundType = "net.minecraft.sounds.SoundEvent"
+    private const val registryKeys = "net.minecraft.core.registries.Registries"
+    private const val nativeRegistry = "net.minecraft.core.Registry"
     private const val holder = "net.minecraft.core.HolderLookup"
     private const val future = "java.util.concurrent.CompletableFuture"
     private const val helper = "net.minecraftforge.common.data.ExistingFileHelper"
@@ -87,12 +91,16 @@ internal object Forge1192BuiltinTagsDatagen : Pass {
             edits.getOrPut(u.path) { mutableListOf() } += Edit(anchor,end,"")
             return true
         }
+        fun isSound(u: Unit)=u.import(genericTags)!=null && u.import(soundType)!=null &&
+            u.owner.extendedTypes.singleOrNull()?.asString()=="TagsProvider<SoundEvent>"
         val providers = mutableListOf<Unit>()
         for ((file, text) in content) {
-            if (owners.none { it in text } || pack !in text) continue
+            if (owners.none { it in text } && !(genericTags in text && soundType in text) || pack !in text) continue
             val src = parse(file,text) ?: return reject(file,"owned Java file")
-            if(owners.none { src.import(it)!=null && src.owner.extendedTypes.singleOrNull()?.asString()==it.substringAfterLast('.') }) continue
-            if(listOf(pack,holder,future,helper).any { src.import(it)==null }) return reject(file,"actual vanilla/Forge owners")
+            val sound=isSound(src)
+            if(!sound && owners.none { src.import(it)!=null && src.owner.extendedTypes.singleOrNull()?.asString()==it.substringAfterLast('.') }) continue
+            if(listOf(pack,holder,future,helper).any { src.import(it)==null } || (sound && src.import(registryKeys)==null))
+                return reject(file,"actual vanilla/Forge owners")
             providers += src
             units[file] = src
         }
@@ -127,9 +135,11 @@ internal object Forge1192BuiltinTagsDatagen : Pass {
                 callback.body.isEmpty || callback.findAll(NameExpr::class.java).any { it.nameAsString==cbParam.nameAsString })
                 return reject(p.path,"native callback does not consume its lookup")
             val superCall = ctor.body.statements.singleOrNull() as? ExplicitConstructorInvocationStmt ?: return reject(p.path, "only a native super forward")
-            if (superCall.isThis || superCall.expression.isPresent || superCall.arguments.size!=4 ||
-                superCall.arguments[0].toString()!=arg.nameAsString || superCall.arguments[1].toString()!=ctx.nameAsString ||
-                superCall.arguments[3].toString()!=helperArg.nameAsString ||
+            val sound=isSound(p)
+            val lookupIndex=if(sound) 2 else 1
+            if (superCall.isThis || superCall.expression.isPresent || superCall.arguments.size!=(if(sound)5 else 4) ||
+                superCall.arguments[0].toString()!=arg.nameAsString || superCall.arguments[lookupIndex].toString()!=ctx.nameAsString ||
+                superCall.arguments.last().toString()!=helperArg.nameAsString ||
                 p.ast.findAll(NameExpr::class.java).count { it.nameAsString==ctx.nameAsString }!=1 ||
                 p.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString=="HolderLookup" }!=2 ||
                 p.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString=="CompletableFuture" }!=1 ||
@@ -182,8 +192,24 @@ internal object Forge1192BuiltinTagsDatagen : Pass {
             }
             if (localBindings.size != 1) return reject(p.path, "unique incoming provider construction")
             bindings += localBindings
+            if(sound) {
+                val reg=superCall.arguments[1]
+                val owned=reg as? com.github.javaparser.ast.expr.FieldAccessExpr
+                if(owned?.nameAsString!="SOUND_EVENT" || owned.scope.toString()!="Registries" ||
+                    p.ast.findAll(NameExpr::class.java).count { it.nameAsString=="Registries" }!=1 ||
+                    p.ast.findAll(NameExpr::class.java).any { it.nameAsString=="Registry" } ||
+                    p.ast.findAll(VariableDeclarator::class.java).any { it.nameAsString in setOf("Registry","Registries") } ||
+                    p.ast.findAll(com.github.javaparser.ast.body.Parameter::class.java).any { it.nameAsString in setOf("Registry","Registries") } ||
+                    p.ast.findAll(com.github.javaparser.ast.type.TypeParameter::class.java).any { it.nameAsString in setOf("Registry","Registries") } ||
+                    p.ast.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).any { it.nameAsString in setOf("Registry","Registries") } ||
+                    p.ast.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString in setOf("Registry","Registries") } ||
+                    p.ast.imports.any { (it.isStatic && it.isAsterisk) || it.name.identifier=="Registry" } ||
+                    !edit(p,reg,"Registry.SOUND_EVENT","Registries.SOUND_EVENT") ||
+                    !edit(p,p.import(registryKeys)!!.name,nativeRegistry,registryKeys))
+                    return reject(p.path,"native static sound registry and no unrelated dynamic lookup")
+            }
             if (!edit(p,p.import(pack)!!.name,generator,pack) || !edit(p,arg.type,"DataGenerator","PackOutput") ||
-                !drop(p,arg,ctx) || !drop(p,superCall.arguments[0],superCall.arguments[1]) ||
+                !drop(p,arg,ctx) || !drop(p,superCall.arguments[lookupIndex-1],superCall.arguments[lookupIndex]) ||
                 !edit(p,cbParam,"",cbParam.toString()) || !edit(p,p.import(holder)!!,"","import $holder;") ||
                 !edit(p,p.import(future)!!,"","import $future;")) return reject(p.path,"exact closed constructor and callback edits")
             changes += Change(p.path,arg.range.orElseThrow().begin.line,"Use the actual native built-in registry and tag callback without changing tag contents",

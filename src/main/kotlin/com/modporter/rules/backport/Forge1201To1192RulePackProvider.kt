@@ -17,6 +17,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192GradlePins,
         Forge1192RegistryOwners,
         Forge1192CustomRecipes,
+        Forge1192VendorSoundAliases,
         Forge1192SoundDefinitionsDatagen,
         Forge1192BlockItemTagsDatagen,
         Forge1192BuiltinTagsDatagen,
