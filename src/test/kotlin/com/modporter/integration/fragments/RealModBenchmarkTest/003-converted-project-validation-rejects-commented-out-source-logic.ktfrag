@@ -159,8 +159,8 @@
 
     private fun runCase(
         case: BenchmarkCase,
+        prepared: PreparedSource,
         repoRoot: Path,
-        sourceRoot: Path,
         workRoot: Path,
         artifactRoot: Path,
         reportsDir: Path,
@@ -168,21 +168,11 @@
         publishArtifacts: Boolean,
         clientSmokeWorldFixture: ClientSmokeWorldFixture
     ): BenchmarkOutcome {
-        val prepared = prepareSource(case, repoRoot, sourceRoot, reportsDir, options)
-        if (prepared.status != null || prepared.path == null) {
-            return BenchmarkOutcome(
-                case = case,
-                source = prepared.sourceLabel,
-                outputDir = null,
-                status = prepared.status ?: Status.FAIL,
-                note = prepared.note
-            )
-        }
-
+        val inputProject = checkNotNull(prepared.path)
         val outputDir = workRoot.resolve(case.id)
         return try {
             resetDirectory(outputDir, workRoot)
-            copyProjectFiltered(prepared.path, outputDir)
+            copyProjectFiltered(inputProject, outputDir)
 
             val pipelineResult = runPipeline(outputDir)
             // Gradle tasks run from the build root; the mod's sources, resources and run directory
@@ -192,7 +182,7 @@
 
             val strictReviewAdmission = StrictReviewValidationRegistry.admit(
                 repositoryRoot = repoRoot,
-                inputProjectDir = prepared.path,
+                inputProjectDir = inputProject,
                 convertedBuildRoot = outputDir,
                 convertedModDir = modDir,
                 result = pipelineResult,
@@ -521,8 +511,18 @@
     ): PreparedSource {
         val localKey = localSourceOverrideKey(case.id)
         val gitKey = gitOverrideKey(case.id)
-        val localOverride = System.getenv(localKey)?.takeIf { it.isNotBlank() }
-        val gitOverride = System.getenv(gitKey)?.takeIf { it.isNotBlank() }
+        val localOverride = System.getenv(localKey)?.takeIf {
+            it.isNotBlank() && (options.scope == "public-regression" ||
+                (options.scope == "public-tracking" && case.provider in setOf("snapshot", "prepared-worldedit")))
+        }
+        val gitOverride = System.getenv(gitKey)?.takeIf { it.isNotBlank() && options.scope == "public-regression" }
+
+        if (options.scope == "private" && case.provider in setOf("snapshot", "snapshot-latest")) {
+            return stagePrivateSnapshot(case, repoRoot, sourceRoot, reportsDir, options.timeoutSeconds)
+        }
+        if (case.provider == "git-branch" && options.scope != "public-regression") {
+            return prepareTrackedGitSource(case, sourceRoot, reportsDir, options.timeoutSeconds)
+        }
 
         if (options.strictRuntime && (gitOverride != null ||
                 (localOverride != null && case.provider !in setOf("snapshot", "prepared-worldedit")))) {
@@ -576,6 +576,51 @@
             }
             else -> PreparedSource(null, case.provider, Status.FAIL, "Unknown source provider '${case.provider}'")
         }
+    }
+
+    private fun stagePrivateSnapshot(
+        case: BenchmarkCase,
+        repoRoot: Path,
+        sourceRoot: Path,
+        reportsDir: Path,
+        timeoutSeconds: Long
+    ): PreparedSource {
+        val staged = sourceRoot.resolve(case.id)
+        val command = listOf(benchmarkPython(), "-B", repoRoot.resolve("scripts/verify_strict_acceptance.py").toString(),
+            "--stage-source-snapshot", case.location, "--output", staged.toString()) +
+            if (case.provider == "snapshot") listOf("--sha256", case.ref) else emptyList()
+        val log = reportsDir.resolve("${case.id}-source-pin.log")
+        val result = runProcess(command, repoRoot, log, timeoutSeconds)
+        if (result.status != CheckStatus.PASS) {
+            return PreparedSource(null, case.provider, Status.FAIL, "Private snapshot could not be verified: $log")
+        }
+        val sha = Json.parseToJsonElement(log.readText()).jsonObject.getValue("sha256").jsonPrimitive.content
+        return PreparedSource(staged, "snapshot:$sha", null, "OK")
+    }
+
+    private fun prepareTrackedGitSource(
+        case: BenchmarkCase,
+        sourceRoot: Path,
+        reportsDir: Path,
+        timeoutSeconds: Long
+    ): PreparedSource {
+        val branchRef = "refs/heads/${case.ref}"
+        val log = reportsDir.resolve("${case.id}-resolve.log")
+        val result = runProcess(
+            listOf("git", "ls-remote", "--exit-code", "--heads", "--", case.location, branchRef),
+            sourceRoot, log, timeoutSeconds
+        )
+        val commit = log.readText().lineSequence().map { it.trim().split('\t') }
+            .filter { it.size == 2 && it[1] == branchRef && exactGitCommit.matches(it[0]) }
+            .map { it[0] }.singleOrNull()
+        if (result.status != CheckStatus.PASS || commit == null) {
+            return PreparedSource(null, "git:${case.location}#${case.ref}", Status.FAIL,
+                "Tracking branch did not resolve to one exact commit: $log")
+        }
+        val prepared = prepareGitSource(case, case.location, commit, sourceRoot, reportsDir, timeoutSeconds)
+        return if (prepared.path == null) prepared else prepared.copy(
+            sourceLabel = "git:${case.location}#${case.ref}@$commit"
+        )
     }
 
     private fun benchmarkPython(): String = if (isWindows()) "python" else "python3"

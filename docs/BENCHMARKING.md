@@ -53,20 +53,72 @@ Provider types:
 
 ## Regression and upstream tracking
 
-Public regression uses the committed pins. To check an advancing upstream
-branch, explicitly select it in a separate `realModBenchmark` experiment.
-The harness records the resolved commit for that run. Promote a new pin
-only after validating that input. Public Strict uses the verified sources
-above and refuses experimental Git and local overrides.
+The Forge 1.20.1 to NeoForge 1.21.1 benchmark has three entry points:
 
-Keep private benchmark lists, hashes, source paths, and reports outside the
-public checkout and public CI. Use a separate, explicitly selected private
-gate for collaborators who have access to those inputs. Keep private
-regression pins separate from tracking refs, and record the resolved
-revision or snapshot digest for each tracking run.
+| Entry point | Inputs and purpose |
+|-------------|--------------------|
+| `strictRealModBenchmark` | Public regression using the 11 recorded inputs above. |
+| `publicTrackingRealModBenchmark` | The latest source-branch commits listed in `src/test/resources/benchmarks/public-tracking.tsv`. InstantWorldMirror, HotBath, and ShowerCore track `1.20.1`. |
+| `privateRealModBenchmark` | Sources selected through an external manifest supplied by the operator. |
 
-The benchmark deletes fetched sources and converted outputs by default. Only reports and logs stay
-under `build/real-mod-benchmark/reports/`. Set `MODPORTER_BENCHMARK_RUN_ID` to reserve a new,
+Tracking resolves all selected inputs at the start of each run, then tests those
+exact commits. ShowerCore uses the same run's tracked HotBath revision. Public
+tracking leaves the regression pins and published benchmark snapshot unchanged.
+Promote a new regression pin after validating the new input.
+
+```powershell
+./mod-build.ps1 gradle publicTrackingRealModBenchmark --no-daemon
+./mod-build.ps1 gradle publicTrackingRealModBenchmark --no-daemon '-PmodporterBenchmarkCases=showercore'
+```
+
+Both new entry points default to the full Strict runtime on Windows. On Linux
+they default to candidate validation, which runs compilation, dedicated server,
+and GameTest with functional warning checks. Use `-PmodporterBenchmarkGate=candidate`
+to request that gate on Windows. A successful Windows Strict run already includes
+those candidate checks. The Create-specific managed data-generation receipt
+in this route requires Windows. Use `-PmodporterBenchmarkResolveOnly=true` to check input
+resolution and hashes before running conversion or Minecraft.
+
+### Private inputs
+
+Create the private TSV outside the public checkout. Use the same eight columns
+as the public manifest and set `required` to `true` for every row. Use separate
+files for fixed and tracking cases, or put both in one file with distinct IDs.
+Dependency IDs are resolved inside the selected manifest. Relative source
+paths are resolved from the manifest directory.
+
+| Private provider | `location` | `ref` |
+|------------------|--------------|-------|
+| `git` | Git URL or local repository | Full 40-character commit |
+| `snapshot` | Local directory containing the complete source project | Lowercase SHA-256 from the source snapshot inventory |
+| `git-branch` | Git URL or local repository | Source branch |
+| `snapshot-latest` | Local directory containing the complete source project | `-` |
+
+Use `.` for the snapshot subdirectory. Snapshot providers copy the source into
+the isolated run directory before conversion. Pinned snapshots must match the
+inventory hash. Each tracking snapshot records its staged inventory hash.
+`scripts/verify_strict_acceptance.py --verify-source-snapshot <dir> --sha256 <hash>`
+checks an existing pin. Running `snapshot-latest` in resolve-only mode also records
+the hash you can use to create a fixed pin.
+
+```powershell
+./mod-build.ps1 gradle privateRealModBenchmark --no-daemon '-PmodporterPrivateManifest=S:/private-benchmarks/fixed.tsv'
+./mod-build.ps1 gradle privateRealModBenchmark --no-daemon '-PmodporterPrivateManifest=S:/private-benchmarks/tracking.tsv'
+```
+
+The private task keeps its benchmark reports, logs, and Gradle test results in a
+unique `private-<uuid>` directory beside the manifest. Keep that directory and its
+source manifests in storage restricted to the authorized operators. Public tasks
+do not read the private manifest or schedule its gate. The private task leaves
+the public README and website catalog unchanged. The optional
+`MODPORTER_PRIVATE_FRAMEWORK_ROOT` build sidecar is independent of this manifest.
+
+On Linux, use `python3 -B scripts/run_gradle.py gradle` in place of
+`./mod-build.ps1 gradle` in these commands.
+
+The benchmark deletes fetched sources and converted outputs by default. Public
+tracking keeps reports and logs in its unique run directory. For the public
+regression and experimental tasks, the default is `build/real-mod-benchmark/reports/`. Set `MODPORTER_BENCHMARK_RUN_ID` to reserve a new,
 previously nonexistent root at `build/real-mod-benchmark/runs/<id>/`; the harness rejects reused
 ids so an earlier run cannot be reset or overwritten. Combine it with
 `MODPORTER_BENCHMARK_KEEP_WORK=true` when the isolated run must retain fetched sources, converted

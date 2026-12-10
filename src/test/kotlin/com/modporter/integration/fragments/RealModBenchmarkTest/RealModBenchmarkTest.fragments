@@ -1,4 +1,5 @@
 001-header.ktfrag
+001-runtime-log-audit-external-dependencies.ktfrag
 002-runtime-log-audit-allowlists-source-inherited-slow-deferred-work.ktfrag
 003-converted-project-validation-rejects-commented-out-source-logic.ktfrag
 004-run-started-runtime-process.ktfrag

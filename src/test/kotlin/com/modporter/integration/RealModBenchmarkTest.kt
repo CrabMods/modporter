@@ -84,8 +84,48 @@ class RealModBenchmarkTest {
     @EnabledIfEnvironmentVariable(named = "MODPORTER_REAL_MOD_TEST", matches = "true")
     fun `real mod benchmark manifest`() {
         val repoRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
-        val options = BenchmarkOptions.fromEnvironment()
-        val reportRoot = prepareBenchmarkReportRoot(repoRoot, options.runId)
+        val environmentOptions = BenchmarkOptions.fromEnvironment()
+        val scope = System.getProperty("modporter.benchmark.scope", "public-regression")
+        val publicManifest = repoRoot.resolve("src/test/resources/benchmarks/real-mods.tsv")
+        val privateManifest = if (scope == "private") {
+            Path.of(checkNotNull(System.getProperty("modporter.benchmark.privateManifest"))).toRealPath()
+                .also { require(!it.startsWith(repoRoot.toRealPath())) }
+        } else null
+        val privateRunDir = privateManifest?.let {
+            Path.of(checkNotNull(System.getProperty("modporter.benchmark.privateRunDir"))).toRealPath()
+                .also { runDir -> require(runDir.parent == it.parent && !runDir.startsWith(repoRoot.toRealPath())) }
+        }
+
+        val baselineCases = if (privateManifest == null) loadCases(publicManifest) else emptyList()
+        val trackingBranches = if (scope == "public-tracking") {
+            BenchmarkSourceManifests.publicTracking(baselineCases, publicManifest.resolveSibling("public-tracking.tsv"))
+        } else emptyMap()
+        val allCases = when (scope) {
+            "public-regression" -> baselineCases
+            "public-tracking" -> baselineCases.map { case ->
+                trackingBranches[case.id]?.let { case.copy(provider = "git-branch", ref = it) } ?: case
+            }
+            "private" -> BenchmarkSourceManifests.privateCases(checkNotNull(privateManifest), repoRoot.toRealPath())
+            else -> error("Unknown benchmark scope: $scope")
+        }
+        val options = if (scope == "public-regression") environmentOptions else {
+            val configuredCases = System.getProperty("modporter.benchmark.cases")?.split(',')?.map { it.trim() }
+            if (scope == "public-tracking" && configuredCases != null) {
+                require(configuredCases.all { it in trackingBranches }) {
+                    "The requested public tracking cases must be in public-tracking.tsv"
+                }
+            }
+            val selectedIds = configuredCases ?: if (scope == "public-tracking") trackingBranches.keys.toList()
+                else allCases.map { it.id }
+            selectedBenchmarkOptions(environmentOptions, scope, selectedIds, privateRunDir)
+        }
+        if (!isWindows() && (options.runServer || options.runGameTestServer)) {
+            require(options.runId != null) { "Headless server validation requires a unique benchmark run ID" }
+        }
+        val cases = selectCases(allCases, options.caseIds)
+        assertTrue(cases.isNotEmpty(), "Benchmark manifest should contain at least one case")
+        val reportRoot = if (privateRunDir == null) prepareBenchmarkReportRoot(repoRoot, options.runId)
+            else Files.createDirectory(privateRunDir.resolve("benchmark"))
         val tempRoot = reportRoot.resolve("tmp")
         val sourceRoot = tempRoot.resolve("sources")
         val workRoot = tempRoot.resolve("work")
@@ -99,13 +139,7 @@ class RealModBenchmarkTest {
         workRoot.createDirectories()
         artifactRoot.createDirectories()
 
-        val allCases = loadCases(repoRoot.resolve("src/test/resources/benchmarks/real-mods.tsv"))
-        val cases = selectCases(
-            allCases,
-            options.caseIds
-        )
-        assertTrue(cases.isNotEmpty(), "Benchmark manifest should contain at least one case")
-        for (case in cases.filter { it.provider == "snapshot" }) {
+        for (case in cases.filter { scope == "public-regression" && it.provider == "snapshot" }) {
             val localKey = localSourceOverrideKey(case.id)
             val hasLocalSource = !System.getenv(localKey).isNullOrBlank()
             val trackingExperiment = !options.strictRuntime && !System.getenv(gitOverrideKey(case.id)).isNullOrBlank()
@@ -115,17 +149,33 @@ class RealModBenchmarkTest {
         }
 
         val outcomes = try {
+            // Take one set of input identities at the start of a tracking or private run.
+            val preparedSources = if (scope == "public-regression") emptyMap() else cases.associate { case ->
+                case.id to prepareSource(case, repoRoot, sourceRoot, reportsDir, options)
+            }
             val clientSmokeWorldFixture = if (options.runClientWorld) {
                 prepareClientSmokeWorldFixture(tempRoot, reportsDir, options)
             } else {
                 ClientSmokeWorldFixture(null, CheckResult.notRun("MODPORTER_BENCHMARK_RUNCLIENTWORLD=false"))
             }
             cases.map { case ->
+                val prepared = preparedSources[case.id]
+                    ?: prepareSource(case, repoRoot, sourceRoot, reportsDir, options)
+                if (options.resolveOnly || prepared.status != null || prepared.path == null) {
+                    return@map BenchmarkOutcome(
+                        case = case,
+                        source = prepared.sourceLabel,
+                        outputDir = null,
+                        status = prepared.status ?: if (prepared.path != null) Status.PASS else Status.FAIL,
+                        note = if (options.resolveOnly && prepared.path != null) "Source resolved; validation not run"
+                            else prepared.note
+                    )
+                }
                 val publishArtifacts = cases.any { it.dependencies.contains(case.id) }
                 runCase(
                     case,
+                    prepared,
                     repoRoot,
-                    sourceRoot,
                     workRoot,
                     artifactRoot,
                     reportsDir,
@@ -161,6 +211,37 @@ class RealModBenchmarkTest {
         if (updateReadmeBenchmarkSnapshot(repoRoot, allCases, outcomes, options)) {
             println("README benchmark snapshot updated with resolved Git commit hashes")
         }
+    }
+
+    private fun selectedBenchmarkOptions(
+        environment: BenchmarkOptions,
+        scope: String,
+        caseIds: List<String>,
+        privateRunDir: Path?
+    ): BenchmarkOptions {
+        val requestedGate = System.getProperty("modporter.benchmark.gate", if (isWindows()) "strict" else "candidate")
+        require(requestedGate in setOf("strict", "candidate")) { "Benchmark gate must be strict or candidate" }
+        val resolveOnly = System.getProperty("modporter.benchmark.resolveonly", "false").toBooleanStrict()
+        val strictRuntime = requestedGate == "strict" && !resolveOnly
+        require(!strictRuntime || isWindows()) { "The full client Strict gate requires Windows; use candidate on Linux" }
+        return environment.copy(
+            strictRuntime = strictRuntime,
+            strict = true,
+            handsOff = !resolveOnly,
+            compile = !resolveOnly,
+            runServer = !resolveOnly,
+            runGameTestServer = !resolveOnly,
+            runClient = strictRuntime,
+            runClientWorld = strictRuntime,
+            logClean = !resolveOnly,
+            updateReadme = false,
+            caseIds = caseIds,
+            runId = privateRunDir?.fileName?.toString() ?: environment.runId
+                ?: "tracking-${java.util.UUID.randomUUID()}",
+            scope = scope,
+            resolveOnly = resolveOnly,
+            privateOutputRoot = privateRunDir?.resolve("benchmark")
+        )
     }
 
     @Test
@@ -2529,8 +2610,8 @@ class RealModBenchmarkTest {
 
     private fun runCase(
         case: BenchmarkCase,
+        prepared: PreparedSource,
         repoRoot: Path,
-        sourceRoot: Path,
         workRoot: Path,
         artifactRoot: Path,
         reportsDir: Path,
@@ -2538,21 +2619,11 @@ class RealModBenchmarkTest {
         publishArtifacts: Boolean,
         clientSmokeWorldFixture: ClientSmokeWorldFixture
     ): BenchmarkOutcome {
-        val prepared = prepareSource(case, repoRoot, sourceRoot, reportsDir, options)
-        if (prepared.status != null || prepared.path == null) {
-            return BenchmarkOutcome(
-                case = case,
-                source = prepared.sourceLabel,
-                outputDir = null,
-                status = prepared.status ?: Status.FAIL,
-                note = prepared.note
-            )
-        }
-
+        val inputProject = checkNotNull(prepared.path)
         val outputDir = workRoot.resolve(case.id)
         return try {
             resetDirectory(outputDir, workRoot)
-            copyProjectFiltered(prepared.path, outputDir)
+            copyProjectFiltered(inputProject, outputDir)
 
             val pipelineResult = runPipeline(outputDir)
             // Gradle tasks run from the build root; the mod's sources, resources and run directory
@@ -2562,7 +2633,7 @@ class RealModBenchmarkTest {
 
             val strictReviewAdmission = StrictReviewValidationRegistry.admit(
                 repositoryRoot = repoRoot,
-                inputProjectDir = prepared.path,
+                inputProjectDir = inputProject,
                 convertedBuildRoot = outputDir,
                 convertedModDir = modDir,
                 result = pipelineResult,
@@ -2891,8 +2962,18 @@ class RealModBenchmarkTest {
     ): PreparedSource {
         val localKey = localSourceOverrideKey(case.id)
         val gitKey = gitOverrideKey(case.id)
-        val localOverride = System.getenv(localKey)?.takeIf { it.isNotBlank() }
-        val gitOverride = System.getenv(gitKey)?.takeIf { it.isNotBlank() }
+        val localOverride = System.getenv(localKey)?.takeIf {
+            it.isNotBlank() && (options.scope == "public-regression" ||
+                (options.scope == "public-tracking" && case.provider in setOf("snapshot", "prepared-worldedit")))
+        }
+        val gitOverride = System.getenv(gitKey)?.takeIf { it.isNotBlank() && options.scope == "public-regression" }
+
+        if (options.scope == "private" && case.provider in setOf("snapshot", "snapshot-latest")) {
+            return stagePrivateSnapshot(case, repoRoot, sourceRoot, reportsDir, options.timeoutSeconds)
+        }
+        if (case.provider == "git-branch" && options.scope != "public-regression") {
+            return prepareTrackedGitSource(case, sourceRoot, reportsDir, options.timeoutSeconds)
+        }
 
         if (options.strictRuntime && (gitOverride != null ||
                 (localOverride != null && case.provider !in setOf("snapshot", "prepared-worldedit")))) {
@@ -2946,6 +3027,51 @@ class RealModBenchmarkTest {
             }
             else -> PreparedSource(null, case.provider, Status.FAIL, "Unknown source provider '${case.provider}'")
         }
+    }
+
+    private fun stagePrivateSnapshot(
+        case: BenchmarkCase,
+        repoRoot: Path,
+        sourceRoot: Path,
+        reportsDir: Path,
+        timeoutSeconds: Long
+    ): PreparedSource {
+        val staged = sourceRoot.resolve(case.id)
+        val command = listOf(benchmarkPython(), "-B", repoRoot.resolve("scripts/verify_strict_acceptance.py").toString(),
+            "--stage-source-snapshot", case.location, "--output", staged.toString()) +
+            if (case.provider == "snapshot") listOf("--sha256", case.ref) else emptyList()
+        val log = reportsDir.resolve("${case.id}-source-pin.log")
+        val result = runProcess(command, repoRoot, log, timeoutSeconds)
+        if (result.status != CheckStatus.PASS) {
+            return PreparedSource(null, case.provider, Status.FAIL, "Private snapshot could not be verified: $log")
+        }
+        val sha = Json.parseToJsonElement(log.readText()).jsonObject.getValue("sha256").jsonPrimitive.content
+        return PreparedSource(staged, "snapshot:$sha", null, "OK")
+    }
+
+    private fun prepareTrackedGitSource(
+        case: BenchmarkCase,
+        sourceRoot: Path,
+        reportsDir: Path,
+        timeoutSeconds: Long
+    ): PreparedSource {
+        val branchRef = "refs/heads/${case.ref}"
+        val log = reportsDir.resolve("${case.id}-resolve.log")
+        val result = runProcess(
+            listOf("git", "ls-remote", "--exit-code", "--heads", "--", case.location, branchRef),
+            sourceRoot, log, timeoutSeconds
+        )
+        val commit = log.readText().lineSequence().map { it.trim().split('\t') }
+            .filter { it.size == 2 && it[1] == branchRef && exactGitCommit.matches(it[0]) }
+            .map { it[0] }.singleOrNull()
+        if (result.status != CheckStatus.PASS || commit == null) {
+            return PreparedSource(null, "git:${case.location}#${case.ref}", Status.FAIL,
+                "Tracking branch did not resolve to one exact commit: $log")
+        }
+        val prepared = prepareGitSource(case, case.location, commit, sourceRoot, reportsDir, timeoutSeconds)
+        return if (prepared.path == null) prepared else prepared.copy(
+            sourceLabel = "git:${case.location}#${case.ref}@$commit"
+        )
     }
 
     private fun benchmarkPython(): String = if (isWindows()) "python" else "python3"
@@ -6773,6 +6899,8 @@ class RealModBenchmarkTest {
             appendLine()
             appendLine("| Option | Value |")
             appendLine("|--------|-------|")
+            appendLine("| scope | ${options.scope} |")
+            appendLine("| resolveOnly | ${options.resolveOnly} |")
             appendLine("| strict | ${options.strict} |")
             appendLine("| strictRuntime | ${options.strictRuntime} |")
             appendLine("| handsOff | ${options.handsOff} |")
@@ -6861,6 +6989,8 @@ class RealModBenchmarkTest {
         val payload = linkedMapOf(
             "schema" to "modporter.real-mod-benchmark.telemetry.v1",
             "options" to linkedMapOf(
+                "scope" to options.scope,
+                "resolveOnly" to options.resolveOnly,
                 "strict" to options.strict,
                 "strictRuntime" to options.strictRuntime,
                 "handsOff" to options.handsOff,
@@ -7182,7 +7312,10 @@ class RealModBenchmarkTest {
         val caseIds: List<String>?,
         val timeoutSeconds: Long,
         val progressGraceSeconds: Long,
-        val runId: String? = null
+        val runId: String? = null,
+        val scope: String = "public-regression",
+        val resolveOnly: Boolean = false,
+        val privateOutputRoot: Path? = null
     ) {
         companion object {
             fun fromEnvironment(): BenchmarkOptions {
@@ -7240,7 +7373,9 @@ class RealModBenchmarkTest {
         fun telemetryFileName(): String = reportFileName().removeSuffix(".md") + ".json"
 
         fun outputRootLabel(): String =
-            runId?.let { "build/real-mod-benchmark/runs/$it" } ?: "build/real-mod-benchmark"
+            privateOutputRoot?.toString()
+                ?: runId?.let { "build/real-mod-benchmark/runs/$it" }
+                ?: "build/real-mod-benchmark"
     }
 
     private fun strictBenchmarkOptions(): BenchmarkOptions =
