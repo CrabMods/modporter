@@ -401,6 +401,44 @@ class Forge1182ToForge1192RouteTest {
         }
     }
 
+    @Test
+    fun registryNotificationMustKeepTheOriginalTypedDispatchFilter() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            import net.minecraftforge.event.RegistryEvent;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            class Demo {
+                @SubscribeEvent
+                public static void observe(RegistryEvent.Register<RecipeSerializer<?>> original) {
+                    applySideEffect();
+                }
+            }
+        """.trimIndent()
+        val file = java(workspace, "registry-notification", original)
+        val root = workspace.resolve("registry-notification")
+        assertEquals(1, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("import net.minecraftforge.event.RegistryEvent;", "")
+            .replace("RegistryEvent.Register<RecipeSerializer<?>>", "net.minecraftforge.registries.RegisterEvent")
+            .replace("        applySideEffect();", "        if (original.getRegistryKey() != net.minecraftforge.registries.ForgeRegistries.Keys.RECIPE_SERIALIZERS) return;\n"
+                + "        applySideEffect();"), Files.readString(file))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, negative) in listOf(
+            original.replace("applySideEffect();", "record(original.getRegistry());"),
+            original.replace("net.minecraft.world.item.crafting.RecipeSerializer", "local.RecipeSerializer"),
+            original.replace("public static void", "public static synchronized void"),
+            original.replace("class Demo {", "class Demo { RegistryEvent.MissingMappings<RecipeSerializer<?>> extra;"),
+        ).withIndex()) {
+            val key = "registry-notification-negative-$i"
+            val other = java(workspace, key, negative)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges, key)
+            assertEquals(negative, Files.readString(other), key)
+        }
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)

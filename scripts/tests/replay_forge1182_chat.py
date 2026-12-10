@@ -95,6 +95,15 @@ ARMOR_WITNESSES = (
      "ca5221821f1edf11479bbe1191abffc40966635ee09c5e495f8f303d834db702", ()),
 )
 
+SUBSCRIBER_WITNESSES = (
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/init/ModLoot.java",
+     "bd216e9a7617771fe6a6e9a982f1ef2996d6f7de2df79e33bf188c2015889247", ()),
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/events/mod/CommonSetup.java",
+     "4a6ce90af34bb9dccafa276ee3a5558e93dc9f60cbc0d8402b1295cd19d345c2", ()),
+)
+
 def expected(source, counts):
     root = b"net.minecraft.network.chat."
     target = b"import " + root + b"Component;"
@@ -117,7 +126,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", required=True, type=pathlib.Path,
                         help="folder with one <label>-source/<original relative path> per pinned input")
-    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event", "datagen", "armor"), default="chat")
+    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event", "datagen", "armor", "subscriber"), default="chat")
     parser.add_argument("--java", required=True)
     parser.add_argument("--classpath", required=True, help="ModPorter CLI and its runtime dependencies")
     parser.add_argument("--work-dir", type=pathlib.Path, required=True)
@@ -139,9 +148,11 @@ def main():
         event = args.kind == "event"
         datagen = args.kind == "datagen"
         armor = args.kind == "armor"
+        subscriber = args.kind == "subscriber"
         witnesses = {"chat": WITNESSES, "random": ANIMATION_WITNESSES + PRODUCER_WITNESSES,
                      "missing": MISSING_WITNESSES, "registry": REGISTRY_WITNESSES, "event": EVENT_WITNESSES,
-                     "datagen": DATAGEN_WITNESSES, "armor": ARMOR_WITNESSES}[args.kind]
+                     "datagen": DATAGEN_WITNESSES, "armor": ARMOR_WITNESSES,
+                     "subscriber": SUBSCRIBER_WITNESSES}[args.kind]
         for i, (label, repo, ref, path, sha, rules) in enumerate(witnesses):
             witness = args.sources / f"{label}-source" / path
             before = witness.read_bytes()
@@ -154,7 +165,13 @@ def main():
             shutil.copyfile(witness, data)
             (incoming / "build.gradle").write_text(
                 'dependencies { minecraft "net.minecraftforge:forge:1.18.2-40.1.0" }\n', encoding="utf-8")
-            if armor:
+            if subscriber:
+                expected_bytes = before.replace(b"import net.minecraftforge.event.RegistryEvent;", b"")
+                expected_bytes = expected_bytes.replace(b"RegistryEvent.Register<RecipeSerializer<?>> event) {",
+                    b"net.minecraftforge.registries.RegisterEvent event) {\n"
+                    b"    if (event.getRegistryKey() != net.minecraftforge.registries.ForgeRegistries.Keys.RECIPE_SERIALIZERS) return;")
+                count, label_text = 1, "typed registry dispatch filter=1"
+            elif armor:
                 support_path, support_sha = ARMOR_PARENT
                 support = (args.sources / f"{label}-source" / support_path).read_bytes()
                 if hashlib.sha256(support).hexdigest() != support_sha:

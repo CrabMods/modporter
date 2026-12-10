@@ -50,3 +50,7 @@ including their checksum-pinned superclass. `ExactArmorFallbackProbe.java`
 uses a real target baked model and the new native hook to check the null and
 unchanged-model fallback cases with one evaluation each. Actual custom
 model property copying and client rendering still require a Forge launch.
+
+`--kind subscriber` checks that a former registry-typed notification runs
+its original body only for the identical native 1.19.2 registry key.
+Observers that use the old event object are deliberately not rewritten.

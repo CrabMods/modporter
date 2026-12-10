@@ -1,0 +1,139 @@
+package com.modporter.rules.forge1182to1192
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.Position
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.TypeParameter
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+
+/** Restores the old per-registry dispatch filter for observers that don't use the old event object. */
+internal class ForgeRegistrySubscribers : Pass {
+    override val name = "Forge typed registry notification subscribers"
+    override val order = 17
+    private val old = "net.minecraftforge.event.RegistryEvent"
+    private val next = "net.minecraftforge.registries.RegisterEvent"
+    private val keys = "net.minecraftforge.registries.ForgeRegistries.Keys"
+    private val nativeTypes = mapOf(
+        "RecipeSerializer<?>" to ("net.minecraft.world.item.crafting.RecipeSerializer" to "RECIPE_SERIALIZERS"),
+        "Item" to ("net.minecraft.world.item.Item" to "ITEMS"),
+        "Block" to ("net.minecraft.world.level.block.Block" to "BLOCKS"),
+        "EntityType<?>" to ("net.minecraft.world.entity.EntityType" to "ENTITY_TYPES"),
+        "BlockEntityType<?>" to ("net.minecraft.world.level.block.entity.BlockEntityType" to "BLOCK_ENTITY_TYPES"),
+        "MobEffect" to ("net.minecraft.world.effect.MobEffect" to "MOB_EFFECTS"),
+    )
+    private class Refusal : IllegalArgumentException()
+    private fun requireShape(ok: Boolean) { if (!ok) throw Refusal() }
+    private data class Edit(val start: Int, val end: Int, val value: String)
+
+    override fun analyze(projectDir: Path) = migrate(projectDir, false)
+    override fun apply(projectDir: Path) = migrate(projectDir, true)
+
+    private fun migrate(project: Path, apply: Boolean): PassResult {
+        val parents = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
+        val java = parents.last()
+        if (parents.any(Files::isSymbolicLink))
+            return PassResult(name, emptyList(), skipped = listOf("Java source root is a symbolic link"))
+        if (!Files.isDirectory(java, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+        val changes = mutableListOf<Change>()
+        val skipped = mutableListOf<String>()
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        Files.walk(java).use { files ->
+            for (file in files.sorted().toList()) {
+                if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
+                val text = Files.readString(file)
+                if (old !in text || "RegistryEvent.Register" !in text) continue
+                try {
+                    val (edits, receipts) = plan(text, file, parser)
+                    if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
+                        source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
+                    })
+                    changes.addAll(receipts)
+                } catch (_: Refusal) {
+                    skipped += "${project.relativize(file)}: unchanged unsupported Forge registry callback"
+                }
+            }
+        }
+        return PassResult(name, changes, skipped = skipped)
+    }
+
+    private fun plan(text: String, file: Path, parser: JavaParser): Pair<List<Edit>, List<Change>> {
+        requireShape(!Regex("\\r(?!\\n)").containsMatchIn(text))
+        val parsed = parser.parse(text)
+        requireShape(parsed.isSuccessful)
+        val unit = parsed.result.orElseThrow()
+        val imports = unit.imports.filter { !it.isStatic && !it.isAsterisk }.groupBy { it.name.identifier }
+        val oldImport = imports["RegistryEvent"]?.singleOrNull()?.takeIf { it.nameAsString == old }
+            ?: return emptyList<Edit>() to emptyList()
+        val typeNames = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet() +
+            unit.findAll(TypeParameter::class.java).map { it.nameAsString }
+        fun importsNative(simple: String, qualified: String) =
+            simple !in typeNames && imports[simple]?.singleOrNull()?.nameAsString == qualified
+        requireShape("RegistryEvent" !in typeNames && "net" !in typeNames &&
+            importsNative("SubscribeEvent", "net.minecraftforge.eventbus.api.SubscribeEvent") &&
+            unit.findAll(VariableDeclarator::class.java).none { it.nameAsString == "net" } &&
+            unit.findAll(Parameter::class.java).none { it.nameAsString == "net" })
+
+        fun lineStart(p: Position): Int {
+            var start = 0
+            repeat(p.line - 1) { start = text.indexOf('\n', start) + 1 }
+            return start
+        }
+        fun offset(p: Position) = lineStart(p) + p.column - 1
+        fun edit(node: Node, value: String): Edit {
+            val range = node.range.orElseThrow()
+            val start = offset(range.begin)
+            val end = offset(range.end) + 1
+            val before = text.substring(start, end)
+            requireShape("/*" !in before && "//" !in before)
+            return Edit(start, end, value)
+        }
+        val modifications = mutableListOf(edit(oldImport, ""))
+        val changes = mutableListOf<Change>()
+        for (method in unit.findAll(MethodDeclaration::class.java)) {
+            val param = method.parameters.singleOrNull() ?: continue
+            val type = param.type as? ClassOrInterfaceType ?: continue
+            if (type.nameWithScope != "RegistryEvent.Register") continue
+            val event = param.nameAsString
+            val getRegistryType = type.typeArguments.orElse(null)?.singleOrNull()?.asString() ?: throw Refusal()
+            val (qualified, key) = nativeTypes[getRegistryType] ?: throw Refusal()
+            requireShape(importsNative(qualified.substringAfterLast('.'), qualified))
+            requireShape(method.isPublic && !method.isSynchronized && method.type.isVoidType && !param.isVarArgs &&
+                method.annotations.any { it.nameAsString == "SubscribeEvent" })
+            val body = method.body.orElse(null) ?: throw Refusal()
+            requireShape(body.findAll(NameExpr::class.java).none { it.nameAsString == event })
+            val opening = body.begin.orElseThrow()
+            val at = offset(opening) + 1
+            requireShape(text.getOrNull(at - 1) == '{')
+            val first = body.statements.firstOrNull()?.begin?.orElse(null)
+            val separator = if (first != null && first.line > opening.line) {
+                val lineIndent = text.substring(lineStart(first), offset(first))
+                requireShape(lineIndent.all { it == ' ' || it == '\t' })
+                (if ("\r\n" in text) "\r\n" else "\n") + lineIndent
+            } else " "
+            modifications += edit(type, next)
+            modifications += Edit(at, at, "${separator}if ($event.getRegistryKey() != $keys.$key) return;")
+            changes += Change(file, type.begin.orElseThrow().line, "Keep registry-specific dispatch before the old body",
+                type.asString(), "$next with $key filter", Confidence.MEDIUM, "forge-filtered-registry-subscriber")
+        }
+        if (changes.isEmpty()) return emptyList<Edit>() to emptyList()
+        requireShape(unit.findAll(SimpleName::class.java).filter { it.identifier == "RegistryEvent" }.all { token ->
+            val pos = offset(token.begin.orElseThrow())
+            modifications.any { pos in it.start until it.end }
+        })
+        return modifications to changes
+    }
+}
