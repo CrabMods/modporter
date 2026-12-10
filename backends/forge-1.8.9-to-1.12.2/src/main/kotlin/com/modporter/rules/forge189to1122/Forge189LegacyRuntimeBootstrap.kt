@@ -1,0 +1,79 @@
+package com.modporter.rules.forge189to1122
+
+import com.github.javaparser.Position
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.type.TypeParameter
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
+
+/** Plans native loader dependency + synchronous ABI assertion; never installs a runtime by itself. */
+internal object Forge189LegacyRuntimeBootstrap {
+    private const val modOwner = "net.minecraftforge.fml.common.Mod"
+    private const val eventOwner = "net.minecraftforge.fml.common.event.FMLPreInitializationEvent"
+    private const val runtimeDependency = "required-after:modporter_legacy_runtime_1122@[1.0.0]"
+    private const val runtimeId = "modporter_legacy_runtime_1122"
+    private const val capability = "forge1122-legacy-world-difficulty/1"
+    private const val apiOwner = "com.modporter.runtime.forge1122.legacy.LegacyRuntimeAbi"
+    data class Edit(val offset: Int, val before: String, val after: String)
+
+    fun plan(unit: CompilationUnit, source: String): List<Edit>? {
+        val cls = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (cls.isInterface || unit.imports.any { it.isStatic || it.isAsterisk }) return null
+        val protectedNames = setOf("Mod", "EventHandler", "FMLPreInitializationEvent")
+        if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in protectedNames } ||
+            unit.findAll(TypeParameter::class.java).any { it.nameAsString in protectedNames }) return null
+        val modImport = unit.imports.filter { it.name.identifier == "Mod" }.singleOrNull()
+        if (modImport?.nameAsString != modOwner) return null
+        val ann = cls.annotations.filter { it.nameAsString == "Mod" }.singleOrNull() as? NormalAnnotationExpr
+            ?: return null
+        if (ann.pairs.none { it.nameAsString == "modid" }) return null
+        if (ann.pairs.map { it.nameAsString }.distinct().size != ann.pairs.size) return null
+        if (ann.pairs.any { it.nameAsString == "useMetadata" }) return null
+        val e = cls.methods.filter { matchesPreInit(unit, it) }.singleOrNull() ?: return null
+        val eventBody = e.body.orElse(null) ?: return null
+        val annRange = ann.range.orElse(null) ?: return null
+        val bodyRange = eventBody.range.orElse(null) ?: return null
+        val lineStarts = listOf(0) + Regex("\\r\\n|\\r|\\n").findAll(source).map { it.range.last + 1 }.toList()
+        fun offset(p: Position) = lineStarts.getOrNull(p.line - 1)?.plus(p.column - 1)
+            ?.takeIf { it in source.indices }
+        val annEnd = offset(annRange.end) ?: return null
+        val bodyStart = offset(bodyRange.begin) ?: return null
+        if (source[annEnd] != ')' || source[bodyStart] != '{') return null
+        val old = ann.pairs.singleOrNull { it.nameAsString == "dependencies" }
+        val loader = if (old == null) {
+            Edit(annEnd, "", ", dependencies = \"$runtimeDependency\"")
+        } else {
+            val literal = old.value as? StringLiteralExpr ?: return null
+            val value = literal.asString()
+            if (value.contains(runtimeId)) return null  // Already present or competing dependency, not a rewrite.
+            if (value.any { it == '\n' || it == '\r' }) return null
+            val range = literal.range.orElse(null) ?: return null
+            val tokenEnd = offset(range.end) ?: return null
+            if (source[tokenEnd] != '"') return null
+            Edit(tokenEnd, "", (if (value.isEmpty() || value.endsWith(';')) "" else ";") + runtimeDependency)
+        }
+        if (source.contains("$apiOwner.requireWorldDifficulty")) return null
+        val newline = if (source.contains("\r\n")) "\r\n" else if (source.contains("\r")) "\r" else "\n"
+        val braceIndent = source.substring(lineStarts[bodyRange.begin.line - 1], bodyStart)
+            .takeWhile { it == ' ' || it == '\t' }
+        val check = Edit(bodyStart + 1, "",
+            "$newline$braceIndent\t$apiOwner.requireWorldDifficulty(\"$capability\");$newline$braceIndent")
+        return listOf(loader, check)
+    }
+
+    private fun matchesPreInit(unit: CompilationUnit, method: MethodDeclaration): Boolean {
+        val formal = method.parameters.singleOrNull() ?: return false
+        if (!method.isPublic || method.isStatic || !method.type.isVoidType ||
+            method.typeParameters.isNotEmpty() || method.thrownExceptions.isNotEmpty() ||
+            !method.body.isPresent) return false
+        if (method.annotations.none { it.nameAsString == "Mod.EventHandler" } &&
+            !(method.isAnnotationPresent("EventHandler") &&
+                unit.imports.filter { it.name.identifier == "EventHandler" }.singleOrNull()?.nameAsString == "$modOwner.EventHandler"))
+            return false
+        return Forge189TypedCallbackScope.bindsNativeFormal(unit, method, NameExpr(formal.nameAsString), eventOwner)
+    }
+}

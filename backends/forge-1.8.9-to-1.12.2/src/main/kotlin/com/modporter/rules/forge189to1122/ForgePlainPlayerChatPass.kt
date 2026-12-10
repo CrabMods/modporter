@@ -7,9 +7,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
-import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.body.MethodDeclaration
-import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.BinaryExpr
@@ -146,19 +144,13 @@ internal class ForgePlainPlayerChatPass : Pass {
         if (dispatch.nameAsString != oldMethod || dispatch.typeArguments.isPresent ||
             dispatch.arguments.size != 1 || dispatch.arguments[0] !== component ||
             (dispatch.parentNode.orElse(null) as? ExpressionStmt)?.expression !== dispatch) return null
-        val player = (dispatch.scope.orElse(null) as? NameExpr)?.nameAsString ?: return null
         val method = dispatch.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
         val declaring = dispatch.findAncestor(TypeDeclaration::class.java).orElse(null) as? ClassOrInterfaceDeclaration
             ?: return null
         if (method.parentNode.orElse(null) !== declaring || declaring.parentNode.orElse(null) !== unit ||
             !lexicallyDirect(dispatch, method) || !safeHierarchy(TypeScope(source, declaring), classes, mutableSetOf()))
             return null
-        val formal = method.parameters.singleOrNull { it.nameAsString == player } ?: return null
-        if (formal.type.asString() != "EntityPlayer" || formal.isVarArgs ||
-            method.findAll(VariableDeclarator::class.java).any { it.nameAsString == player } ||
-            method.findAll(Parameter::class.java).count { it.nameAsString == player } != 1) return null
-        val imp = unit.imports.filter { !it.isAsterisk && !it.isStatic && it.name.identifier == "EntityPlayer" }
-        if (imp.size != 1 || imp.single().nameAsString != nativePlayer) return null
+        if (!Forge189TypedCallbackScope.bindsNativeFormal(unit, method, dispatch.scope.orElse(null), nativePlayer)) return null
         return dispatch
     }
 

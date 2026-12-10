@@ -130,10 +130,6 @@ internal class ForgeBlockPosSpawnLocalPass : Pass {
     private fun isNativeProducer(unit: CompilationUnit, method: MethodDeclaration, raw: Node?): Boolean {
         val call = raw as? MethodCallExpr ?: return false
         if (call.typeArguments.isPresent) return false
-        val actor = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: return false
-        val param = method.parameters.singleOrNull { it.nameAsString == actor } ?: return false
-        if (param.isVarArgs || method.findAll(VariableDeclarator::class.java).any { it.nameAsString == actor } ||
-            method.findAll(Parameter::class.java).count { it.nameAsString == actor } != 1) return false
         val simple = when (call.nameAsString) {
             "getBedLocation" -> {
                 if (call.arguments.size != 1 || (call.arguments[0] as? IntegerLiteralExpr)?.value != "0") return false
@@ -146,8 +142,7 @@ internal class ForgeBlockPosSpawnLocalPass : Pass {
             else -> return false
         }
         val expected = if (simple == "World") nativeWorld else nativePlayer
-        val imports = unit.imports.filter { !it.isAsterisk && !it.isStatic && it.name.identifier == simple }
-        return param.type.asString() == simple && imports.size == 1 && imports.single().nameAsString == expected
+        return Forge189TypedCallbackScope.bindsNativeFormal(unit, method, call.scope.orElse(null), expected)
     }
 
     private fun closedAliases(unit: CompilationUnit, method: MethodDeclaration, alias: VariableDeclarator): Boolean {
