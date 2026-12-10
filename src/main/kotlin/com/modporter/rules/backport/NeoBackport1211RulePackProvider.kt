@@ -24,7 +24,9 @@ class NeoBackport1211RulePackProvider : RulePackProvider {
     }
 }
 
-internal class NeoBackport1211RecipePass : ProjectScopedPass {
+internal class NeoBackport1211RecipePass(
+    private val owned: NeoBackportStaticItemFactories.RecipeResultIdentity? = null,
+) : ProjectScopedPass {
     override val name = "NeoForge 1.21.1 proven stock recipe carriers"
     override val order = 20
     override fun finishProject(projectDir: Path) = Unit
@@ -33,7 +35,8 @@ internal class NeoBackport1211RecipePass : ProjectScopedPass {
 
     private fun process(projectDir: Path, write: Boolean): PassResult {
         return try {
-            val plan = NeoBackportRecipeIngredients.plan(projectDir)
+            require(!write || owned == null) { "A stage-owned recipe result proof cannot leave the developer transaction" }
+            val plan = NeoBackportRecipeIngredients.plan(projectDir, owned)
             if (plan.errors().isNotEmpty()) return PassResult(name, emptyList(), plan.errors())
             if (write) {
                 for (edit in plan.edits()) {
@@ -42,7 +45,7 @@ internal class NeoBackport1211RecipePass : ProjectScopedPass {
                 for (edit in plan.edits()) Files.writeString(edit.file(), edit.after())
             }
             PassResult(name, plan.edits().map { edit ->
-                Change(edit.file(), 1, "Use the native 1.21.1 carrier for a proven common stock item",
+                Change(edit.file(), 1, "Use the native 1.21.1 carrier with proven item identities",
                     edit.before(), edit.after(), Confidence.HIGH, "neo2612to1211-recipe-ingredient")
             })
         } catch (e: Exception) {

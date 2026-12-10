@@ -73,9 +73,14 @@ internal object NeoBackportDeveloper {
                 "Developer H1 supports one loader build root; multiple module outputs require an explicit artifact contract"
             }
             val metadata = BackportMetadataPass(route.source, route.target).analyze(stage)
-            val javaSources = NeoBackportH1Java.plan(stage, route.id, BackportIdentifierPass().analyze(stage), metadata)
-            val collected = listOf(BackportNeoBuildPass(changeWrapper = false).analyze(stage), javaSources, metadata) +
-                RulePacks.create(PACK, context, PipelineOptions(offline = true)).map { it.analyze(stage) } +
+            val javaPlan = NeoBackportH1Java.developerPlan(stage, route.id, BackportIdentifierPass().analyze(stage), metadata)
+            val recipes = RulePacks.create(PACK, context, PipelineOptions(offline = true)).map {
+                if (it is NeoBackport1211RecipePass && javaPlan.recipeResultIdentity != null)
+                    NeoBackport1211RecipePass(javaPlan.recipeResultIdentity).analyze(stage)
+                else it.analyze(stage)
+            }
+            val collected = listOf(BackportNeoBuildPass(changeWrapper = false).analyze(stage), javaPlan.java, metadata) +
+                recipes +
                 inspectUnsupportedNativeScopes(stage, context)
             val wrapper = runCatching { NeoBackportWrapperPlan(context.source, context.target).plan(stage) }
             for (pass in collected) {

@@ -243,4 +243,85 @@ class NeoBackportH1JavaTest {
         assertEquals(entryWithRegistry(), Files.readString(entry))
         assertEquals(originalRegistry, Files.readString(registry))
     }
+
+    private fun ownedRecipe(namespace: String = "sample", id: String = "sample:prism",
+                            ingredient: String = "minecraft:diamond"): Path {
+        val f = root.resolve("src/main/resources/data/${namespace}/recipe/ordinary.json")
+        Files.createDirectories(f.parent)
+        Files.writeString(f, """{"type":"minecraft:crafting_shapeless","ingredients":["$ingredient"],"result":{"id":"$id"}}""" + "\n")
+        return f
+    }
+
+    private fun developerPlan() =
+        NeoBackportH1Java.developerPlan(root, route.id, BackportIdentifierPass().analyze(root), metadata())
+
+    $Test fun witnessedResultIsOnlyForTheSamePrivateTransactionAndDoesNotEnableDefaultProvider() {
+        val entry = init(entryWithRegistry())
+        val (registry, originalRegistry) = itemRegistry()
+        val recipe = ownedRecipe()
+        val originalRecipe = Files.readString(recipe)
+        val plan = developerPlan()
+        assertTrue(plan.java.errors.isEmpty(), plan.java.errors.toString())
+        val witness = requireNotNull(plan.recipeResultIdentity)
+        val registryEdit = plan.java.changes.single { it.file == registry }
+
+        witness.checkStage(root)
+        witness.checkPlannedEdit(registry, originalRegistry, registryEdit.after)
+        assertFailsWith<IllegalArgumentException> {
+            witness.checkPlannedEdit(registry, originalRegistry, originalRegistry)
+        }
+        val admitted = NeoBackport1211RecipePass(witness).analyze(root)
+        assertTrue(admitted.errors.isEmpty(), admitted.errors.toString())
+        val carrier = admitted.changes.single()
+        assertEquals(recipe, carrier.file)
+        assertTrue(carrier.after.contains("\"id\": \"sample:prism\""))
+        assertTrue(carrier.after.contains("\"item\": \"minecraft:diamond\""))
+        assertTrue(NeoBackport1211RecipePass(witness).apply(root).errors.single().contains("cannot leave"))
+        assertTrue(NeoBackport1211RecipePass().analyze(root).errors.single().contains("result: sample:prism"))
+        assertTrue(NeoBackport1211RecipePass().apply(root).errors.single().contains("result: sample:prism"))
+
+        val twin = Files.createTempDirectory(root, "other-stage")
+        Files.copy(root.resolve("build.gradle"), twin.resolve("build.gradle"))
+        for (p in listOf(entry, registry, registry.resolveSibling("Prism.java"), recipe,
+                root.resolve("src/main/resources/META-INF/neoforge.mods.toml"))) {
+            val t = twin.resolve(root.relativize(p))
+            Files.createDirectories(t.parent)
+            Files.copy(p, t)
+        }
+        assertTrue(NeoBackport1211RecipePass(witness).analyze(twin).errors.single().contains("another staged project"))
+
+        val classFile = registry.resolveSibling("Prism.java")
+        val originalFactory = Files.readString(classFile)
+        Files.writeString(classFile, originalFactory + "// byte drift\n")
+        assertTrue(NeoBackport1211RecipePass(witness).analyze(root).errors.single().contains("Java input changed"))
+        Files.writeString(classFile, originalFactory)
+        val other = registry.resolveSibling("Other.java")
+        Files.writeString(other, "package example; class Other {}\n")
+        assertTrue(NeoBackport1211RecipePass(witness).analyze(root).errors.single().contains("source set changed"))
+        Files.delete(other)
+        assertEquals(originalRegistry, Files.readString(registry))
+        assertEquals(originalRecipe, Files.readString(recipe))
+    }
+
+    $Test fun resultEvidenceRejectsDifferentNamespaceUnownedOutputsAndEveryProjectIngredientOrTag() {
+        init(entryWithRegistry())
+        itemRegistry()
+        val witness = requireNotNull(developerPlan().recipeResultIdentity)
+        val invalid = listOf(
+            Triple("elsewhere", "sample:prism", "minecraft:diamond") to "result: sample:prism",
+            Triple("sample", "elsewhere:prism", "minecraft:diamond") to "result: elsewhere:prism",
+            Triple("sample", "sample:unregistered", "minecraft:diamond") to "result: sample:unregistered",
+            Triple("sample", "sample:prism", "sample:prism") to "ingredient: sample:prism",
+            Triple("sample", "sample:prism", "#sample:prism") to "tag membership evidence: #sample:prism",
+        )
+        for ((input, message) in invalid) {
+            val f = ownedRecipe(input.first, input.second, input.third)
+            val original = Files.readString(f)
+            val held = NeoBackport1211RecipePass(witness).analyze(root)
+            assertTrue(held.changes.isEmpty())
+            assertTrue(held.errors.single().contains(message), held.errors.toString())
+            assertEquals(original, Files.readString(f))
+            Files.delete(f)
+        }
+    }
 }

@@ -163,7 +163,56 @@ final class NeoBackportStaticItemFactories {
     }
 
 
-    record Outcome(String file, String before, String after, List<String> admitted, List<String> held) {}
+    /** Nonportable witness, minted only after matching declarations on both sides within one CLI stage. */
+    static final class RecipeResultIdentity {
+        private final java.nio.file.Path stage;
+        private final String namespace, file, preimage, projected;
+        private final Map<String,String> declaredSources;
+        private final Set<String> results;
+
+        private RecipeResultIdentity(java.nio.file.Path stage, String namespace, String file, String preimage,
+                                     String projected, Set<String> results, Map<String,String> declaredSources) {
+            this.stage = stage;
+            this.namespace = namespace;
+            this.file = file;
+            this.preimage = preimage;
+            this.projected = projected;
+            this.results = Set.copyOf(results);
+            this.declaredSources = Map.copyOf(declaredSources);
+        }
+
+        void checkStage(java.nio.file.Path expected) throws java.io.IOException {
+            check(stage.equals(expected), "item recipe proof belongs to another staged project");
+            check(originalSource(expected, file).equals(preimage), "staged item recipe proof input changed");
+            var javaRoot = expected.resolve("src/main/java");
+            check(java.nio.file.Files.isDirectory(javaRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                "declared Java root changed after recipe result proof");
+            try (var paths = java.nio.file.Files.walk(javaRoot)) {
+                var tree = paths.limit(4097).toList();
+                check(tree.size() <= 4096 && tree.stream().noneMatch(java.nio.file.Files::isSymbolicLink),
+                    "unbounded or linked Java tree after recipe result proof");
+                var actual = tree.stream().filter(p -> java.nio.file.Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    && p.getFileName().toString().endsWith(".java"))
+                    .map(p -> expected.relativize(p).toString().replace('\\','/')).sorted().toList();
+                check(actual.equals(declaredSources.keySet().stream().sorted().toList()), "source set changed after recipe result proof");
+            }
+            for (var declared : declaredSources.entrySet())
+                check(sourceDigest(originalSource(expected, declared.getKey())).equals(declared.getValue()),
+                    "declared Java input changed after recipe result proof");
+        }
+
+        void checkPlannedEdit(java.nio.file.Path path, String before, String after) {
+            check(stage.resolve(file).equals(path) && preimage.equals(before) && projected.equals(after),
+                "staged item recipe proof is not the exact proposed Java edit");
+        }
+
+        boolean permitsResult(String recipeNamespace, String item) {
+            return namespace.equals(recipeNamespace) && results.contains(item);
+        }
+    }
+
+    record Outcome(String file, String before, String after, List<String> admitted, List<String> held,
+                   RecipeResultIdentity resultIdentity) {}
 
     /** A same-input preview; eligibility of recipes, visuals and target JAR is independently required. */
     static boolean mayHaveFactories(String source) {
@@ -171,6 +220,11 @@ final class NeoBackportStaticItemFactories {
     }
 
     static Outcome project(Map<String,String> tree, String route, String ownerModId) {
+        return project(tree, route, ownerModId, null, null);
+    }
+
+    static Outcome project(Map<String,String> tree, String route, String ownerModId,
+                           java.nio.file.Path stage, Map<String,String> rawTree) {
         check("neoforge-26.1.2-to-neoforge-1.21.1".equals(route), "wrong item factory route");
         var parser = new JavaParser(new ParserConfiguration().setTabSize(1).setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21));
         var units = new TreeMap<String, CompilationUnit>();
@@ -265,7 +319,53 @@ final class NeoBackportStaticItemFactories {
             previous=e.a;
         }
         check(parser.parse(out.toString()).isSuccessful(),"target factory source fails grammar");
-        return new Outcome(target,before,out.toString(),List.copyOf(keep),List.copyOf(hold));
+        RecipeResultIdentity resultIdentity = null;
+        // A partial factory plan still gives diagnostics, never recipe authorization.
+        if (stage != null && !keep.isEmpty() && hold.isEmpty()) {
+            check(!ownerModId.equals("minecraft"), "project namespace cannot admit native item results");
+            var afterTree = new TreeMap<>(tree);
+            afterTree.put(target, out.toString());
+            var targetBinding = inspect(afterTree, entries.get(0), target, false);
+            check(bound.declaringMod().equals(targetBinding.declaringMod()) &&
+                bound.bootstrapOwner().equals(targetBinding.bootstrapOwner()) &&
+                bound.declarationOwner().equals(targetBinding.declarationOwner()) &&
+                bound.registerField().equals(targetBinding.registerField()) && bound.busLine()==targetBinding.busLine() &&
+                bound.items().stream().map(NeoBackportStaticItemFactories::withoutDiagnosticLine).toList()
+                    .equals(targetBinding.items().stream().map(NeoBackportStaticItemFactories::withoutDiagnosticLine).toList()),
+                "target ITEM key, class, owner, bus or declaration changed");
+            check(new LinkedHashSet<>(keep).equals(bound.items().stream().map(ItemBinding::itemId)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new))),
+                "target ITEM declarations do not exactly match the admitted factories");
+            check(rawTree != null && rawTree.keySet().equals(tree.keySet()),
+                "staged project source inputs differ from the ownership plan");
+            var sourceDigests = new TreeMap<String,String>();
+            rawTree.forEach((path, source) -> sourceDigests.put(path, sourceDigest(source)));
+            resultIdentity = new RecipeResultIdentity(stage, ownerModId, target, rawTree.get(target),
+                out.toString(), new LinkedHashSet<>(keep), sourceDigests);
+        }
+        return new Outcome(target,before,out.toString(),List.copyOf(keep),List.copyOf(hold),resultIdentity);
+    }
+
+    private static ItemBinding withoutDiagnosticLine(ItemBinding x) {
+        return new ItemBinding(x.itemId(), x.holderField(), x.concreteFactory(), x.propertiesOwner(),
+            x.propertiesFactory(), x.nonPropertiesArguments(), 0);
+    }
+
+    private static String originalSource(java.nio.file.Path stage, String relative) throws java.io.IOException {
+        var path = stage.resolve(relative);
+        check(java.nio.file.Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+            java.nio.file.Files.size(path) <= 1_048_576L,
+            "project recipe identity requires the staged Java preimage");
+        return java.nio.file.Files.readString(path);
+    }
+
+    private static String sourceDigest(String source) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(source.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 
     private record Rewrite(int a, int b, String text) {}

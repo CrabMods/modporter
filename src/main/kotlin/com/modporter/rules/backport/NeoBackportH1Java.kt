@@ -16,7 +16,15 @@ internal object NeoBackportH1Java {
     private const val MAX_FILES = 4096
     private const val MAX_FILE = 1_048_576L
 
-    fun plan(root: Path, route: String, identifier: PassResult, metadata: PassResult): PassResult {
+    internal data class DeveloperPlan(
+        val java: PassResult,
+        val recipeResultIdentity: NeoBackportStaticItemFactories.RecipeResultIdentity? = null,
+    )
+
+    fun plan(root: Path, route: String, identifier: PassResult, metadata: PassResult): PassResult =
+        developerPlan(root, route, identifier, metadata).java
+
+    fun developerPlan(root: Path, route: String, identifier: PassResult, metadata: PassResult): DeveloperPlan {
         require(route == ROUTE) { "Java H1 composition is not applicable to $route" }
         if (identifier.errors.isEmpty() && identifier.skipped.isEmpty()) {
             return planOnInput(root, route, identifier, metadata)
@@ -26,16 +34,16 @@ internal object NeoBackportH1Java {
         val rawInput = PassResult(identifier.passName, emptyList())
         val diagnostic = planOnInput(root, route, rawInput, metadata)
         fun independent(finding: String) = "Independent FML/item check on unedited source: $finding"
-        return identifier.copy(
-            errors = identifier.errors + diagnostic.errors.map(::independent),
-            skipped = identifier.skipped + diagnostic.skipped.map(::independent)
-        )
+        return DeveloperPlan(identifier.copy(
+            errors = identifier.errors + diagnostic.java.errors.map(::independent),
+            skipped = identifier.skipped + diagnostic.java.skipped.map(::independent)
+        ))
     }
 
-    private fun planOnInput(root: Path, route: String, identifier: PassResult, metadata: PassResult): PassResult {
-        fun report(message: String) = PassResult(OWNER, emptyList(), errors = listOf(message))
+    private fun planOnInput(root: Path, route: String, identifier: PassResult, metadata: PassResult): DeveloperPlan {
+        fun report(message: String) = DeveloperPlan(PassResult(OWNER, emptyList(), errors = listOf(message)))
         val javaRoot = root.resolve("src/main/java")
-        if (!Files.exists(javaRoot, NOFOLLOW_LINKS)) return identifier
+        if (!Files.exists(javaRoot, NOFOLLOW_LINKS)) return DeveloperPlan(identifier)
         if (!Files.isDirectory(javaRoot, NOFOLLOW_LINKS) || Files.isSymbolicLink(root.resolve("src")) ||
             Files.isSymbolicLink(root.resolve("src/main"))) return report("Nonordinary shipping Java source root")
         return try {
@@ -58,7 +66,7 @@ internal object NeoBackportH1Java {
                 }
             }
             val itemCandidates = sources.filterValues { NeoBackportStaticItemFactories.mayHaveFactories(SourceMask.mask(it)) }
-            if (candidates.isEmpty() && itemCandidates.isEmpty()) return identifier
+            if (candidates.isEmpty() && itemCandidates.isEmpty()) return DeveloperPlan(identifier)
             require(metadata.errors.isEmpty() && metadata.skipped.isEmpty() && metadata.notes.size == 1) {
                 "No unique analyzed JavaFML owner"
             }
@@ -91,6 +99,7 @@ internal object NeoBackportH1Java {
                 "The mod entrypoint also has explicit non-FML constructors or method references"
             }
             val errors = mutableListOf<String>()
+            var recipeResultIdentity: NeoBackportStaticItemFactories.RecipeResultIdentity? = null
             for ((path, before) in candidates) {
                 try {
                     val earlier = edits[path]
@@ -113,8 +122,8 @@ internal object NeoBackportH1Java {
             if (itemCandidates.isNotEmpty()) {
                 try {
                     // Each earlier proof consumes the exact bytes we hand to the next. Publish only original -> final.
-                    val postEarlier = sources.mapKeys { (path, _) -> root.relativize(path).invariantSeparatorsPathString }
-                        .mapValues { (rel, original) ->
+                    val rawTree = sources.mapKeys { (path, _) -> root.relativize(path).invariantSeparatorsPathString }
+                    val postEarlier = rawTree.mapValues { (rel, original) ->
                             val previous = edits[root.resolve(rel)]
                             require(previous == null || (previous.before == original && previous.confidence == Confidence.HIGH &&
                                 previous.ruleId in setOf("backport-identifier", "backport-fml-loaded-dist", "backport-identifier+fml-loaded-dist"))) {
@@ -122,7 +131,9 @@ internal object NeoBackportH1Java {
                             }
                             previous?.after ?: original
                         }
-                    val itemPlan = NeoBackportStaticItemFactories.project(postEarlier, route, owner.text)
+                    val itemPlan = NeoBackportStaticItemFactories.project(
+                        postEarlier, route, owner.text, root.takeIf { errors.isEmpty() && !dependencyDeclarations }, rawTree
+                    )
                     val path = root.resolve(itemPlan.file())
                     val original = requireNotNull(sources[path]) { "Item factory is outside the admitted source set" }
                     val previous = edits[path]
@@ -131,6 +142,8 @@ internal object NeoBackportH1Java {
                         val id = (previous?.ruleId?.plus("+") ?: "backport-") + "stock-direct-item-factory"
                         edits[path] = Change(path, 1, "Retain native deferred ITEM keys and ordinary properties", original,
                             itemPlan.after(), Confidence.HIGH, id)
+                        itemPlan.resultIdentity()?.checkPlannedEdit(path, original, itemPlan.after())
+                        recipeResultIdentity = itemPlan.resultIdentity()
                     }
                     if (itemPlan.held().isNotEmpty()) {
                         errors += itemPlan.file() + ": item factories require a separate material or constructor proof: " +
@@ -146,8 +159,11 @@ internal object NeoBackportH1Java {
                 } }) {
                 errors += "External Gradle dependencies require the actual classpath and FML entrypoint ownership before a composed edit advances"
             }
-            PassResult(OWNER, edits.values.sortedBy { root.relativize(it.file).invariantSeparatorsPathString }, errors,
-                notes = identifier.notes)
+            DeveloperPlan(
+                PassResult(OWNER, edits.values.sortedBy { root.relativize(it.file).invariantSeparatorsPathString }, errors,
+                    notes = identifier.notes),
+                recipeResultIdentity.takeIf { errors.isEmpty() }
+            )
         } catch (e: Exception) {
             report(e.message ?: "Cannot establish loaded FML Java ownership")
         }

@@ -39,6 +39,11 @@ final class NeoBackportRecipeIngredients {
     }
 
     static Plan plan(Path module) throws IOException {
+        return plan(module, null);
+    }
+
+    static Plan plan(Path module, NeoBackportStaticItemFactories.RecipeResultIdentity owned) throws IOException {
+        if (owned != null) owned.checkStage(module);
         var edits = new ArrayList<Edit>();
         var errors = new ArrayList<String>();
         var logicalIds = new HashSet<String>();
@@ -74,7 +79,7 @@ final class NeoBackportRecipeIngredients {
                                     require(ID.matcher(recipeId).matches() && logicalIds.add(recipeId), "invalid or duplicate recipe id");
                                     require(Files.size(file) <= MAX_RECIPE_BYTES, "recipe exceeds bounded review size");
                                     String before = Files.readString(file);
-                                    String after = project(before, itemIdentity);
+                                    String after = project(before, itemIdentity, owned, ns.getFileName().toString());
                                     if (!before.equals(after)) edits.add(new Edit(file, before, after));
                                 } catch (IllegalArgumentException | IOException e) {
                                     errors.add(module.relativize(file) + ": " + e.getMessage());
@@ -129,10 +134,12 @@ final class NeoBackportRecipeIngredients {
     }
 
     static String project(String before) throws IOException {
-        return project(before, commonStockItemIds());
+        return project(before, commonStockItemIds(), null, null);
     }
 
-    private static String project(String before, Set<String> itemIdentity) throws IOException {
+    private static String project(String before, Set<String> itemIdentity,
+                                  NeoBackportStaticItemFactories.RecipeResultIdentity owned,
+                                  String recipeNamespace) throws IOException {
         JsonObject recipe = readObject(before, "recipe", true);
         String type = text(recipe.get("type"), "serializer id");
         boolean cooking = COOKING.contains(type);
@@ -152,7 +159,9 @@ final class NeoBackportRecipeIngredients {
         require(Set.of("id","count").containsAll(result.keySet()), "result components need their own compatibility proof");
         String resultId = text(result.get("id"), "result id");
         require(ID.matcher(resultId).matches(), "non-namespaced result");
-        requireItemIdentity(resultId, itemIdentity, "result");
+        // A candidate-local receipt admits only same-owner results, not recipe ingredients or tags.
+        if (owned == null || !owned.permitsResult(recipeNamespace, resultId))
+            requireItemIdentity(resultId, itemIdentity, "result");
         // Equality of registry identity does not establish the same stack capacity.
         // Preserve omitted or explicit single counts; no truncation or defaulting.
         if (result.has("count"))
