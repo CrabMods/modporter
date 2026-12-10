@@ -183,7 +183,10 @@
         val caseIds: List<String>?,
         val timeoutSeconds: Long,
         val progressGraceSeconds: Long,
-        val runId: String? = null
+        val runId: String? = null,
+        val scope: String = "public-regression",
+        val resolveOnly: Boolean = false,
+        val privateOutputRoot: Path? = null
     ) {
         companion object {
             fun fromEnvironment(): BenchmarkOptions {
@@ -241,7 +244,9 @@
         fun telemetryFileName(): String = reportFileName().removeSuffix(".md") + ".json"
 
         fun outputRootLabel(): String =
-            runId?.let { "build/real-mod-benchmark/runs/$it" } ?: "build/real-mod-benchmark"
+            privateOutputRoot?.toString()
+                ?: runId?.let { "build/real-mod-benchmark/runs/$it" }
+                ?: "build/real-mod-benchmark"
     }
 
     private fun strictBenchmarkOptions(): BenchmarkOptions =

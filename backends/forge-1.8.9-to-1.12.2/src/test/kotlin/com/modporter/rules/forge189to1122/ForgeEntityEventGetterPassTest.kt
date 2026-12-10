@@ -1,0 +1,105 @@
+package com.modporter.rules.forge189to1122
+
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class ForgeEntityEventGetterPassTest {
+    @TempDir lateinit var temp: Path
+    private val pass = ForgeEntityEventGetterPass()
+
+    @Test
+    fun `exact typed living subscriber sees original entity and live drops list`() {
+        val pre = handler("forest.growth", "LivingDropsEvent", "net.minecraftforge.event.entity.living.LivingDropsEvent",
+            "Object a = evt.entity; Object b = evt.entityLiving; evt.drops.clear();\n" +
+                "// evt.entity or evt.drops\nString literal = \"evt.entity\";")
+            .replace("\n", "\r\n")
+        val file = put(temp, "Handlers.java", pre)
+        assertEquals(3, pass.analyze(temp).changeCount)
+        assertEquals(pre, Files.readString(file))
+        assertEquals(3, pass.apply(temp).changeCount)
+        val expected = pre.replace("evt.entity;", "evt.getEntity();")
+            .replace("evt.entityLiving;", "evt.getEntityLiving();")
+            .replace("evt.drops.clear();", "evt.getDrops().clear();")
+        assertEquals(expected, Files.readString(file))
+        assertEquals(0, pass.apply(temp).changeCount)
+    }
+
+    @Test
+    fun `nested event type and FQN annotation use exact inherited and own getters`() {
+        val pre = handler("ritual.state", "PlayerEvent.Clone", "net.minecraftforge.event.entity.player.PlayerEvent",
+            "Object old = evt.original; Object now = evt.entityPlayer;",
+            annotation = "@net.minecraftforge.fml.common.eventhandler.SubscribeEvent")
+        val file = put(temp, "Handlers.java", pre)
+        assertEquals(2, pass.apply(temp).changeCount)
+        assertEquals(pre.replace("evt.original", "evt.getOriginal()")
+            .replace("evt.entityPlayer", "evt.getEntityPlayer()"), Files.readString(file))
+    }
+
+    @Test
+    fun `unrelated doubtful or already valid event usages remain byte identical`() {
+        val join = "net.minecraftforge.event.entity.EntityJoinWorldEvent"
+        val cases = listOf(
+            handler("neutral.test", "EntityJoinWorldEvent", "custom.EntityJoinWorldEvent", "Object a = evt.entity;"),
+            handler("neutral.test", "EntityJoinWorldEvent", "net.minecraftforge.event.entity.*", "Object a = evt.entity;"),
+            handler("neutral.test", "EntityJoinWorldEvent", join, "Object a = evt.entity;", annotation = "@custom.SubscribeEvent"),
+            handler("neutral.test", "PlayerTickEvent", "net.minecraftforge.fml.common.gameevent.TickEvent.PlayerTickEvent", "Object p = evt.player;"),
+            handler("neutral.test", "EntityJoinWorldEvent", join, "evt.entity = null;"),
+            handler("neutral.test", "EntityJoinWorldEvent", join, "evt = null; Object x = evt.entity;"),
+            handler("neutral.test", "EntityJoinWorldEvent", join, "Object x = another.entity;"),
+            handler("neutral.test", "EntityJoinWorldEvent", join, "Object x = evt.getEntity();")
+        )
+        cases.forEachIndexed { n, pre ->
+            val folder = temp.resolve("neg$n")
+            val path = put(folder, "Handlers.java", pre)
+            assertEquals(0, pass.apply(folder).changeCount)
+            assertEquals(pre, Files.readString(path))
+        }
+    }
+
+    @Test
+    fun `a declared conflicting Forge owner is rejected`() {
+        val pre = handler("neutral.test", "EntityJoinWorldEvent", "net.minecraftforge.event.entity.EntityJoinWorldEvent",
+            "Object a = evt.entity;")
+        put(temp, "EntityJoinWorldEvent.java",
+            "package net.minecraftforge.event.entity; public class EntityJoinWorldEvent { public Object entity; }")
+        val file = put(temp, "Handlers.java", pre)
+        val result = pass.apply(temp)
+        assertEquals(0, result.changeCount)
+        assertTrue(result.skipped.any { "competing native Forge" in it })
+        assertEquals(pre, Files.readString(file))
+    }
+
+    @Test
+    fun `custom virtual getter is rejected rather than changing field behavior`() {
+        val pre = handler("neutral.test", "EntityJoinWorldEvent", "net.minecraftforge.event.entity.EntityJoinWorldEvent",
+            "Object value = evt.entity;")
+        put(temp, "Derived.java",
+            "package neutral.test; class Derived extends net.minecraftforge.event.entity.EntityJoinWorldEvent { public net.minecraft.entity.Entity getEntity() { return null; } }")
+        val file = put(temp, "Handlers.java", pre)
+        val result = pass.apply(temp)
+        assertEquals(0, result.changeCount)
+        assertTrue(result.skipped.any { "getEntity" in it })
+        assertEquals(pre, Files.readString(file))
+    }
+
+    private fun put(dir: Path, name: String, body: String): Path {
+        Files.createDirectories(dir)
+        return Files.writeString(dir.resolve(name), body)
+    }
+
+    private fun handler(pkg: String, type: String, event: String, body: String,
+                        annotation: String = "@SubscribeEvent") = """
+        package $pkg;
+        import $event;
+        import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+        class Handlers {
+            $annotation void hook($type evt) {
+                $body
+            }
+        }
+    """.trimIndent()
+}
