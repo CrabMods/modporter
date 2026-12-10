@@ -951,6 +951,8 @@
             appendLine()
             appendLine("| Option | Value |")
             appendLine("|--------|-------|")
+            appendLine("| scope | ${options.scope} |")
+            appendLine("| resolveOnly | ${options.resolveOnly} |")
             appendLine("| strict | ${options.strict} |")
             appendLine("| strictRuntime | ${options.strictRuntime} |")
             appendLine("| handsOff | ${options.handsOff} |")
@@ -1039,6 +1041,8 @@
         val payload = linkedMapOf(
             "schema" to "modporter.real-mod-benchmark.telemetry.v1",
             "options" to linkedMapOf(
+                "scope" to options.scope,
+                "resolveOnly" to options.resolveOnly,
                 "strict" to options.strict,
                 "strictRuntime" to options.strictRuntime,
                 "handsOff" to options.handsOff,
