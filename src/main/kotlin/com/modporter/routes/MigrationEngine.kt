@@ -25,8 +25,8 @@ object MigrationEngine {
     }
 
     /** Validate just the declared profile before CLI copies a project; pack validates the remaining manifest. */
-    fun requireRouteRuleInputs(context: MigrationContext, marker: Path?) {
-        if (marker == null) return
+    fun requireRouteRuleInputs(context: MigrationContext, marker: Path?): String? {
+        if (marker == null) return null
         require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
         val profiles = RulePacks.routeRuleInputProfiles(context.route.rulePacks)
         require(profiles.isNotEmpty()) { "--route-rule-inputs is not supported by route ${context.route.id}" }
@@ -44,6 +44,7 @@ object MigrationEngine {
         require(profile in profiles) {
             "Unsupported route-rule input profile; choose one of: ${profiles.sorted().joinToString()}"
         }
+        return profile
     }
 
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
@@ -51,9 +52,10 @@ object MigrationEngine {
         require(context.route.status == RouteStatus.AVAILABLE ||
             (context.allowExperimental && context.route.status == RouteStatus.EXPERIMENTAL))
         require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
-        requireRouteRuleInputs(context, options.routeRuleInputs)
+        val activeProfile = requireRouteRuleInputs(context, options.routeRuleInputs)
+        val validatedOptions = options.copy(validatedRouteRuleInputProfile = activeProfile)
         options.portCandidates.verifyFor(context.target.coordinate)
-        val passes = context.route.rulePacks.flatMap { RulePacks.create(it, context, options) }
+        val passes = context.route.rulePacks.flatMap { RulePacks.create(it, context, validatedOptions) }
         return Pipeline(passes, confidence, dryRun, "${context.source.platform} → ${context.target.platform}", context).run(project)
     }
 }

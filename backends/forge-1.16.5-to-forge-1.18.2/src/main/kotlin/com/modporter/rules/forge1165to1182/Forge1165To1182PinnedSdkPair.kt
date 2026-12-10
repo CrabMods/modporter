@@ -70,6 +70,37 @@ internal class Forge1165To1182PinnedSdkPair private constructor(
         }
     }
 
+    /** Target-only dependency authority for the unchanged native registration/material slice. */
+    internal class MaterialTarget private constructor(private val files: List<Path>) {
+        fun solvers(): Array<JarTypeSolver> {
+            revalidate()
+            return files.map(::JarTypeSolver).toTypedArray()
+        }
+
+        fun revalidate() {
+            files.zip(pins).forEach { (file, pin) -> verify(file, pin) }
+        }
+
+        companion object {
+            private val pins = listOf(target,
+                ProducerPin("TConstruct-1.18.2-3.7.2.167.jar", 17490018,
+                    "f3ee9421fc214dcfd863b304fd09e9ad09b21e12f75a80b2133063972e23e6bd"),
+                ProducerPin("Mantle-1.18.2-1.9.54.jar", 1017823,
+                    "6d3845b4a835c19552ea7052ea26570c8c92d70b29451c35978b2f48cca156e2"),
+                ProducerPin("javafmllanguage-1.18.2-40.3.0.jar", 16292,
+                    "f159657015dcd6512f68d2e589ba81aa94288a0a63c2fe5be7baa443ce9ffac3"),
+                ProducerPin("eventbus-5.0.3.jar", 42838,
+                    "81f34dea30f014aa45ec172370ae712476a6aa7b887428d9a85f9e2bd8eda2f9"),
+                ProducerPin("fmlloader-1.18.2-40.3.0.jar", 258241,
+                    "6fdcfaaf5748eec738a4a374ee773389d90f9f61cbbb4b542cdc000420eb41d9")
+            )
+            fun open(paths: List<Path>): MaterialTarget {
+                require(paths.size == pins.size) { "Expected one path per pinned target material API artifact" }
+                return MaterialTarget(paths.toList()).also { it.revalidate() }
+            }
+        }
+    }
+
     private data class ProducerPin(val file: String, val size: Long, val sha256: String)
 
     companion object {

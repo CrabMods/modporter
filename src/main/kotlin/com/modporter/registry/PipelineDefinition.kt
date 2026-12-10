@@ -16,7 +16,8 @@ data class PipelineOptions(
     val toolCreditUrl: String = "https://github.com/CrabMods/modporter",
     val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY,
     val namedApiInputs: Path? = null,
-    val routeRuleInputs: Path? = null
+    val routeRuleInputs: Path? = null,
+    val validatedRouteRuleInputProfile: String? = null
 )
 
 /**
