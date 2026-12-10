@@ -7,8 +7,10 @@ import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
+import com.modporter.rules.HistoricalBiomeEventSourceRulePackProvider
 import com.modporter.rules.NativeBiomeProjectRulePackProvider
 import com.modporter.rules.RulePacks
+import com.modporter.rules.forge1182to1192.TypedBiomeEventFamilyProof
 import java.nio.file.Path
 
 /** Executes registered semantic rules; planning alone never changes a project. */
@@ -49,6 +51,33 @@ object MigrationEngine {
         }.filterIsInstance<NativeBiomeProjectRulePackProvider>()
         require(capable.size == 1) { "Expected exactly one bundled native-biome acceptance provider" }
         return capable.single().prepareNativeBiomeProject(context, approval)
+    }
+
+
+    /** Source-only review; no ordinary port/analyze call reaches it, and it never authors edits on disk. */
+    /**
+     * Read-only source planning. A complete old ABI manifest independently admitted by the
+     * operator may name the historical stock SRG lane or the reviewed named-derivation lane.
+     * This is not a target-runtime registration or a grant to apply the returned edits.
+     */
+    fun previewHistoricalBiomeEventSources(
+        context: MigrationContext,
+        sourceRoot: Path,
+        originalArtifactManifest: Path,
+        operatorManifestSha256: String
+    ): TypedBiomeEventFamilyProof.Family {
+        require(context.allowExperimental) { "Historical biome event source review requires explicit opt-in" }
+        require(context.route.status == RouteStatus.AVAILABLE || context.route.status == RouteStatus.EXPERIMENTAL)
+        require(MigrationRoutes.get(context.route.id) == context.route) { "Only a registered route may review original source" }
+        val providers = context.route.rulePacks.map { id ->
+            val descriptor = RulePacks.descriptor(id)
+            require(descriptor.from == context.source.platform && descriptor.to == context.target.platform)
+            RulePacks.bundledProvider(id)
+        }.filterIsInstance<HistoricalBiomeEventSourceRulePackProvider>()
+        require(providers.size == 1) { "Expected exactly one historical biome event source-review provider" }
+        return providers.single().previewHistoricalBiomeEventSources(
+            context, sourceRoot, originalArtifactManifest, operatorManifestSha256
+        )
     }
 
 }

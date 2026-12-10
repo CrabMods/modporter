@@ -8,6 +8,7 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
+import com.modporter.rules.HistoricalBiomeEventSourceRulePackProvider
 import com.modporter.rules.NativeBiomeProjectRulePackProvider
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -16,7 +17,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider {
+class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider, HistoricalBiomeEventSourceRulePackProvider {
     override val id = "forge1182-forge1192"
 
     override fun prepareNativeBiomeProject(
@@ -26,6 +27,19 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider 
         require(context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             id in context.route.rulePacks) { "This native biome scope is not authorized for the selected route" }
         return approval.open(context.source.platform, context.target.platform)
+    }
+
+    override fun previewHistoricalBiomeEventSources(
+        context: MigrationContext,
+        sourceRoot: Path,
+        originalArtifactManifest: Path,
+        operatorManifestSha256: String
+    ): TypedBiomeEventFamilyProof.Family {
+        require(context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2"
+            && context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2"
+            && id in context.route.rulePacks) { "Historical biome review is outside the selected route" }
+        // Named SDK role admission and the real historical Forge subscriber bus are both checked in the typed proof.
+        return TypedBiomeEventFamilyProof.proveApproved(sourceRoot, originalArtifactManifest, operatorManifestSha256)
     }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
