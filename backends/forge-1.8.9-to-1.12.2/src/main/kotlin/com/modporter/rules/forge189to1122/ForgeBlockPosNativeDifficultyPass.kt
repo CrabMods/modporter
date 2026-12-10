@@ -33,7 +33,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
     override fun analyze(projectDir: Path): PassResult = process(projectDir, false)
     override fun apply(projectDir: Path): PassResult = process(projectDir, true)
 
-    private data class Source(val path: Path, val text: String, val unit: CompilationUnit) {
+    private data class Source(val path: Path, val text: String, val unit: CompilationUnit,
+                              val preimage: Forge189SourcePreimage.Snapshot? = null) {
         val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
         val starts = listOf(0) + Regex("\\r\\n|\\r|\\n").findAll(text).map { it.range.last + 1 }.toList()
 
@@ -57,10 +58,11 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
                     Files.isRegularFile(path, NOFOLLOW_LINKS) && path.fileName.toString().endsWith(".java") &&
                         project.relativize(path).none { it.toString() in ignored }
                 }.sorted().forEach { path ->
-                    val text = Files.readString(path)
+                    val preimage = if (profile?.blockRead == true) Forge189SourcePreimage.capture(path) else null
+                    val text = preimage?.text ?: Files.readString(path)
                     val parsed = parser.parse(text)
                     val unit = parsed.result.orElse(null)
-                    if (parsed.isSuccessful && unit != null) sources += Source(path, text, unit)
+                    if (parsed.isSuccessful && unit != null) sources += Source(path, text, unit, preimage)
                     else skipped += "Unparsed Java prevents safe BlockPos difficulty owner resolution: $path"
                 }
             }
@@ -143,6 +145,30 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
                 cohort.getOrPut(source) { mutableListOf() }.add(Edit(offset, change))
             }
         }
+        if (profile?.melee == true) {
+            val melee = ForgeLegacyMeleeTaskClosurePass(true).plan(project)
+            if (melee.result.errors.isNotEmpty() || melee.result.skipped.isNotEmpty()) {
+                return PassResult(name, emptyList(), melee.result.errors, melee.result.skipped)
+            }
+            val sourceByPath = sources.associateBy { it.path }
+            for ((file, offset, change) in melee.edits) {
+                val source = sourceByPath[file]
+                    ?: return PassResult(name, emptyList(), errors = listOf("Untracked authored melee cohort file"))
+                cohort.getOrPut(source) { mutableListOf() }.add(Edit(offset, change))
+            }
+        }
+        if (profile?.blockRead == true) {
+            val blockRead = ForgeLegacyWorldBlockReadClosurePass(true).plan(project)
+            if (blockRead.result.errors.isNotEmpty() || blockRead.result.skipped.isNotEmpty()) {
+                return PassResult(name, emptyList(), blockRead.result.errors, blockRead.result.skipped)
+            }
+            val sourceByPath = sources.associateBy { it.path }
+            for ((file, offset, change) in blockRead.edits) {
+                val source = sourceByPath[file]
+                    ?: return PassResult(name, emptyList(), errors = listOf("Untracked authored block-read cohort file"))
+                cohort.getOrPut(source) { mutableListOf() }.add(Edit(offset, change))
+            }
+        }
         if (cohort.isEmpty()) return PassResult(name, emptyList(), errors, skipped)
         val pin = sharedRuntime ?: return PassResult(name, emptyList(), errors, skipped)
         val selected = profile ?: return PassResult(name, emptyList(), errors =
@@ -200,12 +226,23 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             Files.writeString(gradle, emitted, CREATE_NEW)
             gradleCreated = true
             for ((source, _) in cohort) {
-                writtenSources += source
-                Files.writeString(source.path, outputs.getValue(source.path))
+                if (selected.blockRead) {
+                    Forge189SourcePreimage.replace(requireNotNull(source.preimage), outputs.getValue(source.path))
+                    writtenSources += source
+                } else {
+                    writtenSources += source
+                    Files.writeString(source.path, outputs.getValue(source.path))
+                }
             }
         } catch (failure: Exception) {
             writtenSources.forEach { source ->
-                try { Files.writeString(source.path, source.text) }
+                try {
+                    if (selected.blockRead) {
+                        val current=outputs.getValue(source.path)
+                        val expected=requireNotNull(source.preimage).copy(bytes=current.toByteArray(Charsets.UTF_8),text=current)
+                        Forge189SourcePreimage.replace(expected,source.text)
+                    } else Files.writeString(source.path,source.text)
+                }
                 catch (restore: Exception) { errors += "Could not restore ${source.path}: ${restore.message}" }
             }
             try {

@@ -67,7 +67,17 @@ internal object Forge189LegacyRuntimeBootstrap {
             "} catch (java.lang.NoSuchMethodError modporterMissingRangedAbi) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy ranged task capability is absent\", " +
             "modporterMissingRangedAbi); }"
-        val check = Edit(bodyStart + 1, "", "$newline$braceIndent\t$worldCheck$rangedCheck$newline$braceIndent")
+        val meleeCheck = if (!profile.melee) "" else "$newline$braceIndent\ttry { " +
+            "com.modporter.runtime.forge1122.legacy.LegacyMeleeRuntimeAbi.requireMeleeTask(\"${Forge189LegacyRuntimePin.meleeAbi}\"); " +
+            "} catch (java.lang.LinkageError modporterMeleeLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy melee task capability failed\", " +
+            "modporterMeleeLinkage); }"
+        val blockCheck = if (!profile.blockRead) "" else "$newline$braceIndent\ttry { " +
+            "com.modporter.runtime.forge1122.legacy.LegacyWorldBlockState.requireBlockRead(\"${ForgeLegacyWorldBlockReadClosurePass.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterBlockReadLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy world block read capability failed\", " +
+            "modporterBlockReadLinkage); }"
+        val check = Edit(bodyStart + 1, "", "$newline$braceIndent\t$worldCheck$rangedCheck$meleeCheck$blockCheck$newline$braceIndent")
         return listOf(loader, check)
     }
 

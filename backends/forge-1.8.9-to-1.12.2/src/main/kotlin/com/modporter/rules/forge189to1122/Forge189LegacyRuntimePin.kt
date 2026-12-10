@@ -4,6 +4,7 @@ import com.modporter.dependencies.PinnedPortCandidate
 import com.modporter.dependencies.PortCandidateCatalog
 import com.modporter.platforms.PlatformCoordinate
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.Properties
 import java.util.jar.JarFile
 
@@ -12,6 +13,23 @@ internal object Forge189LegacyRuntimePin {
     const val module = "com.modporter:forge1122-legacy-runtime"
     const val coordinate = "$module:1.0.0"
     const val rangedCoordinate = "$module:1.1.0"
+    const val blockReadCoordinate = "$module:1.3.0"
+    private const val blockReadTrace = "986684c05f507d395e55200ea76db2f8f331a6ddebe323de5c73f8a1c938c81f"
+    private const val frozenV12 = "ce011a94481322ed7da11bef9bb22cfef262827a873ed08649142d57711f50a3"
+    private const val frozenV13 = "44c6022041191a3aa963a0b7d4048ee3aac4493678a7a74f656c46e7489708ee"
+    private val inheritedV12 = mapOf(
+        "LegacyRuntimeAbi.class" to "9f14d907f7f706812203809d5c77e734b34dbb11383e6f205ebeb20a96684cc7",
+        "LegacyWorldDifficulty.class" to "6db29fbc00bdce9ba510b7b295cbebe2dd7cb491f58d09c34711bb34dd5a85b2",
+        "ai/LegacyRangedAttackGoal.class" to "6da0bff6e21d6f6723965410a9ef5141ff2fecc1f0c8fa3c4eaba9556ac09159",
+        "ai/LegacyRangedAttackMob.class" to "93d0bdf68f13527d259072d584f1ebbfda0057c000403b98abc410f42d466f5b",
+        "LegacyMeleeRuntimeAbi.class" to "ebd2e2b0fc1efed9016621d587247c339fee25572de008a5f41043ce49df8967",
+        "ai/LegacyMeleeSwing.class" to "f717a6262c327b77d030a8bbd3a4238fc1c7ecc89419bb5ea90d90d19bf8e5e0",
+        "ai/LegacyMeleeSwing\$1.class" to "96243695da3652c7620afd2362063bbf952205ce06ea410f976b83e7cd5af7ff",
+        "ai/LegacyMeleeAttackGoal.class" to "4539795d90d39e08b0c870f5f7d6f05728d212e459c738e7f413e2966233770d"
+    )
+    const val meleeCoordinate = "$module:1.2.0"
+    const val meleeAbi = "forge1122-legacy-melee-task/1"
+    private const val meleeTraceSha256 = "fc3975d4afc3ec29877524fbef0a1d6019282591dd54ea07296111c438d8d067"
     const val abi = "forge1122-legacy-world-difficulty/1"
     const val rangedAbi = "forge1122-legacy-ranged-task/1"
     private const val rangedTraceSha256 = "ccdaecc7d72ee3b8e5518e8c8b3f0d18ef0e637138544bbf13a24c581098256b"
@@ -20,15 +38,21 @@ internal object Forge189LegacyRuntimePin {
         "nativeWrongCapabilityRejection", "nativeReobfHelperInvocation")
     private val classes = listOf("LegacyRuntimeAbi", "LegacyRuntimeMod", "LegacyWorldDifficulty")
 
-    data class Profile(val version: String, val ranged: Boolean) {
+    data class Profile(val version: String, val ranged: Boolean, val melee: Boolean = false, val blockRead: Boolean = false) {
         val artifactName: String get() = "forge1122-legacy-runtime-$version.jar"
     }
     val difficultyOnly = Profile("1.0.0", false)
     val difficultyAndRanged = Profile("1.1.0", true)
 
+    val difficultyRangedAndMelee = Profile("1.2.0", true, true)
+
+    val difficultyRangedMeleeAndBlockRead = Profile("1.3.0",true,true,true)
+
     fun profileFor(gav: String): Profile? = when (gav) {
         coordinate -> difficultyOnly
         rangedCoordinate -> difficultyAndRanged
+        meleeCoordinate -> difficultyRangedAndMelee
+        blockReadCoordinate -> difficultyRangedMeleeAndBlockRead
         else -> null
     }
 
@@ -41,12 +65,32 @@ internal object Forge189LegacyRuntimePin {
         require(pin.entry.packagePrefixes == listOf(pkg.replace('/', '.'))) {
             "Forge legacy runtime pin has ambiguous source package ownership"
         }
+        // PortCandidateCatalog.find already verified that the actual JAR hashes to the
+        // catalog value. The new profiles additionally bind that value to this audited
+        // artifact, independently of anything supplied in the catalog or receipt.
+        if (profile.melee) {
+            val auditedArtifact = if (profile.blockRead) frozenV13 else frozenV12
+            require(pin.entry.sha256.equals(auditedArtifact, ignoreCase = true)) {
+                "Forge legacy runtime ${profile.version} artifact is not the audited SHA-256 pin"
+            }
+        }
         JarFile(pin.artifact.toFile()).use { jar ->
-            val expectedClasses = if (profile.ranged)
-                classes + listOf("ai/LegacyRangedAttackMob", "ai/LegacyRangedAttackGoal") else classes
+            val expectedClasses = classes +
+                (if (profile.ranged) listOf("ai/LegacyRangedAttackMob", "ai/LegacyRangedAttackGoal") else emptyList()) +
+                (if (profile.melee) listOf("LegacyMeleeRuntimeAbi", "ai/LegacyMeleeAttackGoal", "ai/LegacyMeleeSwing") else emptyList()) +
+                (if (profile.blockRead) listOf("LegacyWorldBlockState", "LegacyWorldBlockState\$1") else emptyList())
             require(jar.manifest?.mainAttributes?.getValue("Maven-Artifact") == pin.entry.coordinate &&
                 expectedClasses.all { jar.getJarEntry(pkg + it + ".class") != null }) {
                 "Forge legacy runtime pin lacks canonical manifest or reobfuscated runtime closure"
+            }
+            if (profile.melee) requireCanonicalArchive(jar, profile)
+            if (profile.blockRead) {
+                require(inheritedV12.all { (classFile,sha) ->
+                    val entry=jar.getJarEntry(pkg+classFile) ?: return@all false
+                    val raw=jar.getInputStream(entry).use { it.readBytes() }
+                    val actual=MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(it.toInt() and 255) }
+                    actual==sha
+                }) { "Forge 1.3.0 runtime cannot reuse earlier receipts for modified inherited classes" }
             }
         }
         val p = Properties()
@@ -64,6 +108,43 @@ internal object Forge189LegacyRuntimePin {
                 "Forge 1.12.2 runtime 1.1.0 shared artifact receipt lacks the verified ranged behavior and exact version conflict gates"
             }
         }
+        if (profile.melee) {
+            val meleeReceipts = listOf("nativeMeleeLifecycleInvocation", "nativeMeleeCompatibleDualLoad",
+                "nativeMeleeIncompatibleVersionRejection", "nativeMeleeWrongTokenRejection", "nativeMeleeUnsupportedDomainRejection")
+            require(p.getProperty("meleeAbi") == meleeAbi && p.getProperty("meleeTraceSha256") == meleeTraceSha256 &&
+                meleeReceipts.all { p.getProperty(it)?.matches(Regex("[a-f0-9]{64}")) == true }) {
+                "Forge 1.12.2 runtime 1.2.0 shared artifact receipt lacks exact melee callback/lifecycle and native rejection evidence"
+            }
+        }
+        if (profile.blockRead) {
+            val keys = listOf("nativeBlockReadLifecycleInvocation","nativeBlockReadCompatibleDualLoad",
+                "nativeBlockReadIncompatibleVersionRejection","nativeBlockReadWrongTokenRejection","nativeBlockReadUnsupportedDomainRejection")
+            require(p.getProperty("blockReadAbi")==ForgeLegacyWorldBlockReadClosurePass.abi &&
+                p.getProperty("blockReadTraceSha256")==blockReadTrace &&
+                p.getProperty("inheritedLegacyRuntimeV12Sha256")==frozenV12 &&
+                keys.all { p.getProperty(it)?.matches(Regex("[a-f0-9]{64}")) == true }) {
+                "Forge 1.12.2 runtime 1.3.0 receipt lacks native boundary, retained class provenance or refusal evidence"
+            }
+        }
         return pin
+    }
+
+    internal fun requireCanonicalArchive(jar: JarFile, profile: Profile) {
+        require(profile == difficultyRangedAndMelee || profile == difficultyRangedMeleeAndBlockRead)
+        val gav = "$module:${profile.version}"
+        val closure = classes + listOf("ai/LegacyRangedAttackMob", "ai/LegacyRangedAttackGoal",
+            "LegacyMeleeRuntimeAbi", "ai/LegacyMeleeAttackGoal", "ai/LegacyMeleeSwing", "ai/LegacyMeleeSwing\$1") +
+            if (profile.blockRead) listOf("LegacyWorldBlockState", "LegacyWorldBlockState\$1") else emptyList()
+        val classEntries = closure.map { "$pkg$it.class" }
+        val expected = (classEntries + "META-INF/MANIFEST.MF").toSet()
+        val observed = jar.entries().asSequence().map { it.name }.toList()
+        require(observed.size == expected.size && observed.toSet() == expected) {
+            "Forge legacy runtime ${profile.version} contains a non-canonical archive entry"
+        }
+        val manifest = "Manifest-Version: 1.0\r\nMaven-Artifact: $gav\r\n\r\n".toByteArray(Charsets.US_ASCII)
+        val actual = jar.getInputStream(jar.getJarEntry("META-INF/MANIFEST.MF")).use { it.readNBytes(manifest.size + 1) }
+        require(actual.contentEquals(manifest)) {
+            "Forge legacy runtime ${profile.version} has a non-canonical manifest or external Class-Path"
+        }
     }
 }
