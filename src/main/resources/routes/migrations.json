@@ -22,5 +22,16 @@
     "validationProfile": "neoforge-26.1.2",
     "status": "EXPERIMENTAL",
     "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
+  },
+  {
+    "id": "forge-1.18.2-to-forge-1.19.2",
+    "from": "forge@1.18.2",
+    "to": "forge@1.19.2",
+    "rulePacks": [
+      "forge1182-forge1192"
+    ],
+    "validationProfile": "forge-1.19.2",
+    "status": "EXPERIMENTAL",
+    "note": "Opt-in translation-only resource metadata support. Full Java, build, data and native gameplay migration are not implemented."
   }
 ]

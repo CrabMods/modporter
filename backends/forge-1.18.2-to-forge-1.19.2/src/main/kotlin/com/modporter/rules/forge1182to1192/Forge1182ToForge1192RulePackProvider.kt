@@ -1,0 +1,90 @@
+package com.modporter.rules.forge1182to1192
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.registry.PipelineOptions
+import com.modporter.routes.MigrationContext
+import com.modporter.rules.RulePackProvider
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+class Forge1182ToForge1192RulePackProvider : RulePackProvider {
+    override val id = "forge1182-forge1192"
+
+    override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
+        listOf(PlainLanguagePackMetadata(
+            requireNotNull(context.source.resourcePackFormat),
+            requireNotNull(context.target.resourcePackFormat)
+        ))
+}
+
+/**
+ * Change just the integer token of a plain, language-only resource pack.
+ * Do not infer support for a project's other source sets, feature payloads,
+ * richer descriptions, filters, data packs, generated resources or side effects.
+ */
+private class PlainLanguagePackMetadata(private val source: Int, private val target: Int) : Pass {
+    override val name = "Forge plain language-pack metadata"
+    override val order = 1
+
+    private val metadataShape = Regex(
+        """\A[ \t\r\n]*\{[ \t\r\n]*"pack"[ \t\r\n]*:[ \t\r\n]*\{[ \t\r\n]*"pack_format"[ \t\r\n]*:[ \t\r\n]*(0|[1-9][0-9]*)[ \t\r\n]*,[ \t\r\n]*"description"[ \t\r\n]*:[ \t\r\n]*"[^"\\\p{Cntrl}]*"[ \t\r\n]*}[ \t\r\n]*}[ \t\r\n]*\z"""
+    )
+    private val languagePath = Regex("""assets/[a-z0-9_.-]+/lang/[a-z0-9_]+\.json""")
+
+    override fun analyze(projectDir: Path) = migrate(projectDir, false)
+    override fun apply(projectDir: Path) = migrate(projectDir, true)
+
+    private fun migrate(project: Path, apply: Boolean): PassResult {
+        val src = project.resolve("src")
+        val main = src.resolve("main")
+        val root = main.resolve("resources")
+        val metadata = root.resolve("pack.mcmeta")
+
+        if (listOf(src, main, root, metadata).any(Files::isSymbolicLink)) {
+            return skipped("A canonical resource path is a symbolic link")
+        }
+        if (!Files.isRegularFile(metadata, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+        if (Files.exists(src.resolve("generated"), NOFOLLOW_LINKS)) {
+            return skipped("Generated source roots are outside this rule")
+        }
+
+        val before = Files.readString(metadata)
+        val token = metadataShape.matchEntire(before)?.groups?.get(1)
+            ?: return skipped("Pack metadata is not in the supported plain form")
+        if (token.value == target.toString()) return PassResult(name, emptyList())
+        if (token.value != source.toString()) return skipped("Unexpected resource pack format")
+        if (!isLanguageOnly(root, metadata)) return skipped("Resource root contains unsupported payload")
+        val after = before.replaceRange(token.range, target.toString())
+        if (apply) Files.writeString(metadata, after)
+        return PassResult(name, listOf(Change(metadata, 1, "Update plain language-pack format",
+            before, after, Confidence.HIGH, "forge-plain-language-pack-format")))
+    }
+
+    private fun isLanguageOnly(root: Path, metadata: Path): Boolean {
+        var found = false
+        Files.walk(root).use { paths ->
+            for (path in paths) {
+                if (path == metadata || Files.isDirectory(path, NOFOLLOW_LINKS)) continue
+                if (!Files.isRegularFile(path, NOFOLLOW_LINKS) ||
+                    !languagePath.matches(root.relativize(path).joinToString("/"))) return false
+                val entries = try {
+                    Json.parseToJsonElement(Files.readString(path)) as? JsonObject ?: return false
+                } catch (_: IllegalArgumentException) {
+                    return false
+                }
+                if (entries.values.any { it !is JsonPrimitive || !it.isString }) return false
+                found = true
+            }
+        }
+        return found
+    }
+
+    private fun skipped(reason: String) = PassResult(name, emptyList(), skipped = listOf(reason))
+}

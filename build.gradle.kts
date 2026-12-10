@@ -191,6 +191,7 @@ kotlin {
     jvmToolchain(17)
     sourceSets.named("main") {
         kotlin.srcDir(forge1201ToNeo1211.dir("src/main/kotlin"))
+        kotlin.srcDir("backends/forge-1.18.2-to-forge-1.19.2/src/main/kotlin")
     }
 }
 

@@ -1,0 +1,3 @@
+# Opt-in generic Linux route checkpoint
+
+The actual CLI handles the exact main-compatible Forge 1.18.2 → 1.19.2 route. The only automatic conversion is `pack_format` 8 to 9 for a verified exclusively-language asset root; it changes precisely one token and uses no mod name/ID/namespace value. Two unrelated namespace examples, nine rejection shapes, opt-in/idempotence and two scoped JUnit cases passed. Existing Forge→NeoForge seven-pass dry-run passed separately. Existing NeoForge→26.1.2 listing checked only. Whole build and native game remain unverified; no Strict. `checkpoints/mystical-world/native-ore-contract.py` is a separate authored benchmark fixture using exact mapped Forge 43.5.0 to test chance/RNG parity only.
