@@ -173,3 +173,22 @@ supplied RNGs, method references, possible reflection strings, escapes and
 Gaussian draws do not qualify. The equal-seed native fixture also checks
 two consecutive floating-point draws and their pitch arithmetic, then
 reads the continuation to detect changes in consumption.
+
+### No-player durability with caller-owned Java entropy
+
+This case retains the original receiver/argument evaluation order, the actual
+mutable Java Random object, and the old stored-tag EnchantmentHelper lookup.
+The new general Forge damage path can use an item's enchantment override;
+calling it merely with a relabeled RNG would change the amount and number of
+draws. The bridge therefore keeps the no-player control shape and delegates
+Unbreaking rolls to the native target operation. Other damage callbacks
+and ambiguous receivers remain unchanged.
+
+`compare_durability_paths.py <old-javap> <target-javap>` checks pinned source
+and target damage and draw control paths, and the changed vs retained tag
+lookup. Compile the generated `LegacyItemDamage.java` with
+`ExactBorrowedDurabilityRandom.java` under `FORGE1192_CP`; run
+`com.modporter.compat.forge1192.ExactBorrowedDurabilityRandom` with
+`-Xverify:all`. This tests actual RandomSource delegation, virtual calls,
+stream continuation, and visible refusal of an unproved reseed. It is not
+an in-game item or save test.

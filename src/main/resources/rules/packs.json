@@ -32,7 +32,7 @@
   },
   {
     "id": "forge1182-forge1192",
-    "revision": 22,
+    "revision": 23,
     "from": "forge@1.18.2",
     "to": "forge@1.19.2"
   },

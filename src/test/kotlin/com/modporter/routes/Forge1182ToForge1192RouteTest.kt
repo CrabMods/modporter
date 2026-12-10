@@ -727,6 +727,64 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun noPlayerDurabilityUsesOneBorrowedStreamAndPreservesArgumentOrder() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import java.util.Random;
+            import net.minecraft.world.item.ItemStack;
+            class Subject {
+                boolean local(Random random) {
+                    ItemStack stack = get();
+                    return stack.hurt(amount(), /* legacy stream */ random, null);
+                }
+                boolean parameter(ItemStack stack, Random random) {
+                    return stack.hurt(7, random, null);
+                }
+                boolean player(ItemStack stack, Random random) {
+                    return stack.hurt(7, random, somebody);
+                }
+            }
+        """.trimIndent()
+        val path = java(workspace, "native-borrowed-durability", original)
+        val project = workspace.resolve("native-borrowed-durability")
+        val helper = project.resolve("src/main/java/com/modporter/compat/forge1192/LegacyItemDamage.java")
+        assertEquals(3, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(path))
+        assertEquals(false, Files.exists(helper))
+        assertEquals(3, MigrationEngine.run(project, context, options).totalChanges)
+        val prefix = "com.modporter.compat.forge1192.LegacyItemDamage.hurt(stack, "
+        assertEquals(original.replace("stack.hurt(amount()", "${prefix}amount()")
+            .replace("stack.hurt(7, random, null)", "${prefix}7, random, null)"), Files.readString(path))
+        val source = Files.readString(helper)
+        assertEquals(true, "return original.nextFloat();" in source)
+        assertEquals(true, "return original.nextInt(bound);" in source)
+        assertEquals(true, "return random == null ? null" in source)
+        assertEquals(true, "EnchantmentHelper.getTagEnchantmentLevel(Enchantments.UNBREAKING, stack)" in source)
+        assertEquals(true, "DigDurabilityEnchantment.shouldIgnoreDurabilityDrop(stack, storedLevel, borrowed)" in source)
+        assertEquals(false, "stack.hurt(" in source)
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        for (input in listOf(
+            original.replace("net.minecraft.world.item.ItemStack", "other.ItemStack"),
+            original.replace("ItemStack stack", "Other stack"),
+            original.replace("return stack.hurt(amount(), /* legacy stream */ random, null);",
+                "return this.stack.hurt(amount(), random, null);")
+                .replace("return stack.hurt(7, random, null);", "return holder.stack.hurt(7, random, null);"),
+            original.replace("Random random, null", "Random random, somebody")
+                .replace("random, null)", "random, somebody)"),
+        )) {
+            Files.writeString(path, input)
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            assertEquals(input, Files.readString(path))
+        }
+        Files.writeString(path, original)
+        Files.writeString(helper, "// original occupied file")
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(original, Files.readString(path))
+        assertEquals("// original occupied file", Files.readString(helper))
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
