@@ -603,6 +603,51 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
+    fun exactNativeLootFormulaRedirectKeepsSelectorAndHandlerAtomic() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            package sample;
+            import java.util.Random;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Redirect;
+            import net.minecraft.world.level.storage.loot.functions.ApplyBonusCount;
+            @Mixin(ApplyBonusCount.class)
+            class Integration {
+                @Redirect(method = "run", at = @At(value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/storage/loot/functions/ApplyBonusCount${'$'}Formula;calculateNewCount(Ljava/util/Random;II)I"))
+                protected int consume(ApplyBonusCount.Formula formula, Random entropy, int count, int level) {
+                    return formula.calculateNewCount(entropy, count, level + 1);
+                }
+            }
+        """.trimIndent()
+        val path = java(workspace, "loot-formula-redirect", original)
+        val project = workspace.resolve("loot-formula-redirect")
+        assertEquals(2, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(path))
+        assertEquals(2, MigrationEngine.run(project, context, options).totalChanges)
+        assertEquals(original.replace("Random entropy", "net.minecraft.util.RandomSource entropy")
+            .replace("Ljava/util/Random;II", "Lnet/minecraft/util/RandomSource;II"), Files.readString(path))
+        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        for (input in listOf(
+            original.replace("import org.spongepowered.asm.mixin.injection.At;", "import custom.At;"),
+            original.replace("@Mixin(ApplyBonusCount.class)", "@Mixin(Custom.class)"),
+            original.replace("method = \"run\"", "method = \"elsewhere\""),
+            original.replace("value = \"INVOKE\"", "value = \"INVOKE_ASSIGN\""),
+            original.replace("target = \"Lnet", "ordinal = 0, target = \"Lnet"),
+            original.replace("entropy, count, level + 1", "new Random(), count, level + 1"),
+            original.replace("return formula.calculateNewCount", "use(entropy); return formula.calculateNewCount"),
+            original.replace("return formula.calculateNewCount",
+                "use(formula.calculateNewCount(new Random(), count, level)); return formula.calculateNewCount"),
+        )) {
+            Files.writeString(path, input)
+            assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+            assertEquals(input, Files.readString(path))
+        }
+    }
+
+    @Test
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)

@@ -139,3 +139,16 @@ Unknown owners, escapes, shadows and unproved draws remain unchanged.
 Java Random across the admitted bounded and coordinate draw sequences. It
 compares equal seed inputs; it does not claim equal engine-generated seeds,
 AI ticks, or complete in-world behavior.
+
+### Native loot formula redirect
+
+The exact native ApplyBonusCount.run INVOKE selector and bound Mixin handler
+parameter migrate atomically. The rule handles only the observed Formula
+invocation and an RNG passed directly to that same formula; it refuses
+selectors with extra injection constraints, custom annotation owners, and
+escaping entropy. `compare_loot_formula_calls.py <old-javap> <target-javap>`
+checks the unique call site, enchantment level slot, draw members and
+normalized body of each actual native formula. The original CLI output can be
+compiled with the matching author access-transformer overlay and normal
+Mixin annotation processor to generate the new refmap. Neither native
+bytecode inspection nor refmap generation proves a live Mixin launch.
