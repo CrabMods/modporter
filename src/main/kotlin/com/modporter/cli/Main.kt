@@ -66,6 +66,10 @@ class PortCommand : CliktCommand(
     private val namedApiInputs by option("--named-api-inputs", help = "Local route-scoped named API JARs and SHA-256 receipts")
         .path(mustExist = true, canBeFile = false)
 
+    private val routeRuleInputs by option("--route-rule-inputs",
+        help = "Explicit manifest for additional opt-in rules supported by the selected route")
+        .path(mustExist = true, canBeDir = false)
+
     private val dryRun by option("--dry-run", help = "Preview changes without modifying files")
         .flag(default = false)
 
@@ -97,6 +101,7 @@ class PortCommand : CliktCommand(
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
+        migrationUsage { MigrationEngine.requireRouteRuleInputs(context, routeRuleInputs) }
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
         val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")
@@ -125,7 +130,8 @@ class PortCommand : CliktCommand(
             resolveDeps = resolveDeps,
             addToolCredit = addToolCredit,
             portCandidates = candidates,
-            namedApiInputs = namedApiInputs
+            namedApiInputs = namedApiInputs,
+            routeRuleInputs = routeRuleInputs
         )
 
         echo("===========================================")
@@ -183,16 +189,21 @@ class AnalyzeCommand : CliktCommand(
     private val namedApiInputs by option("--named-api-inputs", help = "Local route-scoped named API JARs and SHA-256 receipts")
         .path(mustExist = true, canBeFile = false)
 
+    private val routeRuleInputs by option("--route-rule-inputs",
+        help = "Explicit manifest for additional opt-in rules supported by the selected route")
+        .path(mustExist = true, canBeDir = false)
+
     private val report by option("--report", help = "Write report to file")
         .path()
 
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
+        migrationUsage { MigrationEngine.requireRouteRuleInputs(context, routeRuleInputs) }
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         echo("Analyzing mod at: $src (route: ${context.route.id})")
-        val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates, namedApiInputs = namedApiInputs), dryRun = true)
+        val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates, namedApiInputs = namedApiInputs, routeRuleInputs = routeRuleInputs), dryRun = true)
         echo(result.summary())
 
         val reportPath = report

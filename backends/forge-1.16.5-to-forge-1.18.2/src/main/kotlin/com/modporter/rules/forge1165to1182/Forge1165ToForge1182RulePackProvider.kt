@@ -6,7 +6,7 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
-import com.modporter.rules.RulePackProvider
+import com.modporter.rules.ProfiledRulePackProvider
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -14,8 +14,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-class Forge1165ToForge1182RulePackProvider : RulePackProvider {
+class Forge1165ToForge1182RulePackProvider : ProfiledRulePackProvider {
     override val id = "forge1165-forge1182"
+    override val routeRuleInputProfiles = setOf(Forge1165NativeTooltipTextPass.profile)
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
         listOf(
@@ -34,7 +35,7 @@ class Forge1165ToForge1182RulePackProvider : RulePackProvider {
             Forge1165DimensionSkyReadPass(options.namedApiInputs),
             Forge1165WorldLogicalSidePass(options.namedApiInputs),
             Forge1165SkyDarkeningPass(options.namedApiInputs)
-        )
+        ) + listOfNotNull(Forge1165NativeTooltipTextPass.optIn(options.routeRuleInputs))
 }
 
 /**

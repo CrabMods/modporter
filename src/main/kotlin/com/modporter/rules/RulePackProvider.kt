@@ -11,6 +11,11 @@ interface RulePackProvider {
     fun create(context: MigrationContext, options: PipelineOptions): List<Pass>
 }
 
+/** Optional capability for a pack that accepts explicit route-rule input profiles. */
+interface ProfiledRulePackProvider : RulePackProvider {
+    val routeRuleInputProfiles: Set<String>
+}
+
 /** Compatibility for callers that provide their own mappings to a mapping-backed pack. */
 internal interface MappedRulePackProvider : RulePackProvider {
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =

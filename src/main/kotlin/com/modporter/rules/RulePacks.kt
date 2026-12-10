@@ -28,16 +28,29 @@ object RulePacks {
 
     fun descriptor(id: String) = descriptors[id] ?: error("Unknown rule pack: $id")
 
+    /** Capabilities are chosen from the already selected route packs, not a route-ID switch. */
+    fun routeRuleInputProfiles(ids: List<String>): Set<String> {
+        val declared = ids.flatMap { id ->
+            (provider(id) as? ProfiledRulePackProvider)?.routeRuleInputProfiles.orEmpty()
+        }
+        require(declared.size == declared.toSet().size) { "Duplicate route-rule input profile for selected packs" }
+        return declared.toSet()
+    }
+
+    private fun provider(id: String): RulePackProvider {
+        val providers = ServiceLoader.load(RulePackProvider::class.java).filter { it.id == id }.toList()
+        require(providers.size == 1) {
+            "Expected exactly one bundled implementation for rule pack $id; found ${providers.size}"
+        }
+        return providers.single()
+    }
+
     fun create(id: String, context: MigrationContext, options: PipelineOptions, mappings: MappingDatabase? = null): List<Pass> {
         val pack = descriptor(id)
         require(pack.from == context.source.platform && pack.to == context.target.platform) {
             "Rule pack $id applies only to ${pack.from} -> ${pack.to}"
         }
-        val providers = ServiceLoader.load(RulePackProvider::class.java).filter { it.id == id }.toList()
-        require(providers.size == 1) {
-            "Expected exactly one bundled implementation for rule pack $id; found ${providers.size}"
-        }
-        val provider = providers.single()
+        val provider = provider(id)
         return if (mappings != null && provider is MappedRulePackProvider) {
             provider.create(context, options, mappings)
         } else {
