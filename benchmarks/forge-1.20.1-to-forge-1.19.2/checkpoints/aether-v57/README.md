@@ -1,0 +1,3 @@
+# Aether v57 Java source-only benchmark checkpoint
+
+This archive contains only the licensed author Java delta, original LGPLv3 notice and reproducibility inventory. No publisher assets, vendor packages, player data, raw logs or executable JARs. SHA-256 `a4c2de478b0ce2dde879b3601c361f9f61195d4015057a383099f0782fd0cb98`. The guarded recipe reconstructs the exact 887 Java source inputs against original `2f0be3a51bae2f434fbf5b5c0aecc56b50f921b7`. Actual target Forge 43.5.0 v57 compilation failed with 437 diagnostics. This does not implement a per-mod ModPorter rule and is not a candidate or native compatibility pass.
