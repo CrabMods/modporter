@@ -1,0 +1,67 @@
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/builder_guide_0.json
+@@ -0,0 +1,32 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:builder_guide",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:builder_guide",
++  "key": {
++    "e": {
++      "item": "minecraft:ender_pearl"
++    },
++    "g": {
++      "tag": "forge:glass"
++    },
++    "r": {
++      "tag": "forge:dusts/redstone"
++    },
++    "t": {
++      "item": "minecraft:torch"
++    }
++  },
++  "pattern": [
++    "grg",
++    "ete",
++    "grg"
++  ],
++  "result": {
++    "item": "openblocks:builder_guide"
++  },
++  "type": "minecraft:crafting_shaped"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/guide_0.json
+@@ -0,0 +1,29 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:guide",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:guide",
++  "key": {
++    "g": {
++      "tag": "forge:glass"
++    },
++    "r": {
++      "tag": "forge:dusts/redstone"
++    },
++    "t": {
++      "item": "minecraft:torch"
++    }
++  },
++  "pattern": [
++    "grg",
++    "gtg",
++    "grg"
++  ],
++  "result": {
++    "item": "openblocks:guide"
++  },
++  "type": "minecraft:crafting_shaped"
++}
