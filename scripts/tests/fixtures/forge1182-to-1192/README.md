@@ -54,3 +54,9 @@ model property copying and client rendering still require a Forge launch.
 `--kind subscriber` checks that a former registry-typed notification runs
 its original body only for the identical native 1.19.2 registry key.
 Observers that use the old event object are deliberately not rewritten.
+
+`--kind loot` covers only in-place modification of the loot list on the
+native target ABI, retaining the original `List` overload resolution.
+`ExactLootListAbi.java` links the real target hook and checks overload
+selection and object identity; it does not verify an individual modifier's
+codec, registry registration, or gameplay drops.

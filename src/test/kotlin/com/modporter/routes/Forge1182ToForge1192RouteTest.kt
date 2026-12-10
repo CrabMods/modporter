@@ -439,6 +439,51 @@ class Forge1182ToForge1192RouteTest {
         }
     }
 
+    @Test
+    fun nativeLootListKeepsTheSameObjectAndJavaListOverloads() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val original = """
+            import java.util.List;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.storage.loot.LootContext;
+            import net.minecraftforge.common.loot.LootModifier;
+            class Demo extends LootModifier {
+                @Override
+                protected List<ItemStack> doApply(List<ItemStack> existing, LootContext context) {
+                    callOriginalListOverload(existing);
+                    if (condition()) return existing;
+                    existing.add(item());
+                    return existing;
+                }
+            }
+        """.trimIndent()
+        val file = java(workspace, "loot-alias", original)
+        val root = workspace.resolve("loot-alias")
+        assertEquals(1, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(file))
+        assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
+        val native = "it.unimi.dsi.fastutil.objects.ObjectArrayList<ItemStack>"
+        val expected = original
+            .replace("List<ItemStack> doApply(List<ItemStack> existing, LootContext context) {",
+                "$native doApply($native modporterNativeLoot, LootContext context) {\n"
+                    + "        final List<ItemStack> existing = modporterNativeLoot;")
+            .replace("return existing;", "return modporterNativeLoot;")
+        assertEquals(expected, Files.readString(file))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, negative) in listOf(
+            original.replace("return existing;", "return replacement();"),
+            original.replace("existing.add(item());", "existing = replacement();"),
+            original.replace("existing.add(item());", "inspect(existing.getClass());"),
+            original.replace("net.minecraftforge.common.loot.LootModifier", "custom.LootModifier"),
+        ).withIndex()) {
+            val key = "loot-alias-negative-$i"
+            val other = java(workspace, key, negative)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges, key)
+            assertEquals(negative, Files.readString(other), key)
+        }
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)

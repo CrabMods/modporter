@@ -104,6 +104,18 @@ SUBSCRIBER_WITNESSES = (
      "4a6ce90af34bb9dccafa276ee3a5558e93dc9f60cbc0d8402b1295cd19d345c2", ()),
 )
 
+LOOT_WITNESSES = (
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/loot/modifiers/GrassDropModifier.java",
+     "dec4244def3d66232726049b39fcbabda992970b3363657a0abdd69d64b0751a", ()),
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/loot/modifiers/SilkwormEggModifier.java",
+     "3b6a0a1293d93c1368c02f3c009491563359033b7aaf784fa50a785e8aced5a7", ()),
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/loot/modifiers/AddLootTableModifier.java",
+     "dbc7c0bbfc4093a2e254ec5ad94ccb51a30c1a1cf91975731049c7cdc9f6a9d7", ()),
+)
+
 def expected(source, counts):
     root = b"net.minecraft.network.chat."
     target = b"import " + root + b"Component;"
@@ -126,7 +138,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", required=True, type=pathlib.Path,
                         help="folder with one <label>-source/<original relative path> per pinned input")
-    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event", "datagen", "armor", "subscriber"), default="chat")
+    parser.add_argument("--kind", choices=("chat", "random", "missing", "registry", "event", "datagen", "armor", "subscriber", "loot"), default="chat")
     parser.add_argument("--java", required=True)
     parser.add_argument("--classpath", required=True, help="ModPorter CLI and its runtime dependencies")
     parser.add_argument("--work-dir", type=pathlib.Path, required=True)
@@ -149,10 +161,11 @@ def main():
         datagen = args.kind == "datagen"
         armor = args.kind == "armor"
         subscriber = args.kind == "subscriber"
+        loot = args.kind == "loot"
         witnesses = {"chat": WITNESSES, "random": ANIMATION_WITNESSES + PRODUCER_WITNESSES,
                      "missing": MISSING_WITNESSES, "registry": REGISTRY_WITNESSES, "event": EVENT_WITNESSES,
                      "datagen": DATAGEN_WITNESSES, "armor": ARMOR_WITNESSES,
-                     "subscriber": SUBSCRIBER_WITNESSES}[args.kind]
+                     "subscriber": SUBSCRIBER_WITNESSES, "loot": LOOT_WITNESSES}[args.kind]
         for i, (label, repo, ref, path, sha, rules) in enumerate(witnesses):
             witness = args.sources / f"{label}-source" / path
             before = witness.read_bytes()
@@ -165,7 +178,14 @@ def main():
             shutil.copyfile(witness, data)
             (incoming / "build.gradle").write_text(
                 'dependencies { minecraft "net.minecraftforge:forge:1.18.2-40.1.0" }\n', encoding="utf-8")
-            if subscriber:
+            if loot:
+                native = b"it.unimi.dsi.fastutil.objects.ObjectArrayList<ItemStack>"
+                expected_bytes = before.replace(b"List<ItemStack> doApply(List<ItemStack> generatedLoot, LootContext context) {",
+                    native + b" doApply(" + native + b" modporterNativeLoot, LootContext context) {\n"
+                    b"    final List<ItemStack> generatedLoot = modporterNativeLoot;")
+                expected_bytes = expected_bytes.replace(b"return generatedLoot;", b"return modporterNativeLoot;")
+                count, label_text = 1, "native identity and List overloads=1"
+            elif subscriber:
                 expected_bytes = before.replace(b"import net.minecraftforge.event.RegistryEvent;", b"")
                 expected_bytes = expected_bytes.replace(b"RegistryEvent.Register<RecipeSerializer<?>> event) {",
                     b"net.minecraftforge.registries.RegisterEvent event) {\n"
