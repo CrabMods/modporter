@@ -16,6 +16,14 @@ data class ProjectRouteInput(
     val original: Path?,
     val dryRun: Boolean,
     val yarnClassPreflight: Path? = null,
+    val firstBuildHandoff: ProjectBuildHandoff? = null,
+)
+
+/** Optional independent build evidence; validation is the project provider's responsibility. */
+data class ProjectBuildHandoff(
+    val archive: Path,
+    val receipt: Path,
+    val trustedReceiptSha256: String,
 )
 
 object ProjectRouteProviders {

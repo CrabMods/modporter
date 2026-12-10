@@ -15,6 +15,7 @@ import com.modporter.registry.PipelineOptions
 import com.modporter.registry.PipelineRegistry
 import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationEngine
+import com.modporter.routes.ProjectBuildHandoff
 import com.modporter.routes.ProjectRouteInput
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -71,6 +72,17 @@ class PortCommand : CliktCommand(
     private val original by option("--original", help = "Original 1.20.1 tree for replay on the second Fabric hop")
         .path(mustExist = true, canBeFile = false)
 
+    private val requireH1Build by option(
+        "--require-h1-build", help = "Require independently verified first-hop build evidence for Fabric hop two"
+    ).flag()
+    private val firstJar by option("--first-jar", help = "Primary Loom archive from the completed first hop")
+        .path(mustExist = true, canBeDir = false)
+    private val firstBuildReceipt by option("--first-build-receipt", help = "External first-hop build receipt")
+        .path(mustExist = true, canBeDir = false)
+    private val trustedFirstBuildReceiptSha256 by option(
+        "--trusted-first-build-receipt-sha256", help = "First-hop receipt SHA-256 from the trusted builder"
+    )
+
     private val dryRun by option("--dry-run", help = "Preview changes without modifying files")
         .flag(default = false)
 
@@ -106,6 +118,11 @@ class PortCommand : CliktCommand(
         val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val confidence = parseConfidence(minConfidence)
+        val hasBuildHandoff = requireH1Build ||
+            firstJar != null || firstBuildReceipt != null || trustedFirstBuildReceiptSha256 != null
+        if (hasBuildHandoff && context.route.projectProvider != "fabric-source") {
+            throw UsageError("First-hop build evidence is only for the Fabric source provider")
+        }
         if (context.route.projectProvider != null) {
             if (portCatalog != null || addToolCredit || confidence != Confidence.LOW || report != null) {
                 throw UsageError("The Fabric source backend does not support --port-catalog, --add-tool-credit, --min-confidence filtering, or --report; its exact JSON receipt is printed.")
@@ -114,8 +131,22 @@ class PortCommand : CliktCommand(
             if (fabricYarnClassPreflight != null && !dryRun) {
                 throw UsageError("--fabric-yarn-class-preflight is read-only; pass --dry-run")
             }
+            val handoff = if (hasBuildHandoff) {
+                if (!requireH1Build) throw UsageError("First-hop build evidence requires explicit --require-h1-build")
+                if (fabricYarnClassPreflight != null) {
+                    throw UsageError("--require-h1-build cannot be used with --fabric-yarn-class-preflight")
+                }
+                val missing = "Supply --first-jar, --first-build-receipt and --trusted-first-build-receipt-sha256 together"
+                ProjectBuildHandoff(
+                    firstJar ?: throw UsageError(missing),
+                    firstBuildReceipt ?: throw UsageError(missing),
+                    trustedFirstBuildReceiptSha256 ?: throw UsageError(missing),
+                )
+            } else null
             val result = migrationUsage {
-                MigrationEngine.runProject(context, ProjectRouteInput(src, projectDir, lock, original, dryRun, fabricYarnClassPreflight))
+                MigrationEngine.runProject(
+                    context, ProjectRouteInput(src, projectDir, lock, original, dryRun, fabricYarnClassPreflight, handoff)
+                )
             }
             echo(result.trimEnd())
             return

@@ -9,6 +9,12 @@ without the explicit flag is refused. H2 remains unbuilt: it transforms the
 replayed H1 **source**, not the H1 JAR. The JAR is checked for provenance and
 supported structure. Neither command launches a build or runs a game.
 
+The official `modporter port` command uses the same handoff options and
+validator. Select `--from fabric@1.21.1 --to fabric@26.1.2 --experimental`,
+use `--fabric-sdk-lock` in place of `--lock`, and add `--dry-run` to
+validate evidence without writing output. The handoff options cannot be
+used on the first hop, on another backend, or with the Yarn class preflight.
+
 To issue a receipt, run the authentic configured H1 producer's `:remapJar`
 outside this CLI and retain the complete task transcript. Retrieve the binding
 using `handoff-binding --src H1_DIR --original ORIGINAL_DIR --lock LOCK`

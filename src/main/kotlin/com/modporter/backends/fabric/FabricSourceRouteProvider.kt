@@ -19,8 +19,8 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
         require(!Files.isSymbolicLink(input.source)) { "Fabric input must not be a symlink" }
         require(input.dryRun || input.output != null) { "Fabric port needs an output directory" }
         val mapping = input.yarnClassPreflight
-        require(mapping == null || (input.dryRun && input.original == null)) {
-            "Yarn class preflight is only for a first-hop Fabric dry-run"
+        require(mapping == null || (input.dryRun && input.original == null && input.firstBuildHandoff == null)) {
+            "Yarn class preflight is only for a first-hop Fabric dry-run without build evidence"
         }
         val work = try {
             Files.createTempDirectory("modporter-fabric-provider-")
@@ -50,6 +50,14 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
                 "--lock", input.sdkLock.toAbsolutePath().toString())
             mapping?.let { command += listOf("--mapping-input", it.toAbsolutePath().toString()) }
             input.original?.let { command += listOf("--original", it.toAbsolutePath().toString()) }
+            input.firstBuildHandoff?.let {
+                command += listOf(
+                    "--require-h1-build",
+                    "--first-jar", it.archive.toAbsolutePath().toString(),
+                    "--first-build-receipt", it.receipt.toAbsolutePath().toString(),
+                    "--trusted-first-build-receipt-sha256", it.trustedReceiptSha256,
+                )
+            }
             if (!input.dryRun) command += listOf("--out", input.output!!.toAbsolutePath().toString())
             val process = try {
                 ProcessBuilder(command).directory(work.toFile())
