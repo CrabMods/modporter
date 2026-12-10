@@ -595,6 +595,8 @@ def main():
     for key in ("strict", "strictRuntime", "handsOff", "compile", "runServer",
                 "runGameTestServer", "runClient", "runClientWorld", "logClean", "keepWork"):
         require(options[key] is True, f"Required strict option disabled: {key}")
+    require(options.get("runtimeWarningPolicy") == "functional-warnings-block.v1",
+            "Runtime log audit predates the functional warning policy")
     require(options["updateReadme"] is False, "Final run must not update README")
     require(options["requestedCases"] == expected, "Requested case order differs")
     require(options["resolvedCases"] == expected, "Resolved case order differs")
