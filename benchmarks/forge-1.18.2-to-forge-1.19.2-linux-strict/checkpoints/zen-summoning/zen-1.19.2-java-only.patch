@@ -1,0 +1,272 @@
+--- a/src/main/java/ca/teamdman/zensummoning/client/jei/AltarCategory.java
++++ b/src/main/java/ca/teamdman/zensummoning/client/jei/AltarCategory.java
+@@ -7,19 +7,19 @@
+ import com.blamejared.crafttweaker.api.item.IItemStack;
+ import com.mojang.blaze3d.vertex.PoseStack;
+ import mezz.jei.api.constants.VanillaTypes;
+-import mezz.jei.api.gui.IRecipeLayout;
++import mezz.jei.api.gui.builder.IRecipeLayoutBuilder;
++import mezz.jei.api.recipe.IFocusGroup;
++import mezz.jei.api.recipe.RecipeIngredientRole;
++import mezz.jei.api.recipe.RecipeType;
+ import mezz.jei.api.gui.drawable.IDrawable;
+-import mezz.jei.api.gui.ingredient.IGuiItemStackGroup;
+ import mezz.jei.api.gui.ingredient.IRecipeSlotsView;
+ import mezz.jei.api.helpers.IGuiHelper;
+-import mezz.jei.api.ingredients.IIngredients;
+ import mezz.jei.api.recipe.category.IRecipeCategory;
+ import net.minecraft.client.Minecraft;
+ import net.minecraft.client.resources.language.I18n;
+ import net.minecraft.nbt.ListTag;
+ import net.minecraft.nbt.StringTag;
+ import net.minecraft.network.chat.Component;
+-import net.minecraft.network.chat.TranslatableComponent;
+ import net.minecraft.resources.ResourceLocation;
+ import net.minecraft.world.item.ItemStack;
+ import net.minecraft.world.item.SpawnEggItem;
+@@ -39,22 +39,19 @@
+ 
+ 	public AltarCategory(IGuiHelper guiHelper) {
+ 		this.background = guiHelper.createBlankDrawable(WIDTH, HEIGHT);
+-		this.icon = guiHelper.createDrawableIngredient(new ItemStack(Registrar.ALTAR_BLOCK.get()));
++		this.icon = guiHelper.createDrawableIngredient(VanillaTypes.ITEM_STACK, new ItemStack(Registrar.ALTAR_BLOCK.get()));
+ 	}
+ 
+-	@Override
+-	public ResourceLocation getUid() {
+-		return ZenSummoning.JEI_CATEGORY;
+-	}
++	static final RecipeType<SummoningInfo> TYPE = new RecipeType<>(ZenSummoning.JEI_CATEGORY, SummoningInfo.class);
+ 
+ 	@Override
+-	public Class<SummoningInfo> getRecipeClass() {
+-		return SummoningInfo.class;
++	public RecipeType<SummoningInfo> getRecipeType() {
++		return TYPE;
+ 	}
+ 
+ 	@Override
+ 	public Component getTitle() {
+-		return new TranslatableComponent("jei.zensummoning.recipe.altar");
++		return Component.translatable("jei.zensummoning.recipe.altar");
+ 	}
+ 
+ 
+@@ -70,51 +67,38 @@
+ 	}
+ 
+ 	@Override
+-	public void setIngredients(SummoningInfo recipe, IIngredients ingredients) {
+-		List<ItemStack> inputs = Stream.concat(Stream.of(recipe.getCatalyst()),
+-											   recipe.getReagents()
+-													   .stream())
+-				.flatMap(x -> Arrays.stream(x.getIngredient()
+-													.getItems()))
++	public void setRecipe(IRecipeLayoutBuilder builder, SummoningInfo recipe, IFocusGroup focuses) {
++		List<ItemStack> catalysts = Stream.ofNullable(recipe.getCatalyst())
++				.flatMap(x -> Arrays.stream(x.getIngredient().getItems()))
+ 				.map(IItemStack::getInternal)
++				.map(ItemStack::copy)
+ 				.toList();
+-
+-		ListTag lore = new ListTag();
+-		lore.add(StringTag.valueOf(I18n.get("jei.zensummoning.catalyst.lore")));
+-		inputs.get(0)
+-				.getOrCreateTagElement("display")
+-				.put("Lore", lore);
+-
+-		List<ItemStack> outputs = recipe.getMobs()
+-				.stream()
+-				.map(MobInfo::getEntityType)
+-				.map(SpawnEggItem::byId)
+-				.map(ItemStack::new)
+-				.filter(stack -> !stack.isEmpty())
+-				.collect(Collectors.toList());
+-		outputs.add(new ItemStack(Registrar.ALTAR_BLOCK.get()));
+-		ingredients.setInputs(VanillaTypes.ITEM, inputs);
+-		ingredients.setOutputs(VanillaTypes.ITEM, outputs);
+-	}
+-
+-	@Override
+-	public void setRecipe(IRecipeLayout recipeLayout, SummoningInfo summoningInfo, IIngredients ingredients) {
+-		IGuiItemStackGroup guiItemStacks = recipeLayout.getItemStacks();
+-		//		guiItemStacks.init(0, true, WIDTH / 2 - 8, HEIGHT / 2 - 24);
+-		guiItemStacks.init(0, true, WIDTH / 2 - 8, HEIGHT / 2 - 16);
+-		int size = ingredients.getInputs(VanillaTypes.ITEM)
+-				.size();
+-		int          i;
+-		final double dist = 25 + size * 2;
+-		final double cut  = (Math.PI * 2 / (size - 1));
+-		for (i = 0; i < size - 1; i++) {
+-			double x = Math.cos(cut * i) * dist;
+-			double y = Math.sin(cut * i) * dist;
+-			guiItemStacks.init(i + 1, true, WIDTH / 2 - 8 + (int) x, HEIGHT / 2 - 8 + (int) y);
++		List<ItemStack> inputs = Stream.concat(catalysts.stream(), recipe.getReagents().stream()
++				.flatMap(x -> Arrays.stream(x.getIngredient().getItems()))
++				.map(IItemStack::getInternal)
++				.map(ItemStack::copy))
++				.toList();
++		if (!catalysts.isEmpty()) {
++			ListTag lore = new ListTag();
++			lore.add(StringTag.valueOf(Component.Serializer.toJson(Component.translatable("jei.zensummoning.catalyst.lore"))));
++			inputs.get(0).getOrCreateTagElement("display").put("Lore", lore);
+ 		}
+-		guiItemStacks.set(ingredients);
+-		guiItemStacks.init(++i, false, WIDTH / 2 - 8, HEIGHT / 2 - 8);
+-		guiItemStacks.set(i, new ItemStack(Registrar.ALTAR_BLOCK.get()));
++		if (!inputs.isEmpty()) {
++			builder.addInputSlot(WIDTH / 2 - 8, HEIGHT / 2 - 16).addItemStack(inputs.get(0));
++			final double dist = 25 + inputs.size() * 2;
++			final double cut = Math.PI * 2 / (inputs.size() - 1);
++			for (int i = 0; i < inputs.size() - 1; i++) {
++				double x = Math.cos(cut * i) * dist;
++				double y = Math.sin(cut * i) * dist;
++				builder.addInputSlot(WIDTH / 2 - 8 + (int) x, HEIGHT / 2 - 8 + (int) y)
++						.addItemStack(inputs.get(i + 1));
++			}
++		}
++		builder.addOutputSlot(WIDTH / 2 - 8, HEIGHT / 2 - 8).addItemStack(new ItemStack(Registrar.ALTAR_BLOCK.get()));
++		for (MobInfo mob : recipe.getMobs()) {
++			SpawnEggItem egg = SpawnEggItem.byId(mob.getEntityType());
++			if (egg != null) builder.addInvisibleIngredients(RecipeIngredientRole.OUTPUT).addItemStack(new ItemStack(egg));
++		}
+ 	}
+ 
+ 	@Override
+--- a/src/main/java/ca/teamdman/zensummoning/client/jei/JEIPlugin.java
++++ b/src/main/java/ca/teamdman/zensummoning/client/jei/JEIPlugin.java
+@@ -29,11 +29,11 @@
+ 
+ 	@Override
+ 	public void registerRecipeCatalysts(IRecipeCatalystRegistration registration) {
+-		registration.addRecipeCatalyst(new ItemStack(Registrar.ALTAR_BLOCK.get()), ZenSummoning.JEI_CATEGORY);
++		registration.addRecipeCatalyst(new ItemStack(Registrar.ALTAR_BLOCK.get()), AltarCategory.TYPE);
+ 	}
+ 
+ 	@Override
+ 	public void registerRecipes(IRecipeRegistration registration) {
+-		registration.addRecipes(SummoningDirector.getSummonInfos(), ZenSummoning.JEI_CATEGORY);
++		registration.addRecipes(AltarCategory.TYPE, SummoningDirector.getSummonInfos());
+ 	}
+ }
+--- a/src/main/java/ca/teamdman/zensummoning/common/ForgeEventHandlers.java
++++ b/src/main/java/ca/teamdman/zensummoning/common/ForgeEventHandlers.java
+@@ -11,7 +11,7 @@
+ public class ForgeEventHandlers {
+ 	@SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+ 	public static void onBlockRightClicked(PlayerInteractEvent.RightClickBlock event) {
+-		if (event.getWorld()
++		if (event.getLevel()
+ 				 .getBlockState(event.getPos())
+ 				 .getBlock() == Registrar.ALTAR_BLOCK.get()) {
+ 			event.setUseBlock(Event.Result.ALLOW);
+--- a/src/main/java/ca/teamdman/zensummoning/common/Registrar.java
++++ b/src/main/java/ca/teamdman/zensummoning/common/Registrar.java
+@@ -28,7 +28,7 @@
+ 
+ 	public static DeferredRegister<Item>              ITEMS      = DeferredRegister.create(ForgeRegistries.ITEMS, ZenSummoning.MOD_ID);
+ 	public static RegistryObject<Item>                            ALTAR_ITEM = ITEMS.register("altar", () -> new BlockItem(ALTAR_BLOCK.get(), new Item.Properties().tab(group)));
+-	public static DeferredRegister<BlockEntityType<?>>            TILES      = DeferredRegister.create(ForgeRegistries.BLOCK_ENTITIES, ZenSummoning.MOD_ID);
++	public static DeferredRegister<BlockEntityType<?>>            TILES      = DeferredRegister.create(ForgeRegistries.BLOCK_ENTITY_TYPES, ZenSummoning.MOD_ID);
+ 	public static       RegistryObject<BlockEntityType<TileAltar>> ALTAR_TILE = TILES.register("altar",
+ 																							   () -> BlockEntityType.Builder.of(TileAltar::new, ALTAR_BLOCK.get())
+ 																									   .build(null));
+--- a/src/main/java/ca/teamdman/zensummoning/common/blocks/BlockAltar.java
++++ b/src/main/java/ca/teamdman/zensummoning/common/blocks/BlockAltar.java
+@@ -6,7 +6,7 @@
+ import net.minecraft.Util;
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.core.Direction;
+-import net.minecraft.network.chat.TranslatableComponent;
++import net.minecraft.network.chat.Component;
+ import net.minecraft.server.level.ServerPlayer;
+ import net.minecraft.sounds.SoundEvents;
+ import net.minecraft.sounds.SoundSource;
+@@ -114,7 +114,7 @@
+ 			ItemStack        catalyst = player.getItemInHand(hand);
+ 			SummoningAttempt result   = altar.attemptSummon(catalyst, ((ServerPlayer) player));
+ 			player.setItemInHand(hand, catalyst);
+-			player.sendMessage(new TranslatableComponent(result.getMessage()), Util.NIL_UUID);
++			player.sendSystemMessage(Component.translatable(result.getMessage()));
+ 			if (result.isSuccess()) {
+ 				level.playSound(null, pos.getX(), pos.getY(), pos.getZ(), SoundEvents.NOTE_BLOCK_FLUTE, SoundSource.BLOCKS, 0.5f, 0.1f);
+ 			} else {
+@@ -129,12 +129,12 @@
+ 			} else {
+ 				ItemStack handStack = player.getItemInHand(hand);
+ 				if (!altar.validIngredient(handStack)) {
+-					player.sendMessage(new TranslatableComponent("chat.zensummoning.invalid_ingredient"), Util.NIL_UUID);
++					player.sendSystemMessage(Component.translatable("chat.zensummoning.invalid_ingredient"));
+ 					return InteractionResult.CONSUME;
+ 				}
+ 				ItemStack remaining = altar.pushStack(handStack);
+ 				if (handStack.equals(remaining, false)) {
+-					player.sendMessage(new TranslatableComponent("chat.zensummoning.full"), Util.NIL_UUID);
++					player.sendSystemMessage(Component.translatable("chat.zensummoning.full"));
+ 				} else {
+ 					player.setItemInHand(hand, remaining);
+ 					level.playSound(null, pos.getX(), pos.getY(), pos.getZ(), SoundEvents.ITEM_PICKUP, SoundSource.BLOCKS, 0.5f, 2f);
+--- a/src/main/java/ca/teamdman/zensummoning/common/summoning/MobInfo.java
++++ b/src/main/java/ca/teamdman/zensummoning/common/summoning/MobInfo.java
+@@ -2,7 +2,7 @@
+ 
+ import ca.teamdman.zensummoning.ZenSummoning;
+ import com.blamejared.crafttweaker.api.annotation.ZenRegister;
+-import com.blamejared.crafttweaker.api.data.base.IData;
++import com.blamejared.crafttweaker.api.data.IData;
+ import com.blamejared.crafttweaker_annotations.annotations.Document;
+ import com.mojang.math.Vector3f;
+ import net.minecraft.nbt.CompoundTag;
+@@ -111,7 +111,7 @@
+ 	}
+ 
+ 	public ResourceLocation getMobId() {
+-		return mob.getRegistryName();
++		return net.minecraftforge.registries.ForgeRegistries.ENTITY_TYPES.getKey(mob);
+ 	}
+ 
+ 	public EntityType<?> getEntityType() {
+--- a/src/main/java/ca/teamdman/zensummoning/common/summoning/SummoningInfo.java
++++ b/src/main/java/ca/teamdman/zensummoning/common/summoning/SummoningInfo.java
+@@ -28,7 +28,7 @@
+ 	private Consumer<SummoningAttempt>  mutator         = (__) -> {
+ 	};
+ 	private List<IIngredientWithAmount> reagents        = new ArrayList<>();
+-	private String                      sound           = SoundEvents.EVOKER_PREPARE_WOLOLO.getRegistryName()
++	private String                      sound           = net.minecraft.core.Registry.SOUND_EVENT.getKey(SoundEvents.EVOKER_PREPARE_WOLOLO)
+ 			.toString();
+ 	private double                      weight          = 1;
+ 
+@@ -42,7 +42,7 @@
+ 		for (int i = 0; i < mobs.size(); i++) {
+ 			CompoundTag mob = mobs.getCompound(i);
+ 			info.addMob(new MobInfo(mob.getCompound("data"),
+-									ForgeRegistries.ENTITIES.getValue(new ResourceLocation(mob.getString("mob"))),
++									ForgeRegistries.ENTITY_TYPES.getValue(new ResourceLocation(mob.getString("mob"))),
+ 									new Vector3f(mob.getFloat("x"), mob.getFloat("y"), mob.getFloat("z")),
+ 									new Vector3f(mob.getFloat("dx"), mob.getFloat("dy"), mob.getFloat("dz"))));
+ 		}
+--- a/src/main/java/ca/teamdman/zensummoning/datagen/DataGenerator.java
++++ b/src/main/java/ca/teamdman/zensummoning/datagen/DataGenerator.java
+@@ -4,7 +4,7 @@
+ import net.minecraftforge.data.loading.DatagenModLoader;
+ import net.minecraftforge.eventbus.api.SubscribeEvent;
+ import net.minecraftforge.fml.common.Mod;
+-import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
++import net.minecraftforge.data.event.GatherDataEvent;
+ 
+ @Mod.EventBusSubscriber(modid= ZenSummoning.MOD_ID, bus= Mod.EventBusSubscriber.Bus.MOD)
+ public class DataGenerator {
+@@ -16,9 +16,9 @@
+ 
+ 		net.minecraft.data.DataGenerator generator = e.getGenerator();
+ 		if (e.includeServer()) {
+-			generator.addProvider(new LootTables(generator));
+-			generator.addProvider(new BlockStates(generator, e.getExistingFileHelper()));
+-			generator.addProvider(new ItemModels(generator, e.getExistingFileHelper()));
++			generator.addProvider(true, new LootTables(generator));
++			generator.addProvider(true, new BlockStates(generator, e.getExistingFileHelper()));
++			generator.addProvider(true, new ItemModels(generator, e.getExistingFileHelper()));
+ 		}
+ 	}
+ }

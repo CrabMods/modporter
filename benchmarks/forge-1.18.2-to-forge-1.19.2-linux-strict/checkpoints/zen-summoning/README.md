@@ -1,0 +1,3 @@
+# Zen Summoning 1.3.8 original-forward source checkpoint
+
+Author-pinned MPL 2.0 covered Java diff and newly authored MIT benchmark sources only. The 19 original Java files compiled on Linux against authenticated Forge 43.5.0 and actual published Forge CraftTweaker 10.1.56; all 25 outputs were SRG remapped. Exact original-style `.zs` interpreter marker was independently observed on stock Forge. In two genuinely distinct attempts (stock default and valid flat) the runtime process ended before Ready, full native ritual assertions, save or reopen. Do not claim completed gameplay or strict. No upstream art/binaries, recipe data, game assets, logs or worlds are included here. Benchmark source is separate from generic ModPorter production rules.
