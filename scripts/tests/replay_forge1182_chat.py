@@ -26,7 +26,14 @@ ANIMATION_WITNESSES = (
      "654ac7e597bc5356c4dae2a02ab10949c84e161fcf6b02b0371a668a18238e26", (b"Random rand)",)),
     ("goblins", "superlord9362/GoblinsAndDungeons", "170d658de3e074e52f0ad4c37f5eb7f0af0cbe8f",
      "src/main/java/superlord/goblinsanddungeons/common/blocks/SoulAshCampfireBlock.java",
-     "2b63ac28043a648173dad8c95fc2b6f524d2eebe5fa959d4a375a96a132995ad", (b"Random p_51290_)",)),
+     "2b63ac28043a648173dad8c95fc2b6f524d2eebe5fa959d4a375a96a132995ad", (b"Random p_51290_)", b"Random random = p_51252_.getRandom()")),
+)
+
+PRODUCER_WITNESSES = (
+    ("mystical", "EpicSquid/MysticalWorld", "8ca03f2a922ab42ee90b63bf918dc92571c11841",
+     "src/main/java/mysticmods/mysticalworld/loot/functions/RandomPotionFunction.java",
+     "7e03baceb6d0a10eb94ee76d8ea75fa43160c7e85714c0f4b282130e066d00ac",
+     (b"Random random = context.getRandom()",)),
 )
 
 def expected(source, counts):
@@ -51,7 +58,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", required=True, type=pathlib.Path,
                         help="folder with one <label>-source/<original relative path> per pinned input")
-    parser.add_argument("--kind", choices=("chat", "animation"), default="chat")
+    parser.add_argument("--kind", choices=("chat", "random"), default="chat")
     parser.add_argument("--java", required=True)
     parser.add_argument("--classpath", required=True, help="ModPorter CLI and its runtime dependencies")
     parser.add_argument("--work-dir", type=pathlib.Path, required=True)
@@ -67,25 +74,27 @@ def main():
     with tempfile.TemporaryDirectory(prefix="forge-1182-chat-", dir=args.work_dir) as root_path:
         root = pathlib.Path(root_path)
 
-        animation = args.kind == "animation"
-        for label, repo, ref, path, sha, rules in (ANIMATION_WITNESSES if animation else WITNESSES):
+        random_source = args.kind == "random"
+        witnesses = ANIMATION_WITNESSES + PRODUCER_WITNESSES if random_source else WITNESSES
+        for i, (label, repo, ref, path, sha, rules) in enumerate(witnesses):
             witness = args.sources / f"{label}-source" / path
             before = witness.read_bytes()
             if hashlib.sha256(before).hexdigest() != sha:
                 raise ValueError(f"Wrong authored Java bytes: {repo}@{ref}:{path}")
-            incoming = root / label / "in"
-            output = root / label / "out"
+            incoming = root / f"{i}-{label}" / "in"
+            output = root / f"{i}-{label}" / "out"
             data = incoming / path
             data.parent.mkdir(parents=True)
             shutil.copyfile(witness, data)
             (incoming / "build.gradle").write_text(
                 'dependencies { minecraft "net.minecraftforge:forge:1.18.2-40.1.0" }\n', encoding="utf-8")
-            if animation:
-                (old,) = rules
-                if before.count(old) != 1:
-                    raise ValueError("Authored callback must be unique")
-                expected_bytes = before.replace(old, old.replace(b"Random", b"net.minecraft.util.RandomSource"))
-                count, label_text = 1, "native animation callback=1"
+            if random_source:
+                expected_bytes = before
+                for old in rules:
+                    if before.count(old) != 1:
+                        raise ValueError("Authored Random usage must be unique")
+                    expected_bytes = expected_bytes.replace(old, old.replace(b"Random", b"net.minecraft.util.RandomSource", 1))
+                count, label_text = len(rules), f"native Random declarations={len(rules)}"
             else:
                 expected_bytes = expected(before, rules)
                 count, label_text = sum(rules), f"literal={rules[0]} translatable={rules[1]}"

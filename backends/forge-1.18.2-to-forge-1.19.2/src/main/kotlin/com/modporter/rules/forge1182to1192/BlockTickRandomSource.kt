@@ -9,6 +9,10 @@ import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -18,11 +22,15 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Updates actual old vanilla animateTick overrides without adapting arbitrary Random instances. */
+/** Migrates specific vanilla Random producers without adapting arbitrary Random instances. */
 internal class BlockTickRandomSource : Pass {
-    override val name = "Forge block animation RandomSource"
+    override val name = "Forge native API RandomSource"
     override val order = 11
 
+    private val nativeProducers = mapOf(
+        "Level" to "net.minecraft.world.level.Level",
+        "LootContext" to "net.minecraft.world.level.storage.loot.LootContext",
+    )
     private val target = "net.minecraft.util.RandomSource"
     private val signature = mapOf(
         "BlockState" to "net.minecraft.world.level.block.state.BlockState",
@@ -53,7 +61,7 @@ internal class BlockTickRandomSource : Pass {
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                 val source = Files.readString(file)
-                if ("animateTick" !in source || "java.util.Random" !in source) continue
+                if ("java.util.Random" !in source || ("animateTick" !in source && "getRandom" !in source)) continue
                 val parsed = parser.parse(source)
                 if (!parsed.isSuccessful || Regex("\\r(?!\\n)").containsMatchIn(source)) {
                     skipped += "${project.relativize(file)}: cannot resolve callback in invalid or unsupported Java"
@@ -65,9 +73,50 @@ internal class BlockTickRandomSource : Pass {
                     unit.findAll(TypeParameter::class.java).map { it.nameAsString }
                 fun exactImport(simple: String, qualified: String) =
                     simple !in declaredNames && imports[simple]?.singleOrNull()?.nameAsString == qualified
-                if ("net" in declaredNames || !signature.all { (simple, qualified) -> exactImport(simple, qualified) }) continue
+                if ("net" in declaredNames || !exactImport("Random", "java.util.Random")) continue
                 val edits = mutableListOf<Pair<Int, Int>>()
+                fun record(type: Type, rule: String, label: String) {
+                    val range = type.range.orElseThrow()
+                    var lineStart = 0
+                    repeat(range.begin.line - 1) { lineStart = source.indexOf('\n', lineStart) + 1 }
+                    val start = lineStart + range.begin.column - 1
+                    if (!source.startsWith("Random", start)) return
+                    edits += start to start + "Random".length
+                    changes += Change(file, range.begin.line, label,
+                        "Random", target, Confidence.MEDIUM, rule)
+                }
+                fun stableDraws(body: BlockStmt, rnd: String) =
+                    body.findAll(Parameter::class.java).none { it.nameAsString == rnd } &&
+                        body.findAll(NameExpr::class.java).filter { it.nameAsString == rnd }.all { use ->
+                            val call = use.parentNode.orElse(null) as? MethodCallExpr
+                            call != null && call.scope.orElse(null) === use &&
+                                call.arguments.size in supportedCalls[call.nameAsString].orEmpty()
+                        }
                 for (method in unit.findAll(MethodDeclaration::class.java)) {
+                    val body = method.body.orElse(null) ?: continue
+                    val locals = body.findAll(VariableDeclarator::class.java)
+                    val producers = method.parameters.filter { p ->
+                        !p.isVarArgs && nativeProducers[p.typeAsString]?.let { exactImport(p.typeAsString, it) } == true
+                    }.associateBy { it.nameAsString }
+                    for (local in locals) {
+                        val declaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: continue
+                        val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: continue
+                        if (local.typeAsString != "Random" || declaration.variables.size != 1 ||
+                            declaration.annotations.isNotEmpty() || statement.parentNode.orElse(null) !== body) continue
+                        val init = local.initializer.orElse(null) as? MethodCallExpr ?: continue
+                        val receiver = init.scope.orElse(null) as? NameExpr ?: continue
+                        if (init.nameAsString != "getRandom" || init.arguments.isNotEmpty() || init.typeArguments.isPresent ||
+                            receiver.nameAsString !in producers || locals.any { it.nameAsString == receiver.nameAsString } ||
+                            body.findAll(Parameter::class.java).any { it.nameAsString == receiver.nameAsString }) continue
+                        val rnd = local.nameAsString
+                        if (locals.count { it.nameAsString == rnd } != 1 ||
+                            method.parameters.any { it.nameAsString == rnd } || !stableDraws(body, rnd)) {
+                            skipped += "${project.relativize(file)}: unsupported native getRandom result usage"
+                            continue
+                        }
+                        record(local.type, "forge-native-get-random-source", "Use target type of the native getRandom result")
+                    }
+                    if (!signature.all { (simple, qualified) -> exactImport(simple, qualified) }) continue
                     if (method.nameAsString != "animateTick" ||
                         method.parameters.map { it.typeAsString } != signature.keys.toList()) continue
                     val declaration = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
@@ -75,30 +124,15 @@ internal class BlockTickRandomSource : Pass {
                     if (base !in allowedBases || !exactImport(base, "net.minecraft.world.level.block.$base")) continue
                     val parameter = method.parameters.last()
                     val rnd = parameter.nameAsString
-                    val body = method.body.orElse(null)
-                    val compatible = body != null && method.isPublic && !method.isStatic && method.type.isVoidType &&
+                    val compatible = method.isPublic && !method.isStatic && method.type.isVoidType &&
                         parameter.annotations.isEmpty() && !parameter.isVarArgs &&
                         declaration.methods.none { it !== method && it.nameAsString == method.nameAsString } &&
-                        body.findAll(VariableDeclarator::class.java).none { it.nameAsString == rnd } &&
-                        body.findAll(Parameter::class.java).none { it.nameAsString == rnd } &&
-                        body.findAll(NameExpr::class.java).filter { it.nameAsString == rnd }.all { use ->
-                            val call = use.parentNode.orElse(null) as? MethodCallExpr
-                            call != null && call.scope.orElse(null) === use &&
-                                call.arguments.size in supportedCalls[call.nameAsString].orEmpty()
-                        }
+                        locals.none { it.nameAsString == rnd } && stableDraws(body, rnd)
                     if (!compatible) {
                         skipped += "${project.relativize(file)}: ambiguous or unsupported native animation random usage"
                         continue
                     }
-                    val range = parameter.type.range.orElseThrow()
-                    // A single original token, rather than rendering the source AST back out.
-                    var lineStart = 0
-                    repeat(range.begin.line - 1) { lineStart = source.indexOf('\n', lineStart) + 1 }
-                    val start = lineStart + range.begin.column - 1
-                    if (source.getOrNull(start) == null || !source.startsWith("Random", start)) continue
-                    edits += start to start + "Random".length
-                    changes += Change(file, range.begin.line, "Use target native animateTick random type",
-                        "Random", target, Confidence.MEDIUM, "forge-block-animate-tick-random-source")
+                    record(parameter.type, "forge-block-animate-tick-random-source", "Use target native animateTick random type")
                 }
                 if (apply && edits.isNotEmpty()) {
                     val updated = edits.sortedByDescending { it.first }.fold(source) { content, (start, end) ->

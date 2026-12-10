@@ -6,6 +6,7 @@ import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.FlowerBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.core.BlockPos;
 public class ExactAnimationRandomProbe {
     private static final class TargetBlock extends Block {
@@ -18,6 +19,9 @@ public class ExactAnimationRandomProbe {
         for (Class<?> vanilla : new Class<?>[]{Block.class, BaseEntityBlock.class, FlowerBlock.class, TargetBlock.class}) {
             var signature = vanilla.getMethod("animateTick", BlockState.class, Level.class, BlockPos.class, RandomSource.class);
             if (signature.getReturnType() != void.class) throw new AssertionError(signature);
+        }
+        for (Class<?> producer : new Class<?>[]{Level.class, LootContext.class}) {
+            if (producer.getMethod("getRandom").getReturnType() != RandomSource.class) throw new AssertionError(producer);
         }
         int draws = 0;
         for (long seed : new long[]{0L, -1L, 17L, 1337L, Long.MIN_VALUE, Long.MAX_VALUE}) {
@@ -33,6 +37,6 @@ public class ExactAnimationRandomProbe {
                 draws += 6;
             }
         }
-        System.out.println("NATIVE_BLOCK_ANIMATE_TICK declared_and_inherited=4 exact_legacy_draws=" + draws);
+        System.out.println("NATIVE_BLOCK_ANIMATE_TICK declared_and_inherited=4 native_producers=2 exact_legacy_draws=" + draws);
     }
 }

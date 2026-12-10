@@ -167,6 +167,39 @@ class Forge1182ToForge1192RouteTest {
         }
     }
 
+    @Test
+    fun nativeRandomProducerDoesNotAdaptCustomReceiverOrEscapes() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val original = """
+            import java.util.Random;
+            import net.minecraft.world.level.storage.loot.LootContext;
+            class Demo {
+                double generate(LootContext context) {
+                    Random rng = context.getRandom();
+                    return rng.nextDouble();
+                }
+            }
+        """.trimIndent()
+        val root = workspace.resolve("native-producer")
+        val options = PipelineOptions(offline = true)
+        val path = java(workspace, "native-producer", original)
+        assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("Random rng", "net.minecraft.util.RandomSource rng"), Files.readString(path))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, negative) in listOf(
+            original.replace("net.minecraft.world.level.storage.loot.LootContext", "custom.LootContext"),
+            original.replace("context.getRandom()", "context.getRandom(42)"),
+            original.replace("rng.nextDouble()", "acceptConcreteRandom(rng)"),
+            original.replace("Random rng = context.getRandom();", "Random rng = context.getRandom(), independent = new Random();"),
+            original.replace("return rng.nextDouble();", "rng = new Random(3L); return rng.nextDouble();"),
+        ).withIndex()) {
+            val key = "producer-negative-$i"
+            val file = java(workspace, key, negative)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges, key)
+            assertEquals(negative, Files.readString(file))
+        }
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)
