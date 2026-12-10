@@ -128,6 +128,45 @@ class Forge1182ToForge1192RouteTest {
         }
     }
 
+    @Test
+    fun animationRandomOnlyChangesProvenNativeOverrides() {
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val original = """
+            import java.util.Random;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.FlowerBlock;
+            class Demo extends FlowerBlock {
+                public void animateTick(BlockState state, Level level, BlockPos pos, Random rng) {
+                    // Keep Random object and formatting in unrelated code.
+                    if (rng.nextInt(3) == 0) rng.nextDouble();
+                }
+                private Object unrelated() { return new Random(76L); }
+            }
+        """.trimIndent().replace("    ", "\t").replace("\n", "\r\n")
+        val options = PipelineOptions(offline = true)
+        val path = java(workspace, "animation", original)
+        val root = workspace.resolve("animation")
+        assertEquals(1, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        assertEquals(original, Files.readString(path))
+        assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(original.replace("Random rng", "net.minecraft.util.RandomSource rng"), Files.readString(path))
+        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for ((i, negative) in listOf(
+            original.replace("net.minecraft.world.level.block.FlowerBlock", "other.FlowerBlock"),
+            original.replace("public void animateTick", "public static void animateTick"),
+            original.replace("rng.nextDouble()", "acceptConcreteRandom(rng)"),
+            original.replace("rng.nextDouble()", "rng.nextBytes(new byte[4])"),
+            original.replace("import java.util.Random;", "import java.util.*;"),
+        ).withIndex()) {
+            val key = "animation-negative-$i"
+            val file = java(workspace, key, negative)
+            assertEquals(0, MigrationEngine.run(workspace.resolve(key), context, options).totalChanges, key)
+            assertEquals(negative, Files.readString(file))
+        }
+    }
+
     private fun java(root: Path, sourceSet: String, body: String): Path =
         root.resolve(sourceSet).resolve("src/main/java/demo/Demo.java").also {
             Files.createDirectories(it.parent)
