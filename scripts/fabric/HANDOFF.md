@@ -42,6 +42,14 @@ sign or cryptographically identify the builder or reinterpret the build log;
 it verifies the specific receipt and actual JAR, replayed source, lock, and
 code identity it was asked to trust. A JAR structure check rejects substituted
 metadata, development/classifier archives and malformed entrypoint headers.
-It does not prove class semantics, remapping or runtime validation on its own.
+For supported author-owned language tables the primary archive must carry
+exactly the locale paths and bytes projected from the replayed H1 resource
+roots. Missing, changed, unreviewed, duplicate or nonportable locale paths in
+that namespace fail admission. The source receipt already binds those path
+and byte values; no separately supplied manifest is trusted. This checks
+only the validated language tables, not byte identity for all resources.
+The revised validator changes the route fingerprint; old external receipts
+remain bound to the earlier validator. This does not prove class semantics,
+remapping or runtime validation on its own.
 The small current source grammar is intentionally restricted. No native
 same-JAR runtime, GameTest or strict acceptance is inferred from this receipt.

@@ -13,8 +13,8 @@ import os
 from zipfile import BadZipFile, ZipFile
 import struct
 
-from .route import (BUILD, HASH, MOD_FILE, RECEIPT, digest, inspect, json_object,
-                    pin_lock, render_json, require, tree_digest)
+from .route import (BUILD, HASH, MOD_FILE, RECEIPT, decode, digest, inspect, json_object,
+                    owned_locale_files, pin_lock, render_json, require, source_layout, tree_digest)
 
 H1_FROM = "fabric@1.20.1"
 H1_TO = "fabric@1.21.1"
@@ -127,7 +127,16 @@ def expected_source_fields(tree, lock_raw: bytes) -> dict:
     }
 
 
-def _inspect_primary_jar(archive, expected_metadata: dict) -> None:
+def _expected_owned_locales(tree, mod_id: str) -> dict[str, bytes]:
+    layout = source_layout(decode(tree, BUILD))
+    # Use the producer's path and JSON policy; do not infer a source set from ZIP contents.
+    admitted = owned_locale_files(tree, layout, mod_id)
+    return {path[len(root) + 1:]: tree[path].contents
+            for root in layout.resources for path in admitted if path.startswith(root + "/")}
+
+
+def _inspect_primary_jar(archive, expected_metadata: dict,
+                         expected_locales: dict[str, bytes]) -> None:
     label = "first-hop primary Fabric JAR"
     try:
         with ZipFile(archive) as z:
@@ -176,6 +185,20 @@ def _inspect_primary_jar(archive, expected_metadata: dict) -> None:
                 icon = meta["icon"]
                 require(member(icon).startswith(b"\x89PNG\r\n\x1a\n"),
                         f"{label}: invalid packaged icon")
+            # Only the authored namespace's ordinary lang files are certified
+            # byte-preserving. Other resources may be legitimately transformed.
+            prefix = f"assets/{expected_metadata['id']}/lang/"
+            for name, item in members.items():
+                if not name.casefold().startswith(prefix):
+                    continue
+                if name == prefix and item.is_dir():
+                    continue  # Gradle may include an explicit directory marker.
+                require(name in expected_locales,
+                        f"{label}: unexpected or nonportable owned language path: {name}")
+            for name, value in sorted(expected_locales.items()):
+                require(name in members and not members[name].is_dir(), f"{label}: missing {name}")
+                require(members[name].file_size == len(value) and member(name) == value,
+                        f"{label}: owned language bytes do not match replayed source: {name}")
     except (BadZipFile, RuntimeError, NotImplementedError, UnicodeError, RecursionError) as err:
         require(False, f"{label}: invalid or unsupported ZIP: {err}")
 
@@ -193,11 +216,12 @@ def admit_first_build(tree, lock_raw: bytes, jar_path: Path,
             "first-hop build receipt does not match the supplied trusted pin")
     receipt = json_object(original, "first-hop build receipt")
     expected = expected_source_fields(tree, lock_raw)
+    facts = inspect(tree)
     require(receipt.keys() == {
         "schema", "kind", "from", "to", "mod", "archive", "build", *expected
     } and type(receipt["schema"]) is int and receipt["schema"] == 1 and
             receipt["kind"] == CONTRACT and receipt["from"] == H1_FROM and
-            receipt["to"] == H1_TO and receipt["mod"] == inspect(tree)["mod"],
+            receipt["to"] == H1_TO and receipt["mod"] == facts["mod"],
             "wrong first-hop build receipt route or schema")
     for key, value in expected.items():
         require(receipt[key] == value, f"first-hop build evidence disagrees on {key}")
@@ -220,8 +244,9 @@ def admit_first_build(tree, lock_raw: bytes, jar_path: Path,
         require(size == archive["bytes"] and _bounded_hash(f, size) == archive["sha256"],
                 "first-hop archive bytes do not match the trusted receipt")
         _check_small_index(f, size)
-        metadata_path = inspect(tree)["metadata"]
-        _inspect_primary_jar(f, json_object(tree[metadata_path].contents, metadata_path))
+        metadata_path = facts["metadata"]
+        _inspect_primary_jar(f, json_object(tree[metadata_path].contents, metadata_path),
+                             _expected_owned_locales(tree, facts["mod"]))
     return {"kind": CONTRACT, "receipt_sha256": trusted_receipt_sha256,
             "jar_sha256": archive["sha256"], "jar_bytes": archive["bytes"],
             "first_hop_source_tree_sha256": expected["source_tree_sha256"],
