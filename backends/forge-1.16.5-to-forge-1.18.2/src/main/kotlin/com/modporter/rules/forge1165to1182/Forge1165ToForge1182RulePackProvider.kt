@@ -23,7 +23,10 @@ class Forge1165ToForge1182RulePackProvider : RulePackProvider {
                 requireNotNull(context.source.resourcePackFormat),
                 requireNotNull(context.target.resourcePackFormat)
             ),
-            Forge1165TypedStaticCallsPass(options.namedApiInputs)
+            Forge1165TypedStaticCallsPass(options.namedApiInputs),
+            Forge1165NativeArmorValuePass(options.namedApiInputs),
+            Forge1165ThornsFactoryPass(options.namedApiInputs),
+            Forge1165LastAttackTrackingPass(options.namedApiInputs)
         )
 }
 
