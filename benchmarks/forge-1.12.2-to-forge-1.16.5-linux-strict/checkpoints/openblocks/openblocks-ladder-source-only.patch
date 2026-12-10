@@ -1,0 +1,151 @@
+--- a/OpenBlocks/src/main/resources/assets/openblocks/blockstates/ladder.json
++++ b/OpenBlocks/src/main/resources/assets/openblocks/blockstates/ladder.json
+@@ -1,20 +1,58 @@
+ {
+-    "variants": {
+-        "facing=north,half=bottom,open=false": { "model": "block/oak_trapdoor_bottom" },
+-        "facing=south,half=bottom,open=false": { "model": "block/oak_trapdoor_bottom" },
+-        "facing=east,half=bottom,open=false": { "model": "block/oak_trapdoor_bottom" },
+-        "facing=west,half=bottom,open=false": { "model": "block/oak_trapdoor_bottom" },
+-        "facing=north,half=top,open=false": { "model": "block/oak_trapdoor_top" },
+-        "facing=south,half=top,open=false": { "model": "block/oak_trapdoor_top" },
+-        "facing=east,half=top,open=false": { "model": "block/oak_trapdoor_top" },
+-        "facing=west,half=top,open=false": { "model": "block/oak_trapdoor_top" },
+-        "facing=north,half=bottom,open=true": { "model": "block/oak_trapdoor_open" },
+-        "facing=south,half=bottom,open=true": { "model": "block/oak_trapdoor_open", "y": 180 },
+-        "facing=east,half=bottom,open=true": { "model": "block/oak_trapdoor_open", "y": 90 },
+-        "facing=west,half=bottom,open=true": { "model": "block/oak_trapdoor_open", "y": 270 },
+-        "facing=north,half=top,open=true": { "model": "block/oak_trapdoor_open" },
+-        "facing=south,half=top,open=true": { "model": "block/oak_trapdoor_open", "y": 180 },
+-        "facing=east,half=top,open=true": { "model": "block/oak_trapdoor_open", "y": 90 },
+-        "facing=west,half=top,open=true": { "model": "block/oak_trapdoor_open", "y": 270 }
++  "variants": {
++    "facing=east,half=bottom,open=false": {
++      "model": "openblocks:block/ladder_bottom"
++    },
++    "facing=east,half=bottom,open=true": {
++      "model": "openblocks:block/ladder_open",
++      "y": 90
++    },
++    "facing=east,half=top,open=false": {
++      "model": "openblocks:block/ladder_top"
++    },
++    "facing=east,half=top,open=true": {
++      "model": "openblocks:block/ladder_open",
++      "y": 90
++    },
++    "facing=north,half=bottom,open=false": {
++      "model": "openblocks:block/ladder_bottom"
++    },
++    "facing=north,half=bottom,open=true": {
++      "model": "openblocks:block/ladder_open"
++    },
++    "facing=north,half=top,open=false": {
++      "model": "openblocks:block/ladder_top"
++    },
++    "facing=north,half=top,open=true": {
++      "model": "openblocks:block/ladder_open"
++    },
++    "facing=south,half=bottom,open=false": {
++      "model": "openblocks:block/ladder_bottom"
++    },
++    "facing=south,half=bottom,open=true": {
++      "model": "openblocks:block/ladder_open",
++      "y": 180
++    },
++    "facing=south,half=top,open=false": {
++      "model": "openblocks:block/ladder_top"
++    },
++    "facing=south,half=top,open=true": {
++      "model": "openblocks:block/ladder_open",
++      "y": 180
++    },
++    "facing=west,half=bottom,open=false": {
++      "model": "openblocks:block/ladder_bottom"
++    },
++    "facing=west,half=bottom,open=true": {
++      "model": "openblocks:block/ladder_open",
++      "y": 270
++    },
++    "facing=west,half=top,open=false": {
++      "model": "openblocks:block/ladder_top"
++    },
++    "facing=west,half=top,open=true": {
++      "model": "openblocks:block/ladder_open",
++      "y": 270
+     }
++  }
+ }
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/ladder_bottom.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "minecraft:block/template_trapdoor_bottom",
++  "textures": {
++    "texture": "openblocks:block/ladder"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/ladder_open.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "minecraft:block/template_trapdoor_open",
++  "textures": {
++    "texture": "openblocks:block/ladder"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/assets/openblocks/models/block/ladder_top.json
+@@ -0,0 +1,6 @@
++{
++  "parent": "minecraft:block/template_trapdoor_top",
++  "textures": {
++    "texture": "openblocks:block/ladder"
++  }
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/loot_tables/blocks/ladder.json
+@@ -0,0 +1,19 @@
++{
++  "pools": [
++    {
++      "conditions": [
++        {
++          "condition": "minecraft:survives_explosion"
++        }
++      ],
++      "entries": [
++        {
++          "name": "openblocks:ladder",
++          "type": "minecraft:item"
++        }
++      ],
++      "rolls": 1
++    }
++  ],
++  "type": "minecraft:block"
++}
+--- /dev/null
++++ b/OpenBlocks/src/main/resources/data/openblocks/recipes/ladder_0.json
+@@ -0,0 +1,21 @@
++{
++  "conditions": [
++    {
++      "item": "openblocks:ladder",
++      "type": "forge:item_exists"
++    }
++  ],
++  "group": "openblocks:ladder",
++  "ingredients": [
++    {
++      "item": "minecraft:ladder"
++    },
++    {
++      "item": "minecraft:oak_trapdoor"
++    }
++  ],
++  "result": {
++    "item": "openblocks:ladder"
++  },
++  "type": "minecraft:crafting_shapeless"
++}
