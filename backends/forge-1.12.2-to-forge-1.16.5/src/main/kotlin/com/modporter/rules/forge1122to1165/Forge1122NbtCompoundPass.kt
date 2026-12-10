@@ -11,9 +11,7 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -44,17 +42,19 @@ internal class Forge1122NbtCompoundPass(
         val errors = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         val output = mutableListOf<Pair<Path, String>>()
+        val solverCaches = Forge1122ScopedSolverCaches()
         try {
             val project = projectDir.toRealPath()
             val sources = project.resolve("src/main/java").toRealPath()
             require(Files.isDirectory(sources) && sources.startsWith(project))
-            val solver = CombinedTypeSolver()
-            solver.add(JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(sdk)))
-            solver.add(JavaParserTypeSolver(sources))
+            val elements = mutableListOf<com.github.javaparser.resolution.TypeSolver>()
+            elements += JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(sdk))
+            elements += solverCaches.source(sources)
             val dependencies = PinnedSourceRoots.read(dependencyManifest)
             require(dependencies.none { it.root == sources })
-            dependencies.forEach { solver.add(JavaParserTypeSolver(it.root)) }
-            solver.add(ReflectionTypeSolver())
+            dependencies.forEach { elements += solverCaches.source(it.root) }
+            elements += ReflectionTypeSolver()
+            val solver = solverCaches.root(elements)
             val parser = JavaParser(ParserConfiguration().setCharacterEncoding(UTF_8)
                 .setSymbolResolver(JavaSymbolSolver(solver)))
             val target = lazy { targetAbi?.let { Forge1165NativeNbtListAbi.verify(it) } == true }
@@ -182,6 +182,8 @@ internal class Forge1122NbtCompoundPass(
             if (write && errors.isEmpty()) output.forEach { (path, value) -> Files.writeString(path, value, UTF_8) }
         } catch (e: Exception) {
             errors += e.message ?: e.javaClass.name
+        } finally {
+            solverCaches.close()
         }
         return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors, skipped)
     }
