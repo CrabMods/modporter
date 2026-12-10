@@ -79,7 +79,7 @@ internal class Forge1122NbtCompoundPass(
                     errors += "$file: authored declaration shadows a native NBT owner"
                     continue
                 }
-                val plan = NbtCompoundCalls.inspect(unit)
+                val plan = NbtCompoundCalls.inspect(unit) { target.value }
                 plan.refused.forEach { (call, reason) -> skipped += "$file:${call.begin.map { it.line }.orElse(0)} $reason: $call" }
                 if (plan.edits.isEmpty()) continue
 

@@ -1,6 +1,10 @@
 package com.modporter.rules.forge1122to1165
 
+import com.github.javaparser.ast.AccessSpecifier
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -33,14 +37,20 @@ internal object NbtCompoundCalls {
     data class Edit(val call: MethodCallExpr, val replacement: String)
     data class Result(val edits: List<Edit>, val refused: List<Pair<MethodCallExpr, String>>)
 
-    fun inspect(unit: CompilationUnit): Result {
+    fun inspect(unit: CompilationUnit): Result = inspect(unit) { false }
+
+    fun inspect(unit: CompilationUnit, verifiedCloneTarget: () -> Boolean): Result {
         val edits = mutableListOf<Edit>()
         val refused = mutableListOf<Pair<MethodCallExpr, String>>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val variants = methods[call.nameAsString] ?: continue
             if (variants.keys.none { it.size == call.arguments.size }) continue
             val method = try { call.resolve() } catch (_: RuntimeException) {
-                refused += call to "unresolved source owner or signature"
+                val clone = provedPrimitiveCloneSetter(call)
+                if (clone != null) {
+                    if (verifiedCloneTarget()) edits += Edit(call, clone)
+                    else refused += call to "native primitive array clone setter held: missing authenticated target ABI"
+                } else refused += call to "unresolved source owner or signature"
                 continue
             }
             if (method.isStatic || method.declaringType().qualifiedName != OWNER) continue
@@ -59,12 +69,53 @@ internal object NbtCompoundCalls {
                 continue
             }
             if (call.nameAsString == "setIntArray" && !provedIntArray(call.getArgument(1))) {
-                refused += call to "target array setter also accepts List; original expression not independently typed int[]"
+                val clone = provedPrimitiveCloneSetter(call)
+                if (clone != null && verifiedCloneTarget()) edits += Edit(call, clone)
+                else refused += call to "target array setter also accepts List; original expression not independently typed int[]"
                 continue
             }
             edits += Edit(call, replacement)
         }
         return Result(edits, refused)
+    }
+
+    /**
+     * Array clone has language-defined covariant return, independent of any invocation context.
+     * JavaParser's reflection-style method model may miss that synthetic member. Never remove
+     * the original clone: its fresh copy is the value intentionally stored by both natives.
+     */
+    private fun provedPrimitiveCloneSetter(call: MethodCallExpr): String? {
+        val type = when (call.nameAsString) {
+            "setIntArray" -> "int[]"
+            "setByteArray" -> "byte[]"
+            else -> return null
+        }
+        if (call.arguments.size != 2 || call.typeArguments.isPresent) return null
+        fun unparen(expression: Expression): Expression =
+            if (expression.isEnclosedExpr) unparen(expression.asEnclosedExpr().inner) else expression
+        val value = unparen(call.getArgument(1)) as? MethodCallExpr ?: return null
+        if (value.nameAsString != "clone" || value.arguments.isNotEmpty() || value.typeArguments.isPresent) return null
+        val arr = value.scope.orElse(null)?.let(::unparen)?.takeIf { it.isNameExpr }?.asNameExpr() ?: return null
+        val key = unparen(call.getArgument(0))
+        if (!(key.isNameExpr || key.isFieldAccessExpr || key.isStringLiteralExpr)) return null
+        val receiver = call.scope.orElse(null) ?: return null
+
+        return runCatching {
+            val binding = arr.resolve().toAst().orElse(null)
+            if (binding !is VariableDeclarator && binding !is VariableDeclarationExpr && binding !is Parameter) return null
+            if (arr.calculateResolvedType().describe() != type || key.calculateResolvedType().describe() != STRING) return null
+            val exact = receiver.calculateResolvedType()
+            if (!exact.isReferenceType || exact.describe() != OWNER) return null
+            val owner = exact.asReferenceType().typeDeclaration.orElse(null) ?: return null
+            // Require the uniquely declared native 2-arg overload; no inherited/custom-owner guess.
+            val method = owner.declaredMethods.singleOrNull {
+                it.name == call.nameAsString && it.numberOfParams == 2
+            } ?: return null
+            if (owner.qualifiedName != OWNER || method.declaringType().qualifiedName != OWNER || method.isStatic ||
+                method.accessSpecifier() != AccessSpecifier.PUBLIC || method.returnType.describe() != "void" ||
+                method.getParam(0).type.describe() != STRING || method.getParam(1).type.describe() != type) return null
+            methods.getValue(call.nameAsString).getValue(listOf(STRING, type))
+        }.getOrNull()
     }
 
     private fun provedIntArray(expr: Expression): Boolean {

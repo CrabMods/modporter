@@ -22,6 +22,8 @@ internal object Forge1165NativeNbtListAbi {
         Contract(COMPOUND, "getIntArray", listOf(STRING), "int[]"),
         Contract(COMPOUND, "getByteArray", listOf(STRING), "byte[]"),
         Contract(COMPOUND, "getByte", listOf(STRING), "byte"),
+        Contract(COMPOUND, "putIntArray", listOf(STRING, "int[]"), "void"),
+        Contract(COMPOUND, "putByteArray", listOf(STRING, "byte[]"), "void"),
         Contract(LIST, "getCompound", listOf("int"), COMPOUND),
         Contract(LIST, "size", emptyList(), "int"),
         Contract(LIST, "add", listOf("int", "net.minecraft.nbt.INBT"), "void"),
