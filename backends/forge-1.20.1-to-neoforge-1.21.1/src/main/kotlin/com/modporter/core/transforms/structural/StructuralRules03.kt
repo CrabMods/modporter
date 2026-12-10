@@ -169,6 +169,9 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
             exactHook(LegacyBuiltinTagKeyCreation.RULE_ID, "Preserve creation of a stock registry tag key") {
                 LegacyBuiltinTagKeyCreation.migrate(it, projectSourceDeclarations)
             }
+            exactHook(LegacyBuiltinRegistryKey.RULE_ID, "Preserve the key of a proven stock item or block registry") {
+                LegacyBuiltinRegistryKey.migrate(it, projectSourceDeclarations)
+            }
             if (cachedRenderBoundsType != null) {
                 exactHook("struct-cached-render-bounds-base", "Preserve the cached block-entity render bounds fallback", this::migrateLegacyCachedRenderBoundsBase)
                 exactHook("struct-cached-render-bounds-bridge", "Connect cached block-entity bounds to target renderer culling") {
