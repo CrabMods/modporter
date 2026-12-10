@@ -1660,6 +1660,18 @@ class ResourceMigrationPass(
     ) {
         val lexicalProjectRoot = projectDir.toAbsolutePath().normalize()
         val canonicalProjectRoot = runCatching { projectDir.toRealPath() }.getOrNull()
+        fun ownsDataFile(file: Path, category: String): Boolean {
+            val relative = dataDir.relativize(file)
+            return relative.nameCount >= 3 && relative.getName(1).toString() == category &&
+                canonicalProjectRoot != null &&
+                Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                runCatching {
+                    val lexical = file.toAbsolutePath().normalize()
+                    val real = file.toRealPath()
+                    lexical.startsWith(lexicalProjectRoot) &&
+                        real == canonicalProjectRoot.resolve(lexicalProjectRoot.relativize(lexical))
+                }.getOrDefault(false)
+        }
         val codeAwardedAdvancements = detectCodeAwardedAdvancements(projectDir)
         val recipeCodecHints = collectRecipeDataCodecHints(projectDir)
         Files.walk(dataDir)
@@ -1682,17 +1694,7 @@ class ResourceMigrationPass(
                     // Forge recipe/loot conditions → NeoForge conditions
                     // Only rename "conditions" in non-advancement files (advancements use "conditions" for triggers)
                     if (isRecipeFile && content.contains("\"result\"")) {
-                        val relative = dataDir.relativize(file)
-                        val ownsRecipeRoot = relative.nameCount >= 3 && relative.getName(1).toString() == "recipe" &&
-                            canonicalProjectRoot != null &&
-                            Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
-                            runCatching {
-                                val lexical = file.toAbsolutePath().normalize()
-                                val real = file.toRealPath()
-                                lexical.startsWith(lexicalProjectRoot) &&
-                                    real == canonicalProjectRoot.resolve(lexicalProjectRoot.relativize(lexical))
-                            }.getOrDefault(false)
-                        val newContent = migrateRecipeResultEntries(content, recipeCodecHints, ownsRecipeRoot)
+                        val newContent = migrateRecipeResultEntries(content, recipeCodecHints, ownsDataFile(file, "recipe"))
                         if (newContent != content) {
                             content = newContent
                             modified = true
@@ -1734,6 +1736,22 @@ class ResourceMigrationPass(
                                 before = "\"neoforge:conditions\"", after = "\"conditions\"",
                                 confidence = Confidence.HIGH,
                                 ruleId = "res-loot-table-conditions-key"
+                            ))
+                        }
+                    }
+
+                    if (isLootTableFile && ownsDataFile(file, "loot_table")) {
+                        val newContent = LegacyNestedLootTableReferences.migrate(content)
+                        if (newContent != content) {
+                            content = newContent
+                            modified = true
+                            changes.add(Change(
+                                file = file, line = 0,
+                                description = "Loot table: migrate unqualified vanilla nested reference in its entry slot",
+                                before = "\"type\": \"loot_table\", \"name\": \"mod:table\"",
+                                after = "\"type\": \"loot_table\", \"value\": \"mod:table\"",
+                                confidence = Confidence.HIGH,
+                                ruleId = "res-loot-table-unqualified-entry-name-to-value"
                             ))
                         }
                     }
