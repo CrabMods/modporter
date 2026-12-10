@@ -4,6 +4,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
 import com.modporter.platforms.PlatformCoordinate
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -36,7 +37,8 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
 
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, true)
-    private data class Edit(val from: Path, val to: Path, val before: String, val after: String)
+    private data class Edit(val from: Path, val to: Path, val before: String, val after: String, val owner: String)
+    private data class Translation(val text: String, val owner: String)
     private enum class Table { ROOT, MOD, DEP, BUILTIN }
     private data class Row(val text: String, val offset: Int)
     private data class Field(val row: Row, val match: MatchResult) {
@@ -57,7 +59,8 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
                     val oldName = src.resolveSibling("mods.toml")
                     require(!Files.exists(oldName, NOFOLLOW_LINKS)) { "Existing mods.toml collides with native loader metadata" }
                     val before = src.readText()
-                    edits += Edit(src, if (forge) oldName else src, before, translate(before, src.parent.parent))
+                    val translated = translate(before, src.parent.parent)
+                    edits += Edit(src, if (forge) oldName else src, before, translated.text, translated.owner)
                 } catch (err: IllegalArgumentException) {
                     errors += "${project.relativize(src)}: ${err.message}"
                 }
@@ -77,10 +80,12 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
         return PassResult(name, edits.map {
             Change(it.from, 1, "Translate required platform dependencies to ${it.to.fileName}", it.before, it.after,
                 Confidence.HIGH, "backport-literal-mod-metadata")
-        }, errors)
+        }, errors, notes = if (forge || errors.isNotEmpty() ||
+            edits.singleOrNull()?.from != project.resolve("src/main/resources/META-INF/neoforge.mods.toml")) emptyList()
+            else listOf(ReportNote("backport-javafml-owner", edits.single().owner)))
     }
 
-    private fun translate(input: String, resources: Path): String {
+    private fun translate(input: String, resources: Path): Translation {
         require(!input.startsWith('\uFEFF')) { "BOM-prefixed metadata requires an explicit encoding contract" }
         require(input.none { (it < ' ' && it !in setOf('\t', '\r', '\n')) || it == '\u007F' }) {
             "Invalid unescaped control character in metadata"
@@ -214,8 +219,9 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
             loader.set("versionRange", setOf("[26.1.2.126,)"), "[21.1,)")
             game.set("versionRange", setOf("[26.1.2]"), "[1.21.1,1.22)")
         }
-        return StringBuilder(input).also { out ->
+        val output = StringBuilder(input).also { out ->
             changes.sortedByDescending { it.first }.forEach { (start, end, text) -> out.replace(start, end, text) }
         }.toString()
+        return Translation(output, mod)
     }
 }

@@ -21,9 +21,9 @@ import java.nio.file.Path
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
-/** Port exact Java Identifier type/owners, not similarly named user types or string literals. */
+/** Canonical first-hop Java token edits, not similarly named user types or string literals. */
 internal class BackportIdentifierPass : Pass {
-    override val name = "Backport net.minecraft.resources.Identifier"
+    override val name = "Backport proven native Java types and member tokens"
     override val order = 5
     override val migratesBuildRoot = true
     private val pkg = "net.minecraft.resources"
@@ -31,11 +31,13 @@ internal class BackportIdentifierPass : Pass {
     private val replacement = "$pkg.ResourceLocation"
     private val parser = JavaParser(ParserConfiguration().setTabSize(1).setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
 
+    private data class Projection(val file: Path, val before: String, val after: String, val description: String)
+
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
     private fun run(project: Path, apply: Boolean): PassResult {
-        val edits = mutableListOf<Triple<Path, String, String>>()
+        val edits = mutableListOf<Projection>()
         val errors = mutableListOf<String>()
         Files.walk(project).use { stream ->
             stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".java") }.sorted().forEach { file ->
@@ -45,7 +47,16 @@ internal class BackportIdentifierPass : Pass {
                 try {
                     require(!Files.isSymbolicLink(file)) { "Linked Java input" }
                     val before = file.readText()
-                    if (pkg !in before || "Identifier" !in before) return@forEach
+                    val mayMoveIdentifier = pkg in before && "Identifier" in before
+                    val mayMovePredicate = "ItemPredicate" in before &&
+                        ("advancements" in before || "criterion" in before)
+                    val mayMoveLookup = "BuiltInRegistries" in before && "getValue" in before
+                    val mayMoveDirection = "getUnitVec3i" in before
+                    val mayMoveKeys = "InputConstants" in before && ("isKeyDown" in before || "getKey" in before)
+                    val mayMoveInventory = "getNonEquipmentItems" in before
+                    val mayMoveCompound = "getStringOr" in before && ("CompoundTag" in before || "net.minecraft.nbt." in before)
+                    if (!mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
+                        !mayMoveInventory && !mayMoveCompound) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
                     val unit = result.result.orElseThrow()
@@ -105,14 +116,47 @@ internal class BackportIdentifierPass : Pass {
                             at = at.qualifier.orElse(null)
                         }
                     }
+                    val predicates = if (mayMovePredicate) NeoBackportItemPredicateOwner.edits(before, unit) else emptyList()
+                    val stockLookup = if (mayMoveLookup) NeoBackportStockItemLookup.edits(before, unit) else emptyList()
+                    val direction = if (mayMoveDirection) NeoBackportDirectionVector.edits(before, unit) else emptyList()
+                    val keyQuery = if (mayMoveKeys) NeoBackportLocalKeyQueries.edits(before, unit) else emptyList()
+                    val inventory = if (mayMoveInventory) NeoBackportMainInventoryList.edits(before, unit) else emptyList()
+                    val compound = if (mayMoveCompound) NeoBackportCompoundString.edits(before, unit) else emptyList()
+                    val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
+                        predicates + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        inventory.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        compound.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
                     val after = StringBuilder(before).also { b ->
-                        for (offset in offsets.reversed()) b.replace(offset, offset + "Identifier".length, "ResourceLocation")
+                        var preceding = before.length
+                        for (token in tokens.sortedByDescending { it.offset() }) {
+                            val end = token.offset() + token.before().length
+                            require(token.offset() >= 0 && end <= preceding && before.startsWith(token.before(), token.offset())) {
+                                "Java type token drift or overlapping source ownership"
+                            }
+                            b.replace(token.offset(), end, token.after())
+                            preceding = token.offset()
+                        }
                     }.toString()
-                    if (before != after) edits += Triple(file, before, after)
+                    if (before != after) {
+                        val description = listOfNotNull(
+                            "Retain resource identifier type on 1.21.1".takeIf { offsets.isNotEmpty() },
+                            "Retain the native ItemPredicate type in its 1.21.1 package".takeIf { predicates.isNotEmpty() },
+                            "Bind the equivalent 1.21.1 ITEM registry key lookup".takeIf { stockLookup.isNotEmpty() },
+                            "Use the identical native 1.21.1 Direction integer-vector accessor".takeIf { direction.isNotEmpty() },
+                            "Use the original native 1.21.1 local key query argument carriers".takeIf { keyQuery.isNotEmpty() },
+                            "Keep the same native 1.21.1 player main inventory list carrier".takeIf { inventory.isNotEmpty() },
+                            "Preserve the documented empty default of the native 1.21.1 CompoundTag string getter".takeIf { compound.isNotEmpty() }
+                        ).joinToString("; ")
+                        edits += Projection(file, before, after, description)
+                    }
                 } catch (err: RuntimeException) { errors += "${project.relativize(file)}: ${err.message}" }
             }
         }
-        if (apply && errors.isEmpty()) edits.forEach { (file, _, after) -> file.writeText(after) }
-        return PassResult(name, edits.map { (file, before, after) -> Change(file, 1, name, before, after, Confidence.HIGH, "backport-identifier") }, errors)
+        if (apply && errors.isEmpty()) edits.forEach { it.file.writeText(it.after) }
+        // Keep the existing canonical Java-token rule id consumed by the H1 source transaction.
+        return PassResult(name, edits.map { Change(it.file, 1, it.description, it.before, it.after,
+            Confidence.HIGH, "backport-identifier") }, errors)
     }
 }

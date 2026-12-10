@@ -59,6 +59,199 @@ class BackportNativeRulesTest {
         assertEquals(before, valid.readText())
     }
 
+
+    @Test fun `native criterion import and two explicit types compose without changing builder arguments`() {
+        val source = "net.minecraft.advancements.criterion.ItemPredicate"
+        val target = "net.minecraft.advancements.critereon.ItemPredicate"
+        val before = """
+            package demo;
+            import net.minecraft.resources.Identifier;
+            import ${source};
+            class Example {
+                Identifier id;
+                ${source} item;
+                void set(${source} next) {
+                    item = ItemPredicate.Builder.item().of(lookup, id).build();
+                }
+                static final String LABEL = "${source}";
+                // ${source}
+            }
+        """.trimIndent().replace("\n", "\r\n")
+        val file = fixture("src/main/java/demo/Example.java", before)
+        val pass = BackportIdentifierPass()
+        assertTrue(pass.analyze(root).errors.isEmpty())
+        assertEquals(before, file.readText())
+        val after = pass.apply(root).changes.single().after
+        assertEquals(3, target.toRegex(RegexOption.LITERAL).findAll(after).count())
+        assertTrue("ResourceLocation id;" in after)
+        assertTrue(".of(lookup, id)" in after)
+        assertTrue("\"$source\"" in after && "// $source" in after)
+        assertEquals(before.count { it == '\r' }, after.count { it == '\r' })
+        assertEquals(after, file.readText())
+        assertTrue(pass.apply(root).changes.isEmpty())
+    }
+
+    @Test fun `native criterion spellings refuse ambiguous ownership and static member assumptions`() {
+        val source = "net.minecraft.advancements.criterion.ItemPredicate"
+        val valid = fixture("src/main/java/demo/Valid.java", "package demo; import $source; class Valid { ItemPredicate x; }")
+        val before = valid.readText()
+        val path = "src/main/java/demo/Ambiguous.java"
+        val variants = listOf(
+            "import net.minecraft.advancements.criterion.*; class Uncertain { ItemPredicate f; }",
+            "import $source; import other.ItemPredicate; class Uncertain { ItemPredicate f; }",
+            "import $source; class Uncertain<ItemPredicate> { ItemPredicate f; }",
+            "import static $source.Builder; class Uncertain {}",
+            "class Uncertain { Object f = $source.Builder.item(); }",
+            "class Uncertain { Object net; $source f; }",
+            "class Uncertain { net.minecraft.advancements.criterion./* trivia */ItemPredicate f; }"
+        )
+        for (variant in variants) {
+            fixture(path, variant)
+            val plan = BackportIdentifierPass().apply(root)
+            assertTrue(plan.errors.isNotEmpty(), variant)
+            assertEquals(before, valid.readText())
+            assertEquals(variant, root.resolve(path).readText())
+        }
+    }
+
+
+    @Test fun `native ITEM lookup preserves parsing and handler order when composed with the identifier carrier`() {
+        val file = fixture("src/main/java/demo/Lookup.java", """
+            package demo;
+            import net.minecraft.resources.Identifier;
+            import net.minecraft.core.registries.BuiltInRegistries;
+            class Lookup {
+                Object item(String text) {
+                    var value = BuiltInRegistries.ITEM.getValue(Identifier.parse(text));
+                    if (value == null) return null;
+                    return value;
+                }
+                Object block(String text) { return BuiltInRegistries.BLOCK.getValue(Identifier.parse(text)); }
+            }
+        """.trimIndent().replace("\n", "\r\n"))
+        val before = file.readText()
+        val pass = BackportIdentifierPass()
+        val plan = pass.analyze(root)
+        assertTrue(plan.errors.isEmpty(), plan.errors.toString())
+        assertEquals(before, file.readText())
+        val edit = plan.changes.single()
+        assertEquals("backport-identifier", edit.ruleId)
+        assertEquals(before.replace("ITEM.getValue", "ITEM.get").replace("Identifier", "ResourceLocation"), edit.after)
+        val unknown = fixture("src/main/java/demo/Unknown.java", """
+            package demo;
+            import net.minecraft.core.registries.BuiltInRegistries;
+            class Unknown { Object lookup(Object unknown) { return BuiltInRegistries.ITEM.getValue(unknown); } }
+        """.trimIndent())
+        assertTrue(pass.apply(root).errors.any { "identifier carrier" in it })
+        assertEquals(before, file.readText())
+        assertTrue("getValue(unknown)" in unknown.readText())
+    }
+
+
+    @Test fun `direction calls retain true native ownership nested vector order and source trivia`() {
+        val source = """
+            package demo;
+            import net.minecraft.core.Direction;
+            class Walk {
+                Object a(Direction d) {
+                    Direction step = d;
+                    return move(Direction.UP.getUnitVec3i(), step.getOpposite().getUnitVec3i());
+                }
+                String title = "getUnitVec3i";
+                // getUnitVec3i is a native member; don't edit prose.
+            }
+        """.trimIndent()
+        val file = fixture("src/main/java/demo/Walk.java", source)
+        val pass = BackportIdentifierPass()
+        assertTrue(pass.analyze(root).errors.isEmpty())
+        assertEquals(source, file.readText())
+        val control = fixture("src/main/java/demo/Other.java",
+            "import thirdparty.Direction; class Other { Object f(Direction d) { return d.getUnitVec3i(); } }")
+        val accepted = pass.apply(root)
+        assertEquals(1, accepted.changeCount)
+        assertEquals(source.replace("getUnitVec3i()", "getNormal()"), file.readText())
+        assertTrue("d.getUnitVec3i()" in control.readText())
+        val before = file.readText()
+        fixture("src/main/java/demo/Bad.java",
+            "import net.minecraft.core.Direction; class Bad { Object f(Object x) { return x.getUnitVec3i(); } }")
+        assertTrue(pass.apply(root).errors.any { "Direction receiver" in it })
+        assertEquals(before, file.readText())
+    }
+
+
+    @Test fun `native key lookups preserve both argument evaluations and do not touch event handlers`() {
+        val original = """
+            import com.mojang.blaze3d.platform.InputConstants;
+            import net.minecraft.client.Minecraft;
+            class Query {
+                Object name() { return InputConstants.getKey(new net.minecraft.client.input.KeyEvent(code(), scancode(), 0)); }
+                boolean down() { return InputConstants.isKeyDown(Minecraft.getInstance().getWindow(), code()); }
+                boolean keyPressed(Object event) { return false; }
+            }
+        """.trimIndent()
+        val file = fixture("src/main/java/demo/Query.java", original)
+        val pass = BackportIdentifierPass()
+        val plan = pass.analyze(root)
+        assertTrue(plan.errors.isEmpty())
+        assertEquals(original, file.readText())
+        assertEquals(original.replace("new net.minecraft.client.input.KeyEvent(code(), scancode(), 0)", "code(), scancode()")
+            .replace("Minecraft.getInstance().getWindow(),", "Minecraft.getInstance().getWindow().getWindow(),"),
+            plan.changes.single().after)
+        val refused = fixture("src/main/java/demo/No.java",
+            "import com.mojang.blaze3d.platform.InputConstants; class No { Object x = InputConstants.getKey(event()); }")
+        assertTrue(pass.apply(root).errors.any { "ordinary KeyEvent bundle" in it })
+        assertTrue("getKey(event())" in refused.readText())
+        assertEquals(original, file.readText())
+    }
+
+
+    @Test fun `main player inventory list changes carrier but preserves all slot selection and null handling`() {
+        val old = """
+            import net.minecraft.world.entity.player.Player;
+            class InventoryView {
+                final Player sameOwner = null;
+                Object main(Player p) {
+                    if (p.getInventory().getNonEquipmentItems() == null) return null;
+                    return p.getInventory().getNonEquipmentItems().subList(0, 9);
+                }
+                Object field() { return this.sameOwner.getInventory().getNonEquipmentItems(); }
+            }
+        """.trimIndent()
+        val f = fixture("src/main/java/demo/InventoryView.java", old)
+        val pass = BackportIdentifierPass()
+        val plan = pass.analyze(root)
+        assertTrue(plan.errors.isEmpty(), plan.errors.toString())
+        assertEquals(old.replace("getNonEquipmentItems()", "items"), plan.changes.single().after)
+        val ambiguous = fixture("src/main/java/demo/Unknown.java",
+            "import net.minecraft.world.entity.player.Player; class Unknown { Object f(Object other) { return other.getInventory().getNonEquipmentItems(); } }")
+        assertTrue(pass.apply(root).errors.any { "lexically bound vanilla Player" in it })
+        assertEquals(old, f.readText())
+        assertTrue("getNonEquipmentItems()" in ambiguous.readText())
+    }
+
+
+    @Test fun `ordinary CompoundTag empty string fallback composes without touching unrelated consumers`() {
+        val before = """
+            import net.minecraft.nbt.CompoundTag;
+            class Read {
+                String value;
+                Read(CompoundTag tag, String key) {
+                    value = tag.getStringOr(key, "").toUpperCase();
+                }
+            }
+        """.trimIndent().replace("\n", "\r\n")
+        val file = fixture("src/main/java/demo/Read.java", before)
+        val pass = BackportIdentifierPass()
+        val plan = pass.analyze(root)
+        assertTrue(plan.errors.isEmpty(), plan.errors.toString())
+        assertEquals(before.replace("getStringOr(key, \"\")", "getString(key)"), plan.changes.single().after)
+        val refused = fixture("src/main/java/demo/Nonempty.java",
+            "import net.minecraft.nbt.CompoundTag; class Nonempty { String read(CompoundTag tag) { return tag.getStringOr(\"key\", \"keep\"); } }")
+        assertTrue(pass.apply(root).errors.any { "native empty default" in it })
+        assertEquals(before, file.readText())
+        assertTrue("getStringOr" in refused.readText())
+    }
+
     @Test fun `recipe changes chain from compact form to Forge legacy and relocate the file`() {
         val relative = "src/generated/resources/data/demo/recipe/example.json"
         val source = fixture(relative, """{"type":"minecraft:crafting_shaped","pattern":["a"],"key":{"a":"#minecraft:planks"},"result":{"id":"demo:test","count":2}}""")

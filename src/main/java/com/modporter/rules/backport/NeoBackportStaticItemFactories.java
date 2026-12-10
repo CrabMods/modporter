@@ -1,0 +1,387 @@
+package com.modporter.rules.backport;
+
+import com.github.javaparser.JavaParser;
+import com.github.javaparser.ParserConfiguration;
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.*;
+import com.github.javaparser.ast.expr.*;
+import com.github.javaparser.ast.stmt.*;
+import com.github.javaparser.ast.type.Type;
+import java.util.*;
+import java.util.function.Predicate;
+
+/**
+ * Candidate-local ordinary explicit event registration path; the declared owner is derived,
+ * never authorized by a resource filename, mod namespace alone, or an old author checkout.
+ */
+final class NeoBackportStaticItemFactories {
+    private static final String MOD = "net.neoforged.fml.common.Mod";
+    private static final String REGISTER = "net.neoforged.neoforge.registries.DeferredRegister";
+    private static final String HOLDER = "net.neoforged.neoforge.registries.DeferredHolder";
+    private static final String ITEM = "net.minecraft.world.item.Item";
+    private static final String REGISTRIES = "net.minecraft.core.registries.Registries";
+    private static final String EVENT_BUS = "net.neoforged.bus.api.IEventBus";
+    private static final String KEY = "net.minecraft.resources.ResourceKey";
+
+    record ItemBinding(String itemId, String holderField, String concreteFactory, String propertiesOwner,
+                       String propertiesFactory, List<String> nonPropertiesArguments, int line) {}
+    record Witness(String declaringMod, String bootstrapOwner, String declarationOwner, String registerField,
+                   List<ItemBinding> items, int busLine) {}
+
+    /**
+     * Identity witness only. Read declared source paths, require a native direct nonconditional
+     * mod bus registration and exact literal keys. It cannot admit item behavior or mismatched SDKs.
+     */
+    static Witness inspect(Map<String,String> tree, String entryPath, String itemsPath, boolean identified) {
+        check(!entryPath.equals(itemsPath) && tree.containsKey(entryPath) && tree.containsKey(itemsPath), "missing ordinary owner paths");
+        JavaParser parser = new JavaParser(new ParserConfiguration().setTabSize(1).setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21));
+        var units = new TreeMap<String, CompilationUnit>();
+        for (var e: tree.entrySet()) {
+            check(e.getKey().startsWith("src/main/java/") && e.getKey().endsWith(".java") && e.getValue().length() <= 1_048_576,
+                "ordinary main Java declarations required");
+            var p = parser.parse(e.getValue());
+            check(p.isSuccessful() && p.getResult().isPresent(), "unparsed declared source: " + e.getKey());
+            units.put(e.getKey(),p.getResult().orElseThrow());
+        }
+        var entryUnit = units.get(entryPath);
+        var itemsUnit = units.get(itemsPath);
+        var entry = singleOwner(entryUnit);
+        var declaration = singleOwner(itemsUnit);
+        var name = qname(entry);
+        var items = qname(declaration);
+        check(entryUnit.getImports().stream().noneMatch(i->i.isStatic() || i.isAsterisk()) &&
+            !shadowsValue(entryUnit,Set.of("net",declaration.getNameAsString())),
+            "item registration receiver can be a non-native or unrelated value");
+        var all = new TreeMap<String,List<ClassOrInterfaceDeclaration>>();
+        for (var u : units.values()) for (var t : u.getTypes()) {
+            if (!t.isClassOrInterfaceDeclaration()) continue;
+            all.computeIfAbsent(qname(t), k->new ArrayList<>()).add(t.asClassOrInterfaceDeclaration());
+        }
+        check(all.get(name).size()==1 && all.get(items).size()==1 && entryPath.endsWith("/"+name.replace('.','/')+".java") &&
+            itemsPath.endsWith("/"+items.replace('.','/')+".java"), "ambiguous or aliased project item owner");
+        var modAnnotation = one(entry.getAnnotations(), a -> a.isSingleMemberAnnotationExpr() &&
+            bound(entryUnit,a.getNameAsString(),MOD), "a native mod entry marker");
+        var constant = one(entry.getFields().stream().filter(f -> f.isStatic() && f.isFinal()).flatMap(f->f.getVariables().stream()).toList(),
+            v -> v.getType().asString().equals("String") && isSelfField(modAnnotation.asSingleMemberAnnotationExpr().getMemberValue(),entry,v.getNameAsString()),
+            "a same-owner mod-id literal");
+        String namespace=literal(constant.getInitializer().orElseThrow());
+        check(namespace.matches("[a-z][a-z0-9_]{1,63}"),"not a loader namespace");
+        var register = one(declaration.getFields().stream().filter(f->f.isStatic() && f.isFinal()).flatMap(f->f.getVariables().stream()).toList(),
+            v->genericItem(itemsUnit,v.getType(),REGISTER,1) && v.getInitializer().map(Expression::isMethodCallExpr).orElse(false),
+            "one declaration of native DeferredRegister<Item>");
+        var make=register.getInitializer().orElseThrow().asMethodCallExpr();
+        check(make.getNameAsString().equals("create") && make.getScope().map(x->bound(itemsUnit,x.toString(),REGISTER)).orElse(false) &&
+            make.getArguments().size()==2 && isMember(itemsUnit,make.getArgument(0),REGISTRIES,"ITEM") &&
+            isMember(itemsUnit,make.getArgument(1),name,constant.getNameAsString()), "register is not explicitly bound to this mod ITEM registry");
+        String field=register.getNameAsString();
+        var ctor=one(entry.getConstructors(),ConstructorDeclaration::isPublic,"one public injected mod constructor");
+        check(entry.getConstructors().size()==1,"alternate mod construction path");
+        check(!entry.isAbstract() && entry.getTypeParameters().isEmpty() && entry.getExtendedTypes().isEmpty() &&
+            entry.getImplementedTypes().isEmpty() && ctor.getTypeParameters().isEmpty(), "unproved FML lifecycle owner");
+        var bus=one(ctor.getParameters(),p->expectedType(entryUnit,p.getType(),EVENT_BUS),"native mod event bus");
+        check(ctor.getParameters().stream().allMatch(p -> !p.isVarArgs() && List.of(EVENT_BUS,
+            "net.neoforged.fml.ModContainer", "net.neoforged.api.distmarker.Dist").stream().anyMatch(t -> expectedType(entryUnit,p.getType(),t))),
+            "unknown FML constructor injection");
+        var busCall=one(ctor.getBody().getStatements().stream().filter(Statement::isExpressionStmt)
+            .map(x->x.asExpressionStmt().getExpression()).filter(Expression::isMethodCallExpr)
+            .map(Expression::asMethodCallExpr).toList(), m->m.getNameAsString().equals("register") &&
+                m.getScope().map(x->isMember(entryUnit,x,items,field)).orElse(false) && m.getArguments().size()==1 &&
+                sameName(m.getArgument(0),bus.getNameAsString()),"one direct unguarded ITEM subscription");
+        long busConsumers = units.values().stream().flatMap(u->u.findAll(MethodCallExpr.class).stream().filter(m ->
+            m.getNameAsString().equals("register") && m.getScope().map(x->isMember(u,x,items,field)).orElse(false))).count();
+        check(busConsumers==1,"additional external registration effect");
+        for (var u:units.values()) {
+            check(u.getImports().stream().noneMatch(i -> i.isStatic() &&
+                (i.getNameAsString().equals(items+"."+field) || i.isAsterisk() && i.getNameAsString().equals(items))),
+                "the native ITEM register has a secondary imported owner");
+            for (var fetch:u.findAll(FieldAccessExpr.class)) {
+                if(!isMember(u,fetch,items,field)) continue;
+                var parent=fetch.getParentNode().orElse(null);
+                check(parent==busCall || parent instanceof MethodCallExpr m && m.getScope().orElse(null)==fetch &&
+                    m.getNameAsString().equals("getEntries") && m.getArguments().isEmpty(),
+                    "the native ITEM register escapes direct entry and read-only enumeration");
+            }
+        }
+        check(declaration.findAll(NameExpr.class).stream().noneMatch(n -> n.getNameAsString().equals(field) &&
+            !(n.getParentNode().orElse(null) instanceof MethodCallExpr m && m.getScope().orElse(null)==n &&
+                m.getNameAsString().equals("register"))), "native ITEM register has an unproved local alias");
+        check(units.values().stream().noneMatch(u -> u.findAll(ObjectCreationExpr.class).stream().anyMatch(
+            c -> c.getType().getNameAsString().equals(entry.getNameAsString())) ||
+            u.findAll(MethodReferenceExpr.class).stream().anyMatch(c -> c.getIdentifier().equals("new") &&
+                (c.getScope().toString().equals(entry.getNameAsString()) || c.getScope().toString().equals(name)))),
+            "mod can be constructed outside its JavaFML lifecycle");
+        var candidates=declaration.getFields().stream().filter(f->f.isPublic() && f.isStatic() && f.isFinal())
+            .flatMap(f->f.getVariables().stream()).filter(v->v.getInitializer().map(Expression::isMethodCallExpr).orElse(false))
+            .filter(v->v.getInitializer().orElseThrow().asMethodCallExpr().getScope().map(x->sameName(x,field)).orElse(false)
+                && v.getInitializer().orElseThrow().asMethodCallExpr().getNameAsString().equals("register")).toList();
+        long allLocalCalls=declaration.findAll(MethodCallExpr.class).stream().filter(c->c.getNameAsString().equals("register") &&
+            c.getScope().map(x->sameName(x,field)).orElse(false)).count();
+        check(!candidates.isEmpty() && candidates.size()==allLocalCalls,"additional or nonliteral ITEM entries need their own proof");
+        var ids=new HashSet<String>();
+        var result=new ArrayList<ItemBinding>();
+        for(var v:candidates) {
+            check(genericItem(itemsUnit,v.getType(),HOLDER,2),"not a native deferred item holder");
+            var call=v.getInitializer().orElseThrow().asMethodCallExpr();
+            check(call.getArguments().size()==2 && call.getArgument(1).isLambdaExpr(),"not a direct native item supplier");
+            String local=literal(call.getArgument(0));
+            check(local.matches("[a-z0-9_./-]+") && ids.add(local),"invalid or collided ITEM id");
+            var lam=call.getArgument(1).asLambdaExpr();
+            check(lam.getParameters().size()==(identified?1:0) && lam.getBody().isExpressionStmt() &&
+                lam.getBody().asExpressionStmt().getExpression().isObjectCreationExpr(),"not a direct item factory");
+            var obj=lam.getBody().asExpressionStmt().getExpression().asObjectCreationExpr();
+            check(obj.getAnonymousClassBody().isEmpty() && obj.getScope().isEmpty() && !obj.getArguments().isEmpty(),"wrapped or dynamic item factory");
+            var exactFactory=fullyBoundType(obj.getType().getNameWithScope(),itemsUnit,all);
+            String propsOwner=null;
+            Expression props=obj.getArgument(0);
+            if(identified) {
+                check(props.isMethodCallExpr(),"new item properties owner missing");
+                var m=props.asMethodCallExpr();
+                check(m.getNameAsString().equals("useItemDescriptionPrefix") && m.getArguments().isEmpty() &&
+                    m.getScope().map(Expression::isMethodCallExpr).orElse(false),"unproved item description selection");
+                var set=m.getScope().orElseThrow().asMethodCallExpr();
+                check(set.getNameAsString().equals("setId") && set.getArguments().size()==1 &&
+                    set.getArgument(0).isMethodCallExpr() && set.getScope().isPresent(),"nothing binds item identity to method argument");
+                var key=set.getArgument(0).asMethodCallExpr();
+                check(key.getNameAsString().equals("create") && key.getArguments().size()==2 &&
+                    key.getScope().map(x->bound(itemsUnit,x.toString(),KEY)).orElse(false) &&
+                    isMember(itemsUnit,key.getArgument(0),REGISTRIES,"ITEM") &&
+                    sameName(key.getArgument(1),lam.getParameter(0).getNameAsString()),"constructor identity is not this native registry key");
+                check(obj.getArguments().stream().skip(1).noneMatch(a->a.findAll(NameExpr.class).stream()
+                    .anyMatch(e->e.getNameAsString().equals(lam.getParameter(0).getNameAsString()))), "identifier also consumed by unrelated factory behavior");
+                props=set.getScope().orElseThrow();
+            }
+            check(props.isMethodCallExpr(),"unproved properties supplier");
+            var p=props.asMethodCallExpr();
+            check(p.getScope().isEmpty() && p.getArguments().isEmpty(),"unproved properties supplier");
+            var property=one(declaration.getMethodsByName(p.getNameAsString()), m->m.isStatic() && m.getParameters().isEmpty() &&
+                m.getBody().isPresent() && m.getType().asString().equals("Item.Properties"),"authored zero-argument properties supplier");
+            result.add(new ItemBinding(namespace+":"+local,v.getNameAsString(),exactFactory,items,property.getNameAsString(),
+                obj.getArguments().stream().skip(1).map(Object::toString).toList(),v.getBegin().orElseThrow().line));
+        }
+        return new Witness(namespace,name,items,field,List.copyOf(result),busCall.getBegin().orElseThrow().line);
+    }
+
+
+    record Outcome(String file, String before, String after, List<String> admitted, List<String> held) {}
+
+    /** A same-input preview; eligibility of recipes, visuals and target JAR is independently required. */
+    static boolean mayHaveFactories(String source) {
+        return source.contains("DeferredRegister") && source.contains("useItemDescriptionPrefix") && source.contains("setId");
+    }
+
+    static Outcome project(Map<String,String> tree, String route, String ownerModId) {
+        check("neoforge-26.1.2-to-neoforge-1.21.1".equals(route), "wrong item factory route");
+        var parser = new JavaParser(new ParserConfiguration().setTabSize(1).setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21));
+        var units = new TreeMap<String, CompilationUnit>();
+        var all = new TreeMap<String, List<ClassOrInterfaceDeclaration>>();
+        var entries = new ArrayList<String>();
+        var registers = new ArrayList<String>();
+        for (var e : tree.entrySet()) {
+            check(e.getKey().startsWith("src/main/java/") && e.getKey().endsWith(".java") &&
+                e.getValue().length() <= 1_048_576 && tree.size() <= 4096, "incomplete or unbounded main Java scope");
+            var parsed = parser.parse(e.getValue());
+            check(parsed.isSuccessful() && parsed.getResult().isPresent(), "unparsed main Java source");
+            var u = parsed.getResult().orElseThrow();
+            var pkg = u.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+            check(!pkg.equals("net") && !pkg.startsWith("net.minecraft") && !pkg.startsWith("net.neoforged") &&
+                !pkg.equals("java.lang"), "project shadows the native registry or Java owners");
+            check(u.getImports().stream().noneMatch(i -> i.getNameAsString().startsWith("java.lang.reflect") ||
+                    i.getNameAsString().startsWith("java.lang.invoke")) &&
+                u.findAll(MethodCallExpr.class).stream().noneMatch(m -> Set.of("forName","loadClass","getDeclaredConstructor",
+                    "getDeclaredConstructors","getConstructor","getConstructors","newInstance","findConstructor","unreflectConstructor")
+                    .contains(m.getNameAsString())), "dynamic registration/construction has no source-bound owner");
+            units.put(e.getKey(),u);
+            for (var t : u.getTypes()) {
+                check(!t.getNameAsString().equals("net"), "ambiguous native package-root value");
+                if (!t.isClassOrInterfaceDeclaration()) continue;
+                var c = t.asClassOrInterfaceDeclaration();
+                all.computeIfAbsent(qname(c), unused -> new ArrayList<>()).add(c);
+                if (c.getAnnotations().stream().anyMatch(a -> bound(u,a.getNameAsString(),MOD))) entries.add(e.getKey());
+                if (c.getFields().stream().flatMap(f -> f.getVariables().stream())
+                    .anyMatch(v -> genericItem(u,v.getType(),REGISTER,1))) registers.add(e.getKey());
+            }
+        }
+        check(entries.size()==1 && registers.size()==1, "not one bound mod and one explicit native item register");
+        check(all.values().stream().allMatch(v -> v.size()==1), "ambiguous candidate built class");
+        final Set<String> nativeShadows=Set.of("net","Item","Properties","Registries","DeferredRegister","ResourceKey","IEventBus","Mod");
+        check(all.keySet().stream().noneMatch(n -> nativeShadows.contains(n.substring(n.lastIndexOf('.')+1))),
+            "candidate declares types shadowing the native item proof");
+        String target=registers.get(0), before=tree.get(target);
+        var bound=inspect(tree,entries.get(0),target,true);
+        check(bound.declaringMod().equals(ownerModId), "Java item owner differs from the admitted root metadata");
+        check(all.get(bound.declarationOwner()).size()==1, "ambiguous registry owner");
+        var u=units.get(target);
+        var registry=all.get(bound.declarationOwner()).get(0);
+        // No text-based mod names or preimage hash allowlist: only a finite native grammar and whole owned closure.
+        for (var i : u.getImports()) check(!i.isAsterisk() && !i.isStatic(), "ambiguous native import");
+        check(u.getImports().stream().noneMatch(i -> i.getName().getIdentifier().equals("net")),
+            "native package prefix can be an imported type");
+        check(!shadowsValue(u,Set.of("net","Item","Registries","DeferredRegister","ResourceKey")),
+            "native owner is shadowed by a project value");
+        var keep = new ArrayList<String>();
+        var hold = new ArrayList<String>();
+        var replacements = new ArrayList<Rewrite>();
+        for (var item : bound.items()) {
+            var v=registry.getFields().stream().flatMap(f -> f.getVariables().stream())
+                .filter(a -> a.getNameAsString().equals(item.holderField())).findFirst().orElseThrow();
+            var call=v.getInitializer().orElseThrow().asMethodCallExpr();
+            var lam=call.getArgument(1).asLambdaExpr();
+            var obj=lam.getBody().asExpressionStmt().getExpression().asObjectCreationExpr();
+            if (!item.nonPropertiesArguments().isEmpty() || !safeConstructors(item.concreteFactory(), all, new HashSet<>())) {
+                hold.add(item.itemId());
+                continue;
+            }
+            var p=registry.getMethodsByName(item.propertiesFactory()).get(0);
+            check(p.getTypeParameters().isEmpty() && !p.isNative() && !p.isSynchronized() &&
+                p.getBody().orElseThrow().getStatements().size()==1 &&
+                p.getBody().orElseThrow().getStatement(0).isReturnStmt() &&
+                p.getBody().orElseThrow().getStatement(0).asReturnStmt().getExpression()
+                  .filter(x->safePropertyBuilder(x,u,"")).isPresent(), "factory properties are not a fresh ordinary Item.Properties");
+            check(!lam.isEnclosingParameters() && lam.getParameter(0).getType().isUnknownType() &&
+                lam.getParameter(0).getAnnotations().isEmpty(),
+                "factory parameter is not an ordinary inferred native resource id");
+            var keyVar=lam.getParameter(0).getName();
+            var props=obj.getArgument(0);
+            var propBase=props.asMethodCallExpr().getScope().orElseThrow().asMethodCallExpr().getScope().orElseThrow();
+            var token=range(before,keyVar,"()");
+            check(before.substring(token.a,token.b).equals(keyVar.asString()),"factory lambda parameter token drift");
+            replacements.add(token);
+            var outer=range(before,props,"");
+            var value=range(before,propBase,"");
+            check(outer.a<=value.a && value.b<outer.b &&
+                !before.substring(value.b,outer.b).contains("/*") && !before.substring(value.b,outer.b).contains("//") &&
+                before.substring(value.b,outer.b).stripLeading().startsWith(".setId"),
+                "construction property trivia cannot be discarded");
+            replacements.add(new Rewrite(value.b,outer.b,""));
+            keep.add(item.itemId());
+        }
+        StringBuilder out=new StringBuilder(before);
+        replacements.sort(Comparator.comparingInt(Rewrite::a).reversed());
+        int previous=before.length();
+        for (var e:replacements) {
+            check(e.a<=e.b && e.b<=previous,"item factory edits overlap");
+            out.replace(e.a,e.b,e.text);
+            previous=e.a;
+        }
+        check(parser.parse(out.toString()).isSuccessful(),"target factory source fails grammar");
+        return new Outcome(target,before,out.toString(),List.copyOf(keep),List.copyOf(hold));
+    }
+
+    private record Rewrite(int a, int b, String text) {}
+    private static Rewrite range(String source, Node node, String value) {
+        var rg=node.getRange().orElseThrow();
+        var lines=new ArrayList<Integer>(); lines.add(0);
+        for(int i=0;i<source.length();i++) {
+            char c=source.charAt(i);
+            if(c=='\n' || c=='\r' && (i+1==source.length() || source.charAt(i+1)!='\n')) lines.add(i+1);
+        }
+        int a=lines.get(rg.begin.line-1)+rg.begin.column-1,b=lines.get(rg.end.line-1)+rg.end.column;
+        check(a<b && b<=source.length(),"factor source range drift");
+        return new Rewrite(a,b,value);
+    }
+    private static boolean safeConstructors(String name, Map<String,List<ClassOrInterfaceDeclaration>> all, Set<String> path) {
+        if (!path.add(name)) return false;
+        var type=one(all.getOrDefault(name,List.of()),v->true,"one authored item constructor owner");
+        var unit=type.findCompilationUnit().orElseThrow();
+        if (unit.getImports().stream().anyMatch(i->i.isAsterisk() || i.isStatic() ||
+                i.getName().getIdentifier().equals("Properties") && !i.getNameAsString().equals(ITEM+".Properties") ||
+                i.getName().getIdentifier().equals("Item") && !i.getNameAsString().equals(ITEM)) ||
+            !type.getTypeParameters().isEmpty() || type.getExtendedTypes().size()!=1 ||
+            !type.getMethodsByName("getDescriptionId").isEmpty() || !type.getMethodsByName("getOrCreateDescriptionId").isEmpty() ||
+            !type.getMethodsByName("getName").isEmpty() || !type.getMethodsByName("getDefaultInstance").isEmpty() ||
+            !type.getMethodsByName("components").isEmpty() || type.findAll(TypeDeclaration.class).stream().anyMatch(t->
+                Set.of("Item","Properties","net").contains(t.getNameAsString())) || type.getMembers().stream().anyMatch(m ->
+                m.isInitializerDeclaration() || m.isFieldDeclaration() && m.asFieldDeclaration().getVariables()
+                    .stream().anyMatch(v -> v.getInitializer().isPresent()))) return false;
+        if (type.getConstructors().size()!=1) return false;
+        var ctor=type.getConstructors().get(0);
+        if (!ctor.isPublic() || ctor.getParameters().size()!=1 || ctor.getParameter(0).isVarArgs() ||
+            !Set.of("Properties","Item.Properties",ITEM+".Properties").contains(ctor.getParameter(0).getTypeAsString()) ||
+            ctor.getBody().getStatements().size()!=1 || !ctor.getBody().getStatement(0).isExplicitConstructorInvocationStmt()) return false;
+        var call=ctor.getBody().getStatement(0).asExplicitConstructorInvocationStmt();
+        if (call.isThis() || call.getExpression().isPresent() || call.getArguments().size()!=1 ||
+            !safePropertyBuilder(call.getArgument(0),unit,ctor.getParameter(0).getNameAsString())) return false;
+        var ext=type.getExtendedTypes().get(0).getNameWithScope();
+        if (bound(unit,ext,ITEM)) {
+            return unit.getTypes().size()==1 && unit.findAll(TypeDeclaration.class).stream()
+                .noneMatch(t->Set.of("Item","Properties").contains(t.getNameAsString()));
+        }
+        var owners=all.keySet().stream().filter(x->bound(unit,ext,x)).toList();
+        return owners.size()==1 && safeConstructors(owners.get(0),all,path);
+    }
+
+    /** Exact ordinary 1.21.1/26.1.2 builder members; leave every Component/ID or effectful choice unknown. */
+    private static boolean safePropertyBuilder(Expression x, CompilationUnit unit, String parameter) {
+        if (x.isNameExpr()) return !parameter.isEmpty() && x.asNameExpr().getNameAsString().equals(parameter);
+        if (x.isObjectCreationExpr()) {
+            var newProps=x.asObjectCreationExpr();
+            String name=newProps.getType().getNameWithScope();
+            return parameter.isEmpty() && (name.equals(ITEM+".Properties") ||
+                    name.equals("Item.Properties") && bound(unit,"Item",ITEM)) &&
+                newProps.getScope().isEmpty() && newProps.getArguments().isEmpty() &&
+                newProps.getAnonymousClassBody().isEmpty();
+        }
+        if(!x.isMethodCallExpr()) return false;
+        var call=x.asMethodCallExpr();
+        if (call.getScope().isEmpty() || !call.getTypeArguments().isEmpty() ||
+            !safePropertyBuilder(call.getScope().orElseThrow(),unit,parameter)) return false;
+        return call.getNameAsString().equals("fireResistant") && call.getArguments().isEmpty() ||
+            call.getNameAsString().equals("stacksTo") && call.getArguments().size()==1 &&
+            call.getArgument(0).isIntegerLiteralExpr() && call.getArgument(0).toString().equals("1");
+    }
+
+    private static String fullyBoundType(String source, CompilationUnit u, Map<String,List<ClassOrInterfaceDeclaration>> types) {
+        var c=types.keySet().stream().filter(t->bound(u,source,t)).toList();
+        String full=one(c,t->true,"a uniquely authored concrete item constructor");
+        check(types.get(full).size()==1 && !types.get(full).get(0).isAbstract() && !types.get(full).get(0).isInterface(),"construction type is not concrete");
+        return full;
+    }
+    private static boolean genericItem(CompilationUnit u, Type t, String owner, int arguments) {
+        if(!expectedType(u,t,owner))return false;
+        var args=t.asClassOrInterfaceType().getTypeArguments().orElseThrow();
+        return args.size()==arguments && args.stream().allMatch(a->expectedType(u,a,ITEM));
+    }
+    private static ClassOrInterfaceDeclaration singleOwner(CompilationUnit u) {
+        check(u.getTypes().size() == 1 && u.getType(0).isClassOrInterfaceDeclaration()
+            && u.getImports().stream().noneMatch(i -> i.isAsterisk()), "wrong native declaration owner/import");
+        return u.getType(0).asClassOrInterfaceDeclaration();
+    }
+    private static String qname(TypeDeclaration<?> type) { return type.getFullyQualifiedName().orElseThrow(); }
+    private static <T> T one(List<T> values, Predicate<T> p, String what) {
+        var result = values.stream().filter(p).toList();
+        check(result.size() == 1, "expected " + what);
+        return result.get(0);
+    }
+    private static boolean bound(CompilationUnit u, String spelling, String owner) {
+        if (spelling.equals(owner)) return true;
+        int dot = owner.lastIndexOf('.');
+        if (!owner.substring(dot + 1).equals(spelling)) return false;
+        if (u.getPackageDeclaration().map(p -> p.getNameAsString().equals(owner.substring(0,dot))).orElse(false)) return true;
+        return u.getImports().stream().anyMatch(i -> !i.isStatic() && !i.isAsterisk() && i.getNameAsString().equals(owner));
+    }
+    private static boolean expectedType(CompilationUnit u, Type t, String owner) {
+        return t.isClassOrInterfaceType() && bound(u,t.asClassOrInterfaceType().getNameWithScope(),owner);
+    }
+    private static boolean isMember(CompilationUnit u, Expression e, String owner, String field) {
+        return e.isFieldAccessExpr() && e.asFieldAccessExpr().getNameAsString().equals(field) &&
+            bound(u, e.asFieldAccessExpr().getScope().toString(), owner);
+    }
+    private static boolean isSelfField(Expression e, ClassOrInterfaceDeclaration c, String field) {
+        if (sameName(e,field)) return true;
+        return e.isFieldAccessExpr() && e.asFieldAccessExpr().getNameAsString().equals(field) &&
+            Set.of(c.getNameAsString(),qname(c)).contains(e.asFieldAccessExpr().getScope().toString());
+    }
+    private static boolean shadowsValue(CompilationUnit u, Set<String> names) {
+        return u.findAll(SimpleName.class).stream().anyMatch(n -> names.contains(n.asString()) &&
+            n.getParentNode().map(p -> p instanceof VariableDeclarator || p instanceof Parameter ||
+                p instanceof TypeDeclaration<?> || p instanceof EnumConstantDeclaration ||
+                p instanceof com.github.javaparser.ast.type.TypeParameter).orElse(false));
+    }
+    private static boolean sameName(Expression e, String name) { return e.isNameExpr() && e.asNameExpr().getNameAsString().equals(name); }
+    private static String literal(Expression e) {
+        check(e.isStringLiteralExpr(), "dynamic identifier/path");
+        return e.asStringLiteralExpr().asString();
+    }
+    private static void check(boolean ok, String reason) { if(!ok) throw new IllegalArgumentException(reason); }
+}

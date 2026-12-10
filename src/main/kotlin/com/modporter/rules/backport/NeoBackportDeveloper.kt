@@ -72,12 +72,11 @@ internal object NeoBackportDeveloper {
             require(GradleModLayout.modModule(stage) == stage) {
                 "Developer H1 supports one loader build root; multiple module outputs require an explicit artifact contract"
             }
-            val plans = listOf(
-                BackportNeoBuildPass(changeWrapper = false),
-                BackportIdentifierPass(),
-                BackportMetadataPass(route.source, route.target)
-            ) + RulePacks.create(PACK, context, PipelineOptions(offline = true))
-            val collected = plans.map { it.analyze(stage) } + inspectUnsupportedNativeScopes(stage, context)
+            val metadata = BackportMetadataPass(route.source, route.target).analyze(stage)
+            val javaSources = NeoBackportH1Java.plan(stage, route.id, BackportIdentifierPass().analyze(stage), metadata)
+            val collected = listOf(BackportNeoBuildPass(changeWrapper = false).analyze(stage), javaSources, metadata) +
+                RulePacks.create(PACK, context, PipelineOptions(offline = true)).map { it.analyze(stage) } +
+                inspectUnsupportedNativeScopes(stage, context)
             val wrapper = runCatching { NeoBackportWrapperPlan(context.source, context.target).plan(stage) }
             for (pass in collected) {
                 details += pass.passName + ": " + pass.changeCount + " proposed edits, " + pass.errors.size +
