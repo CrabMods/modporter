@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
+import zlib
 
 JAVA = {"1.20.1": 17, "1.21.1": 21, "26.1.2": 25}
 HOPS = {"1.20.1": "1.21.1", "1.21.1": "26.1.2"}
@@ -72,7 +74,13 @@ def scan(root: Path) -> dict[str, Entry]:
     require(root.is_dir() and not root.is_symlink(), "source must be a real directory")
     found = {}
     count = total = 0
-    for current_name, dirs, files in os.walk(root, followlinks=False):
+    def unreadable(error):
+        # os.walk otherwise drops an unreadable subtree without notifying
+        # the producer, potentially omitting source-owned package assets.
+        pathname = error.filename or root
+        raise Refused(f"cannot enumerate source directory {pathname}: {error.strerror}") from error
+
+    for current_name, dirs, files in os.walk(root, followlinks=False, onerror=unreadable):
         current = Path(current_name)
         relative = current.relative_to(root)
         if not relative.parts:
@@ -384,23 +392,28 @@ def active_file(layout, tree, kind, suffix, missing):
     return matches[0]
 
 
-def owned_locale_files(tree, layout, mod_id):
-    """Admit only uniquely placed, byte-preserved public language tables."""
-    require(not layout.ambiguous, "language files need reviewed main resource roots")
-    allowed = set()
+def _owned_main_resources(tree, layout, mod_id, family, suffix):
+    """Identify unique case-portable owners in the declared main resource roots."""
     published = {}
-    prefixes = [(root, f"{root}/assets/{mod_id}/lang/") for root in layout.resources]
+    prefixes = [(root, f"{root}/assets/{mod_id}/{family}/") for root in layout.resources]
     for path in sorted(tree):
         folded = path.casefold()
         for root, prefix in prefixes:
-            if not folded.startswith(prefix.casefold()):
+            if not folded.startswith(prefix.casefold()) or not folded.endswith(suffix):
                 continue
             rel = path[len(root) + 1:]
             portable = rel.casefold()
             require(portable not in published, f"duplicate main resources output path: {rel}")
             published[portable] = (path, prefix)
             break
-    for path, prefix in published.values():
+    return published.values()
+
+
+def owned_locale_files(tree, layout, mod_id):
+    """Admit only uniquely placed, byte-preserved public language tables."""
+    require(not layout.ambiguous, "language files need reviewed main resource roots")
+    allowed = set()
+    for path, prefix in _owned_main_resources(tree, layout, mod_id, "lang", ""):
         locale = path[len(prefix):]
         require(path.startswith(prefix) and re.fullmatch(r"[a-z]{2,3}_[a-z0-9]{2,8}\.json", locale),
                 f"unsupported or nonportable language path: {path}")
@@ -413,6 +426,56 @@ def owned_locale_files(tree, layout, mod_id):
         require(all(mod_id in key.split(".") and isinstance(value, str)
                     for key, value in table.items()),
                 f"{path}: expected a flat string table with mod namespace in translation keys")
+        allowed.add(path)
+    return allowed
+
+
+TEXTURE_PNG_LIMIT = 4 * 1024**2  # same as the existing handoff per-member limit
+
+
+def _check_authored_png(raw, path):
+    # This checks PNG framing only, not image decoding, rendering, or assets
+    # referenced by unknown Java, shader or model code. Never unzip pixels.
+    bad = f"{path}: invalid or unsupported authored PNG framing"
+    require(45 <= len(raw) <= TEXTURE_PNG_LIMIT, f"{path}: texture PNG outside size limit")
+    require(raw.startswith(b"\x89PNG\r\n\x1a\n"), bad)
+    pos, chunks, image_data = 8, 0, False
+    view = memoryview(raw)
+    while pos + 12 <= len(raw):
+        size, kind = struct.unpack_from(">I4s", view, pos)
+        end = pos + 12 + size
+        chunks += 1
+        require(chunks <= 4096 and end <= len(raw) and
+                re.fullmatch(rb"[A-Za-z]{4}", kind), bad)
+        expected_crc = struct.unpack_from(">I", view, end - 4)[0]
+        require(zlib.crc32(view[pos + 4:end - 4]) == expected_crc, bad)
+        if pos == 8:
+            require(kind == b"IHDR" and size == 13, bad)
+            w, h, depth, color, compression, filters, interlace = struct.unpack_from(">IIBBBBB", view, 16)
+            depth_by_color = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+            require(0 < w < 2**31 and 0 < h < 2**31 and depth in depth_by_color.get(color, ())
+                    and compression == filters == 0 and interlace in (0, 1), bad)
+        else:
+            require(kind != b"IHDR", bad)
+        if kind == b"IDAT" and size:
+            image_data = True
+        if kind == b"IEND":
+            require(size == 0 and end == len(raw) and image_data, bad)
+            return
+        pos = end
+    raise Refused(bad)
+
+
+def owned_texture_files(tree, layout, mod_id):
+    """Admit only ordinary PNGs in the authored namespace; never rewrite bytes."""
+    require(not layout.ambiguous, "texture files need reviewed main resource roots")
+    allowed = set()
+    for path, prefix in _owned_main_resources(tree, layout, mod_id, "textures", ".png"):
+        relative = path[len(prefix):]
+        require(path.startswith(prefix) and
+                re.fullmatch(r"(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.png", relative),
+                f"unsupported or nonportable texture path: {path}")
+        _check_authored_png(tree[path].contents, path)
         allowed.add(path)
     return allowed
 
@@ -532,6 +595,7 @@ public final class {owner} implements {api} {{
                                "declared metadata icon missing from packaged resources")
         allowed.add(packaged)
     allowed |= owned_locale_files(tree, layout, facts["mod"])
+    allowed |= owned_texture_files(tree, layout, facts["mod"])
     if previous is not None:
         allowed.add(RECEIPT)
     unknown = sorted(set(tree) - allowed)

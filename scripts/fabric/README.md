@@ -57,6 +57,19 @@ resources, or change Loader,
 Yarn, Mixin, dependency or build gates. The code fingerprint changes with
 this producer revision; external handoff pins remain version-bound.
 
+Ordinary authored PNG textures under
+`assets/<mod-id>/textures/<lowercase-path>.png`
+also retain their exact bytes and their unique main resource-root path.
+The bounded source test checks PNG framing, not decoded pixels or
+version-specific rendering. The optional H1 JAR handoff checks each
+producer-preserved texture at its exact packaged path, not completeness
+of the texture subtree; unrelated generated JAR resources are outside
+this projection. Texture sidecar schemas and other source resources are
+not granted admission by this rule. Namespace matching does not establish
+provenance, licensing or visual equivalence, and never supplies vanilla
+textures. As with other rule changes, earlier handoff fingerprints stay
+bound to the earlier revision.
+
 ### Unified ModPorter route
 
 Both Fabric hops are experimental whole-project routes in the main ModPorter

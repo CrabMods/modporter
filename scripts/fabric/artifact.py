@@ -14,7 +14,7 @@ from zipfile import BadZipFile, ZipFile
 import struct
 
 from .route import (BUILD, HASH, MOD_FILE, RECEIPT, decode, digest, inspect, json_object,
-                    owned_locale_files, pin_lock, render_json, require, source_layout, tree_digest)
+                    owned_locale_files, owned_texture_files, pin_lock, render_json, require, source_layout, tree_digest)
 
 H1_FROM = "fabric@1.20.1"
 H1_TO = "fabric@1.21.1"
@@ -127,16 +127,19 @@ def expected_source_fields(tree, lock_raw: bytes) -> dict:
     }
 
 
-def _expected_owned_locales(tree, mod_id: str) -> dict[str, bytes]:
+def _expected_owned_assets(tree, mod_id: str):
     layout = source_layout(decode(tree, BUILD))
-    # Use the producer's path and JSON policy; do not infer a source set from ZIP contents.
-    admitted = owned_locale_files(tree, layout, mod_id)
-    return {path[len(root) + 1:]: tree[path].contents
-            for root in layout.resources for path in admitted if path.startswith(root + "/")}
+    # Only use producer-admitted byte-preserving resource classes. Do not
+    # infer source ownership from the JAR or constrain generated assets.
+    def projection(eligible):
+        return {path[len(root) + 1:]: tree[path].contents
+                for root in layout.resources for path in eligible if path.startswith(root + "/")}
+    return (projection(owned_locale_files(tree, layout, mod_id)),
+            projection(owned_texture_files(tree, layout, mod_id)))
 
 
 def _inspect_primary_jar(archive, expected_metadata: dict,
-                         expected_locales: dict[str, bytes]) -> None:
+                         expected_locales: dict[str, bytes], expected_textures: dict[str, bytes]) -> None:
     label = "first-hop primary Fabric JAR"
     try:
         with ZipFile(archive) as z:
@@ -195,10 +198,19 @@ def _inspect_primary_jar(archive, expected_metadata: dict,
                     continue  # Gradle may include an explicit directory marker.
                 require(name in expected_locales,
                         f"{label}: unexpected or nonportable owned language path: {name}")
-            for name, value in sorted(expected_locales.items()):
-                require(name in members and not members[name].is_dir(), f"{label}: missing {name}")
-                require(members[name].file_size == len(value) and member(name) == value,
-                        f"{label}: owned language bytes do not match replayed source: {name}")
+            # Unlike the already-reviewed locale namespace, the texture
+            # projection does not assert completeness of any JAR subtree.
+            # Check aliases only of exact paths the source producer preserved.
+            exact_textures = {name.casefold(): name for name in expected_textures}
+            for name in members:
+                expected_path = exact_textures.get(name.rstrip("/").casefold())
+                require(expected_path is None or name == expected_path,
+                        f"{label}: nonportable alias of an owned texture path: {name}")
+            for category, expected in (("language", expected_locales), ("texture", expected_textures)):
+                for name, value in sorted(expected.items()):
+                    require(name in members and not members[name].is_dir(), f"{label}: missing {name}")
+                    require(members[name].file_size == len(value) and member(name) == value,
+                            f"{label}: owned {category} bytes do not match replayed source: {name}")
     except (BadZipFile, RuntimeError, NotImplementedError, UnicodeError, RecursionError) as err:
         require(False, f"{label}: invalid or unsupported ZIP: {err}")
 
@@ -246,7 +258,7 @@ def admit_first_build(tree, lock_raw: bytes, jar_path: Path,
         _check_small_index(f, size)
         metadata_path = facts["metadata"]
         _inspect_primary_jar(f, json_object(tree[metadata_path].contents, metadata_path),
-                             _expected_owned_locales(tree, facts["mod"]))
+                             *_expected_owned_assets(tree, facts["mod"]))
     return {"kind": CONTRACT, "receipt_sha256": trusted_receipt_sha256,
             "jar_sha256": archive["sha256"], "jar_bytes": archive["bytes"],
             "first_hop_source_tree_sha256": expected["source_tree_sha256"],
