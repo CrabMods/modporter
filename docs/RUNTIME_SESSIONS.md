@@ -156,3 +156,11 @@ process, saves a new exact observation, and binds it only after both
 real validation and a second input measurement. Native failure,
 interrupts and timeouts produce no success binding. As with any owner-only
 local cache, do not share its files or user account with untrusted builds.
+
+An enrolled project can also use the explicit Gradle verification task:
+
+    ./gradlew --offline modporterForgeAcceptance
+
+The task runs the existing public preflight, then dispatches the same
+owner-managed `forge-test` command. It does not attach cache behavior to
+any other Gradle runtime or verification task.

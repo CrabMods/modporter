@@ -235,3 +235,14 @@ tasks.configureEach { candidate ->
 }
 
 
+
+tasks.register("modporterForgeAcceptance", Exec) {
+    group = "verification"
+    description = "Run an explicitly enrolled offline Forge acceptance fixture with audited evidence reuse."
+    dependsOn modporterTestingEnsure
+    workingDir project.projectDir
+    def configuredPython = System.getenv("PYTHON")
+    def launcher = configuredPython != null && !configuredPython.trim().isEmpty()
+            ? configuredPython : (modporterIsWindows ? "python" : "python3")
+    commandLine launcher, file("scripts/run_gradle.py").absolutePath, "forge-test"
+}
