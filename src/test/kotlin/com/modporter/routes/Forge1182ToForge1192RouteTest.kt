@@ -374,14 +374,15 @@ class Forge1182ToForge1192RouteTest {
         val path = java(workspace, "native-predicate", original)
         val root = workspace.resolve("native-predicate")
         val generated = root.resolve("src/main/java/com/modporter/compat/forge1192/LegacyBlockPredicates.java")
-        assertEquals(2, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
-        assertEquals(original, Files.readString(path))
-        assertEquals(false, Files.exists(generated))
-        assertEquals(2, MigrationEngine.run(root, context, options).totalChanges)
-        assertEquals(original.replace("BlockPredicate.matchesBlock(",
-            "com.modporter.compat.forge1192.LegacyBlockPredicates.matchesBlock("), Files.readString(path))
-        assertEquals(true, "return BlockPredicate.matchesBlocks(offset, block);" in Files.readString(generated))
-        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for (dry in listOf(true, false)) {
+            val result = MigrationEngine.run(root, context, options, dryRun = dry)
+            assertEquals(0, result.totalChanges)
+            val refusal = result.passResults.flatMap { it.refusals }
+                .single { it.ruleId == "forge-native-singleton-block-predicate" }
+            assertEquals(true, "requires one verified shared Forge runtime" in refusal.reason)
+            assertEquals(original, Files.readString(path))
+            assertEquals(false, Files.exists(generated))
+        }
         for ((i, input) in listOf(
             original.replace("net.minecraft.world.level.levelgen.blockpredicates.BlockPredicate", "example.BlockPredicate"),
             original.replace("class Test {", "class Test extends Unknown {"),
@@ -911,21 +912,16 @@ class Forge1182ToForge1192RouteTest {
         val path = java(workspace, "native-borrowed-durability", original)
         val project = workspace.resolve("native-borrowed-durability")
         val helper = project.resolve("src/main/java/com/modporter/compat/forge1192/LegacyItemDamage.java")
-        assertEquals(3, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
-        assertEquals(original, Files.readString(path))
-        assertEquals(false, Files.exists(helper))
-        assertEquals(3, MigrationEngine.run(project, context, options).totalChanges)
-        val prefix = "com.modporter.compat.forge1192.LegacyItemDamage.hurt(stack, "
-        assertEquals(original.replace("stack.hurt(amount()", "${prefix}amount()")
-            .replace("stack.hurt(7, random, null)", "${prefix}7, random, null)"), Files.readString(path))
-        val source = Files.readString(helper)
-        assertEquals(true, "return original.nextFloat();" in source)
-        assertEquals(true, "return original.nextInt(bound);" in source)
-        assertEquals(true, "return random == null ? null" in source)
-        assertEquals(true, "EnchantmentHelper.getTagEnchantmentLevel(Enchantments.UNBREAKING, stack)" in source)
-        assertEquals(true, "DigDurabilityEnchantment.shouldIgnoreDurabilityDrop(stack, storedLevel, borrowed)" in source)
-        assertEquals(false, "stack.hurt(" in source)
-        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        for (dry in listOf(true, false)) {
+            val result = MigrationEngine.run(project, context, options, dryRun = dry)
+            assertEquals(0, result.totalChanges)
+            val refusals = result.passResults.flatMap { it.refusals }
+                .filter { it.ruleId == "forge-native-durability-caller-rng" }
+            assertEquals(2, refusals.size)
+            assertEquals(true, refusals.all { "requires one verified shared Forge runtime" in it.reason })
+            assertEquals(original, Files.readString(path))
+            assertEquals(false, Files.exists(helper))
+        }
         for (input in listOf(
             original.replace("net.minecraft.world.item.ItemStack", "other.ItemStack"),
             original.replace("ItemStack stack", "Other stack"),
@@ -940,6 +936,7 @@ class Forge1182ToForge1192RouteTest {
             assertEquals(input, Files.readString(path))
         }
         Files.writeString(path, original)
+        Files.createDirectories(helper.parent)
         Files.writeString(helper, "// original occupied file")
         assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
         assertEquals(original, Files.readString(path))

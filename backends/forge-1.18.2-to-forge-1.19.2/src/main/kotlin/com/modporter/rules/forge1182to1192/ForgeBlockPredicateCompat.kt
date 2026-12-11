@@ -14,6 +14,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -22,15 +23,16 @@ import java.nio.file.Path
 internal class ForgeBlockPredicateCompat : Pass {
     override val name = "Forge singleton native block predicate"
     override val order = 20
+    override val registeredRuleIds = setOf("forge-native-singleton-block-predicate")
     private val native = "net.minecraft.world.level.levelgen.blockpredicates.BlockPredicate"
     private val shim = "com.modporter.compat.forge1192.LegacyBlockPredicates"
     private data class Edit(val from: Int, val until: Int, val line: Int, val before: String)
-    private data class Plan(val path: Path, val contents: String, val changes: List<Change>)
+    private data class Plan(val path: Path, val changes: List<Change>)
 
-    override fun analyze(projectDir: Path) = migrate(projectDir, false)
-    override fun apply(projectDir: Path) = migrate(projectDir, true)
+    override fun analyze(projectDir: Path) = inspect(projectDir)
+    override fun apply(projectDir: Path) = inspect(projectDir)
 
-    private fun migrate(project: Path, apply: Boolean): PassResult {
+    private fun inspect(project: Path): PassResult {
         val roots = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val java = roots.last()
         if (roots.any(Files::isSymbolicLink)) return refusal("Java root is a symbolic link")
@@ -81,7 +83,7 @@ internal class ForgeBlockPredicateCompat : Pass {
                     Edit(from, until, start.line, token)
                 }.sortedByDescending(Edit::from)
                 if (edits.isEmpty()) continue
-                plans += Plan(file, edits.fold(text) { source, edit -> source.replaceRange(edit.from, edit.until, shim) },
+                plans += Plan(file,
                     edits.map { Change(file, it.line, "Preserve singleton predicate with old argument evaluation order",
                         it.before, shim, Confidence.MEDIUM, "forge-native-singleton-block-predicate") })
             }
@@ -92,17 +94,12 @@ internal class ForgeBlockPredicateCompat : Pass {
         val exists = Files.exists(helper, NOFOLLOW_LINKS)
         if (exists && (!Files.isRegularFile(helper, NOFOLLOW_LINKS) || Files.readString(helper) != source))
             return refusal("Predicate compatibility source is already occupied")
-        if (apply) {
-            if (!exists) {
-                Files.createDirectories(helper.parent)
-                Files.writeString(helper, source)
+        return PassResult(name, emptyList(), refusals = plans.flatMap { plan ->
+            plan.changes.map { change ->
+                RuleRefusal("forge-native-singleton-block-predicate", plan.path, change.line,
+                    "Native singleton predicate requires one verified shared Forge runtime; no per-mod helper was emitted")
             }
-            for (plan in plans) Files.writeString(plan.path, plan.contents)
-        }
-        val generated = if (exists) emptyList() else listOf(
-            Change(helper, 1, "Generate shared singleton predicate bridge", "", shim,
-                Confidence.MEDIUM, "forge-native-singleton-block-predicate-source"))
-        return PassResult(name, plans.flatMap(Plan::changes) + generated)
+        })
     }
 
     private fun refusal(message: String) = PassResult(name, emptyList(), skipped = listOf(message))

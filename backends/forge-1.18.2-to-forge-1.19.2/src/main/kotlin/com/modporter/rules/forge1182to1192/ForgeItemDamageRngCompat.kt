@@ -16,6 +16,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -24,15 +25,16 @@ import java.nio.file.Path
 internal class ForgeItemDamageRngCompat : Pass {
     override val name = "Forge native durability caller RNG compatibility"
     override val order = 23
+    override val registeredRuleIds = setOf("forge-native-durability-caller-rng")
     private val shim = "com.modporter.compat.forge1192.LegacyItemDamage"
     private val item = "net.minecraft.world.item.ItemStack"
     private data class Edit(val from: Int, val end: Int, val before: String, val after: String, val line: Int)
-    private data class Plan(val file: Path, val contents: String, val changes: List<Change>)
+    private data class Plan(val file: Path, val changes: List<Change>)
 
-    override fun analyze(projectDir: Path) = migrate(projectDir, false)
-    override fun apply(projectDir: Path) = migrate(projectDir, true)
+    override fun analyze(projectDir: Path) = inspect(projectDir)
+    override fun apply(projectDir: Path) = inspect(projectDir)
 
-    private fun migrate(project: Path, apply: Boolean): PassResult {
+    private fun inspect(project: Path): PassResult {
         val roots = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val java = roots.last()
         if (roots.any(Files::isSymbolicLink)) return refuse("Java source root is linked")
@@ -95,10 +97,7 @@ internal class ForgeItemDamageRngCompat : Pass {
                 }
 
                 if (edits.isEmpty()) continue
-                val result = edits.sortedByDescending(Edit::from).fold(text) { source, edit ->
-                    source.replaceRange(edit.from, edit.end, edit.after)
-                }
-                plans += Plan(file, result, edits.map {
+                plans += Plan(file, edits.map {
                     Change(file, it.line, "Forward the same caller-owned Random to native durability",
                         it.before, it.after, Confidence.MEDIUM, "forge-native-durability-caller-rng")
                 })
@@ -110,16 +109,12 @@ internal class ForgeItemDamageRngCompat : Pass {
         val present = Files.exists(helper, NOFOLLOW_LINKS)
         if (present && (!Files.isRegularFile(helper, NOFOLLOW_LINKS) || Files.readString(helper) != compatibility))
             return refuse("Durability compatibility source is already occupied")
-        if (apply) {
-            if (!present) {
-                Files.createDirectories(helper.parent)
-                Files.writeString(helper, compatibility)
+        return PassResult(name, emptyList(), refusals = plans.flatMap { plan ->
+            plan.changes.map { change ->
+                RuleRefusal("forge-native-durability-caller-rng", plan.file, change.line,
+                    "Native caller-random durability requires one verified shared Forge runtime; no per-mod helper was emitted")
             }
-            for (plan in plans) Files.writeString(plan.file, plan.contents)
-        }
-        val generated = if (present) emptyList() else listOf(Change(helper, 1, "Generate borrowed Random bridge",
-            "", shim, Confidence.MEDIUM, "forge-native-durability-caller-rng-source"))
-        return PassResult(name, plans.flatMap(Plan::changes) + generated)
+        })
     }
 
     private fun refuse(reason: String) = PassResult(name, emptyList(), skipped = listOf(reason))
