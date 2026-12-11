@@ -42,6 +42,12 @@ internal object Forge1165NativeStaticMathContracts {
         Signature("nextFloat",listOf(TypeKind.FLOAT,TypeKind.FLOAT),TypeKind.FLOAT,jdkRandomFirst=true),
         Signature("nextDouble",listOf(TypeKind.DOUBLE,TypeKind.DOUBLE),TypeKind.DOUBLE,jdkRandomFirst=true),
     )
+    // Independently verified native double-only terrain interpolation. Do not add to prior profiles.
+    val interpolation = setOf(
+        Signature("clampedLerp",List(3) { TypeKind.DOUBLE },TypeKind.DOUBLE),
+        Signature("lerp2",List(6) { TypeKind.DOUBLE },TypeKind.DOUBLE),
+        Signature("lerp3",List(11) { TypeKind.DOUBLE },TypeKind.DOUBLE),
+    )
     val scalars = angles + clamp + trigonometry + randomRanges + floating.flatMap {
         listOf(
             Signature("floor",listOf(it),TypeKind.INT),
