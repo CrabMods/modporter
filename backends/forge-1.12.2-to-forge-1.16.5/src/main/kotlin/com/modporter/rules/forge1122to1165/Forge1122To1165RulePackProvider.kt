@@ -20,9 +20,11 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 System.getenv(Forge1122CoordinateNbtStage.BORROWED_TARGET_ENV) else null
             val primitiveArrayTarget=if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42")
                 System.getenv(Forge1122NativePrimitiveArrayNbtPass.TARGET_ENV) else null
+            val compoundMergeTarget=if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42")
+                System.getenv(Forge1122NativeClosedCompoundMergePass.TARGET_ENV) else null
             addAll(listOf(Forge1122LegacyConfigOwnershipPass(), Forge1122StatePropertiesPass(snowTarget = stockSnow),
                 Forge1122NbtCompoundPass(coordinateTarget = nativeCoordinates, borrowedPositionTarget = borrowedCoordinates,
-                    primitiveArrayOwned = primitiveArrayTarget != null), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
+                    primitiveArrayOwned = primitiveArrayTarget != null, compoundMergeOwned = compoundMergeTarget != null), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
                 Forge1122TextureCompatibilityPass()))
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
                 add(Forge1122NativeItemStackTagReadPass())
@@ -36,6 +38,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122NativeMutableBlockPosPass.TARGET_ENV) != null) add(Forge1122NativeMutableBlockPosPass())
                 if (System.getenv(Forge1122NativeIntPositionListPass.TARGET_ENV) != null) add(Forge1122NativeIntPositionListPass())
                 if (primitiveArrayTarget != null) add(Forge1122NativePrimitiveArrayNbtPass(targetSetting = primitiveArrayTarget))
+                if (compoundMergeTarget != null) add(Forge1122NativeClosedCompoundMergePass(targetSetting=compoundMergeTarget))
                 val renderTickTarget=System.getenv(Forge1122NativeServerTickPhasePass.RENDER_TARGET_ENV)
                 if(renderTickTarget!=null) add(Forge1122NativeServerTickPhasePass(
                     targetSetting=renderTickTarget,
