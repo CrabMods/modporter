@@ -157,6 +157,64 @@ internal object Neo2612Resolution {
     }
 
     /**
+     * An object creation (`new X(...)`) with the same JLS 6.4.1 member-type fallback as [constructor] on
+     * `ExplicitConstructorInvocationStmt`: JavaSymbolSolver fails when an argument is typed with an inherited member
+     * type such as `Block.Properties` (which names `BlockBehaviour.Properties`). When `creation.resolve()` throws,
+     * accessible constructors of `creation.type` are narrowed by fixed arity and any argument whose type resolves cleanly.
+     */
+    fun constructor(creation: ObjectCreationExpr, types: TypeSolver? = null):
+        com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration = try {
+        creation.resolve()
+    } catch (failure: RuntimeException) {
+        runCatching { solveCreation(creation, types) }.getOrNull() ?: throw failure
+    }
+
+    private fun solveCreation(creation: ObjectCreationExpr, types: TypeSolver?):
+        com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration? {
+        if (creation.scope.isPresent) return null
+        val caller = creation.findAncestor(TypeDeclaration::class.java).orElse(null)?.resolve() ?: return null
+        val targetType = creation.type.resolve().asReferenceType()
+        val target = targetType.typeDeclaration.orElse(null) ?: return null
+        val samePackage = target.packageName == caller.packageName
+        val callerExtends = caller.qualifiedName == target.qualifiedName ||
+            caller.allAncestors.any { it.qualifiedName == target.qualifiedName }
+        val accessible = target.constructors.filter { constructor ->
+            when (constructor.accessSpecifier()) {
+                com.github.javaparser.ast.AccessSpecifier.PUBLIC -> true
+                com.github.javaparser.ast.AccessSpecifier.PROTECTED ->
+                    samePackage || callerExtends || creation.anonymousClassBody.isPresent
+                com.github.javaparser.ast.AccessSpecifier.NONE -> samePackage
+                com.github.javaparser.ast.AccessSpecifier.PRIVATE ->
+                    caller.qualifiedName == target.qualifiedName ||
+                        caller.qualifiedName.substringBeforeLast('$') == target.qualifiedName.substringBeforeLast('$')
+            }
+        }
+        val arity = creation.arguments.size
+        val fixed = accessible.filter { !it.hasVariadicParameter() && it.numberOfParams == arity }
+        val variadic = accessible.any { it.hasVariadicParameter() && it.numberOfParams - 1 <= arity }
+        if (!variadic && fixed.size == 1) return fixed.single()
+        if (variadic) return null
+        val memberTypes = (listOf(caller) + caller.allAncestors.mapNotNull { it.typeDeclaration.orElse(null) })
+            .flatMap { declaration -> runCatching { declaration.internalTypes() }.getOrDefault(emptySet()) }
+        fun known(argument: Expression): ResolvedType? {
+            val type = (if (types != null) typeOf(argument, types) else runCatching { argument.calculateResolvedType() }.getOrNull()) ?: return null
+            if (type.isReferenceType) {
+                val name = type.asReferenceType().qualifiedName
+                if (memberTypes.any { it.name == name.substringAfterLast('.') && it.qualifiedName != name }) return null
+            }
+            return type
+        }
+        val arguments = creation.arguments.map(::known)
+        return fixed.filter { constructor ->
+            arguments.withIndex().all { (index, argument) ->
+                argument == null || runCatching {
+                    targetType.useThisTypeParametersOnTheGivenType(constructor.getParam(index).type).isAssignableBy(argument)
+                }.getOrDefault(false)
+            }
+        }.singleOrNull()
+    }
+
+    /**
      * True when [call], resolvable or not, cannot be a method declared by any of [owners] (or inherited from them).
      * An unqualified call can only reach methods of its enclosing types (and their ancestors) or static imports; a
      * qualified call only those of its receiver's type. When none of those types is or extends an owner, the call is
@@ -469,25 +527,49 @@ internal object Neo2612Resolution {
         else -> runCatching { expression.calculateResolvedType() }.getOrNull() ?: staticReceiver(expression, types)
     }
 
-    /** JLS 6.3.2.2 puts a negated type pattern in scope after the guard when its failing branch cannot complete. */
+    /** JLS 6.3.1/6.3.2.2 puts a type pattern in scope in matching positive branches and after negated early-exit guards. */
     private fun guardedPatternType(name: NameExpr, types: TypeSolver): ResolvedType? {
         fun unwrap(expression: Expression): Expression = if (expression is EnclosedExpr) unwrap(expression.inner) else expression
+        fun positivePattern(condition: Expression): TypePatternExpr? = when (val expr = unwrap(condition)) {
+            is InstanceOfExpr -> expr.pattern.orElse(null)?.let { it as? TypePatternExpr }?.takeIf { it.nameAsString == name.nameAsString }
+            is BinaryExpr -> if (expr.operator == BinaryExpr.Operator.AND) {
+                positivePattern(expr.left) ?: positivePattern(expr.right)
+            } else null
+            else -> null
+        }
         var site: Node = name
         for (parent in generateSequence(name.parentNode.orElse(null)) { it.parentNode.orElse(null) }) {
             if (parent is CallableDeclaration<*> || parent is LambdaExpr || parent is TypeDeclaration<*>) break
-            if (parent is BlockStmt) {
-                val index = parent.statements.indexOfFirst { it === site }
-                for (previous in index - 1 downTo 0) {
-                    val guard = parent.statements[previous] as? IfStmt ?: continue
-                    val negation = unwrap(guard.condition) as? UnaryExpr ?: continue
-                    if (negation.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) continue
-                    val check = unwrap(negation.expression) as? InstanceOfExpr ?: continue
-                    val pattern = check.pattern.orElse(null) as? TypePatternExpr ?: continue
-                    if (pattern.nameAsString != name.nameAsString) continue
-                    val then = guard.thenStmt
-                    val exit = if (then is BlockStmt) then.statements.singleOrNull() else then
-                    if (exit is ReturnStmt || exit is ThrowStmt || exit is ContinueStmt || exit is BreakStmt) {
-                        return JavaParserFacade.get(types).convertToUsage(pattern.type)
+            when {
+                parent is IfStmt && (parent.thenStmt === site || parent.thenStmt.isAncestorOf(site)) -> {
+                    positivePattern(parent.condition)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
+                parent is IfStmt && parent.elseStmt.map { it === site || it.isAncestorOf(site) }.orElse(false) -> {
+                    val negation = unwrap(parent.condition) as? UnaryExpr
+                    if (negation != null && negation.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+                        positivePattern(negation.expression)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                    }
+                }
+                parent is BinaryExpr && parent.operator == BinaryExpr.Operator.AND && (parent.right === site || parent.right.isAncestorOf(site)) -> {
+                    positivePattern(parent.left)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
+                parent is ConditionalExpr && (parent.thenExpr === site || parent.thenExpr.isAncestorOf(site)) -> {
+                    positivePattern(parent.condition)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
+                parent is BlockStmt -> {
+                    val index = parent.statements.indexOfFirst { it === site }
+                    for (previous in index - 1 downTo 0) {
+                        val guard = parent.statements[previous] as? IfStmt ?: continue
+                        val negation = unwrap(guard.condition) as? UnaryExpr ?: continue
+                        if (negation.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) continue
+                        val check = unwrap(negation.expression) as? InstanceOfExpr ?: continue
+                        val pattern = check.pattern.orElse(null) as? TypePatternExpr ?: continue
+                        if (pattern.nameAsString != name.nameAsString) continue
+                        val then = guard.thenStmt
+                        val exit = if (then is BlockStmt) then.statements.singleOrNull() else then
+                        if (exit is ReturnStmt || exit is ThrowStmt || exit is ContinueStmt || exit is BreakStmt) {
+                            return JavaParserFacade.get(types).convertToUsage(pattern.type)
+                        }
                     }
                 }
             }

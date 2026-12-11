@@ -603,6 +603,12 @@
       "targetSourceSha256": "051b5840544c394e67a6b292ec4c4bacc3ca8b4a6b73f5f117b77c90e8b82dce"
     },
     {
+      "from": "net.minecraft.world.entity.animal.WaterAnimal",
+      "to": "net.minecraft.world.entity.animal.fish.WaterAnimal",
+      "targetSource": "net/minecraft/world/entity/animal/fish/WaterAnimal.java",
+      "targetSourceSha256": "547db9c3e8d5bfb60525fb4dd22c3adb14688e6b34adf724fb3abee1a8f57210"
+    },
+    {
       "from": "net.minecraft.world.entity.animal.Wolf",
       "to": "net.minecraft.world.entity.animal.wolf.Wolf",
       "targetSource": "net/minecraft/world/entity/animal/wolf/Wolf.java",
