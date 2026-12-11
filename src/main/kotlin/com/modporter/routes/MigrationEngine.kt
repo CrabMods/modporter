@@ -22,6 +22,7 @@ import com.modporter.rules.backport.ReviewedForge1192NativeSoundLineage
 import com.modporter.rules.backport.ReviewedForge1192BetweenClosedCenter
 import com.modporter.rules.backport.ReviewedForge1192OwnedEyeOffsetCenter
 import com.modporter.rules.backport.ReviewedForge1192RotationSegment
+import com.modporter.rules.backport.ReviewedForge1192GuardedStackIdentity
 import com.modporter.rules.backport.ReviewedForge1192NamedChest
 import com.modporter.rules.backport.ReviewedForge1192StaticTags
 import java.nio.file.Path
@@ -50,6 +51,10 @@ object MigrationEngine {
                                    allowAnalysisOnly: Boolean = false, ownerNativeAuthority: Path? = null): ReviewedRouteRuleScope {
         require(context.allowExperimental && context.route.rulePacks == listOf("forge1201-forge1192") &&
             MigrationRoutes.get(context.route.id) == context.route) { "This route does not admit the supplied reviewed rule input" }
+        if (ReviewedForge1192GuardedStackIdentity.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native guarded stack identity only consumes reviewed compiler inputs" }
+            return ReviewedForge1192GuardedStackIdentity.load(manifest,source)
+        }
         if (ReviewedForge1192RotationSegment.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native rotation segments only consume reviewed compiler inputs" }
             return ReviewedForge1192RotationSegment.load(manifest,source)
