@@ -22,12 +22,11 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
     private val nativeSource: Map<String,String>,
     private val staged: Path,
     private val nativeStaged: Map<String,String>,
-    private val file: String,
-    private val before: String,
-    private val projected: String,
-    private val line: Int,
+    private val edits: List<Edit>,
     private val profile: Profile,
 ) : ReviewedRouteRuleScope {
+    private data class Edit(val file: String, val before: String, val projected: String, val line: Int)
+
     override val name = "Reviewed native ${profile.label}"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = true
@@ -40,10 +39,13 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
     }
     private fun accepted(p: Path): PassResult {
         val match = RuleExecution()
-        match.match(profile.ruleId,p.resolve(file),line).accept()
-        return match.recordIn(PassResult(name,listOf(Change(p.resolve(file),line,
-            "Resolve the same native ${profile.label}",
-            before,projected,Confidence.HIGH,profile.ruleId)),notes=listOf(
+        val changes = edits.map { e ->
+            val file = p.resolve(e.file)
+            match.match(profile.ruleId,file,e.line).accept()
+            Change(file,e.line,"Resolve the same native ${profile.label}",
+                e.before,e.projected,Confidence.HIGH,profile.ruleId)
+        }
+        return match.recordIn(PassResult(name,changes,notes=listOf(
             ReportNote("Native ${profile.label}", if (profile.usesResourceFactory) "Preserves the native ResourceKey.create overload and original identifier expression. No bootstrap, placement, codec or noise conversion."
                 else "Preserves DeferredRegister overload, namespace expression and suppliers. No lifecycle or codec conversion.")
         )))
@@ -60,12 +62,18 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
             "Reviewed native ${profile.label} scope requires a fresh matching copied output workspace"
         }
         verifyInputs()
-        val out=dest.resolve(file)
-        val replacement=Files.createTempFile(out.parent,".modporter-loot-registry-keys-",".tmp")
+        val replacements=linkedMapOf<Path,Path>()
         try {
-            Files.write(replacement,projected.toByteArray(UTF_8))
-            Files.move(replacement,out,ATOMIC_MOVE,REPLACE_EXISTING)
-        } finally { Files.deleteIfExists(replacement) }
+            // Stage every file before changing the copied output. Each rename
+            // is atomic on its own; there is no directory-level I/O transaction.
+            for (e in edits) {
+                val out=dest.resolve(e.file)
+                val temp=Files.createTempFile(out.parent,".modporter-loot-registry-keys-",".tmp")
+                replacements[out]=temp
+                Files.write(temp,e.projected.toByteArray(UTF_8))
+            }
+            for ((out,temp) in replacements) Files.move(temp,out,ATOMIC_MOVE,REPLACE_EXISTING)
+        } finally { replacements.values.forEach(Files::deleteIfExists) }
         applied=true
         return accepted(dest)
     }
@@ -172,17 +180,22 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
             }
             val modernCp = libs("modern-classpath", MODERN)
             val targetCp = libs("target-classpath", LEGACY)
-            val selection=srcFiles.filter { (f, a)->!a.contentEquals(targetFiles.getValue(f)) }.entries.singleOrNull()
-            requireNotNull(selection) { "Expected one staged plain Java edit in the reviewed native ${profile.label} scope graph" }
-            val file=selection.key
-            require(file.startsWith("$ROOT/")&&file.endsWith(".java")) { "Loot serializer registry key proof cannot change the build envelope" }
-            val before=selection.value.toString(UTF_8)
-            val plan=Forge1192ReviewedLootRegistryKeys.analyze(file,before,profile.kind).orElseThrow {
-                IllegalArgumentException("Expected an exact direct native ${profile.label} " +
-                    if (profile.usesResourceFactory) "ResourceKey.create site" else "DeferredRegister site")
-            }
-            require(targetFiles.getValue(file).contentEquals(plan.forTargetCompilerOnly().toByteArray(UTF_8))) {
-                "Staged native ${profile.label} scope bytes differ from the closed plan"
+            val selections=srcFiles.filter { (f,bytes)->!bytes.contentEquals(targetFiles.getValue(f)) }.toSortedMap()
+            require(selections.size in 1..8) { "Expected one to eight staged pure Java edits in the reviewed native ${profile.label} scope graph" }
+            val edits=mutableListOf<Edit>()
+            val plans=selections.map { (file,bytes) ->
+                require(file.startsWith("$ROOT/")&&file.endsWith(".java")) { "Loot serializer registry key proof cannot change the build envelope" }
+                val before=bytes.toString(UTF_8)
+                val plan=Forge1192ReviewedLootRegistryKeys.analyze(file,before,profile.kind).orElseThrow {
+                    IllegalArgumentException("Expected an exact direct native ${profile.label} " +
+                        if (profile.usesResourceFactory) "ResourceKey.create site" else "DeferredRegister site")
+                }
+                val projected=plan.forTargetCompilerOnly()
+                require(targetFiles.getValue(file).contentEquals(projected.toByteArray(UTF_8))) {
+                    "Staged native ${profile.label} scope bytes differ from the closed plan"
+                }
+                edits += Edit(file,before,projected,1+before.take(plan.originalProbes().first().begin()).count { it=='\n' })
+                plan
             }
             fun prove(root: Path, cp: List<Artifact>, sites: List<Probe>, legacy: Boolean): VerifiedJavaNativeSpans.Result {
                 val dfu=if(legacy) LEGACY_DFU else MODERN_DFU
@@ -194,18 +207,17 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
                 return VerifiedJavaNativeSpans.prove(root,listOf(root.resolve(ROOT)),cp,
                     Forge1192ReviewedLootRegistryKeys.owners(sdk,roles,!legacy,profile.kind),sites)
             }
-            val a=prove(source,modernCp,plan.originalProbes(),false)
-            val b=prove(staged,targetCp,plan.targetProbes(),true)
-            require(Forge1192ReviewedLootRegistryKeys.certifies(plan,a,true) &&
-                Forge1192ReviewedLootRegistryKeys.certifies(plan,b,false)) {
+            val a=prove(source,modernCp,plans.flatMap { it.originalProbes() },false)
+            val b=prove(staged,targetCp,plans.flatMap { it.targetProbes() },true)
+            require(Forge1192ReviewedLootRegistryKeys.certifiesCohort(plans,a,true) &&
+                Forge1192ReviewedLootRegistryKeys.certifiesCohort(plans,b,false)) {
                 "Unproved or cross-role native ${profile.label}"
             }
             val stagedHashes=targetFiles.mapValues { ReviewedForge1192DimensionKey.sha(it.value) }
             require(inventory(source)==verifiedSource && inventory(staged)==stagedHashes) {
                 "Original or staged loot serializer registry key graph drifted during paired compile"
             }
-            return ReviewedForge1192LootRegistryKeys(source,verifiedSource,staged,stagedHashes,file,before,plan.forTargetCompilerOnly(),
-                1+before.take(plan.originalProbes().first().begin()).count { it=='\n' },profile)
+            return ReviewedForge1192LootRegistryKeys(source,verifiedSource,staged,stagedHashes,edits.toList(),profile)
         }
     }
 }

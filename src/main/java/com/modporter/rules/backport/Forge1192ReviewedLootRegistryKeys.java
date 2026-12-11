@@ -153,10 +153,21 @@ public final class Forge1192ReviewedLootRegistryKeys {
         return List.copyOf(from);
     }
     public static boolean certifies(Draft d,Result proof,boolean modern) {
+        return certifiesCohort(List.of(d),proof,modern);
+    }
+    public static boolean certifiesCohort(List<Draft> drafts,Result proof,boolean modern) {
+        if(drafts.isEmpty()||drafts.size()>8||
+           drafts.stream().map(d->d.file).distinct().count()!=drafts.size()||
+           drafts.stream().anyMatch(d->d.kind!=drafts.get(0).kind)||
+           proof.proven().size()!=drafts.stream().mapToInt(d->(modern?d.from:d.to).size()).sum())return false;
+        return drafts.stream().allMatch(d->certifiesFile(d,proof,modern));
+    }
+    private static boolean certifiesFile(Draft d,Result proof,boolean modern) {
         var probes=modern?d.from:d.to;
+        var owned=proof.proven().stream().filter(p->p.site().relativeSource().equals(d.file)).toList();
         if(!proof.effectiveJavaRoots().equals(List.of(ROOT))
            ||!sha(modern?d.before:d.after).equals(proof.exactJavaSourceHashes().get(d.file))
-           ||proof.proven().size()!=probes.size())return false;
+           ||owned.size()!=probes.size())return false;
         for(int i=0;i<probes.size();i++){
             final Probe q=probes.get(i);
             var role=d.sites.get(i/2).role;
@@ -164,7 +175,7 @@ public final class Forge1192ReviewedLootRegistryKeys {
             if(d.kind==Kind.STRUCTURE&&!role.equals("STRUCTURE_PIECE"))element+="<?>";
             if(d.kind==Kind.FEATURE_RESOURCE&&role.equals("CONFIGURED_FEATURE"))element+="<?,?>";
             final String nominal=RK+"<"+REG+"<"+element+">>";
-            if(proof.proven().stream().noneMatch(p->p.site().equals(q)&&
+            if(owned.stream().noneMatch(p->p.site().equals(q)&&
                p.erasedReturnOrFieldType().equals(q.method()?d.kind.factoryOwner():RK)
                &&(q.method()||p.fullyPinnedNominalType().filter(nominal::equals).isPresent())))return false;
         }
