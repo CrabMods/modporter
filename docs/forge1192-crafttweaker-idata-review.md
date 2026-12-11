@@ -1,0 +1,7 @@
+# Forge 1.18.2 → 1.19.2: explicit CraftTweaker IData boundary review
+
+This is read-only. Set `modporter.forge1182.craftTweakerIDataReviewEvidence` to four tab-separated fields: historical manifest SHA-256, historical manifest absolute path, target manifest SHA-256, target manifest absolute path. A manifest contains one SHA-256 and physical absolute JAR path per line. Put the pinned historical or target official-named Forge SDK first, the pinned version of CraftTweaker second, then the audited Java dependencies in classpath order. See the pinned identities in `CraftTweakerIDataClasspath.java`. Versioned shadows and implicit JAR dependencies are not admitted.
+
+In ordinary Port or dry-run the review recognizes exact old vendor-owned IData parameters and checks genuine Zen annotations and the case of a single getInternal() directly cast to a native CompoundTag. A public Java method can still have binary consumers independent of Zen, and target CraftTweaker moves the interface to a new Java package and changes other members. The review therefore reports an explicit refusal without rewriting Java or scripts. It does not suppress unrelated existing migration work.
+
+Scoped real tests independently verified the stock CompoundTag backing alias and a compiled/executed Zen callback on both versions. That does not certify the old public Java ABI, arbitrary implementations of IData, all script APIs, erroneous inputs' exception messages, or a whole mod.
