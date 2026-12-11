@@ -63,6 +63,7 @@ internal class Forge1165NativeNamespacePass private constructor(
     private val interpolationMode: Boolean,
     private val hsvMode: Boolean,
     private val terrainMode: Boolean,
+    private val uuidMode: Boolean,
     private val jsonInputs: Forge1165To1182PinnedSdkPair.GsonAncestors?,
     private val utilInputs: Forge1165To1182PinnedSdkPair.GuavaAncestors?,
     private val observeProof: ((Forge1165NamespaceProofWork) -> Unit)?,
@@ -70,7 +71,7 @@ internal class Forge1165NativeNamespacePass private constructor(
 ) : Pass {
     private val jsonMode=jsonInputs!=null
     private val utilMode=utilInputs!=null
-    override val name = modeName(cornerMode,angleMode,clampMode,scalarMode,voxelMode,interactionMode,jsonMode,interpolationMode,hsvMode,utilMode,terrainMode)
+    override val name = modeName(cornerMode,angleMode,clampMode,scalarMode,voxelMode,interactionMode,jsonMode,interpolationMode,hsvMode,utilMode,terrainMode,uuidMode)
     private val mathMode = angleMode || clampMode || scalarMode || interpolationMode || hsvMode || terrainMode
     private val evidenceProfile = when {
         cornerMode -> cornerProfile
@@ -84,6 +85,7 @@ internal class Forge1165NativeNamespacePass private constructor(
         interpolationMode -> interpolationProfile
         hsvMode -> hsvProfile
         terrainMode -> terrainProfile
+        uuidMode -> uuidProfile
         else -> null
     }
     private val mathSignatures=when {
@@ -100,7 +102,7 @@ internal class Forge1165NativeNamespacePass private constructor(
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
-    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false,val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null,val voxelBox:List<Long>?=null,val voxelOperand:Boolean=false,val interaction:Forge1165NativeInteractionContracts.Contract?=null,val interactionConsumer:Boolean=false,val json:Forge1165NativeJsonContracts.Edge?=null,val util:Forge1165NativeUtilMakeContracts.Binding?=null)
+    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false,val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null,val voxelBox:List<Long>?=null,val voxelOperand:Boolean=false,val interaction:Forge1165NativeInteractionContracts.Contract?=null,val interactionConsumer:Boolean=false,val json:Forge1165NativeJsonContracts.Edge?=null,val util:Forge1165NativeUtilMakeContracts.Binding?=null,val uuid:Boolean=false)
     private data class Snapshot(val path: Path, val raw: String) {
         val uri: URI = path.toUri()
         fun source(): JavaFileObject = object : SimpleJavaFileObject(uri, JavaFileObject.Kind.SOURCE) {
@@ -241,7 +243,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             }
             interactionMode -> namedCatalogue.filterKeys { it in frozenInteractionOwners }
             jsonMode -> namedCatalogue.filterKeys { it==Forge1165NativeJsonContracts.oldOwner }
-            utilMode -> namedCatalogue.filterKeys { it==Forge1165NativeUtilMakeContracts.oldOwner }
+            utilMode || uuidMode -> namedCatalogue.filterKeys { it==Forge1165NativeUtilMakeContracts.oldOwner }
             else -> namedCatalogue
         }
         val root=projectDir.toAbsolutePath().normalize()
@@ -326,6 +328,13 @@ internal class Forge1165NativeNamespacePass private constructor(
                     var unsupportedJson=false
                     val jsonMatches=linkedMapOf<RuleExecution.Match,String?>()
                     val utilMatches=if(utilMode) linkedMapOf<RuleExecution.Match,String?>() else null
+                    val uuidMatches=if(uuidMode) linkedMapOf<RuleExecution.Match,String?>() else null
+                    var uuidHasUnchangedOwnerUse=false
+                    val uuidOwnerOld=Forge1165NativeUtilMakeContracts.oldOwner
+                    val uuidOwnerTarget=Forge1165NativeUtilMakeContracts.targetOwner
+                    val uuidImport=if(uuidMode) unit.imports.singleOrNull {
+                        !it.isStatic && it.qualifiedIdentifier.toString()==uuidOwnerOld
+                    } else null
                     val interactionMatches=linkedMapOf<RuleExecution.Match,String?>()
                     val coveredInner=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<com.sun.source.tree.MethodInvocationTree,Boolean>())
                     val voxelMatches=linkedMapOf<RuleExecution.Match, String?>()
@@ -613,6 +622,18 @@ internal class Forge1165NativeNamespacePass private constructor(
                         }
 
                         override fun visitImport(t: ImportTree, withinImport: Boolean) {
+                            if(uuidMatches!=null) {
+                                val q=t.qualifiedIdentifier.toString()
+                                if(!t.isStatic && q==uuidOwnerOld) return // remove only after the full file cohort is known
+                                if(t.isStatic && q.startsWith("$uuidOwnerOld.")) {
+                                    uuidHasUnchangedOwnerUse=true
+                                    if(q=="$uuidOwnerOld.DUMMY_UUID" || q=="$uuidOwnerOld.*") {
+                                        val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
+                                        uuidMatches[execution.match(uuidProfile,f.path,line)]="Static import cannot prove the exact native UUID selector"
+                                    }
+                                    return
+                                }
+                            }
                             if (utilMatches!=null && t.isStatic && t.qualifiedIdentifier.toString()
                                     .startsWith(Forge1165NativeUtilMakeContracts.oldOwner+".")) {
                                 val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
@@ -658,6 +679,11 @@ internal class Forge1165NativeNamespacePass private constructor(
                         }
                         override fun visitIdentifier(t: IdentifierTree, withinImport: Boolean) {
                             val elem=trees.getElement(currentPath)
+                            if(uuidMatches!=null && nativeUuid(elem,trees,old=true)) {
+                                val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
+                                uuidMatches[execution.match(uuidProfile,f.path,line)]="An unqualified UUID field would require changing a separate import contract"
+                                return
+                            }
                             val ty=elem as? TypeElement
                             if (mathMode) {
                                 if(ty?.qualifiedName?.toString()==mathOld || (ty?.asType()?.kind==TypeKind.ERROR && t.name.toString()=="MathHelper")) unsupportedMath=true
@@ -671,6 +697,22 @@ internal class Forge1165NativeNamespacePass private constructor(
                             offer(ty,t,withinImport)
                         }
                         override fun visitMemberSelect(t: MemberSelectTree, withinImport: Boolean) {
+                            if(uuidMatches!=null && nativeUuid(trees.getElement(currentPath),trees,old=true)) {
+                                val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
+                                val match=execution.match(uuidProfile,f.path,line)
+                                val receiver=trees.getElement(TreePath(currentPath,t.expression)) as? TypeElement
+                                val at=span(t)
+                                val raw=at?.let { f.raw.substring(it.first,it.second) }
+                                if(receiver==null || receiver.qualifiedName.toString()!=uuidOwnerOld || trees.getPath(receiver)!=null ||
+                                    replacements[uuidOwnerOld]!=uuidOwnerTarget || at==null || raw==null ||
+                                    !(raw=="$uuidOwnerOld.DUMMY_UUID" || (uuidImport!=null && raw=="Util.DUMMY_UUID"))) {
+                                    uuidMatches[match]="Unproven typed native UUID selector or an evaluated receiver"
+                                } else {
+                                    uuidMatches[match]=null
+                                    edits.add(Edit(at.first,at.second,raw,"$uuidOwnerTarget.NIL_UUID",uuid=true))
+                                }
+                                return
+                            }
                             if (voxelMode) {
                                 val resolvedScope=trees.getElement(TreePath(currentPath,t.expression)) as? TypeElement
                                 if (resolvedScope?.qualifiedName?.contentEquals(Forge1165NativeVoxelBoxes.oldBlock)==true)
@@ -687,6 +729,10 @@ internal class Forge1165NativeNamespacePass private constructor(
                         }
                         private fun offer(ty: TypeElement,t: Tree,importContext: Boolean): Boolean {
                             val from=ty.qualifiedName.toString()
+                            if (uuidMatches!=null && from==uuidOwnerOld) {
+                                uuidHasUnchangedOwnerUse=true
+                                return true
+                            }
                             if (utilMatches!=null && from==Forge1165NativeUtilMakeContracts.oldOwner) {
                                 val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
                                 utilMatches[execution.match(utilProfile,f.path,line)]="Uncovered use of the legacy Util owner"
@@ -732,6 +778,26 @@ internal class Forge1165NativeNamespacePass private constructor(
                             return true
                         }
                     }.scan(unit,false)
+                    if (uuidMatches!=null) {
+                        if(uuidMatches.isEmpty()) continue
+                        if(!uuidHasUnchangedOwnerUse && uuidImport!=null) {
+                            val tp=trees.getElement(TreePath(TreePath(TreePath(unit),uuidImport),uuidImport.qualifiedIdentifier)) as? TypeElement
+                            val at=span(uuidImport)
+                            if(tp==null || !valid(tp,uuidOwnerOld,uuidOwnerTarget,trees,targetNames,shape) ||
+                                at==null || f.raw.substring(at.first,at.second)!="import $uuidOwnerOld;") failed=true
+                            else edits.add(Edit(at.first,at.second,"import $uuidOwnerOld;",""))
+                        }
+                        if(failed || uuidMatches.values.any { it!=null } || edits.none { it.uuid }) {
+                            uuidMatches.forEach { (match,reason) -> match.refuse(reason ?: "Unproven UUID field selector or import preimage") }
+                            continue
+                        }
+                        exactFactories[f.path]=uuidMatches.keys.toMutableList()
+                        if (uuidHasUnchangedOwnerUse)
+                            skip(f,"Other legacy Util references are unchanged; their import remains when needed")
+                        unit.imports.filterNot { it.isStatic }.map { it.qualifiedIdentifier.toString() }
+                            .filter { it !in replacements && it in namedCatalogue && targetNames.getTypeElement(it)==null }
+                            .forEach { skip(f,"Unchanged native import outside the zero-UUID slice: $it") }
+                    }
                     if (utilMatches!=null) {
                         if(utilMatches.isEmpty()) continue
                         if(failed || utilMatches.values.any { it!=null } || edits.none { it.util!=null }) {
@@ -817,7 +883,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             if(unresolved.isEmpty()) break
             for(s in unresolved) {
                 stages.remove(s)
-                if (mathMode || voxelMode || interactionMode || jsonMode || utilMode) exactFactories.remove(s.path)?.forEach {
+                if (mathMode || voxelMode || interactionMode || jsonMode || utilMode || uuidMode) exactFactories.remove(s.path)?.forEach {
                     it.refuse("Postimage does not rebind to the exact independently verified native static signature")
                 }
                 skip(s,"Postimage has unproven target type attribution; write withheld")
@@ -828,13 +894,14 @@ internal class Forge1165NativeNamespacePass private constructor(
             }
         }
         val result=stages.map { (f, staged) ->
-            val label=if(cornerMode || mathMode || voxelMode || interactionMode || jsonMode || utilMode) "Remap ${staged.first.size} exact native Java source spans"
+            val label=if(cornerMode || mathMode || voxelMode || interactionMode || jsonMode || utilMode || uuidMode) "Remap ${staged.first.size} exact native Java source spans"
                 else "Remap ${staged.first.size} native Java type source spans"
             Change(f.path,1,label,f.raw,staged.second,Confidence.HIGH,when {
                 staged.first.any { it.voxelBox!=null } -> voxelProfile
                 staged.first.any { it.interaction!=null } -> interactionProfile
                 staged.first.any { it.json!=null } -> jsonProfile
                 staged.first.any { it.util!=null } -> utilProfile
+                staged.first.any { it.uuid } -> uuidProfile
                 staged.first.any { it.mathSignature!=null } -> requireNotNull(evidenceProfile)
                 staged.first.any { it.constructorFactory } -> cornerProfile
                 else -> profile
@@ -952,7 +1019,7 @@ internal class Forge1165NativeNamespacePass private constructor(
         }
 
     private data class RequiredType(val start: Int,val end: Int,val qualifiedName: String,val constructorFactory:Boolean=false,
-        val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null,val voxelBox:List<Long>?=null,val interaction:Forge1165NativeInteractionContracts.Contract?=null,val interactionConsumer:Boolean=false,val json:Forge1165NativeJsonContracts.Edge?=null,val util:Forge1165NativeUtilMakeContracts.Binding?=null)
+        val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null,val voxelBox:List<Long>?=null,val interaction:Forge1165NativeInteractionContracts.Contract?=null,val interactionConsumer:Boolean=false,val json:Forge1165NativeJsonContracts.Edge?=null,val util:Forge1165NativeUtilMakeContracts.Binding?=null,val uuid:Boolean=false)
     private fun targetUnproven(
         compiler: javax.tools.JavaCompiler,
         original: List<Snapshot>,
@@ -964,7 +1031,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             stage.first.mapNotNull { op ->
                 val begin=op.from+delta
                 delta+=op.after.length-op.before.length
-                op.after.takeIf { it.isNotEmpty() && !op.voxelOperand }?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory,op.mathSignature,op.voxelBox,op.interaction,op.interactionConsumer,op.json,op.util) }
+                op.after.takeIf { it.isNotEmpty() && !op.voxelOperand }?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory,op.mathSignature,op.voxelBox,op.interaction,op.interactionConsumer,op.json,op.util,op.uuid) }
             }.toMutableSet()
         }
         val channel=DiagnosticCollector<JavaFileObject>()
@@ -1038,7 +1105,16 @@ internal class Forge1165NativeNamespacePass private constructor(
                         super.visitMethodInvocation(call,extra)
                     }
                     override fun visitMemberSelect(t:MemberSelectTree,extra:Unit) {
-                        val e=binding.getElement(currentPath) as? TypeElement
+                        val element=binding.getElement(currentPath)
+                        if(uuidMode && nativeUuid(element,binding,old=false)) {
+                            val receiver=binding.getElement(TreePath(currentPath,t.expression)) as? TypeElement
+                            if(receiver?.qualifiedName?.contentEquals(Forge1165NativeUtilMakeContracts.targetOwner)==true &&
+                                binding.getPath(receiver)==null) {
+                                required.remove(RequiredType(p.getStartPosition(unit,t).toInt(),p.getEndPosition(unit,t).toInt(),
+                                    "${Forge1165NativeUtilMakeContracts.targetOwner}.NIL_UUID",uuid=true))
+                            }
+                        }
+                        val e=element as? TypeElement
                         if (e!=null && e.asType().kind!=TypeKind.ERROR && binding.getPath(e)==null) {
                             required.remove(RequiredType(p.getStartPosition(unit,t).toInt(),p.getEndPosition(unit,t).toInt(),
                                 e.qualifiedName.toString()))
@@ -1049,6 +1125,17 @@ internal class Forge1165NativeNamespacePass private constructor(
             }
         }
         return pending.filterValues { it.isNotEmpty() }.keys
+    }
+    private fun nativeUuid(symbol:javax.lang.model.element.Element?, trees:Trees, old:Boolean):Boolean {
+        val field=symbol as? javax.lang.model.element.VariableElement ?: return false
+        val owner=field.enclosingElement as? TypeElement ?: return false
+        val valueType=(field.asType() as? javax.lang.model.type.DeclaredType)?.asElement() as? TypeElement ?: return false
+        return field.kind==javax.lang.model.element.ElementKind.FIELD &&
+            field.simpleName.contentEquals(if(old) "DUMMY_UUID" else "NIL_UUID") &&
+            owner.qualifiedName.contentEquals(if(old) Forge1165NativeUtilMakeContracts.oldOwner else Forge1165NativeUtilMakeContracts.targetOwner) &&
+            trees.getPath(field)==null && trees.getPath(owner)==null && trees.getPath(valueType)==null &&
+            field.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL)) &&
+            valueType.qualifiedName.contentEquals("java.util.UUID")
     }
     private fun valid(type: TypeElement,from: String,to: String,tree: Trees,targetNames: javax.lang.model.util.Elements,
         cache: MutableMap<String,Boolean>): Boolean =
@@ -1081,6 +1168,7 @@ internal class Forge1165NativeNamespacePass private constructor(
     companion object {
         const val profile="forge-native-java-namespace"
         const val cornerProfile="forge-native-java-geometry-corners-v1"
+        const val uuidProfile="forge-native-java-static-zero-uuid-restored-v1"
         const val terrainProfile="forge-native-java-static-terrain-values-restored-v1"
         const val utilProfile="forge-native-java-static-util-make-restored-v1"
         const val hsvProfile="forge-native-java-static-hsv-rgb-restored-v1"
@@ -1093,10 +1181,11 @@ internal class Forge1165NativeNamespacePass private constructor(
         private const val mathTarget=Forge1165NativeStaticMathContracts.targetOwner
         const val clampProfile="forge-native-java-static-clamp-v1"
         const val scalarProfile="forge-native-java-static-scalar-v1"
-        private fun modeName(corners:Boolean,angles:Boolean,clamps:Boolean,scalars:Boolean,voxels:Boolean,interaction:Boolean,json:Boolean,interpolation:Boolean,hsv:Boolean,util:Boolean,terrain:Boolean)=when {
+        private fun modeName(corners:Boolean,angles:Boolean,clamps:Boolean,scalars:Boolean,voxels:Boolean,interaction:Boolean,json:Boolean,interpolation:Boolean,hsv:Boolean,util:Boolean,terrain:Boolean,uuid:Boolean)=when {
             json -> "Forge typed native JSON helpers"
             util -> "Forge typed native generic Util.make"
             terrain -> "Forge typed native closed terrain values"
+            uuid -> "Forge typed native zero UUID"
             interpolation -> "Forge typed native double interpolation"
             hsv -> "Forge typed native HSV color conversion"
             interaction -> "Forge typed native interaction results"
@@ -1108,17 +1197,17 @@ internal class Forge1165NativeNamespacePass private constructor(
             else -> "Forge typed native Java namespace"
         }
         fun optIn(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false,
-            selectClamps:Boolean=false, selectScalars:Boolean=false, selectVoxelBoxes:Boolean=false, selectInteraction:Boolean=false, selectJson:Boolean=false, selectInterpolation:Boolean=false, selectHsv:Boolean=false, selectUtil:Boolean=false, selectTerrain:Boolean=false):Pass? =
-            optInObserved(marker,selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation,selectHsv,selectUtil,selectTerrain)
+            selectClamps:Boolean=false, selectScalars:Boolean=false, selectVoxelBoxes:Boolean=false, selectInteraction:Boolean=false, selectJson:Boolean=false, selectInterpolation:Boolean=false, selectHsv:Boolean=false, selectUtil:Boolean=false, selectTerrain:Boolean=false, selectUuid:Boolean=false):Pass? =
+            optInObserved(marker,selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation,selectHsv,selectUtil,selectTerrain,selectUuid)
 
         internal fun optInObserved(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false,
-            selectClamps:Boolean=false, selectScalars:Boolean=false, selectVoxelBoxes:Boolean=false, selectInteraction:Boolean=false, selectJson:Boolean=false, selectInterpolation:Boolean=false, selectHsv:Boolean=false, selectUtil:Boolean=false, selectTerrain:Boolean=false,
+            selectClamps:Boolean=false, selectScalars:Boolean=false, selectVoxelBoxes:Boolean=false, selectInteraction:Boolean=false, selectJson:Boolean=false, selectInterpolation:Boolean=false, selectHsv:Boolean=false, selectUtil:Boolean=false, selectTerrain:Boolean=false, selectUuid:Boolean=false,
             observeProof: ((Forge1165NamespaceProofWork) -> Unit)?=null,
             observeMappingIO: ((Forge1165MappingIO) -> Unit)?=null):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
             object : Pass {
-                override val name=modeName(selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation,selectHsv,selectUtil,selectTerrain)
+                override val name=modeName(selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation,selectHsv,selectUtil,selectTerrain,selectUuid)
                 override val order=99
-                override val registeredRuleIds=when { selectCorners -> setOf(cornerProfile); selectAngles -> setOf(angleProfile); selectClamps -> setOf(clampProfile); selectScalars -> setOf(scalarProfile); selectVoxelBoxes -> setOf(voxelProfile); selectInteraction -> setOf(interactionProfile); selectJson -> setOf(jsonProfile); selectInterpolation -> setOf(interpolationProfile); selectHsv -> setOf(hsvProfile); selectUtil -> setOf(utilProfile); selectTerrain -> setOf(terrainProfile); else -> emptySet() }
+                override val registeredRuleIds=when { selectCorners -> setOf(cornerProfile); selectAngles -> setOf(angleProfile); selectClamps -> setOf(clampProfile); selectScalars -> setOf(scalarProfile); selectVoxelBoxes -> setOf(voxelProfile); selectInteraction -> setOf(interactionProfile); selectJson -> setOf(jsonProfile); selectInterpolation -> setOf(interpolationProfile); selectHsv -> setOf(hsvProfile); selectUtil -> setOf(utilProfile); selectTerrain -> setOf(terrainProfile); selectUuid -> setOf(uuidProfile); else -> emptySet() }
                 override fun analyze(projectDir:Path)=run(projectDir,false)
                 override fun apply(projectDir:Path)=run(projectDir,true)
                 private fun run(projectDir:Path,write:Boolean):PassResult = try {
@@ -1129,8 +1218,8 @@ internal class Forge1165NativeNamespacePass private constructor(
                         bytes.decodeToString(throwOnInvalidSequence=true)
                     }
                     val lines=raw.removeSuffix("\n").split('\n')
-                    require(listOf(selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation,selectHsv,selectUtil,selectTerrain).count { it }<=1) { "Exactly one native profile at a time" }
-                    val expected=when { selectCorners -> cornerProfile; selectAngles -> angleProfile; selectClamps -> clampProfile; selectScalars -> scalarProfile; selectVoxelBoxes -> voxelProfile; selectInteraction -> interactionProfile; selectJson -> jsonProfile; selectInterpolation -> interpolationProfile; selectHsv -> hsvProfile; selectUtil -> utilProfile; selectTerrain -> terrainProfile; else -> profile }
+                    require(listOf(selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation,selectHsv,selectUtil,selectTerrain,selectUuid).count { it }<=1) { "Exactly one native profile at a time" }
+                    val expected=when { selectCorners -> cornerProfile; selectAngles -> angleProfile; selectClamps -> clampProfile; selectScalars -> scalarProfile; selectVoxelBoxes -> voxelProfile; selectInteraction -> interactionProfile; selectJson -> jsonProfile; selectInterpolation -> interpolationProfile; selectHsv -> hsvProfile; selectUtil -> utilProfile; selectTerrain -> terrainProfile; selectUuid -> uuidProfile; else -> profile }
                     require(lines.size==(if(selectJson || selectUtil) 7 else 5) && lines[0]==expected) {
                         if(selectJson) "Expected native JSON profile, four pinned Forge files and two pinned Mojang Gson libraries"
                         else if(selectUtil) "Expected native Util.make profile, four pinned Forge files and two pinned Mojang Guava libraries"
@@ -1141,12 +1230,12 @@ internal class Forge1165NativeNamespacePass private constructor(
                     val a=Path.of(lines[1]); val b=Path.of(lines[2])
                     val reverify = when {
                         selectJson -> Forge1165To1182PinnedSdkPair.JsonNamedProducer.open(a,b)::revalidate
-                        selectUtil -> Forge1165To1182PinnedSdkPair.UtilProducer.open(a,b)::revalidate
+                        selectUtil || selectUuid -> Forge1165To1182PinnedSdkPair.UtilProducer.open(a,b)::revalidate
                         selectInterpolation || selectHsv || selectTerrain -> Forge1165To1182PinnedSdkPair.RestoredNativeMathPair.open(a,b)::revalidate
                         else -> Forge1165To1182PinnedSdkPair.open(a,b)::revalidate
                     }
                     Forge1165NativeNamespacePass(a,b,Path.of(lines[3]),Path.of(lines[4]),
-                        reverify,p,raw,selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectInterpolation,selectHsv,selectTerrain,json,util,observeProof,observeMappingIO).run(projectDir,write)
+                        reverify,p,raw,selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectInterpolation,selectHsv,selectTerrain,selectUuid,json,util,observeProof,observeMappingIO).run(projectDir,write)
                 } catch(ex:Exception) {
                     PassResult(name,emptyList(),errors=listOf(ex.message ?: "Namespace identity rejected"))
                 }
