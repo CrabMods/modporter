@@ -41,11 +41,51 @@ final class HistoricJavaAttribution {
 
     static <T> T compile(Path root,List<Path> admittedClasspath,String immutableGraph,boolean anchored,
                           String failure,Function<List<Unit>,T> inspect)throws Exception{
-        var cp=List.copyOf(admittedClasspath);
-        require(!cp.isEmpty(),"missing admitted historic classpath");
         var snapshots=snapshots(root,anchored);
+        verifyGraph(root,immutableGraph,snapshots);
+        return compileSnapshots(root,admittedClasspath,snapshots,failure,inspect);
+    }
+
+    record Postimage(String originalSha,String source) {}
+
+    /** Compiles proposed replacements and every unchanged Java file from the same rooted original graph. */
+    static <T> T compilePostimage(Path root,List<Path> admittedTargetClasspath,String immutableGraph,
+                                 Map<String,Postimage> replacements,String failure,
+                                 Function<List<Unit>,T> inspect)throws Exception{
+        require(immutableGraph!=null&&!replacements.isEmpty(),"missing target postimage identity");
+        var snapshots=snapshots(root,true);
+        verifyGraph(root,immutableGraph,snapshots);
+        var overlay=new TreeMap<>(snapshots);
+        long aggregate=0;
+        for(var pair:Map.copyOf(replacements).entrySet()){
+            var rawPath=Path.of(pair.getKey());
+            var path=root.resolve(rawPath);
+            var original=snapshots.get(path);
+            require(!rawPath.isAbsolute()&&rawPath.normalize().equals(rawPath)&&original!=null,
+                "postimage is outside the frozen Java graph");
+            var next=pair.getValue();
+            require(original.sha.equals(next.originalSha),"changed target postimage original");
+            var bytes=next.source.getBytes(StandardCharsets.UTF_8);
+            require(bytes.length<=FILE_LIMIT&&next.source.equals(new String(bytes,StandardCharsets.UTF_8)),
+                "invalid target postimage bytes");
+            overlay.put(path,new Snapshot(path,bytes));
+        }
+        for(var snapshot:overlay.values()){
+            aggregate+=snapshot.utf8Size;
+            require(aggregate<=GRAPH_LIMIT,"too many target postimage bytes");
+        }
+        return compileSnapshots(root,admittedTargetClasspath,overlay,failure,inspect);
+    }
+
+    private static void verifyGraph(Path root,String immutableGraph,Map<Path,Snapshot> snapshots)throws Exception{
         if(immutableGraph!=null) require(immutableGraph.equals(OriginalRegistrySourceFingerprint.fromExactSnapshots(root,digests(snapshots))),
             "original Java graph changed before shared compiler attribution");
+    }
+
+    private static <T> T compileSnapshots(Path root,List<Path> admittedClasspath,Map<Path,Snapshot> snapshots,
+                                          String failure,Function<List<Unit>,T> inspect)throws Exception{
+        var cp=List.copyOf(admittedClasspath);
+        require(!cp.isEmpty(),"missing admitted Java compiler classpath");
         var compiler=ToolProvider.getSystemJavaCompiler();
         require(compiler!=null,"historic Java attribution requires a JDK compiler");
         var ds=new DiagnosticCollector<JavaFileObject>();
@@ -162,8 +202,10 @@ final class HistoricJavaAttribution {
     }
     private static final class Snapshot extends SimpleJavaFileObject{
         final String body,sha;
+        final int utf8Size;
         Snapshot(Path path,byte[] raw){
             super(path.toUri(),Kind.SOURCE);
+            utf8Size=raw.length;
             body=new String(raw,StandardCharsets.UTF_8);
             require(Arrays.equals(raw,body.getBytes(StandardCharsets.UTF_8)),"invalid historic Java source encoding");
             sha=TypedDictionaryProof.textSha(body);

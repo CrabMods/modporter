@@ -41,7 +41,19 @@ internal class NativeMissingMappings : Pass {
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
     override fun apply(projectDir: Path) = migrate(projectDir, true)
-    private data class Edit(val start: Int, val end: Int, val replacement: String)
+    internal data class Edit(val start: Int, val end: Int, val replacement: String)
+    internal data class AttestedDraft(val edits: List<Edit>, val iterableKeys: Map<Int, String>)
+
+    /** The lexical shape supplies only spans; the old javac scanner must authorize each invocation. */
+    internal fun planAttested(source: String, file: Path, proven: Collection<TypedMissingMappingsHistoricalBinding.Site>): AttestedDraft {
+        require(proven.isNotEmpty() && proven.all { it.callStart() in 0L until source.length.toLong() })
+        val sites = proven.associate { it.callStart().toInt() to it.keyField() }
+        require(sites.size == proven.size)
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        val (edits, _) = plan(source,file,parser,sites)
+        require(sites.keys.all { site -> edits.count { it.start == site } == 1 })
+        return AttestedDraft(edits,sites)
+    }
     private class Refusal : IllegalArgumentException()
     private fun requireShape(ok: Boolean) { if (!ok) throw Refusal() }
 
@@ -73,7 +85,9 @@ internal class NativeMissingMappings : Pass {
         return PassResult(name, changes, skipped = skipped)
     }
 
-    private fun plan(source: String, path: Path, parser: JavaParser): Pair<List<Edit>, List<Change>> {
+    private fun plan(source: String, path: Path, parser: JavaParser,
+                     typedSites: Map<Int, String>? = null): Pair<List<Edit>, List<Change>> {
+        val consumed = mutableSetOf<Int>()
         requireShape(!Regex("\\r(?!\\n)").containsMatchIn(source))
         val parsed = parser.parse(source)
         requireShape(parsed.isSuccessful)
@@ -141,7 +155,13 @@ internal class NativeMissingMappings : Pass {
             }
             edits += edit(type, target)
             edits += edit(localType, "$target.Mapping<$kind>")
-            edits += edit(iterable, "${receiver.nameAsString}.getAllMappings(ForgeRegistries.Keys.$key)")
+            if (typedSites == null) {
+                edits += edit(iterable, "${receiver.nameAsString}.getAllMappings(ForgeRegistries.Keys.$key)")
+            } else {
+                val pos = offset(iterable.begin.orElseThrow())
+                requireShape(typedSites[pos] == key && consumed.add(pos))
+                edits += edit(iterable, "${receiver.nameAsString}.getAllMappings(net.minecraftforge.registries.ForgeRegistries.Keys.$key)")
+            }
             changes += Change(path, type.begin.orElseThrow().line, "Route missing mappings to the original typed registry",
                 type.asString(), "$target : ForgeRegistries.Keys.$key", Confidence.MEDIUM, "forge-keyed-missing-mappings")
         }
@@ -150,6 +170,7 @@ internal class NativeMissingMappings : Pass {
             val pos = offset(name.begin.orElseThrow())
             edits.any { pos in it.start until it.end }
         })
+        requireShape(typedSites == null || consumed == typedSites.keys)
         return edits to changes
     }
 }

@@ -20,6 +20,7 @@ internal class OriginalSourceRegistryComposite(
     private val menuField: ((Path, String) -> TypedMenuRegistryField.Plan)? = null,
     private val professionField: ((Path, String) -> TypedMenuRegistryField.Plan)? = null,
     private val entityRegistryField: ((Path, String) -> TypedMenuRegistryField.Plan)? = null,
+    private val missingMappingsProof: TypedMissingMappingsOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -29,12 +30,14 @@ internal class OriginalSourceRegistryComposite(
     private val menuRule = "forge-typed-menu-registry-field"
     private val professionRule = "forge-typed-villager-profession-registry-field"
     private val entityRegistryRule = "forge-typed-entity-registry-field"
+    private val missingRule = "forge-typed-keyed-missing-mappings"
     override val registeredRuleIds: Set<String> = buildSet {
         if (chat != null) add(chatRule)
         if (stockSound != null) add(soundRule)
         if (menuField != null) add(menuRule)
         if (professionField != null) add(professionRule)
         if (entityRegistryField != null) add(entityRegistryRule)
+        if (missingMappingsProof != null) add(missingRule)
     }
     override fun finishProject(projectDir: Path) {}
 
@@ -50,7 +53,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -93,6 +96,9 @@ internal class OriginalSourceRegistryComposite(
             plan?.holds().orEmpty().map { h -> RuleRefusal(rule, root.resolve(h.file()), h.line(), h.reason()) }
         }
         if (aliasRefusals.isNotEmpty()) return PassResult(name, emptyList(), refusals = aliasRefusals)
+        val missing = runCatching { missingMappingsProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original native missing mappings not proved: ${it.message}")
+        }
         val changesByFile = sortedMapOf<Path, MutableList<Segment>>()
         val snapshot = sortedMapOf<Path, String>()
         fun bound(p: Path): String {
@@ -163,6 +169,16 @@ internal class OriginalSourceRegistryComposite(
                     e.end() > e.start() && e.end() <= text.length && text.substring(e.start(), e.end()) == e.before())
                 changesByFile.getOrPut(f) { mutableListOf() } += Segment(e.start(), e.end(), e.before(), e.after(), rule)
             }
+            for ((relative, draft) in missing?.files.orEmpty()) {
+                val p = root.resolve(relative)
+                val text = bound(p)
+                require(TypedDictionaryProof.textSha(text) == draft.originalSha)
+                for (edit in draft.plan.edits) {
+                    require(edit.start >= 0 && edit.end > edit.start && edit.end <= text.length)
+                    changesByFile.getOrPut(p) { mutableListOf() } += Segment(
+                        edit.start, edit.end, text.substring(edit.start, edit.end), edit.replacement, missingRule)
+                }
+            }
             val modifications = changesByFile.map { (p, pieces) ->
                 val pre = snapshot.getValue(p)
                 val post = StringBuilder(pre)
@@ -178,6 +194,21 @@ internal class OriginalSourceRegistryComposite(
                     "Commit the checked original registry source edits on this file",
                     pre, post.toString(), Confidence.HIGH, pieces.map { it.rule }.distinct().sorted().joinToString("+"))
             }
+            if (missing != null && missing.files.isNotEmpty()) {
+                val sites = missing.files.flatMap { (relative, draft) ->
+                    val pieces = changesByFile.getValue(root.resolve(relative))
+                    draft.plan.iterableKeys.map { (old, key) ->
+                        val offset = old.toLong() + pieces.filter { it.end <= old }
+                            .sumOf { it.after.length.toLong() - it.before.length }
+                        TypedMissingMappingsTargetBinding.Site(relative, offset, key)
+                    }
+                }
+                val overlay = modifications.associate { change ->
+                    root.relativize(change.file).toString() to HistoricJavaAttribution.Postimage(
+                        TypedDictionaryProof.textSha(change.before), change.after)
+                }
+                requireNotNull(missingMappingsProof).verify(root, exactGraph, missing, overlay, sites)
+            }
             val notes = a.notes + ReportNote("Original registry proof",
                 "Verified ${a.changes.size} dictionary spans and ${b.edits().size} Registrate spans across ${modifications.size} files.")
             val attributionNotes = if (pairedPlans == null) notes else notes + ReportNote("Shared historic compiler attribution",
@@ -190,12 +221,14 @@ internal class OriginalSourceRegistryComposite(
             val aliasAccepted = nativeAliases.flatMap { (rule, plan) ->
                 plan?.edits().orEmpty().map { Path.of(it.file()) to rule }
             }
+            val missingAccepted = missing?.files.orEmpty().mapKeys { Path.of(it.key) }
+                .mapValues { it.value.plan.iterableKeys.size }
             fun actualMatches(retained: Set<Path>) = chatAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { chatRule } } + soundAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { soundRule } } + aliasAccepted.filter { (file, _) -> file in retained }
-                .map { it.second }
+                .map { it.second } + missingAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { missingRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = holds, notes = allNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first }))
+                PassResult(name, modifications, skipped = holds, notes = allNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys))
             } else {
                 require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"
