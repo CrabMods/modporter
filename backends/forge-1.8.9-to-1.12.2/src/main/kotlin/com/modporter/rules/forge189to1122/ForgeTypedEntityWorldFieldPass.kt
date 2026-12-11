@@ -6,7 +6,7 @@ internal class ForgeTypedEntityWorldFieldPass(inputs: Path) :
     ForgeTypedRegistryFieldPass(inputs, worldField, profile) {
     internal companion object {
         const val profile = "forge1122-typed-entity-world-field-v1"
-        private val worldField = TypedRegistryFieldSchema(
+        internal val worldField = TypedRegistryFieldSchema(
             owner = "net.minecraft.entity.Entity",
             descriptorRoot = "",
             fields = listOf(
