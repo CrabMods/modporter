@@ -121,6 +121,14 @@ internal class Forge1122NbtCompoundPass(
                     continue
                 }
                 val unit = parsed.result.get()
+                // The target gzip overload uses try-with-resources. Migrating only the compound
+                // would change which exception wins if the write and close both fail.
+                val legacyGzip = unit.findFirst(MethodCallExpr::class.java, ::isLegacyGzipWrite).orElse(null)
+                if (legacyGzip != null) {
+                    skipped += "$file:${legacyGzip.begin.map { it.line }.orElse(0)} native gzip write held: " +
+                        "legacy write/close failure ordering requires the validated GZIP rewrite"
+                    continue
+                }
                 val packageName = unit.packageDeclaration.map { it.nameAsString }.orElse("")
                 if (unit.types.any {
                         val fqn = "$packageName.${it.nameAsString}"
@@ -260,6 +268,15 @@ internal class Forge1122NbtCompoundPass(
         }
         return positionMatches.recordIn(PassResult(name,if(errors.isEmpty())changes
             else changes.filter {it.ruleId in registeredRuleIds},errors,skipped))
+    }
+
+    private fun isLegacyGzipWrite(call: MethodCallExpr): Boolean {
+        if (call.nameAsString != "writeCompressed" || call.arguments.size != 2) return false
+        val method = runCatching { call.resolve() }.getOrNull() ?: return false
+        return method.isStatic && method.declaringType().qualifiedName == "net.minecraft.nbt.CompressedStreamTools" &&
+            method.numberOfParams == 2 && method.returnType.describe() == "void" &&
+            method.getParam(0).type.describe() == "net.minecraft.nbt.NBTTagCompound" &&
+            method.getParam(1).type.describe() == "java.io.OutputStream"
     }
 
     companion object {
