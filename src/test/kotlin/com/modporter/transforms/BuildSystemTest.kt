@@ -6392,7 +6392,7 @@ class BuildSystemTest {
     }
 
     @Test
-    fun `resolves and removes stale curse maven runtime dependencies by explicit mapping`() {
+    fun `resolves and pins Curse Maven runtime dependencies by explicit mapping`() {
         val projectDir = tempDir.resolve("p19-runtime-stale-removal")
         projectDir.createDirectories()
         projectDir.resolve("build.gradle").writeText("""
@@ -6416,7 +6416,7 @@ class BuildSystemTest {
         val props = projectDir.resolve("gradle.properties").readText()
 
         assertTrue(result.changes.any { it.ruleId == "build-resolve-dep" })
-        assertTrue(result.changes.any { it.ruleId == "build-remove-dep" })
+        assertTrue(content.contains("museumcurator-081968871754ac11.jar"))
         assertTrue(content.contains("""compileOnly "curse.maven:jade-324717:5813144""""))
         assertTrue(content.contains("""compileOnly "curse.maven:lootr-361276:5832064""""))
         assertTrue(content.contains("""runtimeOnly "curse.maven:jeed-532286:6550600""""))
@@ -6438,8 +6438,8 @@ class BuildSystemTest {
             }
 
             dependencies {
-                compileOnly "curse.maven:museum-curator-859070:4629894"
-                runtimeOnly fg.deobf("curse.maven:museum-curator-859070:4629894")
+                compileOnly "curse.maven:world-preview-891429:4991772"
+                runtimeOnly fg.deobf("curse.maven:world-preview-891429:4991772")
             }
         """.trimIndent())
 
@@ -6447,8 +6447,8 @@ class BuildSystemTest {
         val content = projectDir.resolve("build.gradle").readText()
 
         assertTrue(result.changes.any { it.ruleId == "build-remove-dep" })
-        assertTrue(content.contains("""compileOnly "curse.maven:museum-curator-859070:4629894""""))
-        assertFalse(content.contains("""runtimeOnly "curse.maven:museum-curator-859070:4629894""""))
+        assertTrue(content.contains("""compileOnly "curse.maven:world-preview-891429:4991772""""))
+        assertFalse(content.contains("""runtimeOnly "curse.maven:world-preview-891429:4991772""""))
     }
 
     @Test

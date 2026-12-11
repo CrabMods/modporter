@@ -729,6 +729,9 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
      * `food(F, F_MODPORTER_CONSUMABLE)`. Bound across units before planning.
      */
     private fun foodFields(units: List<CompilationUnit>) {
+        val helperVariants = IdentityHashMap<MethodDeclaration, String>()
+        val owners = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
+            .mapNotNull { owner -> owner.fullyQualifiedName.orElse(null)?.let { it to owner } }.toMap()
         for (unit in units) for (field in unit.findAll(com.github.javaparser.ast.body.FieldDeclaration::class.java)) {
             if (!field.isStatic || !field.isFinal || field.variables.size != 1) continue
             val variable = field.variables.single()
@@ -747,12 +750,21 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 val resolved = runCatching { if (use is NameExpr) use.resolve() else (use as FieldAccessExpr).resolve() }.getOrNull()
                 resolved != null && resolved.isField && resolved.asField().declaringType().qualifiedName == qualified
             }
-            val calls = uses.map { (other, use) ->
-                val call = (use.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.nameAsString == "food" && it.arguments.size == 1 && it.getArgument(0) === use }
-                require(call != null && isFoodPropertiesCall(call)) {
+            for ((other, use) in uses) {
+                val call = (use.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.arguments.size == 1 && it.getArgument(0) === use }
+                val direct = call != null && call.nameAsString == "food" && isFoodPropertiesCall(call)
+                val helper = if (direct || call == null) null else planFoodPropertiesHelper(call, owners, helperVariants)
+                require(call != null && (direct || helper != null)) {
                     "Food properties field with consumable steps is read outside Item.Properties#food: ${use.parentNode.orElse(use)}"
                 }
-                other to call!!
+                add(other) {
+                    if (helper != null) {
+                        val (helperOwner, targetName) = helper
+                        if (call.scope.isEmpty) call.setScope(StaticJavaParser.parseExpression(helperOwner))
+                        call.setName(targetName)
+                    }
+                    call.addArgument(StaticJavaParser.parseExpression("$qualified.$sibling"))
+                }
             }
             add(unit) {
                 val declaration = StaticJavaParser.parseBodyDeclaration(
@@ -761,8 +773,47 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 declaration.variables.single().setInitializer(consumable(steps, effects))
                 owner.members.addAfter(declaration, field)
             }
-            for ((other, call) in calls) add(other) { call.addArgument(StaticJavaParser.parseExpression("$qualified.$sibling")) }
         }
+    }
+
+    /** Retain the original factory for plain foods and give bound consumable fields a separate typed call. */
+    private fun planFoodPropertiesHelper(
+        call: MethodCallExpr,
+        owners: Map<String, ClassOrInterfaceDeclaration>,
+        variants: MutableMap<MethodDeclaration, String>
+    ): Pair<String, String>? {
+        val method = runCatching { call.resolve() }.getOrNull()
+            ?: types?.let { Neo2612Resolution.methodOnErasure(call, it) } ?: return null
+        if (!method.isStatic || method.numberOfParams != 1 || method.getParam(0).type.describe() != FOOD_PROPERTIES ||
+            method.returnType.describe() != ITEM_PROPERTIES) return null
+        val qualified = method.declaringType().qualifiedName
+        val owner = owners[qualified] ?: return null
+        val helper = owner.getMethodsByName(method.name).singleOrNull() ?: return null
+        val parameter = helper.parameters.singleOrNull()?.takeUnless { it.isVarArgs } ?: return null
+        val parameterName = parameter.nameAsString
+        val returned = (helper.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null) ?: return null
+        val read = returned.findAll(NameExpr::class.java).singleOrNull { it.nameAsString == parameterName } ?: return null
+        val food = read.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (food.nameAsString != "food" || food.arguments.singleOrNull() !== read || !isFoodPropertiesCall(food)) return null
+
+        val target = variants.getOrPut(helper) {
+            val targetName = "${helper.nameAsString}ModporterConsumable"
+            require(owner.getMethodsByName(targetName).isEmpty()) { "Food factory variant collides with a source method: $qualified.$targetName" }
+            val unit = owner.findCompilationUnit().orElseThrow()
+            late.getOrPut(unit) { mutableListOf() } += {
+                val variant = StaticJavaParser.parseBodyDeclaration(helper.toString()).asMethodDeclaration()
+                val parameterUse = variant.findAll(NameExpr::class.java).single { it.nameAsString == parameterName }
+                val variantFood = parameterUse.parentNode.orElseThrow() as MethodCallExpr
+                val component = generateSequence("modporterConsumable") { it + "_" }
+                    .first { name -> variant.findAll(SimpleName::class.java).none { it.asString() == name } }
+                variant.setName(targetName)
+                variant.addParameter("net.minecraft.world.item.component.Consumable", component)
+                variantFood.addArgument(NameExpr(component))
+                owner.members.addAfter(variant, helper)
+            }
+            targetName
+        }
+        return qualified to target
     }
 
     /**

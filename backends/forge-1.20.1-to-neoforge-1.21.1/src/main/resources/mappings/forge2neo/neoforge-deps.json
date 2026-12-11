@@ -394,14 +394,25 @@
     },
     {
       "forgePrefix": "curse.maven:museum-curator-859070",
-      "modrinthSlug": null,
-      "neoforgeCoords": [],
-      "mavenUrl": null,
-      "status": "runtime_absent",
-      "removeConfigurations": [
-        "runtimeOnly"
+      "modrinthSlug": "museum-curator",
+      "neoforgeCoords": [
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:dtzDCJjl:9kudo0jl",
+          "transitive": false
+        }
       ],
-      "notes": "Museum Curator has no declared NeoForge 1.21.1 runtime coordinate; remove only optional runtimeOnly declarations and leave compile/API use unresolved"
+      "runtimeArtifactStaging": {
+        "id": "museumcurator",
+        "coordinate": "maven.modrinth:dtzDCJjl:9kudo0jl",
+        "sha256": "081968871754ac114aa03e21e87e244d345fa47dbd0af308af5d128a3f1dde4b",
+        "runtimeFileName": "museumcurator-081968871754ac11.jar"
+      },
+      "mavenUrl": "https://api.modrinth.com/maven",
+      "status": "replacement",
+      "replacementFor": "curse.maven:museum-curator-859070",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "Museum Curator 1.4.3 for NeoForge 1.21.1 (Modrinth 9kudo0jl) loads the original museumexhibits resources."
     },
     {
       "forgePrefix": "curse.maven:serene-seasons-291874",

@@ -268,6 +268,9 @@ class Neo2612ItemFamilyContractsTest {
                 static Item.Properties plain() { return new Item.Properties().food(new FoodProperties.Builder().nutrition(4).build()); }
                 public static final FoodProperties DRINK = (new FoodProperties.Builder()).nutrition(6).effect(() -> new MobEffectInstance(MobEffects.HASTE, 20 * 10, 1), 1.0F).build();
                 static Item.Properties drink() { return new Item.Properties().food(DRINK); }
+                static Item.Properties propertiesFor(FoodProperties food) { return new Item.Properties().food(food); }
+                static Item.Properties wrappedDrink() { return propertiesFor(DRINK); }
+                static Item.Properties wrappedPlain() { return propertiesFor(new FoodProperties.Builder().nutrition(1).build()); }
                 static Item.Properties stew() { return new Item.Properties().food(new FoodProperties.Builder().nutrition(6).usingConvertsTo(net.minecraft.world.item.Items.IRON_INGOT).build()); }
             }
         """)
@@ -282,6 +285,10 @@ class Neo2612ItemFamilyContractsTest {
             "public static final net.minecraft.world.item.component.Consumable DRINK_MODPORTER_CONSUMABLE = net.minecraft.world.item.component.Consumables.defaultFood()" +
             ".onConsume(new net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect(new MobEffectInstance(MobEffects.HASTE, 20 * 10, 1), 1.0F)).build();"), output)
         assertTrue(output.contains("food(DRINK, example.Foods.DRINK_MODPORTER_CONSUMABLE)"), output)
+        assertTrue(output.contains("example.Foods.propertiesForModporterConsumable(DRINK, example.Foods.DRINK_MODPORTER_CONSUMABLE)"), output)
+        assertTrue(output.contains("propertiesFor(FoodProperties food) { return new Item.Properties().food(food); }"), output)
+        assertTrue(output.contains("propertiesFor(new FoodProperties.Builder().nutrition(1).build())"), output)
+        assertTrue(output.contains("food(food, modporterConsumable)"), output)
         assertTrue(output.contains("return new Item.Properties().food(new FoodProperties.Builder().nutrition(6).build()).usingConvertsTo(net.minecraft.world.item.Items.IRON_INGOT);"), output)
     }
 
