@@ -33,12 +33,20 @@ FAMILIES = {
         "7618ae489f3f163c65e21fddeb09c2a7cdb4c9d172fcb0e373e9a9e462cd1c2b",
         "37ddfcb0781e4aacc677810c30cb4a07f3debca9b6912b4b83bc512a51463182",
         "durability", "no-player durability", "LegacyItemDamage", ("LegacyItemDamage$Borrowed",), "legacy-no-player-durability"),
+    "renderquads": Family(
+        "b61107fdf8aa09828745d8ec6cb80d718e4f399438fe78794ab30af8fdfeeccb",
+        "4f361dfbb76d7bea41db021c4cce020103f76c04e1909a5db5bc281620d9a9d6",
+        "renderquads", "quad copies", "LegacyBlockQuadCopies", (), "renderquads"),
 }
 VERSION = "0.1.0"
 OLD_PACKAGE = "com/modporter/compat/forge1192"
 
 
 def runtime_parts(spec):
+    if spec.short == "renderquads":
+        return ("modporter_forge1192_renderquads_runtime", "modporter.forge1192.renderquads",
+                f"{OLD_PACKAGE}/renderquads", {"group": "com.modporter.compat", "artifact": "forge1192-renderquads"},
+                "META-INF/jarjar/modporter-forge1192-renderquads-runtime.jar")
     mod_id = f"modporter_forge1192_legacy_{spec.short}_runtime"
     module = f"modporter.forge1192.legacy.{spec.short}"
     api = f"{OLD_PACKAGE}/{spec.short}"
@@ -112,7 +120,8 @@ def build(args):
     java = physical(args.java)
     javac = physical(java.with_name("javac"))
     sdk = pinned(args.named_sdk, SDK)
-    bridge = pinned(args.mapping, MAPPING)
+    bridge = pinned(args.mapping, "9d8a44999f713d65954f535d2baf65707bb5f2307b56205fa9f1859a50cec2c7"
+                    if spec.short == "renderquads" else MAPPING)
     fart = pinned(args.fart, FART)
     source = pinned(args.source, spec.source)
     final = new_output(args.output)
@@ -155,6 +164,9 @@ versionRange="[43.5.0]"
 ordering="NONE"
 side="BOTH"
 '''.encode()
+        if spec.short == "renderquads":
+            content[MODS] = content[MODS].replace(b"legacy quad copies runtime", b"legacy quad copies")
+            content["pack.mcmeta"] = b'{"pack":{"pack_format":9,"description":"ModPorter legacy render quads"}}'
         staged = tmp / "ready.jar"
         zip_bytes(staged, content)
         require(digest(staged) == spec.runtime, "Reviewed runtime bytes did not reproduce")
