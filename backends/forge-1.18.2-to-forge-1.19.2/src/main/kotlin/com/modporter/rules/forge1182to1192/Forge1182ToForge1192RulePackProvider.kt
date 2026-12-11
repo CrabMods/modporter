@@ -213,12 +213,19 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val sharedDurability = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.sharedDurabilityEvidence")?.let(::TypedSharedDurabilityOptIn) else null
-        return listOfNotNull(clientColorReview) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
+        return listOfNotNull(clientColorReview) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
             listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
         ), LegacyChatFactories(), BlockTickRandomSource(), legacyMissingMappings, legacyRegistryAliases, if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null) ForgeEventAccessors()
             else ForgeEventAccessors.withVerifiedCallbackProfiles(entityJoin != null, blockPlace != null, placeDryReceipt, livingDeath != null, tracking != null, finalDamage != null), ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(sharedPredicate != null), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(sharedDurability != null), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(sharedLegacyTool != null), ForgeNativeCropRandom())
+    }
+
+    private fun selectedCommittedBlockRoundTrip(context: MigrationContext): List<Pass> {
+        if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
+            context.source.platform != "forge@1.18.2" || context.target.platform != "forge@1.19.2") return emptyList()
+        return System.getProperty("modporter.forge1182.committedBlockRoundTripEvidence")
+            ?.let { listOf(ForgeCommittedBlockRoundTrip(it)) }.orEmpty()
     }
 
     private fun selectedPackSurfaceReview(context: MigrationContext): List<Pass> {
