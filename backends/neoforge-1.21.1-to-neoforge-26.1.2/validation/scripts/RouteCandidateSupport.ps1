@@ -26,6 +26,55 @@ function Get-Sha256([string]$PathValue) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $PathValue).Hash.ToLowerInvariant()
 }
 
+# Keep the lock file itself in place. Unlinking it would let another process lock a different
+# inode while the first lock is still held. A distinct evidence key/lane never waits here.
+function Enter-RouteRuntimeEvidenceLock([string]$Directory, [string]$Lane, [string]$Fingerprint) {
+    if ($Lane -notin @('server', 'gametest') -or $Fingerprint -cnotmatch '^[0-9a-f]{64}$') {
+        throw 'Invalid runtime evidence lock identity'
+    }
+    New-Item -ItemType Directory -Path $Directory -Force | Out-Null
+    $path = Join-Path $Directory "$Lane-$Fingerprint.lock"
+    $deadline = [DateTime]::UtcNow.AddHours(3)
+    while ($true) {
+        try { return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+        catch [IO.IOException] {
+            if ([DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Seconds 2
+        }
+    }
+}
+
+function Invoke-RouteRuntimeWithReuse([string]$Python, [string]$Verifier, [string]$Request,
+        [string]$ValidationRoot, [string]$Lane, [scriptblock]$Launch) {
+    # Digest/evidence misses are expected and mean "launch"; they aren't native test failures.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $guard = $null
+    $fingerprint = $null
+    try {
+        if ($Request -and $Lane -in @('server', 'gametest')) {
+            $observed = & $Python -B $Verifier fingerprint $Request 2> $null
+            if ($LASTEXITCODE -eq 0 -and [string]$observed -cmatch '^[0-9a-f]{64}$') {
+                $fingerprint = [string]$observed
+                $guard = Enter-RouteRuntimeEvidenceLock (Join-Path $ValidationRoot 'build/validation-reuse-locks') $Lane $fingerprint
+                $previous = & $Python -B $Verifier find $Request --lane $Lane --expected $fingerprint `
+                    --evidence (Join-Path $ValidationRoot 'build/validation-evidence') 2> $null
+                if ($LASTEXITCODE -eq 0 -and $previous) {
+                    return ($previous | ConvertFrom-Json -AsHashtable)
+                }
+            }
+        }
+        $result = & $Launch
+        if ($fingerprint) {
+            # Index the original lane receipt only if it still verifies and its inputs stayed stable.
+            & $Python -B $Verifier remember $Request --lane $Lane --expected $fingerprint `
+                --evidence ([string]$result.evidenceDirectory) *> $null
+        }
+        return $result
+    } finally {
+        if ($null -ne $guard) { $guard.Dispose() }
+    }
+}
+
 function Get-Artifact([string]$PathValue) {
     $resolved = (Resolve-Path -LiteralPath $PathValue).Path
     return [ordered]@{ path = $resolved; sha256 = Get-Sha256 $resolved; bytes = (Get-Item -LiteralPath $resolved).Length }

@@ -68,6 +68,22 @@ artifact-specific gate, publishes it and resolves it for dependents:
 - A mod library (for example MMLib, `mysterious_mountain_lib`) goes through
   `validation/scripts/Invoke-RouteCandidate.ps1` like any target. Its receipt is
   the sealed `acceptance.json` (`modporter.neo2612-candidate-strict-checkpoint.v1`).
+
+### Reuse exact-JAR native test evidence
+
+`Invoke-RouteCandidate.ps1 -Offline` can reuse the dedicated-server and GameTest
+lanes for Candidate or Headless runs. The normal build and archive checks still
+run. A lane is not launched again if the exact candidate JAR, ordered pinned
+dependencies, harness, fixtures, original inputs, local offline toolchain and
+verification inputs match a successful, still-auditable lane receipt. Identical
+JAR bytes can be reused at a different output path.
+
+The route ledger records `reusedRuntime: true` and links to the original lane
+receipt; it does not create an imitation of a fresh runtime log. An older receipt
+without an input binding, a changed or missing artifact, an unresolved Maven
+coordinate, or any failure runs the lane normally. Pass `-FreshRuntime` to
+force a new runtime. Online runs, private framework adapters, library validation,
+client rendering and full Strict acceptance do not use this shortcut.
 - A non-mod library (for example Registrate) runs the same runner with
   `-LibraryGate`. The lanes run its own test mod (`src/test` with
   `META-INF/neoforge.mods.toml`) with the exact library JAR pinned on the runtime

@@ -103,7 +103,10 @@ param(
     [switch]$PublishWebsiteCatalog,
 
     # Resolve Gradle dependencies from the populated cache for every candidate gate.
-    [switch]$Offline
+    [switch]$Offline,
+
+    # Run native tests even if an audited result already exists for the exact offline inputs.
+    [switch]$FreshRuntime
 )
 
 Set-StrictMode -Version Latest
@@ -341,10 +344,31 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
             candidateMods = $resolution.candidateMods; portCatalogResolution = $resolution.portCatalogResolution; runtimeDependencies = $dependencies }
     } | Out-Null
 
+    # Reuse only the same offline candidate/headless lane. Build, archive, and input validation
+    # above still run; no cached lane can turn a diagnostic into a full Strict result.
+    $reuseRequest = $null
+    $reuseVerifier = Join-Path $PSScriptRoot '../../../../scripts/reuse_neo2612_runtime_evidence.py'
+    if ($Offline -and -not $FreshRuntime -and -not $LibraryGate -and $Scope -ne 'Strict' -and
+            (Test-Path -LiteralPath $reuseVerifier -PathType Leaf)) {
+        $reuseRequest = Join-Path $evidenceRoot 'runtime-reuse-request.json'
+        Write-JsonOnce $reuseRequest ([ordered]@{
+            offline = $true
+            validationRoot = $validationRoot
+            targetConfig = $targetConfig
+            javaHome = (Resolve-Path -LiteralPath $JavaHome).Path
+            inputRoot = $InputRoot
+            originalSourceRoot = $OriginalSourceRoot
+            sourceModule = $SourceModule
+            acceptedGameTestSourceRoot = $AcceptedGameTestSourceRoot
+            proofFiles = @($AcceptedGameTestLog, $AcceptedClientLog, $PortCatalog, $DependencyCatalog, $Verifier)
+        })
+    }
+
     # --- native lanes, one at a time, each in its own owned runtime ----------------------------------------------
     $laneEvidence = [ordered]@{}
     foreach ($lane in $Lanes) {
         $result = Invoke-Step "lane-$lane" {
+            Invoke-RouteRuntimeWithReuse $python $reuseVerifier $reuseRequest $validationRoot $lane {
             $recycled = Invoke-RecycleOwnedRuntime $lane
             $saved = @{ JAVA_HOME = $env:JAVA_HOME; PATH = $env:PATH }
             $env:JAVA_HOME = $JavaHome
@@ -364,7 +388,9 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
             }
             $run = @($outcome | Where-Object { $_ -and $_.PSObject.Properties.Name -contains 'evidenceDirectory' }) | Select-Object -Last 1
             if ($null -eq $run) { throw "Lane $lane returned no evidence directory" }
-            [ordered]@{ evidenceDirectory = [string]$run.evidenceDirectory; runReceipt = Get-Artifact $run.runReceipt; recycledRuntime = $recycled }
+            [ordered]@{ evidenceDirectory = [string]$run.evidenceDirectory; runReceipt = Get-Artifact $run.runReceipt
+                recycledRuntime = $recycled; reusedRuntime = $false }
+            }
         }
         $laneEvidence[$lane] = [string]$result.evidenceDirectory
     }
