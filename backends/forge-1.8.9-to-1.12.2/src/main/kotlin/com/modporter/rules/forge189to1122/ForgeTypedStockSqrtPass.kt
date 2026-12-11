@@ -21,9 +21,10 @@ import javax.lang.model.type.TypeKind
 internal object ForgeTypedStockSqrt {
     private const val oldOwner = "net.minecraft.util.MathHelper"
     private const val newOwner = "net.minecraft.util.math.MathHelper"
-    private data class Symbol(val target: String, val kind: TypeKind)
-    private val roots = mapOf("sqrt_float" to Symbol("sqrt", TypeKind.FLOAT), "sqrt_double" to Symbol("sqrt", TypeKind.DOUBLE))
-    private val trigonometric = roots + mapOf("sin" to Symbol("sin", TypeKind.FLOAT), "cos" to Symbol("cos", TypeKind.FLOAT))
+    private data class Symbol(val target: String, val kinds: List<TypeKind>)
+    private val roots = mapOf("sqrt_float" to Symbol("sqrt", listOf(TypeKind.FLOAT)), "sqrt_double" to Symbol("sqrt", listOf(TypeKind.DOUBLE)))
+    private val trigonometric = roots + mapOf("sin" to Symbol("sin", listOf(TypeKind.FLOAT)), "cos" to Symbol("cos", listOf(TypeKind.FLOAT)))
+    private val clamped = roots + mapOf("clamp_float" to Symbol("clamp", List(3) { TypeKind.FLOAT }))
     private data class Edit(val start: Int, val end: Int, val after: String)
     private data class Call(val start: Int, val symbol: Symbol, val line: Int)
     private data class Plan(val edits: List<Edit>, val calls: List<Call>)
@@ -37,6 +38,11 @@ internal object ForgeTypedStockSqrt {
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
         oldSdk: Path, targetSdk: Path, writing: Boolean
     ): List<ForgeTypedRegistryFieldPlanner.Prepared> = prepare(planner, sources, oldSdk, targetSdk, writing, trigonometric)
+
+    fun prepareWithClamp(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> = prepare(planner, sources, oldSdk, targetSdk, writing, clamped)
 
     private fun prepare(
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
@@ -77,10 +83,10 @@ internal object ForgeTypedStockSqrt {
     private fun ForgeTypedRegistryFieldPlanner.Scope.isOwner(e: Element?, owner: String): Boolean =
         e is TypeElement && e.qualifiedName.contentEquals(owner) && trees.getPath(e) == null
 
-    private fun ForgeTypedRegistryFieldPlanner.Scope.exact(e: Element?, owner: String, name: String, kind: TypeKind): Boolean =
+    private fun ForgeTypedRegistryFieldPlanner.Scope.exact(e: Element?, owner: String, name: String, kinds: List<TypeKind>): Boolean =
         e is ExecutableElement && isOwner(e.enclosingElement, owner) && e.simpleName.contentEquals(name) &&
             e.modifiers.containsAll(setOf(Modifier.PUBLIC, Modifier.STATIC)) && !e.isVarArgs &&
-            e.typeParameters.isEmpty() && e.parameters.singleOrNull()?.asType()?.kind == kind &&
+            e.typeParameters.isEmpty() && e.parameters.map { it.asType().kind } == kinds &&
             e.returnType.kind == TypeKind.FLOAT
 
     private fun ForgeTypedRegistryFieldPlanner.Scope.span(node: Tree, text: String): IntRange {
@@ -127,13 +133,15 @@ internal object ForgeTypedStockSqrt {
                     val original = native.simpleName.toString()
                     val symbol = symbols[original]
                     val selector = node.methodSelect as? MemberSelectTree
-                    val arg = node.arguments.singleOrNull()
-                    if (symbol == null || !exact(native, oldOwner, original, symbol.kind) || selector == null || arg == null ||
+                    if (symbol == null || !exact(native, oldOwner, original, symbol.kinds) || selector == null ||
                         node.typeArguments.isNotEmpty()) {
                         hold(node, source, "Other native MathHelper uses are outside the exact sqrt profile")
                     }
-                    if (trees.getTypeMirror(TreePath(currentPath, arg)).kind != symbol.kind)
-                        hold(node, source, "Native sqrt requires an already exact float or double argument; implicit conversion is held")
+                    val argumentKinds = node.arguments.map { trees.getTypeMirror(TreePath(currentPath, it)).kind }
+                    if (argumentKinds != symbol.kinds)
+                        hold(node, source, if (original == "clamp_float")
+                            "Native clamp requires three already exact float arguments; implicit conversion is held"
+                        else "Native sqrt requires an already exact float or double argument; implicit conversion is held")
                     val recvPath = TreePath(TreePath(currentPath, selector), selector.expression)
                     if (!isOwner(trees.getElement(recvPath), oldOwner))
                         hold(node, source, "Native sqrt requires an explicit stock type qualifier")
@@ -177,9 +185,8 @@ internal object ForgeTypedStockSqrt {
                 val want = expected[pos]
                 if (want != null) {
                     val select = node.methodSelect as? MemberSelectTree
-                    val arg = node.arguments.singleOrNull()
-                    val binds = exact(trees.getElement(currentPath), newOwner, want.symbol.target, want.symbol.kind)
-                    val exactArg = arg != null && trees.getTypeMirror(TreePath(currentPath, arg)).kind == want.symbol.kind
+                    val binds = exact(trees.getElement(currentPath), newOwner, want.symbol.target, want.symbol.kinds)
+                    val exactArg = node.arguments.map { trees.getTypeMirror(TreePath(currentPath, it)).kind } == want.symbol.kinds
                     val qualifier = select != null &&
                         isOwner(trees.getElement(TreePath(TreePath(currentPath, select), select.expression)), newOwner)
                     if (!binds || !exactArg || !qualifier)
