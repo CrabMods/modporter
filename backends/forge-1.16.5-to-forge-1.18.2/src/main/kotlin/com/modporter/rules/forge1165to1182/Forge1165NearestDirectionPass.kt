@@ -28,10 +28,11 @@ import javax.tools.ToolProvider
 
 
 /** Rebind exact stock Direction selection with immediate nominally neutral observations. */
-internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
-    override val name="Forge typed native nearest Direction"
+internal class Forge1165NearestDirectionPass(private val marker:Path, private val randomOnly:Boolean=false):Pass {
+    private val activeProfile=if(randomOnly)randomProfile else profile
+    override val name=if(randomOnly)"Forge typed owned stock Direction RNG" else "Forge typed native nearest Direction"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(activeProfile)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -63,6 +64,7 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
             val owner=if(old)oldOwner else targetOwner
             val direction=stock(owner);val axis=stock("$owner.Axis")
             val javaEnum=stock("java.lang.Enum");val string=stock("java.lang.String")
+            val random=if(randomOnly)stock("java.util.Random") else null
             require(direction.kind==ElementKind.ENUM && axis.kind==ElementKind.ENUM)
             require(direction.enclosedElements.filter { it.kind==ElementKind.ENUM_CONSTANT }
                 .map { it.simpleName.toString() }==listOf("DOWN","UP","NORTH","SOUTH","WEST","EAST"))
@@ -70,6 +72,10 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
                 .map { it.simpleName.toString() }==listOf("X","Y","Z"))
             val sourceNearest=if(old && direction.enclosedElements.any { it.simpleName.contentEquals("getFacingFromVector") })
                 "getFacingFromVector" else "getNearest"
+            val sourceRandom=if(old && direction.enclosedElements.any { it.simpleName.contentEquals("getRandomDirection") })
+                "getRandomDirection" else "getRandom"
+            val methodName=if(randomOnly)sourceRandom else sourceNearest
+            val targetMethod=if(randomOnly)"getRandom" else "getNearest"
             val result=linkedMapOf<Path,Row>()
             for(u in units) {
                 val f=index.getValue(u.sourceFile.toUri());val pos=tr.sourcePositions
@@ -77,7 +83,7 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
                 }
-                fun mark(t:Tree)=ex.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=ex.match(activeProfile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 fun unwrap(p:TreePath):TreePath {
                     var q=p
                     while(q.leaf is ParenthesizedTree)q=TreePath(q,(q.leaf as ParenthesizedTree).expression)
@@ -95,27 +101,57 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
                     return NativeCall(t,s,TreePath(sp,s.expression),e)
                 }
                 data class Known(val nodes:List<Tree>,val edits:List<Edit>,val shape:String)
-                fun nearest(raw:TreePath):Known? {
+                fun freshRandom(argument:TreePath):Boolean {
+                    val stock=requireNotNull(random)
+                    fun fresh(raw:TreePath):Boolean {
+                        val p=unwrap(raw)
+                        val n=p.leaf as? NewClassTree ?:return false
+                        val m=tr.getElement(p) as? ExecutableElement ?:return false
+                        return m.enclosingElement==stock && tr.getPath(m)==null && m.kind==ElementKind.CONSTRUCTOR &&
+                            Modifier.PUBLIC in m.modifiers && m.parameters.map { it.asType().kind }==listOf(TypeKind.LONG) &&
+                            n.arguments.size==1 && n.typeArguments.isEmpty() && n.enclosingExpression==null &&
+                            n.classBody==null && tr.getTypeMirror(TreePath(p,n.arguments.single()))?.kind in integral
+                    }
+                    if(fresh(argument))return true
+                    val p=unwrap(argument)
+                    if(p.leaf !is IdentifierTree)return false
+                    val v=tr.getElement(p) as? VariableElement ?:return false
+                    if(v.kind!=ElementKind.LOCAL_VARIABLE || Modifier.FINAL !in v.modifiers ||
+                        !task.types.isSameType(v.asType(),stock.asType()))return false
+                    val d=tr.getPath(v) ?:return false
+                    val n=(d.leaf as? VariableTree)?.initializer ?:return false
+                    return fresh(TreePath(d,n))
+                }
+                fun selection(raw:TreePath):Known? {
                     val p=unwrap(raw)
                     val c=call(p) ?:return null
                     val e=c.symbol
-                    if(e.enclosingElement!=direction || !e.simpleName.contentEquals(sourceNearest) ||
+                    if(e.enclosingElement!=direction || !e.simpleName.contentEquals(methodName) ||
                         Modifier.STATIC !in e.modifiers || !task.types.isSameType(e.returnType,direction.asType()) ||
-                        tr.getElement(c.scope)!=direction || c.node.arguments.size!=3)return null
-                    val kind=e.parameters.map{it.asType().kind}.distinct().singleOrNull() ?:return null
-                    val allowed=when(kind) {
-                        TypeKind.DOUBLE -> numbers+TypeKind.DOUBLE
-                        TypeKind.FLOAT -> numbers
-                        else -> return null
+                        tr.getElement(c.scope)!=direction)return null
+                    val kind=if(randomOnly) {
+                        val parameter=e.parameters.singleOrNull() ?:return null
+                        if(!task.types.isSameType(parameter.asType(),requireNotNull(random).asType()) ||
+                            !freshRandom(TreePath(p,c.node.arguments.single())))return null
+                        "RANDOM"
+                    } else {
+                        if(c.node.arguments.size!=3)return null
+                        val number=e.parameters.map{it.asType().kind}.distinct().singleOrNull() ?:return null
+                        val allowed=when(number) {
+                            TypeKind.DOUBLE -> numbers+TypeKind.DOUBLE
+                            TypeKind.FLOAT -> numbers
+                            else -> return null
+                        }
+                        if(c.node.arguments.any { tr.getTypeMirror(TreePath(p,it))?.kind !in allowed })return null
+                        number.name
                     }
-                    if(c.node.arguments.any { tr.getTypeMirror(TreePath(p,it))?.kind !in allowed })return null
                     val q=span(c.scope.leaf)?:return null
                     val s=span(c.select)?:return null
                     if(f.text.substring(q) !in setOf(owner,"Direction") ||
-                        !f.text.substring(s).endsWith("."+sourceNearest))return null
+                        !f.text.substring(s).endsWith("."+methodName))return null
                     val edits=if(!old)emptyList()else listOf(Edit(q.first,q.last+1,targetOwner))+
-                        if(sourceNearest=="getNearest")emptyList() else listOf(Edit(s.last+1-sourceNearest.length,s.last+1,"getNearest"))
-                    return Known(listOf(c.scope.leaf,c.select),edits,kind.name)
+                        if(methodName==targetMethod)emptyList() else listOf(Edit(s.last+1-methodName.length,s.last+1,targetMethod))
+                    return Known(listOf(c.scope.leaf,c.select),edits,kind)
                 }
                 fun observed(raw:TreePath):Known? {
                     val c=call(raw) ?:return null
@@ -124,7 +160,7 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
                         Modifier.STATIC in e.modifiers || Modifier.FINAL !in e.modifiers ||
                         !task.types.isSameType(e.returnType,string.asType()))return null
                     if(task.types.isSameType(tr.getTypeMirror(c.scope),direction.asType())) {
-                        val n=nearest(c.scope) ?:return null
+                        val n=selection(c.scope) ?:return null
                         return n.copy(shape=n.shape+":direction-name")
                     }
                     if(!task.types.isSameType(tr.getTypeMirror(c.scope),axis.asType()))return null
@@ -132,7 +168,7 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
                     val m=a.symbol
                     if(m.enclosingElement!=direction || !m.simpleName.contentEquals("getAxis") || m.parameters.isNotEmpty() ||
                         Modifier.STATIC in m.modifiers || !task.types.isSameType(m.returnType,axis.asType()))return null
-                    val n=nearest(a.scope) ?:return null
+                    val n=selection(a.scope) ?:return null
                     return n.copy(shape=n.shape+":axis-name")
                 }
                 val hits=mutableListOf<Hit>();val imports=mutableListOf<Edit>();val scanned=mutableListOf<TreePath>()
@@ -183,7 +219,7 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
                 for(p in scanned) {
                     val e=tr.getElement(p)
                     if((e==direction || e==axis || e is ExecutableElement && e.enclosingElement==direction &&
-                        e.simpleName.toString() in setOf("getNearest","getFacingFromVector")) && p.leaf !in covered) {
+                        e.simpleName.toString() in setOf("getNearest","getFacingFromVector","getRandomDirection","getRandom")) && p.leaf !in covered) {
                         blocked=true;hits.add(Hit(mark(p.leaf),null,emptyList()))
                     }
                 }
@@ -222,7 +258,7 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
     private fun run(projectDir:Path,write:Boolean):PassResult = try {
         val markerText=Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
         val pieces=markerText.removeSuffix("\n").split('\n')
-        require(pieces.size==3 && pieces[0]==profile) { "Expected nearest Direction profile and two pinned Forge SDKs" }
+        require(pieces.size==3 && pieces[0]==activeProfile) { "Expected $activeProfile and two pinned Forge SDKs" }
         val old=Path.of(pieces[1]);val target=Path.of(pieces[2])
         val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,target)
         val root=projectDir.toAbsolutePath().normalize()
@@ -238,7 +274,8 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
             }
             if(hits.isEmpty()) PassResult(name,emptyList())
             else if(!a.valid || a.rows.values.any { it.blocked } || hits.any { it.owner==null })
-                held("Nearest direction requires exact primitive overloads and an immediate Direction or Axis name observation; escaping enum values remain untouched")
+                held(if(randomOnly) "Direction RNG requires an explicitly seeded stock Random and immediate enum-name observation; borrowed or subclass RNG and escaping enums remain untouched"
+                    else "Nearest direction requires exact primitive overloads and an immediate Direction or Axis name observation; escaping enum values remain untouched")
             else {
                 val output=input.map { f ->
                     val row=a.rows.getValue(f.file)
@@ -250,7 +287,7 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
                 val b=inspect(output,target,false,RuleExecution())
                 if(!b.valid || b.rows.values.any { it.blocked } || a.rows.any { (k,row) ->
                         row.hits.map { it.owner }!=b.rows.getValue(k).hits.map { it.owner }
-                    }) held("Emitted nearest Direction did not rebind to the same native primitive overload and enum observation")
+                    }) held("Emitted Direction selection did not rebind to the selected native overload and enum observation")
                 else {
                     val plans=input.zip(output).filter { (x,y) -> x.text!=y.text }
                         .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
@@ -265,7 +302,9 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
                         else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
                     a.rows.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.match.accept() }
                     ex.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                        Change(it.path,1,"Rebind exact nearest Direction or Axis observation without changing overload or evaluation", it.before,it.after,Confidence.HIGH,profile)
+                        Change(it.path,1,if(randomOnly) "Rebind the stock Direction RNG without replacement or extra draws"
+                            else "Rebind exact nearest Direction or Axis observation without changing overload or evaluation",
+                            it.before,it.after,Confidence.HIGH,activeProfile)
                     },errors=io.errors))
                 }
             }
@@ -275,9 +314,11 @@ internal class Forge1165NearestDirectionPass(private val marker:Path):Pass {
     }
 
     companion object {
+        const val randomProfile="forge-native-java-owned-direction-rng-observation-v1"
         const val profile="forge-native-java-nearest-direction-observation-v1"
         private const val oldOwner="net.minecraft.util.Direction"
         private const val targetOwner="net.minecraft.core.Direction"
-        private val numbers=setOf(TypeKind.BYTE,TypeKind.SHORT,TypeKind.CHAR,TypeKind.INT,TypeKind.LONG,TypeKind.FLOAT)
+        private val integral=setOf(TypeKind.BYTE,TypeKind.SHORT,TypeKind.CHAR,TypeKind.INT,TypeKind.LONG)
+        private val numbers=integral+TypeKind.FLOAT
     }
 }
