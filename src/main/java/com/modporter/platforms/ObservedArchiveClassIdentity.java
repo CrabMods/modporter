@@ -16,16 +16,10 @@ final class ObservedArchiveClassIdentity {
     }
 
     static Evidence inspect(List<Path> classpath,Path expectedArchive,String binaryName) throws Exception {
-        require(binaryName.matches("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*"),
-            "Invalid nominal owner name");
-        require(!binaryName.startsWith("java.") && !binaryName.startsWith("javax.") &&
-            !binaryName.startsWith("jdk.") && !binaryName.startsWith("sun.") &&
-            !binaryName.startsWith("net.minecraft."),
-            "Platform/JDK owner cannot be authorized as a project archive class");
+        String expected=relativeClassFile(binaryName);
+        String owner=expected.substring(0,expected.length()-6);
         require(!classpath.isEmpty() && new HashSet<>(classpath).size()==classpath.size()
             && classpath.contains(expectedArchive),"Linked archive is not a unique compiler classpath member");
-        String owner=binaryName.replace('.','/');
-        String expected=owner+".class";
         byte[] content=null;
         for(Path path:classpath) {
             require(path.isAbsolute() && Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)
@@ -57,7 +51,35 @@ final class ObservedArchiveClassIdentity {
             }
         }
         require(content!=null,"Nominal owner missing from its linked compiler archive");
-        return new Evidence(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content)),content);
+        return evidence(content);
+    }
+
+    static String relativeClassFile(String binaryName) {
+        require(binaryName.matches("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*"),
+            "Invalid nominal owner name");
+        require(!binaryName.startsWith("java.") && !binaryName.startsWith("javax.") &&
+            !binaryName.startsWith("jdk.") && !binaryName.startsWith("sun.") &&
+            !binaryName.startsWith("net.minecraft."),
+            "Platform/JDK owner cannot be authorized as a project archive class");
+        return binaryName.replace('.','/')+".class";
+    }
+
+    static Evidence inspectCompilerOutput(Path file,String binaryName) throws Exception {
+        String name=relativeClassFile(binaryName);
+        require(file.isAbsolute() && Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS) &&
+            file.toRealPath().equals(file),"Compiler output is not a canonical regular class file");
+        long size=Files.size(file);
+        require(size>0 && size<=MAX_CLASS,"Compiler output exceeds checked class byte limit");
+        byte[] bytes;
+        try(var input=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)) {bytes=input.readNBytes(MAX_CLASS+1);}
+        require(bytes.length==size && file.toRealPath().equals(file),"Compiler output changed while being read");
+        require(declaredOwner(bytes).equals(name.substring(0,name.length()-6)),
+            "Compiler output does not declare the requested nominal owner");
+        return evidence(bytes);
+    }
+
+    private static Evidence evidence(byte[] bytes) throws Exception {
+        return new Evidence(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)),bytes);
     }
 
     private static String declaredOwner(byte[] data) throws IOException {

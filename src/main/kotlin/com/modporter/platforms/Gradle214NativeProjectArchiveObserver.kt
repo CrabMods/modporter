@@ -48,7 +48,11 @@ internal object Gradle214NativeProjectArchiveObserver {
         val inputs: CompilerPlan
         fun verifyCurrent()
     }
-    private class CompilerRun(val archivePaths: Map<Archive,Path>)
+    /** Trusted launcher admits an exact module-local JavaCompile destination and one nominal output. */
+    data class ClassOutputRequest(val destination: Path,val binaryName: String)
+    private data class ClassOutputSeal(val file:Path,val binaryName:String,val sha256:String,val size:Int)
+    private class CompilerRun(val archivePaths: Map<Archive,Path>,
+        val classOutputs: Map<ConsumerTask,ClassOutputSeal>)
     private class CurrentCompilerPlan(
         val run: CompilerRun,
         override val root: Path,
@@ -116,6 +120,49 @@ internal object Gradle214NativeProjectArchiveObserver {
         val evidence=readChecked()
         return CurrentLinkedCompilerClass(archive,path,binaryName,evidence.sha256(),::readChecked)
     }
+    /**
+     * Confirms that the linked binary class equals the actual fresh JavaCompile output
+     * witnessed before any subsequent Jar action. Scope is the whole admitted source
+     * census; this does not establish which individual source file declared the class.
+     */
+    fun verifyCompiledLinkedClass(consumer: VerifiedCompilerPlan, producer: VerifiedCompilerPlan,
+        archive: Archive, binaryName: String): LinkedCompilerClass {
+        val linked=verifyLinkedCompilerClass(consumer,producer,archive,binaryName)
+        val observed=producer as CurrentCompilerPlan
+        val input=observed.inputs.link
+        val captured=observed.run.classOutputs[ConsumerTask(input.module,input.sourceSet,input.taskPath)]
+        require(captured!=null && captured.binaryName==binaryName) {
+            "Selected producer JavaCompile did not witness the requested nominal output"
+        }
+        fun readChecked(): ObservedArchiveClassIdentity.Evidence {
+            observed.verifyCurrent()
+            val entry=linked.readCurrent()
+            val emitted=currentCompileOutput(captured)
+            require(entry.contentEquals(emitted.bytes())) {
+                "Linked archive nominal class differs from the witnessed JavaCompile output"
+            }
+            observed.verifyCurrent()
+            return emitted
+        }
+        val initial=readChecked()
+        return CurrentLinkedCompilerClass(archive,linked.artifactPath,binaryName,initial.sha256(),::readChecked)
+    }
+
+    private fun currentCompileOutput(seal:ClassOutputSeal):ObservedArchiveClassIdentity.Evidence {
+        val current=ObservedArchiveClassIdentity.inspectCompilerOutput(seal.file,seal.binaryName)
+        require(current.sha256()==seal.sha256 && current.bytes().size==seal.size) {
+            "Witnessed JavaCompile class output changed"
+        }
+        return current
+    }
+
+    private fun validateFutureDirectory(path:Path,scope:Path) {
+        require(path.isAbsolute && path.normalize()==path && path.startsWith(scope) && path!=scope)
+        val parent=generateSequence(path) { it.parent }.firstOrNull { Files.exists(it,NOFOLLOW_LINKS) }
+        require(parent!=null && parent.startsWith(scope) && Files.isDirectory(parent,NOFOLLOW_LINKS) &&
+            parent.toRealPath()==parent) {"Native JavaCompile destination is aliased or outside its project"}
+    }
+
     private const val header = "modporter-native-gradle214-archive-v1"
     private const val observerResource = "/modporter/native-gradle/gradle214-project-archive-observer.gradle"
     private const val observer681Resource = "/modporter/native-gradle/gradle681-project-archive-observer.gradle"
@@ -138,14 +185,14 @@ internal object Gradle214NativeProjectArchiveObserver {
         timeoutMillis: Long,
         prepareOnVerifiedToolchain: (PreparedLaunch) -> ProcessBuilder,
     ): List<LinkReceipt> = runInternal(buildRoot,ownedScratch,selection,placements,classpaths,verifyInputs,
-        timeoutMillis,null,null,null,prepareOnVerifiedToolchain)
+        timeoutMillis,null,null,null,emptyMap(),prepareOnVerifiedToolchain)
 
     fun runReadOnlyCompilerPlans(
         buildRoot: Path, ownedScratch: Path, selection: Selection, placements: Map<Archive,Path>,
         classpaths: Map<ConsumerTask,Classpath>, verifyInputs: () -> String, timeoutMillis: Long,
         plans: CompilerPlans, prepareOnVerifiedToolchain: (PreparedLaunch)->ProcessBuilder,
     ): List<LinkReceipt> = runInternal(buildRoot,ownedScratch,selection,placements,classpaths,verifyInputs,
-        timeoutMillis,plans,null,null,prepareOnVerifiedToolchain)
+        timeoutMillis,plans,null,null,emptyMap(),prepareOnVerifiedToolchain)
 
     /** The authorized launcher must pin the target Gradle distribution and JDK image independently. */
     fun runReadOnlyCompilerPlans681(
@@ -157,7 +204,7 @@ internal object Gradle214NativeProjectArchiveObserver {
                 approvedJdkHome.isAbsolute && approvedJdkHome.toRealPath()==approvedJdkHome &&
                 Files.isDirectory(approvedJdkHome,NOFOLLOW_LINKS))
         return runInternal(buildRoot,ownedScratch,selection,placements,classpaths,verifyInputs,
-            timeoutMillis,plans,approvedJdkHome,null,prepareOnVerifiedToolchain)
+            timeoutMillis,plans,approvedJdkHome,null,emptyMap(),prepareOnVerifiedToolchain)
     }
 
     /**
@@ -169,6 +216,15 @@ internal object Gradle214NativeProjectArchiveObserver {
         classpaths: Map<ConsumerTask,Classpath>, verifyInputs: () -> String, timeoutMillis: Long,
         census: Map<ConsumerTask,Census>, target681Jdk: Path?,
         prepareOnVerifiedToolchain: (PreparedLaunch)->ProcessBuilder,
+    ): List<VerifiedCompilerPlan> = observeVerifiedCompilerPlansWithOutputs(buildRoot,ownedScratch,selection,
+        placements,classpaths,verifyInputs,timeoutMillis,census,target681Jdk,emptyMap(),prepareOnVerifiedToolchain)
+
+    fun observeVerifiedCompilerPlansWithOutputs(
+        buildRoot: Path, ownedScratch: Path, selection: Selection, placements: Map<Archive,Path>,
+        classpaths: Map<ConsumerTask,Classpath>, verifyInputs: () -> String, timeoutMillis: Long,
+        census: Map<ConsumerTask,Census>, target681Jdk: Path?,
+        classOutputs: Map<ConsumerTask,ClassOutputRequest>,
+        prepareOnVerifiedToolchain: (PreparedLaunch)->ProcessBuilder,
     ): List<VerifiedCompilerPlan> {
         if (target681Jdk==null) require(selection.source==PlatformCoordinate("forge","1.12.2"))
         else require(selection.source==PlatformCoordinate("forge","1.16.5") &&
@@ -179,7 +235,7 @@ internal object Gradle214NativeProjectArchiveObserver {
             CompilerPlans(census) {},target681Jdk,{ plans ->
                 check(output==null)
                 output=plans
-            },prepareOnVerifiedToolchain)
+            },classOutputs,prepareOnVerifiedToolchain)
         return requireNotNull(output)
     }
 
@@ -187,10 +243,24 @@ internal object Gradle214NativeProjectArchiveObserver {
         buildRoot: Path, ownedScratch: Path, selection: Selection, placements: Map<Archive,Path>,
         classpaths: Map<ConsumerTask,Classpath>, verifyInputs: () -> String, timeoutMillis: Long,
         plans: CompilerPlans?, gradle681Jdk: Path?, onVerified: ((List<VerifiedCompilerPlan>)->Unit)?,
+        classOutputs: Map<ConsumerTask,ClassOutputRequest>,
         prepareOnVerifiedToolchain: (PreparedLaunch)->ProcessBuilder,
     ): List<LinkReceipt> {
         require(plans==null || plans.census.keys==classpaths.keys) {"Missing native JavaCompile census"}
         val root = buildRoot.toRealPath()
+        val requested=classOutputs.toMap()
+        require(requested.isEmpty() || onVerified!=null && classpaths.keys.containsAll(requested.keys) &&
+            requested.size<=64 && requested.values.map{it.destination}.distinct().size==requested.size) {
+            "Output witnesses require unique current compiler plans and destinations"
+        }
+        val outputPaths=requested.mapValues { (task,request) ->
+            val scope=selection.dependencyFirst.single{it.module.path==task.module}.directory
+            validateFutureDirectory(request.destination,scope)
+            val output=request.destination.resolve(ObservedArchiveClassIdentity.relativeClassFile(request.binaryName))
+            validateFutureDirectory(output.parent,scope)
+            require(!Files.exists(output,NOFOLLOW_LINKS)) {"Requested compiler output is not fresh"}
+            output
+        }
         val scratch = ownedScratch.toRealPath()
         require(root == buildRoot && scratch == ownedScratch && !scratch.startsWith(root) &&
                 Files.isDirectory(scratch, NOFOLLOW_LINKS) && timeoutMillis in 1000L..900000L) {
@@ -243,7 +313,8 @@ internal object Gradle214NativeProjectArchiveObserver {
             val metadata = linkedMapOf(prefix+"NONCE" to identity.nonce,
                 prefix+"EVENTS" to channel.toString(), prefix+"ROOT" to root.toString(),
                 prefix+"PLAN" to manifest.toString(),
-                prefix+"COMPILER_FACTS" to (if(plans==null) "no" else "yes"))
+                prefix+"COMPILER_FACTS" to (if(plans==null) "no" else "yes"),
+                prefix+"COMPILER_OUTPUTS" to (if(requested.isEmpty()) "no" else "yes"))
             if(gradle681Jdk!=null) metadata[prefix+"JDK"]=gradle681Jdk.toString()
             // Both retained logs are owned siblings of the disposable runtime.
             val rawLog = Files.createTempFile(scratch, runtime.fileName.toString(), ".raw.log")
@@ -260,6 +331,8 @@ internal object Gradle214NativeProjectArchiveObserver {
             val admittedClasspath = mutableMapOf<ConsumerTask, List<Pair<String, Path>>>()
             val sourcesBefore = mutableMapOf<ConsumerTask,Pair<List<Path>,List<String>>>()
             val sourcesAfter = mutableMapOf<ConsumerTask,Pair<List<Path>,List<String>>>()
+            val outputsBefore=mutableMapOf<ConsumerTask,Path>()
+            val outputsAfter=mutableMapOf<ConsumerTask,ClassOutputSeal>()
             while (process.isAlive) {
                 observeChildren(process)
                 check(System.nanoTime() < deadline) { "Native Gradle archive observation timed out" }
@@ -286,6 +359,11 @@ internal object Gradle214NativeProjectArchiveObserver {
                         require(columns.size == if(after) 6 else 5)
                         val file = Path.of(columns[4])
                         require(file == placements.getValue(edge)) { "Unexpected Gradle Jar destination" }
+                        requested.keys.filter { it.module==project }.forEach { selected ->
+                            val captured=outputsAfter[selected]
+                            require(captured!=null) {"Native Jar action preceded the witnessed JavaCompile output"}
+                            currentCompileOutput(captured)
+                        }
                         if(!after) proof.beforeProducer(identity,project,task,edge)
                         else proof.produced(Task(identity,project,task,TaskOutcome.valueOf(columns[5])),edge,file)
                     }
@@ -301,8 +379,34 @@ internal object Gradle214NativeProjectArchiveObserver {
                         require(count in 0..8192 && columns.size >= cpEnd)
                         if (plans==null) require(columns.size==cpEnd)
                         else {
-                            val observed=validatedCompilerFacts(root,columns.drop(cpEnd),
+                            val tail=columns.drop(cpEnd)
+                            val observed=validatedCompilerFacts(root,
+                                if(requested.isEmpty())tail else tail.dropLast(2),
                                 plans.census.getValue(consumer).javaSourceSha256)
+                            if(requested.isNotEmpty()) {
+                                require(tail.size>=2 && tail[tail.lastIndex-1]=="compiler-destination") {
+                                    "Native compiler did not report the witnessed destination"
+                                }
+                                val claimed=requested[consumer]
+                                if(claimed!=null) {
+                                    val destination=Path.of(tail.last())
+                                    require(destination==claimed.destination) {"Actual JavaCompile destination differs from the admitted path"}
+                                    val scope=selection.dependencyFirst.single{it.module.path==consumer.module}.directory
+                                    val output=outputPaths.getValue(consumer)
+                                    validateFutureDirectory(destination,scope)
+                                    validateFutureDirectory(output.parent,scope)
+                                    if(!after) {
+                                        require(outputsBefore.put(consumer,output)==null &&
+                                            !Files.exists(output,NOFOLLOW_LINKS)) {"Native compiler output was not fresh before JavaCompile"}
+                                    } else {
+                                        require(TaskOutcome.valueOf(columns[5])==TaskOutcome.EXECUTED_SUCCESS &&
+                                            outputsBefore.remove(consumer)==output) {"No fresh JavaCompile action for class output witness"}
+                                        val emitted=ObservedArchiveClassIdentity.inspectCompilerOutput(output,claimed.binaryName)
+                                        require(outputsAfter.put(consumer,ClassOutputSeal(output,claimed.binaryName,
+                                            emitted.sha256(),emitted.bytes().size))==null)
+                                    }
+                                }
+                            }
                             if(!after) require(sourcesBefore.put(consumer,observed)==null)
                             else {
                                 require(sourcesBefore.remove(consumer)==observed)
@@ -348,6 +452,8 @@ internal object Gradle214NativeProjectArchiveObserver {
             val links=proof.completeNativeLaunch(identity,process.waitFor())
             if(plans!=null) {
                 require(sourcesAfter.keys==plans.census.keys && sourcesBefore.isEmpty())
+                require(outputsBefore.isEmpty() && outputsAfter.keys==requested.keys)
+                outputsAfter.values.forEach { currentCompileOutput(it) }
                 require(sealedInputs()==readyInputs)
                 val snapshots=links.map { link ->
                     val key=ConsumerTask(link.module,link.sourceSet,link.taskPath)
@@ -364,7 +470,8 @@ internal object Gradle214NativeProjectArchiveObserver {
                 }
                 plans.onObserved(snapshots)
                 if(onVerified!=null) {
-                    val run=CompilerRun(Collections.unmodifiableMap(placements.toMap()))
+                    val run=CompilerRun(Collections.unmodifiableMap(placements.toMap()),
+                        Collections.unmodifiableMap(outputsAfter.toMap()))
                     val verified=snapshots.map { snap ->
                         val frozen=snap.copy(
                             link=snap.link.copy(archives=Collections.unmodifiableList(snap.link.archives.toList())),
@@ -375,6 +482,8 @@ internal object Gradle214NativeProjectArchiveObserver {
                         )
                         CurrentCompilerPlan(run,root,selection.source,frozen) {
                             require(verifyInputs()==readyInputs) {"Observed compiler launch inputs changed"}
+                            run.classOutputs[ConsumerTask(frozen.link.module,frozen.link.sourceSet,frozen.link.taskPath)]
+                                ?.let { currentCompileOutput(it) }
                             require(frozen.sourceSha256.all { (path,digest)->sha(path)==digest })
                             require(frozen.classpath.approvedExternalSha256.all { (path,digest)->sha(path)==digest })
                             require(frozen.link.archives.all { archive ->

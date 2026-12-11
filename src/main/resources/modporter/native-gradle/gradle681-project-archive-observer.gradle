@@ -9,6 +9,9 @@ final def expectedRoot = new File(System.getenv('MODPORTER_NATIVE_OBSERVER_ROOT'
 final def plan = new File(System.getenv('MODPORTER_NATIVE_OBSERVER_PLAN')).canonicalFile
 final def nonce = System.getenv('MODPORTER_NATIVE_OBSERVER_NONCE')
 def compilerFacts = System.getenv('MODPORTER_NATIVE_OBSERVER_COMPILER_FACTS') == 'yes'
+def compilerOutputs = System.getenv('MODPORTER_NATIVE_OBSERVER_COMPILER_OUTPUTS') == 'yes'
+if (compilerOutputs && !compilerFacts)
+    throw new GradleException('Compiler output witness requires current source facts')
 if (nonce == null || !(nonce ==~ /[0-9a-f]{32}/) || !events.isDirectory() || !gradle.startParameter.offline ||
     gradle.gradleVersion != '6.8.1' || System.getProperty('java.specification.version') != '1.8')
     throw new GradleException('Verified Gradle 6.8.1 / JDK 8 observation was not prepared')
@@ -85,6 +88,12 @@ def compilerFiles = { task, expected ->
         }.sort()
         facts = ['compiler-facts',sources.size()] + sources +
             [task.sourceCompatibility,task.targetCompatibility,task.options.encoding] + task.options.allCompilerArgs
+        if (compilerOutputs) {
+            def destination = task.destinationDirectory.get().asFile
+            if (destination.absoluteFile != destination.canonicalFile)
+                throw new GradleException('Native compiler destination has a nonphysical alias')
+            facts += ['compiler-destination', destination.absolutePath]
+        }
     }
     [ss.name, files, facts]
 }
