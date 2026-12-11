@@ -112,6 +112,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                     targetSetting=lateTick, soundSetting=lateSound, frictionSetting=lateFriction))
                 if (System.getenv(Forge1122NativeNamedBlockRegistryPass.TARGET_ENV) != null ||
                     System.getenv(Forge1122NativeNamedBlockRegistryPass.ITEM_TARGET_ENV) != null) add(Forge1122NativeNamedBlockRegistryPass())
+                if (System.getenv(Forge1122NativePlanePass.TARGET_ENV) != null) add(Forge1122NativePlanePass())
                 add(Forge1122NativeFacingPass())
                 add(Forge1122NativeEventAnnotationPass())
             }
