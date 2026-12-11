@@ -37,6 +37,7 @@ internal class Forge1122NbtCompoundPass(
     private val coordinateGuava: String? = System.getenv(Forge1122CoordinateNbtStage.GUAVA_ENV),
     private val borrowedPositionTarget: String? = null,
     private val borrowedGuava: String? = System.getenv(Forge1122CoordinateNbtStage.BORROWED_GUAVA_ENV),
+    private val primitiveArrayOwned: Boolean = false,
 ) : ProjectScopedPass {
     override val name = "Forge 1.12.2 typed NBT compound access"
     override val order = 86
@@ -77,9 +78,12 @@ internal class Forge1122NbtCompoundPass(
             }.sorted().toList() }
             for (file in files) {
                 require(file.toRealPath().startsWith(sources))
-                if(position!=null || borrowed!=null) {
+                if(position!=null || borrowed!=null || primitiveArrayOwned) {
                     val bytes=Files.readAllBytes(file)
                     val raw=bytes.decodeToString(throwOnInvalidSequence=true)
+                    // A selected two-sided primitive-array check owns this candidate even when it refuses.
+                    // Do not let the older source-only matcher install the fallback.
+                    if(primitiveArrayOwned && Forge1122NativePrimitiveArrayNbtPass.candidate(raw))continue
                     val branch=when {
                         borrowed!=null && Forge1122CoordinateNbtStage.candidateBorrowed(raw) ->
                             Forge1122CoordinateNbtStage.BORROWED_RULE to borrowed
