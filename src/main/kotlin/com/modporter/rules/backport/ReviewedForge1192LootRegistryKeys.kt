@@ -103,8 +103,12 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
         NOISE_RESOURCE("profile\tPUBLISHER_1201_TO_FORGE_435_NOISE_RESOURCE_KEYS",
             "forge1192-reviewed-noise-resource-keys", "worldgen noise or density resource key",
             "97f3f19ef48d6cc4739fae27cb58ec7897629391f4c433cb7e08cf3ab5861ab1",
-            Forge1192ReviewedLootRegistryKeys.Kind.NOISE_RESOURCE);
-        val usesResourceFactory get() = this == FEATURE_RESOURCE || this == NOISE_RESOURCE
+            Forge1192ReviewedLootRegistryKeys.Kind.NOISE_RESOURCE),
+        STRUCTURE_RESOURCE("profile\tPUBLISHER_1201_TO_FORGE_435_STRUCTURE_RESOURCE_KEYS",
+            "forge1192-reviewed-structure-resource-keys", "structure or structure set resource key",
+            "320cadb6b981179b9d216abd8ab49608e29ae3df50f05a8a5b7408ef6f6d142e",
+            Forge1192ReviewedLootRegistryKeys.Kind.STRUCTURE_RESOURCE);
+        val usesResourceFactory get() = this == FEATURE_RESOURCE || this == NOISE_RESOURCE || this == STRUCTURE_RESOURCE
         companion object {
             fun identify(header: String?) = entries.singleOrNull { it.header==header }
         }
