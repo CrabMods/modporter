@@ -30,10 +30,12 @@ import javax.tools.ToolProvider
 
 /** Closed native NBT accesses; never changes a public save boundary. */
 internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean, private val nestedOnly:Boolean = false, private val booleansOnly:Boolean = false, private val longsOnly:Boolean = false, private val intArraysOnly:Boolean = false,
-    private val mixedPrimitives:Boolean = false):Pass {
+    private val mixedPrimitives:Boolean = false, private val mixedTree:Boolean = false):Pass {
     constructor(marker:Path):this(marker,false)
-    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly,intArraysOnly,mixedPrimitives).count { it }<=1) }
+    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly,intArraysOnly,mixedPrimitives,mixedTree).count { it }<=1) }
+    private val nestedStructure get()=nestedOnly || mixedTree
     private val activeProfile=when {
+        mixedTree -> mixedTreeProfile
         mixedPrimitives -> mixedProfile
         intArraysOnly -> intArrayProfile
         longsOnly -> longProfile
@@ -43,6 +45,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
         else -> profile
     }
     override val name=when {
+        mixedTree -> "Forge typed mixed primitive NBT tree"
         mixedPrimitives -> "Forge typed mixed closed primitive NBT"
         intArraysOnly -> "Forge typed closed IntArray NBT"
         longsOnly -> "Forge typed closed Long NBT"
@@ -94,6 +97,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             val owner=if(old)oldType else targetType
             val spellings=setOf(owner,owner.substringAfterLast('.'))
             val operations=when {
+                mixedTree -> nestedOperations+stringOperations+longOperations+booleanOperations
                 mixedPrimitives -> (if(old)legacyOperations else targetOperations) +
                     stringOperations + longOperations + booleanOperations + intArrayOperations
                 intArraysOnly -> intArrayOperations
@@ -143,7 +147,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     return n.takeIf { sig==expected }
                 }
                 fun literalString(t:Tree?):String?=(t as? LiteralTree)?.value as? String
-                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedOnly || booleansOnly || longsOnly || intArraysOnly || mixedPrimitives) || fitsModifiedUtf(it) }
+                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedStructure || booleansOnly || longsOnly || intArraysOnly || mixedPrimitives) || fitsModifiedUtf(it) }
                 fun literalUuid(path:TreePath):Boolean {
                     val p=unwrap(path)
                     val node=p.leaf as? NewClassTree ?:return false
@@ -268,11 +272,22 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     val call=outer.leaf as? MethodInvocationTree ?:return null
                     if(use.expression!==callPath.leaf || call.methodSelect!==use || call.typeArguments.isNotEmpty())return null
                     val name=op(outer) ?:return null
-                    if(name!="getInt" && name!="putInt")return null
+                    if(name !in (if(mixedTree)treeChildOperations else nestedIntOperations))return null
                     val k=key(call.arguments.firstOrNull())?:return null
-                    if(name=="putInt" && trees.getTypeMirror(TreePath(outer,call.arguments[1]))?.kind!=TypeKind.INT)return null
+                    val primitive=when(name) {
+                        "putInt" -> TypeKind.INT
+                        "putLong" -> TypeKind.LONG
+                        "putBoolean" -> TypeKind.BOOLEAN
+                        else -> null
+                    }
+                    if(primitive!=null && trees.getTypeMirror(TreePath(outer,call.arguments[1]))?.kind!=primitive)return null
+                    if(name=="putString" && literalString(unwrap(TreePath(outer,call.arguments[1])).leaf)?.let(::fitsModifiedUtf)!=true)
+                        return null
+                    val id=if(name=="contains")
+                        ((call.arguments[1] as? LiteralTree)?.value as? Int)?.takeIf { it in treeTagIds } ?:return null
+                    else null
                     accepted.add(call)
-                    return name+":"+k
+                    return if(id==null) "$name:$k" else "$name:$k:$id"
                 }
                 data class ArrayOrigin(val source:Origin,val ordinal:Int)
                 val arrayLocals=linkedMapOf<VariableElement,ArrayOrigin>()
@@ -352,7 +367,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                         val o=locals[variable]
                         if(o!=null) {
                             fun observe():Boolean {
-                                if(nestedOnly && childArgument(p,o))return true
+                                if(nestedStructure && childArgument(p,o))return true
                                 if(ascent(p).takeWhile { it!==o.method }.any { it is LambdaExpressionTree || it is ClassTree || it is MethodTree })return false
                                 val sel=p.parentPath ?:return false
                                 val s=sel.leaf as? MemberSelectTree ?:return false
@@ -373,7 +388,9 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                         useFingerprint+=":${xs.size}"
                                     }
                                     "put" -> {
-                                        val stmt=target.parentPath?.leaf as? ExpressionStatementTree ?:return false
+                                        val statementPath=target.parentPath ?:return false
+                                        val stmt=statementPath.leaf as? ExpressionStatementTree ?:return false
+                                        if(mixedTree && statementPath.parentPath?.leaf!==o.method.body)return false
                                         if(stmt.expression!==call || call.arguments[1] !is IdentifierTree)return false
                                         val child=locals[trees.getElement(TreePath(target,call.arguments[1]))] ?:return false
                                         if(child===o || child.method!==o.method)return false
@@ -391,7 +408,10 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                     }
                                     "contains" -> {
                                         val id=(call.arguments[1] as? LiteralTree)?.value as? Int ?:return false
-                                        if(mixedPrimitives) {
+                                        if(mixedTree) {
+                                            if(id !in treeTagIds)return false
+                                            useFingerprint+=":$id"
+                                        } else if(mixedPrimitives) {
                                             if(id !in mixedTagIds)return false
                                             useFingerprint+=":$id"
                                         } else if(id!=(if(intArraysOnly)11 else if(longsOnly)4 else if(booleansOnly)1 else 8))return false
@@ -427,11 +447,12 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                         super.visitMethodInvocation(t,x)
                     }
                 }.scan(u,Unit)
-                if(nestedOnly && hits.isNotEmpty()) {
+                if(nestedStructure && hits.isNotEmpty()) {
                     val children=links.map { it.child }.toSet()
-                    // Only a two-tier shape graph. No shared/multiple insertions, rebinding, cycles or mixed parent primitive keys.
+                    // Only a two-tier shape graph. No shared or repeated insertions, rebinding or cycles.
+                    // The legacy nested-only selector also excludes parent primitive data.
                     if(parents.isEmpty() || links.size!=children.size || links.map { it.parent to it.key }.toSet().size!=links.size ||
-                        parents.any { it in children || it in primitiveLocals } ||
+                        parents.any { it in children || !mixedTree && it in primitiveLocals } ||
                         locals.keys.any { it !in parents && it !in children })blocked=true
                 }
                 results[f.file]=Result(hits,imports,blocked)
@@ -488,6 +509,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             if(hits.isEmpty())return PassResult(name,emptyList())
             if(!valid || old.values.any { it.blocked } || hits.any { it.origin?.let { c->c.escaped || c.uses.isEmpty() }!=false })
                 return held(when {
+                    mixedTree -> "Mixed NBT trees require owned two-tier compounds, literal Modified UTF keys, single attachment and immediate typed child observations"
                     mixedPrimitives -> "Mixed NBT requires one closed native compound graph of primitive operations, exact tag IDs, literal Modified UTF keys, guarded UUID and bounded nonescaping array access"
                     intArraysOnly -> "IntArray NBT requires fresh compound and array values, literal keys, no array escape and explicit bounds before indexed access"
                     longsOnly -> "Long NBT requires a fresh native local, bounded literal key, primitive signed long writes and exact Long tag containment"
@@ -523,6 +545,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             old.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.mark.accept() }
             trace.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
                 Change(it.path,1,when {
+                    mixedTree -> "Move a closed mixed NBT tree while preserving native attachment, detached defaults and typed parent/child data"
                     mixedPrimitives -> "Atomically move mixed primitive NBT operations while preserving typed keys, guarded UUIDs and live arrays"
                     intArraysOnly -> "Remap closed native IntArray NBT without replacing live backing arrays or changing tag type"
                     longsOnly -> "Remap exact closed native signed Long NBT without narrowing or changing the Long tag"
@@ -538,6 +561,10 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
     }
 
     companion object {
+        const val mixedTreeProfile="forge-native-java-closed-nbt-mixed-tree-v1"
+        private val treeTagIds=setOf(1,3,4,8,10)
+        private val nestedIntOperations=setOf("putInt","getInt")
+        private val treeChildOperations=nestedIntOperations+setOf("putBoolean","getBoolean","putString","getString","putLong","getLong","contains")
         const val mixedProfile="forge-native-java-closed-nbt-mixed-primitives-v1"
         private val mixedTagIds=setOf(1,3,4,8,11)
         const val profile="forge-native-java-closed-nbt-int-uuid-v1"
