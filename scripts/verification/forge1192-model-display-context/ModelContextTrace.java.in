@@ -1,0 +1,22 @@
+import net.minecraft.resources.ResourceLocation;
+import net.minecraftforge.client.model.generators.ItemModelBuilder;
+import @CONTEXT_IMPORT@;
+public class ModelContextTrace {
+    public static void main(String[] args) {
+        final var names = new String[]{"THIRD_PERSON_RIGHT_HAND", "THIRD_PERSON_LEFT_HAND",
+            "FIRST_PERSON_RIGHT_HAND", "FIRST_PERSON_LEFT_HAND", "GROUND", "GUI", "FIXED",
+            "HEAD", "NONE"};
+        final var rnd = new java.util.Random(1829274027L);
+        for (int k = 0; k < 321; k++) {
+            final var builder = new ItemModelBuilder(new ResourceLocation("actual_native", "item/probe"), null);
+            for (int i = 0; i < names.length; i++) {
+                var role = @CONTEXT@.valueOf(names[(i+k)%names.length]);
+                float v = k==0 ? -0.0f : rnd.nextFloat()*20.0f - 10.0f;
+                builder.transforms().transform(role).rotation(v, -v, v/4)
+                    .translation(v/8,-v/2,v/64).scale(v/2,v/4,v/8).end();
+            }
+            builder.transforms().transform(@CONTEXT@.valueOf("GUI")).scale(k/32.0F,0.625F,0.0F).end();
+            System.out.println(builder.toJson());
+        }
+    }
+}
