@@ -40,6 +40,8 @@ final class EntityJoinOwnerClasspath {
     }
 
     static List<Path> admit(Path manifest,String expected,boolean historical,TypedEntityJoinCallbackReview.Scope scope)throws Exception{
+        if(scope==TypedEntityJoinCallbackReview.Scope.LEVEL_TICK)
+            return LevelTickRoleClasspath.admit(manifest,expected,historical);
         boolean place=scope==TypedEntityJoinCallbackReview.Scope.BLOCK_PLACE;
         var file=physical(manifest);
         require(expected.matches("[0-9a-f]{64}")&&Files.size(file)<=65_536,"Invalid entity join compile manifest");

@@ -23,13 +23,16 @@ final class TypedEntityJoinCallbackReview {
     private static final String STATE="net.minecraft.world.level.block.state.BlockState";
     private static final String ACCESSOR="net.minecraft.world.level.LevelAccessor";
     private static final String POSITION="net.minecraft.core.BlockPos";
+    private static final String TICK="net.minecraftforge.event.TickEvent";
+    private static final String SERVER_LEVEL="net.minecraft.server.level.ServerLevel";
     private static final String SNAPSHOT="net.minecraftforge.common.util.BlockSnapshot";
 
     /** Exact, independently tested callback contracts; this is not a general FQN migration switch. */
     enum Scope {
         ENTITY_JOIN(OLD,TARGET,"EntityJoinWorldEvent","EntityJoinLevelEvent",null,null),
         BLOCK_PLACE(OLD_BLOCK+".EntityPlaceEvent",TARGET_BLOCK+".EntityPlaceEvent",
-            "EntityPlaceEvent","EntityPlaceEvent",OLD_BLOCK,TARGET_BLOCK);
+            "EntityPlaceEvent","EntityPlaceEvent",OLD_BLOCK,TARGET_BLOCK),
+        LEVEL_TICK(TICK+".WorldTickEvent",TICK+".LevelTickEvent","WorldTickEvent","LevelTickEvent",TICK,TICK);
         final String oldOwner,targetOwner,oldSimple,targetSimple,oldUmbrella,targetUmbrella;
         Scope(String oldOwner,String targetOwner,String oldSimple,String targetSimple,String oldUmbrella,String targetUmbrella){
             this.oldOwner=oldOwner;this.targetOwner=targetOwner;this.oldSimple=oldSimple;
@@ -84,7 +87,7 @@ final class TypedEntityJoinCallbackReview {
                     if(observesPrivateSignature(u,x))nominalObservers.add(usage);
                 }
                 if(e instanceof TypeElement eType&&(type(u,eType.asType(),owner)||
-                    umbrella!=null&&type(u,eType.asType(),umbrella)))typeUses.add(new Use(u,path));
+                    umbrella!=null&&scope!=Scope.LEVEL_TICK&&type(u,eType.asType(),umbrella)))typeUses.add(new Use(u,path));
             }
         }.scan(u.tree(),null);
 
@@ -106,11 +109,14 @@ final class TypedEntityJoinCallbackReview {
                     method.syntax.getBody()!=null&&method.symbol.getAnnotationMirrors().isEmpty(),
                     "externally callable or annotated listener signature; no nominal ABI rewrite");
                 var eventType=((DeclaredType)method.param.asType()).asElement();
-                require(eventType.getAnnotationMirrors().stream().anyMatch(a->type(u,a.getAnnotationType(),CANCELABLE)),
-                    "native event no longer promises cancellation");
+                boolean canceled=eventType.getAnnotationMirrors().stream().anyMatch(a->type(u,a.getAnnotationType(),CANCELABLE));
+                if(scope!=Scope.LEVEL_TICK)
+                    require(canceled,"native event no longer promises cancellation");
+                if(scope==Scope.LEVEL_TICK)require(serverDominated(method,owner,target?"level":"world"),
+                    "no side-effect-free initial ServerLevel or !isClientSide guard for the entire callback");
                 var candidates=uses.getOrDefault(method.symbol,List.of());
                 require(candidates.size()==1,"callback must have exactly one static, attributed registration edge");
-                var edge=edge(method,candidates.get(0),owner);
+                var edge=edge(method,candidates.get(0),owner,scope);
                 var paramType=method.syntax.getParameters().get(0).getType();
                 require(paramType instanceof IdentifierTree||paramType instanceof MemberSelectTree,"unsupported nominal callback type syntax");
                 authorizeType(u,new TreePath(new TreePath(method.path,method.syntax.getParameters().get(0)),paramType),umbrella,authorizedUses);
@@ -130,6 +136,21 @@ final class TypedEntityJoinCallbackReview {
                                 "event handle escapes the synchronous listener body");
                         var selected=p.getParentPath();
                         var called=selected.getParentPath();
+                        if(scope==Scope.LEVEL_TICK&&selected.getLeaf() instanceof MemberSelectTree access&&access.getExpression()==tree&&
+                            u.trees().getElement(selected) instanceof VariableElement field){
+                            var role=field.getSimpleName().toString();
+                            boolean level=role.equals(target?"level":"world")&&owns(u,field,owner)&&type(u,field.asType(),LEVEL);
+                            boolean invariant=owns(u,field,TICK)&&((role.equals("phase")&&type(u,field.asType(),TICK+".Phase"))||
+                                (role.equals("side")&&type(u,field.asType(),"net.minecraftforge.fml.LogicalSide")));
+                            require((level||invariant)&&field.getModifiers().containsAll(Set.of(Modifier.PUBLIC,Modifier.FINAL))&&
+                                !field.getModifiers().contains(Modifier.STATIC),
+                                "tick field role changes native type, level, side or phase observation");
+                            if(level&&!target){
+                                int end=Math.toIntExact(u.trees().getSourcePositions().getEndPosition(u.tree(),access));
+                                spans.add(span(u,end-role.length(),end,role,"level"));
+                            }
+                            return super.visitIdentifier(tree,unused);
+                        }
                         require(selected.getLeaf() instanceof MemberSelectTree s&&s.getExpression()==tree&&
                             called.getLeaf() instanceof MethodInvocationTree invoke&&invoke.getMethodSelect()==s,
                             "event object escapes or is observed as a nominal class");
@@ -183,7 +204,44 @@ final class TypedEntityJoinCallbackReview {
         return List.copyOf(out);
     }
 
-    private static Edge edge(Method m,Use usage,String event) {
+    private static ExpressionTree bare(ExpressionTree e){
+        while(e instanceof ParenthesizedTree p)e=p.getExpression();
+        return e;
+    }
+    // The target can produce CLIENT callbacks. No other work may be evaluated before this guard,
+    // and the callback must terminate on that path. Side checks later in the body are not evidence.
+    private static boolean serverDominated(Method method,String event,String world){
+        var u=method.u;
+        var body=method.syntax.getBody();
+        if(body.getStatements().size()!=1||!(body.getStatements().get(0) instanceof IfTree guard)||guard.getElseStatement()!=null)
+            return false;
+        var condition=bare(guard.getCondition());
+        while(condition instanceof BinaryTree and&&and.getKind()==Tree.Kind.CONDITIONAL_AND)
+            condition=bare(and.getLeftOperand());
+        if(condition instanceof InstanceOfTree pattern){
+            var syntax=pattern.getType();
+            if(syntax==null&&pattern.getPattern() instanceof BindingPatternTree binding) syntax=binding.getVariable().getType();
+            return syntax!=null&&type(u,u.trees().getTypeMirror(TreePath.getPath(u.tree(),syntax)),SERVER_LEVEL)&&
+                tickLevel(method,bare(pattern.getExpression()),event,world);
+        }
+        if(condition instanceof UnaryTree not&&not.getKind()==Tree.Kind.LOGICAL_COMPLEMENT&&
+            bare(not.getExpression()) instanceof MemberSelectTree flag&&
+            u.trees().getElement(TreePath.getPath(u.tree(),flag)) instanceof VariableElement f)
+            return owns(u,f,LEVEL)&&f.getSimpleName().contentEquals("isClientSide")&&
+                f.asType().getKind()==TypeKind.BOOLEAN&&f.getModifiers().containsAll(Set.of(Modifier.PUBLIC,Modifier.FINAL))&&
+                !f.getModifiers().contains(Modifier.STATIC)&&tickLevel(method,bare(flag.getExpression()),event,world);
+        return false;
+    }
+
+    private static boolean tickLevel(Method method,ExpressionTree expr,String event,String world){
+        var u=method.u;
+        return expr instanceof MemberSelectTree member&&member.getExpression() instanceof IdentifierTree id&&
+            method.param.equals(u.trees().getElement(TreePath.getPath(u.tree(),id)))&&
+            u.trees().getElement(TreePath.getPath(u.tree(),member)) instanceof VariableElement field&&
+            owns(u,field,event)&&field.getSimpleName().contentEquals(world)&&type(u,field.asType(),LEVEL);
+    }
+
+    private static Edge edge(Method m,Use usage,String event,Scope scope) {
         var u=usage.u;
         var refPath=usage.path;
         require(refPath.getLeaf() instanceof MemberReferenceTree r&&r.getMode()==MemberReferenceTree.ReferenceMode.INVOKE&&
@@ -195,6 +253,9 @@ final class TypedEntityJoinCallbackReview {
         require(inv.getLeaf() instanceof MethodInvocationTree call&&call.getMethodSelect() instanceof MemberSelectTree&&
             call.getArguments().size()==4&&call.getArguments().get(3)==ref,"expected explicit Forge callback class token");
         var call=(MethodInvocationTree)inv.getLeaf();
+        if(scope==Scope.LEVEL_TICK)
+            require(call.getArguments().get(1) instanceof LiteralTree b&&Boolean.TRUE.equals(b.getValue()),
+                "target tick cancelability differs; only an existing literal receiveCanceled=true keeps delivery");
         var select=(MemberSelectTree)call.getMethodSelect();
         var selectPath=new TreePath(inv,select);
         var receiver=new TreePath(selectPath,select.getExpression());
@@ -231,6 +292,8 @@ final class TypedEntityJoinCallbackReview {
             if(owns(u,x,owner)&&argc==0)
                 return name.equals(getter)&&type(u,ret,LEVEL)||name.equals("loadedFromDisk")&&ret.getKind()==TypeKind.BOOLEAN;
             if(owns(u,x,ENTITY_EVENT)&&argc==0)return name.equals("getEntity")&&type(u,ret,ENTITY);
+        }else if(scope==Scope.LEVEL_TICK){
+            return owns(u,x,owner)&&argc==0&&name.equals("haveTime")&&ret.getKind()==TypeKind.BOOLEAN;
         }else if(argc==0){
             if(owns(u,x,umbrella)) return name.equals(getter)&&type(u,ret,ACCESSOR)||
                 name.equals("getState")&&type(u,ret,STATE)||name.equals("getPos")&&type(u,ret,POSITION);
@@ -259,6 +322,8 @@ final class TypedEntityJoinCallbackReview {
     private static void replacementType(HistoricJavaAttribution.Unit u,Tree t,Scope scope,List<Span> out){
         if(t instanceof IdentifierTree){
             sameOrChange(u,t,scope.oldSimple,scope.targetSimple,out);
+        } else if (scope==Scope.LEVEL_TICK && t instanceof MemberSelectTree member && member.getExpression() instanceof IdentifierTree) {
+            sameOrChange(u,t,"TickEvent."+scope.oldSimple,"TickEvent."+scope.targetSimple,out);
         } else if (scope==Scope.BLOCK_PLACE && t instanceof MemberSelectTree s && s.getExpression() instanceof IdentifierTree) {
             sameOrChange(u,t,"BlockEvent.EntityPlaceEvent","BlockEvent.EntityPlaceEvent",out);
         } else {
@@ -279,3 +344,4 @@ final class TypedEntityJoinCallbackReview {
     }
     private static void require(boolean check,String why){if(!check)throw new Hold(why);}
 }
+
