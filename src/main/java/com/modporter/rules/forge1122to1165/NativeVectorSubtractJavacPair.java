@@ -17,12 +17,21 @@ final class NativeVectorSubtractJavacPair {
         +"        return new "+TARGET+"(x == 0.0D ? 0.0D : x, y == 0.0D ? 0.0D : y, z == 0.0D ? 0.0D : z);\n    }";
     private static final String SUBTRACT_BODY="private static "+TARGET+" "+SUBTRACT+"("+TARGET+" a, "+TARGET+" b) {\n"
         +"        return "+CREATE+"(a.x + -b.x, a.y + -b.y, a.z + -b.z);\n    }";
+    private static final String NORMALIZE="modporter$legacySubtractNormalize";
+    private static final String NORMALIZE_BODY="private static "+TARGET+" "+NORMALIZE+"("+TARGET+" input) {\n"
+        +"        "+TARGET+" result = input.normalize();\n"
+        +"        if (result == "+TARGET+".ZERO) return result;\n"
+        +"        return "+CREATE+"(result.x, result.y, result.z);\n"
+        +"    }";
     private static final Set<String> AXES=Set.of("x","y","z");
     record Edit(int start,int end,String expected,String replacement) {}
     record Proof(List<Edit> edits,List<String> sites,List<String> surrounding) {}
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy)throws Exception {
+        return inspect(libs,filename,raw,legacy,false);
+    }
+    static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean withNormalize)throws Exception {
         String owner=legacy?OLD:TARGET;
-        check(!legacy||!raw.contains(CREATE)&&!raw.contains(SUBTRACT));
+        check(!legacy||!raw.contains(CREATE)&&!raw.contains(SUBTRACT)&&(!withNormalize||!raw.contains(NORMALIZE)));
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)) {
@@ -47,7 +56,8 @@ final class NativeVectorSubtractJavacPair {
                 var types=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
                 var receivers=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
                 var constructions=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
-                var subtractings=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
+                var subtractings=new IdentityHashMap<Tree,String>();
+                var normalizations=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
                 var locals=new HashMap<Element,Element>();var used=new HashSet<Element>();var helpers=new HashSet<String>();
                 class Scope extends TreePathScanner<Void,Void>{
                     int start(Tree t){return Math.toIntExact(trees.getSourcePositions().getStartPosition(unit,t));}
@@ -74,8 +84,8 @@ final class NativeVectorSubtractJavacPair {
                     boolean targetHelper(ExecutableElement f,String n,int lead) {
                         return author.equals(f.getEnclosingElement())&&f.getSimpleName().contentEquals(n)
                             &&f.getModifiers().containsAll(Set.of(Modifier.PRIVATE,Modifier.STATIC))&&exact(f.getReturnType())
-                            &&(lead==0?doubles(f.getParameters(),0):f.getParameters().size()==2
-                            &&exact(f.getParameters().get(0).asType())&&exact(f.getParameters().get(1).asType()));
+                            &&(lead==0?doubles(f.getParameters(),0):f.getParameters().size()==lead
+                            &&f.getParameters().stream().allMatch(a->exact(a.asType())));
                     }
                     boolean nativeCtor(TreePath p){
                         var f=exec(p);
@@ -109,8 +119,8 @@ final class NativeVectorSubtractJavacPair {
                         }
                         sites.add("create:"+args);
                     }
-                    void subtract(TreePath p) {
-                        if(!subtractings.add(p.getLeaf()))return;
+                    String subtract(TreePath p,boolean covered) {
+                        if(subtractings.containsKey(p.getLeaf()))return subtractings.get(p.getLeaf());
                         check(p.getLeaf() instanceof MethodInvocationTree);
                         var n=(MethodInvocationTree)p.getLeaf();var f=exec(p);var q=n.getMethodSelect();
                         List<? extends ExpressionTree> offsets;TreePath receiver;
@@ -122,16 +132,47 @@ final class NativeVectorSubtractJavacPair {
                                 &&n.getArguments().size()==1&&n.getTypeArguments().isEmpty());
                             var select=(MemberSelectTree)q;receiver=child(child(p,select),select.getExpression());offsets=n.getArguments();
                         }else {
-                            check(targetHelper(f,SUBTRACT,1)&&q instanceof IdentifierTree&&n.getTypeArguments().isEmpty()&&n.getArguments().size()==2);
+                            check(targetHelper(f,SUBTRACT,2)&&q instanceof IdentifierTree&&n.getTypeArguments().isEmpty()&&n.getArguments().size()==2);
                             receiver=child(p,n.getArguments().get(0));offsets=n.getArguments().subList(1,2);
                         }
                         var other=child(p,offsets.get(0));
                         String lhs=operand(receiver),rhs=operand(other);
                         sites.add("subtract");
-                        if(legacy){
+                        String emitted=SUBTRACT+"("+lhs+", "+rhs+")";
+                        subtractings.put(p.getLeaf(),emitted);
+                        if(legacy&&!covered){
                             String rawCall=span(n);
                             check(!rawCall.contains("/*")&&!rawCall.contains("//"));
-                            edit(n,SUBTRACT+"("+lhs+", "+rhs+")");
+                            edit(n,emitted);
+                        }
+                        return emitted;
+                    }
+                    void operation(TreePath p){
+                        var f=exec(p);
+                        boolean isNormalize=legacy?f.getSimpleName().contentEquals("normalize"):f.getSimpleName().contentEquals(NORMALIZE);
+                        if(!isNormalize){subtract(p,false);return;}
+                        check(withNormalize);
+                        if(!normalizations.add(p.getLeaf()))return;
+                        check(p.getLeaf() instanceof MethodInvocationTree);
+                        var call=(MethodInvocationTree)p.getLeaf();
+                        TreePath producer;
+                        if(legacy){
+                            check(vec.equals(f.getEnclosingElement())&&f.getParameters().isEmpty()&&exact(f.getReturnType())&&
+                                f.getModifiers().contains(Modifier.PUBLIC)&&!f.getModifiers().contains(Modifier.STATIC)&&
+                                call.getMethodSelect() instanceof MemberSelectTree&&call.getArguments().isEmpty()&&call.getTypeArguments().isEmpty());
+                            var select=(MemberSelectTree)call.getMethodSelect();
+                            producer=child(child(p,select),select.getExpression());
+                        }else{
+                            check(targetHelper(f,NORMALIZE,1)&&call.getMethodSelect() instanceof IdentifierTree&&call.getArguments().size()==1&&call.getTypeArguments().isEmpty());
+                            producer=child(p,call.getArguments().get(0));
+                        }
+                        check(producer.getLeaf() instanceof MethodInvocationTree);
+                        String output=subtract(producer,true);
+                        sites.add("normalize:fresh-subtract");
+                        if(legacy){
+                            String rawCall=span(call);
+                            check(!rawCall.contains("/*")&&!rawCall.contains("//"));
+                            edit(call,NORMALIZE+"("+output+")");
                         }
                     }
                     String operand(TreePath p){
@@ -159,7 +200,7 @@ final class NativeVectorSubtractJavacPair {
                                 &&t.getInitializer()!=null&&t.getModifiers().getAnnotations().isEmpty());
                             var init=child(p,t.getInitializer());type(child(p,t.getType()));
                             if(legacy?t.getInitializer() instanceof NewClassTree:targetHelper(exec(init),CREATE,0))make(init);
-                            else subtract(init);
+                            else operation(init);
                             locals.put(e,outer); sites.add("local:"+t.getName());
                         }
                         return super.visitVariable(t,v);
@@ -171,7 +212,7 @@ final class NativeVectorSubtractJavacPair {
                         var p=getCurrentPath();var e=symbol(p);
                         if(e!=null&&vec.equals(e.getEnclosingElement())&&e.getKind()==ElementKind.FIELD){
                             check(axis(e));var recv=child(p,t.getExpression());
-                            if(recv.getLeaf() instanceof MethodInvocationTree)subtract(recv);else owns(recv);
+                            if(recv.getLeaf() instanceof MethodInvocationTree)operation(recv);else owns(recv);
                             sites.add("axis:"+t.getIdentifier());
                         }
                         return super.visitMemberSelect(t,v);
@@ -184,7 +225,7 @@ final class NativeVectorSubtractJavacPair {
                     }
                     @Override public Void visitMethodInvocation(MethodInvocationTree t,Void v){
                         var e=exec(getCurrentPath());
-                        if(!subtractings.contains(t)&&!constructions.contains(t)){
+                        if(!subtractings.containsKey(t)&&!normalizations.contains(t)&&!constructions.contains(t)){
                             closedCall(e);
                             surrounding.add("call:"+signature(e)+":"+trees.getTypeMirror(getCurrentPath()));
                         }
@@ -201,9 +242,36 @@ final class NativeVectorSubtractJavacPair {
                     }
                     @Override public Void visitMethod(MethodTree t,Void v){
                         var p=getCurrentPath();var e=exec(p);
+                        if(!legacy&&withNormalize&&author.equals(e.getEnclosingElement())&&e.getSimpleName().contentEquals(NORMALIZE)){
+                            check(helpers.add(NORMALIZE)&&span(t).equals(NORMALIZE_BODY)&&targetHelper(e,NORMALIZE,1));
+                            var seen=new ArrayList<String>();
+                            new TreePathScanner<Void,Void>(){
+                                @Override public Void visitMethodInvocation(MethodInvocationTree x,Void z){
+                                    var f=exec(getCurrentPath());
+                                    if(vec.equals(f.getEnclosingElement())){
+                                        check(f.getSimpleName().contentEquals("normalize")&&f.getParameters().isEmpty()&&exact(f.getReturnType()));
+                                        seen.add("normalize");
+                                    } else {
+                                        check(targetHelper(f,CREATE,0));seen.add("create");
+                                    }
+                                    return super.visitMethodInvocation(x,z);
+                                }
+                                @Override public Void visitMemberSelect(MemberSelectTree x,Void z){
+                                    var f=symbol(getCurrentPath());
+                                    if(f!=null&&f.getKind()==ElementKind.FIELD){
+                                        check(axis(f)||vec.equals(f.getEnclosingElement())&&f.getSimpleName().contentEquals("ZERO")&&
+                                            f.getModifiers().containsAll(Set.of(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL))&&exact(f.asType()));
+                                        seen.add(f.getSimpleName().toString());
+                                    }
+                                    return super.visitMemberSelect(x,z);
+                                }
+                            }.scan(child(p,t.getBody()),null);
+                            check(seen.equals(List.of("normalize","ZERO","create","x","y","z")));
+                            return null;
+                        }
                         if(!legacy&&author.equals(e.getEnclosingElement())&&Set.of(SUBTRACT,CREATE).contains(e.getSimpleName().toString())){
                             var n=e.getSimpleName().toString();var create=n.equals(CREATE);
-                            check(helpers.add(n)&&span(t).equals(create?CREATE_BODY:SUBTRACT_BODY)&&targetHelper(e,n,create?0:1));
+                            check(helpers.add(n)&&span(t).equals(create?CREATE_BODY:SUBTRACT_BODY)&&targetHelper(e,n,create?0:2));
                             var proof=new ArrayList<String>();
                             new TreePathScanner<Void,Void>(){
                                 @Override public Void visitNewClass(NewClassTree x,Void z){check(nativeCtor(getCurrentPath()));proof.add("ctor");return super.visitNewClass(x,z);}
@@ -229,11 +297,13 @@ final class NativeVectorSubtractJavacPair {
                 }
                 new Scope().scan(unit,null);
                 check(!constructions.isEmpty()&&!subtractings.isEmpty()&&used.equals(locals.keySet()));
+                if(withNormalize)check(!normalizations.isEmpty());
                 if(legacy){
                     int at=Math.toIntExact(trees.getSourcePositions().getEndPosition(unit,top))-1;
                     check(at>=0&&raw.charAt(at)=='}');
-                    edits.add(new Edit(at,at,"","\n    "+CREATE_BODY+"\n    "+SUBTRACT_BODY+"\n"));
-                }else check(helpers.equals(Set.of(CREATE,SUBTRACT)));
+                    edits.add(new Edit(at,at,"","\n    "+CREATE_BODY+"\n    "+SUBTRACT_BODY+"\n"+
+                        (normalizations.isEmpty()?"":"    "+NORMALIZE_BODY+"\n")));
+                }else check(helpers.equals(normalizations.isEmpty()?Set.of(CREATE,SUBTRACT):Set.of(CREATE,SUBTRACT,NORMALIZE)));
             }
             return new Proof(List.copyOf(edits),List.copyOf(sites),List.copyOf(surrounding));
         }

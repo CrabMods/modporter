@@ -20,10 +20,14 @@ internal class Forge1122NativeVectorSubtractPass(
     private val sourceSetting:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV),
     private val targetSetting:String?=System.getenv(TARGET_ENV),
     private val availableRoots:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
+    private val chainSetting:String?=System.getenv(CHAIN_ENV),
 ):ProjectScopedPass {
     override val name="Forge 1.12.2 closed native vector subtract"
     override val order=90
-    override val registeredRuleIds=if(targetSetting!=null)setOf(RULE)else emptySet()
+    override val registeredRuleIds=buildSet {
+        if(targetSetting!=null)add(RULE)
+        if(chainSetting!=null)add(CHAIN_RULE)
+    }
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
     override fun finishProject(projectDir:Path)=Unit
@@ -31,7 +35,7 @@ internal class Forge1122NativeVectorSubtractPass(
     private data class Pins(val old:Path,val target:Path,val dependencies:List<PinnedSourceRoots>)
 
     private fun run(project:Path,write:Boolean):PassResult {
-        if(targetSetting==null)return PassResult(name,emptyList())
+        if(targetSetting==null&&chainSetting==null)return PassResult(name,emptyList())
         val changes=mutableListOf<Change>()
         val errors=mutableListOf<String>()
         val matches=RuleExecution()
@@ -39,11 +43,13 @@ internal class Forge1122NativeVectorSubtractPass(
             val root=project.toRealPath().resolve("src/main/java")
             if(!Files.isDirectory(root,NOFOLLOW_LINKS))return PassResult(name,emptyList())
             require(root.toRealPath()==root)
-            val pins=lazy { runCatching {
+            fun pinned(setting:String?)=lazy { runCatching {
                 Pins(Path.of(requireNotNull(sourceSetting)),
-                    Path.of(targetSetting),PinnedSourceRoots.read(availableRoots))
+                    Path.of(requireNotNull(setting)),PinnedSourceRoots.read(availableRoots))
                     .also { verify(it,root) }
             }}
+            val subtractPins=pinned(targetSetting)
+            val chainPins=pinned(chainSetting)
             val files=Files.walk(root).use{xs->xs.filter{Files.isRegularFile(it,NOFOLLOW_LINKS)&&
                 it.fileName.toString().endsWith(".java")}.sorted().toList()}
             for(file in files) {
@@ -51,11 +57,14 @@ internal class Forge1122NativeVectorSubtractPass(
                 val bytes=Files.readAllBytes(file)
                 val source=bytes.decodeToString(throwOnInvalidSequence=true)
                 if(!candidate(source))continue
-                val matched=matches.match(RULE,file,1)
+                val useChain=chainSetting!=null&&Regex("""\.\s*normalize\s*\(""").containsMatchIn(source)
+                if(!useChain&&targetSetting==null)continue
+                val rule=if(useChain)CHAIN_RULE else RULE
+                val matched=matches.match(rule,file,1)
                 val checked=runCatching {
                     require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(source)) {"Escaped native vector subtract source is held"}
-                    val p=pins.value.getOrThrow()
-                    val plan=NativeVectorSubtractJavacPair.inspect(listOf(p.old),file.fileName.toString(),source,true)
+                    val p=(if(useChain)chainPins else subtractPins).value.getOrThrow()
+                    val plan=NativeVectorSubtractJavacPair.inspect(listOf(p.old),file.fileName.toString(),source,true,useChain)
                     val edits=plan.edits().sortedByDescending{it.start()}
                     require(edits.isNotEmpty())
                     var ceiling=source.length
@@ -66,7 +75,7 @@ internal class Forge1122NativeVectorSubtractPass(
                         ceiling=e.start()
                     }
                     val after=staged.toString()
-                    val bound=NativeVectorSubtractJavacPair.inspect(listOf(p.target),file.fileName.toString(),after,false)
+                    val bound=NativeVectorSubtractJavacPair.inspect(listOf(p.target),file.fileName.toString(),after,false,useChain)
                     require(plan.sites()==bound.sites() && plan.surrounding()==bound.surrounding()) {
                         "Target native vector subtract operations or surrounding call bindings differ"
                     }
@@ -85,9 +94,9 @@ internal class Forge1122NativeVectorSubtractPass(
                 }
                 if(checked.isSuccess) {
                     matched.accept()
-                    changes+=Change(file,1,"Closed ordered native vector subtract",
-                        "Vec3d.subtract(Vec3d) with exact fresh instance",
-                        "Vector3d with old signed-zero constructor semantics",Confidence.HIGH,RULE)
+                    changes+=Change(file,1,if(useChain)"Closed native fresh subtract → normalize" else "Closed ordered native vector subtract",
+                        if(useChain)"The normalized result of one compiler-issued native subtraction" else "Vec3d.subtract(Vec3d) with exact fresh instance",
+                        "Vector3d with old signed-zero constructor semantics",Confidence.HIGH,rule)
                 } else matched.refuse(checked.exceptionOrNull()?.message ?: "Closed native vector subtract proof failed")
             }
         } catch(e:Exception) {errors+=e.message ?: e.javaClass.simpleName}
@@ -115,6 +124,8 @@ internal class Forge1122NativeVectorSubtractPass(
 
     companion object {
         const val RULE="forge1122-1165.native-vector-subtract"
+        const val CHAIN_ENV="MODPORTER_FORGE1122_VECTOR_SUBTRACT_NORMALIZE_TARGET_ABI"
+        const val CHAIN_RULE="forge1122-1165.native-vector-subtract-normalize"
         const val TARGET_ENV="MODPORTER_FORGE1122_VECTOR_SUBTRACT_TARGET_ABI"
         private const val SOURCE_SHA="af1585360cf9bafa0f8c19feb587ada7a6a20362c022252edb0961c16551401d"
         private const val TARGET_SHA="895431a2b602762601c5fd051d201a18e6da7c87c81cc60740d9da1861e486b5"

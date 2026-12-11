@@ -94,7 +94,10 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122NativeStructureBoundsPass.TARGET_ENV) != null) add(Forge1122NativeStructureBoundsPass())
                 if (System.getenv(Forge1122NativeVectorAddPass.TARGET_ENV) != null) add(Forge1122NativeVectorAddPass())
                 if (System.getenv(Forge1122NativeVectorScalePass.TARGET_ENV) != null) add(Forge1122NativeVectorScalePass())
-                if (System.getenv(Forge1122NativeVectorSubtractPass.TARGET_ENV) != null) add(Forge1122NativeVectorSubtractPass())
+                val subtractChain = System.getenv(Forge1122NativeVectorSubtractPass.CHAIN_ENV)
+                val subtract = System.getenv(Forge1122NativeVectorSubtractPass.TARGET_ENV)
+                if (subtractChain != null || subtract != null) add(Forge1122NativeVectorSubtractPass(
+                    targetSetting=subtract,chainSetting=subtractChain))
                 if (System.getenv(Forge1122NativeHandSidePass.TARGET_ENV) != null) add(Forge1122NativeHandSidePass())
                 if (System.getenv(Forge1122NativeEntityBlockPosPass.TARGET_ENV) != null) add(Forge1122NativeEntityBlockPosPass())
                 if (System.getenv(Forge1122NativeBoxRayHitPass.TARGET_ENV) != null) add(Forge1122NativeBoxRayHitPass())
