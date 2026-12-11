@@ -84,6 +84,13 @@ internal object ForgeTypedStockSqrt {
     ): List<ForgeTypedRegistryFieldPlanner.Prepared> =
         prepare(planner, sources, oldSdk, targetSdk, writing, absoluteAndTrigonometry, "absolute value and trigonometry")
 
+    fun prepareRangedMotion(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> =
+        prepare(planner, sources, oldSdk, targetSdk, writing,
+            trigonometric + clamped, "square root, trigonometry and float clamp")
+
     fun prepareWithClamp(
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
         oldSdk: Path, targetSdk: Path, writing: Boolean
