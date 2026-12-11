@@ -26,7 +26,8 @@ import javax.lang.model.type.DeclaredType
 
 /** Preserve one original native field snapshot and its closed block-kind or entity predicate. */
 internal object ForgeTypedMouseHitKind {
-    enum class Predicate { BLOCK, ENTITY }
+    enum class Predicate { BLOCK, ENTITY, SIDE }
+    private const val facing = "net.minecraft.util.EnumFacing"
     private const val entity = "net.minecraft.entity.Entity"
     private val testedEntitySubtypes = setOf("net.minecraft.entity.EntityLivingBase", "net.minecraft.entity.player.EntityPlayerMP")
     private const val client = "net.minecraft.client.Minecraft"
@@ -177,7 +178,7 @@ internal object ForgeTypedMouseHitKind {
                 val rightPath=operand(p,node.rightOperand)
                 val fieldPath: TreePath
                 val enumQualifier: Tree?
-                if (predicate == Predicate.BLOCK) {
+                if (predicate == Predicate.BLOCK || predicate == Predicate.SIDE) {
                     val right=rightPath.leaf as? BinaryTree
                         ?: hold(node,text,"Mouse-hit comparison needs a qualified stock BLOCK reference")
                     if (right.kind!=Tree.Kind.EQUAL_TO) hold(right,text,"Mouse-hit comparison needs direct reference equality with BLOCK")
@@ -217,7 +218,7 @@ internal object ForgeTypedMouseHitKind {
                 val fieldReceiver=hitField.expression as? IdentifierTree
                     ?: hold(hitField,text,"Mouse-hit predicate must read the same exact snapshot local")
                 val exactSlot=when(predicate) {
-                    Predicate.BLOCK -> field(fieldPath,hit,"typeOfHit",kind)
+                    Predicate.BLOCK, Predicate.SIDE -> field(fieldPath,hit,"typeOfHit",kind)
                     Predicate.ENTITY -> field(fieldPath,hit,"entityHit",entity)
                 }
                 if(trees.getElement(TreePath(fieldPath,fieldReceiver))!=local.id || !exactSlot)
@@ -243,6 +244,32 @@ internal object ForgeTypedMouseHitKind {
                             Tree.Kind.FLOAT_LITERAL,Tree.Kind.DOUBLE_LITERAL,Tree.Kind.CHAR_LITERAL)
                     })
                     hold(node,text,"Mouse-hit snapshot must precede the predicate with no intervening effects")
+                if (predicate == Predicate.SIDE) {
+                    val conditional=statement as? IfTree ?: hold(node,text,"The guarded side read must be in the BLOCK branch")
+                    val branch=conditional.thenStatement as? BlockTree ?: hold(node,text,"Expected an ordinary BLOCK branch")
+                    val branchPath=TreePath(consumer,branch)
+                    val first=branch.statements.firstOrNull()
+                        ?: hold(branch,text,"Missing side read on the true BLOCK branch")
+                    val firstPath=TreePath(branchPath,first)
+                    val value=when(first) {
+                        is ReturnTree -> first.expression
+                        is VariableTree -> {
+                            if(!type(TreePath(firstPath,first.type),facing))
+                                hold(first,text,"The native side must be assigned to an exact EnumFacing local")
+                            first.initializer
+                        }
+                        else -> null
+                    } ?: hold(first,text,"The native side must be read first, after the unchanged BLOCK guard")
+                    val sidePath=operand(firstPath,value)
+                    val side=sidePath.leaf as? MemberSelectTree
+                        ?: hold(value,text,"Expected the same snapshot's native sideHit field")
+                    val sideReceiver=side.expression as? IdentifierTree
+                        ?: hold(side,text,"Expected the untouched snapshot local as the side receiver")
+                    if(trees.getElement(TreePath(sidePath,sideReceiver))!=local.id || !field(sidePath,hit,"sideHit",facing))
+                        hold(side,text,"Expected the exact native EnumFacing field on the same snapshot local")
+                    allowedIds.add(sideReceiver)
+                    allowedFieldReads.add(side)
+                }
                 if (!matched.add(local.id)) hold(node,text,"A mouse-hit snapshot must have one closed predicate only")
                 allowedIds.add(id)
                 allowedIds.add(fieldReceiver)
@@ -270,7 +297,8 @@ internal object ForgeTypedMouseHitKind {
             override fun visitMemberSelect(node: MemberSelectTree, ignored: Unit?) {
                 findNominal(node)
                 if (field(currentPath,client,"objectMouseOver",hit) || field(currentPath,hit,"typeOfHit",kind) ||
-                    (predicate == Predicate.ENTITY && field(currentPath,hit,"entityHit",entity)))
+                    (predicate == Predicate.ENTITY && field(currentPath,hit,"entityHit",entity)) ||
+                    (predicate == Predicate.SIDE && field(currentPath,hit,"sideHit",facing)))
                     nativeFieldUses.add(node)
                 super.visitMemberSelect(node,ignored)
             }
@@ -316,4 +344,17 @@ internal class ForgeTypedMouseHitEntityPass(inputs: Path) :
     ) {
     override val name="Forge compiler-bound mouse-hit entity predicate (opt-in)"
     companion object { const val profile="forge1122-typed-mouse-hit-entity-snapshot-v1" }
+}
+
+internal class ForgeTypedMouseHitSidePass(inputs: Path) :
+    ForgeTypedRegistryFieldPass(inputs,TypedRegistryFieldSchema("net.minecraft.client.Minecraft","mouse-hit side",emptyList()),
+        profile,"99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1",
+        explicitPlanner={ planner,sources,old,target,writing ->
+            ForgeTypedMouseHitKind.prepare(planner,sources,old,target,writing,ForgeTypedMouseHitKind.Predicate.SIDE)
+        },
+        explicitDescription="Keep the original mutable side read after the exact native BLOCK guard" to
+            "Both attribution passes prove the same snapshot and EnumFacing sideHit field. The short-circuit guard and read are not reordered."
+    ) {
+    override val name="Forge compiler-bound mouse-hit BLOCK and side read (opt-in)"
+    companion object { const val profile="forge1122-typed-mouse-hit-block-side-snapshot-v1" }
 }
