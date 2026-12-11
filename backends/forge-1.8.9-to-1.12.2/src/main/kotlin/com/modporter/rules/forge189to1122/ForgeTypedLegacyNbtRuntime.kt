@@ -37,18 +37,26 @@ internal object ForgeTypedLegacyNbtRuntime {
         WORLD_EVENT(ForgeTypedLegacyWorldEventRuntime.profile,ForgeTypedLegacyWorldEventRuntime.abi,"1.7.0",
             ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot"),
         ENTITY_EVENT(ForgeTypedLegacyEntityEventRuntime.profile,ForgeTypedLegacyEntityEventRuntime.abi,"1.8.0",
-            ForgeTypedLegacyEntityEventRuntime.runtime,ForgeTypedLegacyEntityEventRuntime.stock,"requireEntityEventSlots");
+            ForgeTypedLegacyEntityEventRuntime.runtime,ForgeTypedLegacyEntityEventRuntime.stock,"requireEntityEventSlots"),
+        NBT_ON_V18("forge1122-typed-shared-legacy-nbt-on-v18-v1",abi,"1.8.0",runtime,stock,"requirePredicate"),
+        HURT_ON_V18("forge1122-typed-shared-legacy-hurt-on-v18-v1",ForgeTypedLegacyHurtRuntime.abi,"1.8.0",
+            ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount"),
+        WORLD_EVENT_ON_V18("forge1122-typed-shared-legacy-world-event-on-v18-v1",ForgeTypedLegacyWorldEventRuntime.abi,"1.8.0",
+            ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot");
+
+        val requiresV18Cohabitation: Boolean
+            get() = this == NBT_ON_V18 || this == HURT_ON_V18 || this == WORLD_EVENT_ON_V18
 
         fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
-            NBT, NBT_ON_HURT -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
-            WORLD_EVENT -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
+            NBT, NBT_ON_HURT, NBT_ON_V18 -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
+            WORLD_EVENT, WORLD_EVENT_ON_V18 -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
             ENTITY_EVENT -> when(method) {
                 "entity" -> listOf("java.lang.String",slot) to ForgeTypedLegacyEntityEventRuntime.entity
                 "living" -> listOf("java.lang.String",ForgeTypedLegacyEntityEventRuntime.livingOwner) to
                     ForgeTypedLegacyEntityEventRuntime.living
                 else -> null
             }
-            HURT -> when(method) {
+            HURT, HURT_ON_V18 -> when(method) {
                 "read" -> listOf("java.lang.String",slot) to "float"
                 "assign" -> listOf("java.lang.String",slot,"float") to "float"
                 else -> null
@@ -128,7 +136,7 @@ internal object ForgeTypedLegacyNbtRuntime {
     private val planner=ForgeTypedRegistryFieldPlanner(TypedRegistryFieldSchema(stock,"",emptyList()))
     fun plan(sources: Map<Path,String>, inputPath: Path, artifact: PinnedPortCandidate,
              capability: Capability=Capability.NBT): Planned {
-        require(capability==Capability.NBT || capability==Capability.NBT_ON_HURT)
+        require(capability==Capability.NBT || capability==Capability.NBT_ON_HURT || capability==Capability.NBT_ON_V18)
         val inputs=Inputs(inputPath.toAbsolutePath().normalize(),capability)
         inputs.verify()
         val edits=planner.analyze(sources,listOf(inputs.old),"old") { graph ->

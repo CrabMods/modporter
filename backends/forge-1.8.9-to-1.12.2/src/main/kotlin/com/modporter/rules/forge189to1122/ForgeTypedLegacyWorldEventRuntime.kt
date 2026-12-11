@@ -19,8 +19,9 @@ internal object ForgeTypedLegacyWorldEventRuntime {
     const val world = "net.minecraft.world.World"
     private val planner = ForgeTypedRegistryFieldPlanner(TypedRegistryFieldSchema(stock,"",emptyList()))
 
-    fun plan(sources: Map<Path,String>, path: Path, pin: PinnedPortCandidate): ForgeTypedLegacyNbtRuntime.Planned {
-        val capability = ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT
+    fun plan(sources: Map<Path,String>, path: Path, pin: PinnedPortCandidate,
+             capability: ForgeTypedLegacyNbtRuntime.Capability = ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT): ForgeTypedLegacyNbtRuntime.Planned {
+        require(capability==ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT || capability==ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT_ON_V18)
         val inputs = ForgeTypedLegacyNbtRuntime.Inputs(path.toAbsolutePath().normalize(),capability)
         inputs.verify()
         val edits = planner.analyze(sources,listOf(inputs.old),"old") { graph ->

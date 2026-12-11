@@ -33,8 +33,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
     private val profile = sharedRuntime?.entry?.coordinate?.let(Forge189LegacyRuntimePin::profileFor)
     private val optRule = typedCapability?.selector ?: ForgeTypedLegacyNbtRuntime.profile
     override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.ENTITY_EVENT) "Forge shared legacy entity event slots"
-        else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT) "Forge shared legacy world event slot"
-        else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.HURT) "Forge shared legacy hurt amount slot"
+        else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT, ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT_ON_V18)) "Forge shared legacy world event slot"
+        else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.HURT, ForgeTypedLegacyNbtRuntime.Capability.HURT_ON_V18)) "Forge shared legacy hurt amount slot"
         else if (typedRuntimeInputs != null) "Forge shared legacy virtual NBT comparison"
         else if (profile?.ranged == true) "Forge shared native legacy runtime compatibility"
         else "Forge shared native world difficulty compatibility"
@@ -86,13 +86,19 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
         val nbtPlan = if(typedRuntimeInputs == null) null else try {
             if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_HURT)
                 Forge189LegacyRuntimePin.verifyMixedNbt(requireNotNull(sharedRuntime))
+            val cap=requireNotNull(typedCapability)
+            val runtime=requireNotNull(sharedRuntime)
+            if (cap.requiresV18Cohabitation) Forge189LegacyRuntimePin.verifyV18Cohabitation(runtime)
             val snapshot=sources.associate { it.path to it.text }
-            if(typedCapability==ForgeTypedLegacyNbtRuntime.Capability.ENTITY_EVENT)
-                ForgeTypedLegacyEntityEventRuntime.plan(snapshot,typedRuntimeInputs,requireNotNull(sharedRuntime))
-            else if(typedCapability==ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT)
-                ForgeTypedLegacyWorldEventRuntime.plan(snapshot,typedRuntimeInputs,requireNotNull(sharedRuntime))
-            else if(typedCapability==ForgeTypedLegacyNbtRuntime.Capability.HURT) ForgeTypedLegacyHurtRuntime.plan(snapshot,typedRuntimeInputs,requireNotNull(sharedRuntime))
-            else ForgeTypedLegacyNbtRuntime.plan(snapshot,typedRuntimeInputs,requireNotNull(sharedRuntime),requireNotNull(typedCapability))
+            when(cap) {
+                ForgeTypedLegacyNbtRuntime.Capability.ENTITY_EVENT ->
+                    ForgeTypedLegacyEntityEventRuntime.plan(snapshot,typedRuntimeInputs,runtime)
+                ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT, ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT_ON_V18 ->
+                    ForgeTypedLegacyWorldEventRuntime.plan(snapshot,typedRuntimeInputs,runtime,cap)
+                ForgeTypedLegacyNbtRuntime.Capability.HURT, ForgeTypedLegacyNbtRuntime.Capability.HURT_ON_V18 ->
+                    ForgeTypedLegacyHurtRuntime.plan(snapshot,typedRuntimeInputs,runtime,cap)
+                else -> ForgeTypedLegacyNbtRuntime.plan(snapshot,typedRuntimeInputs,runtime,cap)
+            }
         } catch (held: ForgeTypedRegistryFieldPlanner.HeldField) {
             val decisions=RuleExecution()
             decisions.match(optRule,held.file,held.line).refuse(requireNotNull(held.message))
@@ -102,7 +108,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
         }
         if(nbtPlan != null) {
             sources.forEach { src -> nbtPlan.edits[src.path]?.forEach { item ->
-                cohort.getOrPut(src) { mutableListOf() }.add(Edit(item.offset,item.change))
+                val change = if (typedCapability?.requiresV18Cohabitation == true) item.change.copy(ruleId=optRule) else item.change
+                cohort.getOrPut(src) { mutableListOf() }.add(Edit(item.offset,change))
             } }
         } else {
         val classes = sources.flatMap { s ->
@@ -226,7 +233,13 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             ?: return PassResult(name, emptyList(), skipped = listOf("Exactly one authenticated native @Mod bootstrap required"))
         val scaffoldRule = if (nbtPlan == null) rule else optRule
         val bootstrapEdits = Forge189LegacyRuntimeBootstrap.plan(bootstrapSource.unit, bootstrapSource.text,
-            if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_HURT) selected.copy(nbt=true,hurt=false) else selected)
+            when(typedCapability) {
+                ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_HURT -> selected.copy(nbt=true,hurt=false)
+                ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_V18 -> selected.copy(nbt=true,entityEvent=false)
+                ForgeTypedLegacyNbtRuntime.Capability.HURT_ON_V18 -> selected.copy(hurt=true,entityEvent=false)
+                ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT_ON_V18 -> selected.copy(worldEvent=true,entityEvent=false)
+                else -> selected
+            })
             ?: return PassResult(name, emptyList(), skipped = listOf("No exact native preInit entrypoint/runtime dependency edit"))
         cohort.getOrPut(bootstrapSource) { mutableListOf() }.addAll(bootstrapEdits.map {
             val line = bootstrapSource.starts.indexOfLast { start -> start <= it.offset } + 1

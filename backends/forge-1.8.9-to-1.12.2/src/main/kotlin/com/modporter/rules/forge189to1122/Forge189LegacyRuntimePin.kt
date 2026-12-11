@@ -44,6 +44,24 @@ internal object Forge189LegacyRuntimePin {
     private const val mixedNative = "f9ff1f671f64093ad50275f65e5f6daed5335111cd1c12d4d6b5a6318dcccb05"
     private const val mixedWrongVersion = "770eea06dadbd75590181448b8d5115206ade15d19bcf865acb8610b52a0f66f"
 
+    private val cohabV18Native = mapOf(
+        "nativeV18FourWayCohabitation" to "932e6901f453bdd56aebde0891d88229d67ccb7ecd3085a39f3158c95d206673",
+        "nativeV18V17MixedRejection" to "c22f5dde76b353abb3dad09ac2db9b3c81bcf2f2b1d13043d45da0ecb9255414"
+    )
+
+    fun verifyV18Cohabitation(pin: PinnedPortCandidate) {
+        require(pin.entry.coordinate == entityEventCoordinate && pin.entry.sha256.equals(frozenV18, ignoreCase = true)) {
+            "The v1.8 co-install route requires the exact 1.8.0 runtime artifact"
+        }
+        pin.verify()
+        val receipt=Properties()
+        Files.newInputStream(pin.receipt).use(receipt::load)
+        require(receipt.getProperty("runtimeSha256")==frozenV18 &&
+            cohabV18Native.all { (key,digest) -> receipt.getProperty(key)==digest }) {
+            "Pinned 1.8.0 runtime lacks the exact four-capability co-install and conflicting-version receipts"
+        }
+    }
+
     fun verifyMixedNbt(pin: PinnedPortCandidate) {
         require(pin.entry.coordinate == hurtCoordinate && pin.entry.sha256.equals(frozenV16, ignoreCase = true)) {
             "The NBT co-install profile requires the exact 1.6.0 runtime artifact"

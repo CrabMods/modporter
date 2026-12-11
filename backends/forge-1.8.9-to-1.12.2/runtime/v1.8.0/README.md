@@ -46,3 +46,42 @@ semantics, other event families, or public signatures. Edit and bootstrap
 must stay in one guarded unit; unproved receivers and overlapping spans are
 rejected. Earlier runtime artifacts and selectors remain unchanged, and
 this does not allow incompatible prior versions in the same game instance.
+
+## Co-installing separately migrated mods on 1.8.0
+
+Choose the scope for each original source project:
+
+| Capability | Exact first line of `--route-rule-inputs` |
+| --- | --- |
+| Legacy NBT comparison | `forge1122-typed-shared-legacy-nbt-on-v18-v1` |
+| Legacy hurt amount slot | `forge1122-typed-shared-legacy-hurt-on-v18-v1` |
+| Legacy world event slot | `forge1122-typed-shared-legacy-world-event-on-v18-v1` |
+| Legacy entity event slots | `forge1122-typed-shared-legacy-entity-event-v1` |
+
+The remaining two lines are still the exact physical compiler SDK paths.
+Pass the same audited 1.8.0 catalog coordinate in each migration. For the
+first three selectors append the following keys to the 1.8.0 receipt above
+and update the catalog's receipt SHA-256:
+
+```properties
+nativeV18FourWayCohabitation=932e6901f453bdd56aebde0891d88229d67ccb7ecd3085a39f3158c95d206673
+nativeV18V17MixedRejection=c22f5dde76b353abb3dad09ac2db9b3c81bcf2f2b1d13043d45da0ecb9255414
+```
+
+The four generated independent hosts all require exactly 1.8.0 and include
+the same nested artifact. Stock Forge 2859 loaded one physical archive in
+its local dependency repository. Each host checked the identity of all
+four capability classes and anchors, the shared class loader and the
+runtime path. It also exercised its own capability: old NBT list
+comparison, non-virtual hurt reads and stores, live world load/save/unload,
+or real entity joins and living updates. This is a scoped native check,
+not an end-to-end acceptance of arbitrary mods.
+
+Existing selectors still resolve their original versions and exact receipts:
+this does not upgrade an installed artifact or change the default route.
+An actual 1.7.0 world-event output mixed with a 1.8.0 entity output stopped
+before readiness because the old host still required exactly 1.7.0.
+Re-port original source with its explicit co-install selector; swapping
+a runtime file or relaxing an exact version range is not an upgrade.
+The selectors govern independent guarded source projects, not a new
+multi-capability or multi-file rewrite mode.

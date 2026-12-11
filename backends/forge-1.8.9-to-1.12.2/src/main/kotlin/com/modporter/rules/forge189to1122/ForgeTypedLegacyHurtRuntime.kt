@@ -21,8 +21,9 @@ internal object ForgeTypedLegacyHurtRuntime {
     private const val field="ammount"
     private val planner=ForgeTypedRegistryFieldPlanner(TypedRegistryFieldSchema(stock,"",emptyList()))
 
-    fun plan(sources: Map<Path,String>, inputPath: Path, artifact: PinnedPortCandidate): ForgeTypedLegacyNbtRuntime.Planned {
-        val capability=ForgeTypedLegacyNbtRuntime.Capability.HURT
+    fun plan(sources: Map<Path,String>, inputPath: Path, artifact: PinnedPortCandidate,
+             capability: ForgeTypedLegacyNbtRuntime.Capability = ForgeTypedLegacyNbtRuntime.Capability.HURT): ForgeTypedLegacyNbtRuntime.Planned {
+        require(capability==ForgeTypedLegacyNbtRuntime.Capability.HURT || capability==ForgeTypedLegacyNbtRuntime.Capability.HURT_ON_V18)
         val inputs=ForgeTypedLegacyNbtRuntime.Inputs(inputPath.toAbsolutePath().normalize(),capability)
         inputs.verify()
         val edits=planner.analyze(sources,listOf(inputs.old),"old") { graph ->
