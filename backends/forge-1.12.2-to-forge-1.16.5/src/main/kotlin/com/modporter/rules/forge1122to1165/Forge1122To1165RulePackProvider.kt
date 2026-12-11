@@ -29,6 +29,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122PrivateStringEnumPass.TARGET_ENV) != null) add(Forge1122PrivateStringEnumPass())
                 if (System.getenv(Forge1122SharedCartesianForeachPass.TARGET_ENV) != null) add(Forge1122SharedCartesianForeachPass())
                 if (System.getenv(Forge1122NativeBoxForeachPass.TARGET_ENV) != null) add(Forge1122NativeBoxForeachPass())
+                if (System.getenv(Forge1122NativeVectorNormPass.TARGET_ENV) != null) add(Forge1122NativeVectorNormPass())
                 add(Forge1122NativeFacingPass())
                 add(Forge1122NativeEventAnnotationPass())
             }
