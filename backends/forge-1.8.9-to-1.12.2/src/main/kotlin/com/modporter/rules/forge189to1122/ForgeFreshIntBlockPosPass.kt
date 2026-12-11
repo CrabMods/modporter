@@ -5,6 +5,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.ReportNote
+import com.modporter.core.pipeline.RuleExecution
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -22,8 +23,10 @@ import java.util.jar.JarFile
 import java.util.HexFormat
 
 /** Opt-in only, with one atomic Java file in the supported source cohort. */
-internal class ForgeFreshIntBlockPosPass(private val inputs: Path) : ProjectScopedPass {
-    override val name = "Forge closed fresh three-int BlockPos (opt-in)"
+internal class ForgeFreshIntBlockPosPass(private val inputs: Path, private val directional: Boolean = false) : ProjectScopedPass {
+    override val name = if (directional) "Forge closed directional integer BlockPos (opt-in)" else "Forge closed fresh three-int BlockPos (opt-in)"
+    private val selected = if (directional) directionalProfile else profile
+    override val registeredRuleIds = if (directional) setOf(selected) else emptySet()
     override val order = Int.MIN_VALUE
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, true)
@@ -34,7 +37,7 @@ internal class ForgeFreshIntBlockPosPass(private val inputs: Path) : ProjectScop
             val manifest = inputs.toAbsolutePath().normalize()
             val manifestBefore = read(manifest, 16384)
             val rows = manifestBefore.removeSuffix("\n").split('\n')
-            require(rows.size == 3 && rows[0] == profile) {
+            require(rows.size == 3 && rows[0] == selected) {
                 "Expected selected BlockPos profile followed by old and target named SDK paths"
             }
             val pins = rows.drop(1).map(Path::of)
@@ -42,7 +45,7 @@ internal class ForgeFreshIntBlockPosPass(private val inputs: Path) : ProjectScop
             val sourceRoot = projectDir.toAbsolutePath().normalize()
             val source = oneJava(sourceRoot) ?: return PassResult(name, emptyList())
             val before = read(source, 1048576)
-            val after = ForgeFreshIntBlockPosPlanner.prepare(source, before, pins[0], pins[1])
+            val after = ForgeFreshIntBlockPosPlanner.prepare(source, before, pins[0], pins[1], directional)
             if (after == before) return PassResult(name, emptyList())
 
             fun revalidate() {
@@ -64,10 +67,15 @@ internal class ForgeFreshIntBlockPosPass(private val inputs: Path) : ProjectScop
                     Files.deleteIfExists(tmp)
                 }
             }
-            PassResult(name, listOf(Change(source, 1, "Relocate the exact fresh immutable integer BlockPos allocation and its closed primitive reads",
-                before, after, Confidence.HIGH, profile)), notes = listOf(
+            val report = PassResult(name, listOf(Change(source, 1, "Relocate the exact fresh immutable integer BlockPos allocation and its closed primitive reads",
+                before, after, Confidence.HIGH, selected)), notes = listOf(
                 ReportNote("BlockPos scope", "Both attributed SDKs verified each declaration, exact (int,int,int) allocation, and closed native coordinate reads/offsets. Other constructors, mutability, fields, and escaped values are held.")
             ))
+            if (directional) {
+                val decisions=RuleExecution()
+                decisions.match(selected,source,1).accept()
+                decisions.recordIn(report)
+            } else report
         } catch (failure: IllegalArgumentException) {
             PassResult(name, emptyList(), errors = listOf(failure.message ?: "Closed BlockPos proof not established"))
         } catch (failure: IOException) {
@@ -116,7 +124,7 @@ internal class ForgeFreshIntBlockPosPass(private val inputs: Path) : ProjectScop
     }
 
     private fun checkPins(paths: List<Path>) {
-        val expected = listOf(oldPin, targetPin)
+        val expected = listOf(oldPin, if (directional) targetDirectionalPin else targetPin)
         for ((i, path) in paths.withIndex()) {
             ensurePhysical(path)
             val digest = MessageDigest.getInstance("SHA-256")
@@ -145,6 +153,8 @@ internal class ForgeFreshIntBlockPosPass(private val inputs: Path) : ProjectScop
 
     companion object {
         const val profile = "forge1122-fresh-int-blockpos-v1"
+        const val directionalProfile = "forge1122-fresh-int-blockpos-direction-v1"
+        private const val targetDirectionalPin = "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
         private val sourceTopologyHolds=setOf(".kt",".kts",".groovy",".scala",".sbt",".gradle",".class",".jar",".clj")
         private const val oldPin = "0f96b578156f7508806de0cc8c26ddd2b3dbd41d28d913ad5531177626629192"
         private const val targetPin = "b6ded4c2aa2562b99b6221969486858ef7f92cac82ceabaa6076e43c6933f6ec"

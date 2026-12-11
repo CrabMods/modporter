@@ -16,18 +16,19 @@ internal object ForgeFreshIntBlockPosPlanner {
     private const val old = "net.minecraft.util.BlockPos"
     private const val target = "net.minecraft.util.math.BlockPos"
     private val axes = setOf("getX", "getY", "getZ")
+    private const val facing = "net.minecraft.util.EnumFacing"
     private val threeInts = listOf("int", "int", "int")
     private data class Edit(val start: Int, val end: Int)
     private data class Graph(val trace: List<String>, val edits: List<Edit>)
 
-    fun prepare(path: Path, before: String, oldSdk: Path, targetSdk: Path): String {
+    fun prepare(path: Path, before: String, oldSdk: Path, targetSdk: Path, directional: Boolean = false): String {
         require("\\u" !in before) { "Escaped Java is not supported by the exact integer coordinate profile" }
         val plan = try {
-            analyze(path, before, oldSdk, "old") { closed(it, before, old) }
+            analyze(path, before, oldSdk, "old") { closed(it, before, old, directional) }
         } catch (oldFailure: AttributionFailure) {
             // A target-valid closed or unrelated file is a no-op, never authorization to edit failed old source.
             try {
-                analyze(path, before, targetSdk, "target") { closed(it, before, target) }
+                analyze(path, before, targetSdk, "target") { closed(it, before, target, directional) }
             } catch (newFailure: AttributionFailure) {
                 throw oldFailure
             }
@@ -38,7 +39,7 @@ internal object ForgeFreshIntBlockPosPlanner {
         val after = StringBuilder(before).apply {
             plan.edits.sortedByDescending(Edit::start).forEach { replace(it.start, it.end, target) }
         }.toString()
-        val staged = analyze(path, after, targetSdk, "target") { closed(it, after, target) }
+        val staged = analyze(path, after, targetSdk, "target") { closed(it, after, target, directional) }
         require(staged.trace == plan.trace && staged.edits.size == plan.edits.size) {
             "Staged target coordinate owner, descriptor or closure differs from the old attributed graph"
         }
@@ -81,7 +82,7 @@ internal object ForgeFreshIntBlockPosPlanner {
         return type.qualifiedName.contentEquals(expected) && trees.getPath(type) == null
     }
 
-    private fun closed(scope: Scope, source: String, fqn: String): Graph = with(scope) {
+    private fun closed(scope: Scope, source: String, fqn: String, directional: Boolean): Graph = with(scope) {
         val vec = fqn.substringBeforeLast('.') + ".Vec3i"
         val locals = IdentityHashMap<VariableElement, Tree>()
         val initializers = Collections.newSetFromMap(IdentityHashMap<NewClassTree, Boolean>())
@@ -109,8 +110,18 @@ internal object ForgeFreshIntBlockPosPlanner {
             if (m.simpleName.contentEquals("add") && binary(m.enclosingElement, fqn) &&
                 m.parameters.map { it.asType().toString() } == threeInts && m.returnType.toString() == fqn)
                 return "offset:(III)"
+            if (directional && binary(m.enclosingElement, fqn) && m.returnType.toString() == fqn &&
+                m.modifiers == setOf(Modifier.PUBLIC)) {
+                val args = m.parameters.map { it.asType().toString() }
+                val name = m.simpleName.toString()
+                if (name == "offset" && args == listOf(facing, "int")) return "direction:offset:(Facing,I)"
+                if (name in setOf("up", "down") && args in listOf(emptyList(),listOf("int")))
+                    return "direction:$name:$args"
+            }
             return null
         }
+
+        fun coordinateResult(shape: String?) = shape == "offset:(III)" || shape?.startsWith("direction:") == true
 
         fun executionFence(path: TreePath): Tree = generateSequence(path) { it.parentPath }
             .map(TreePath::getLeaf)
@@ -122,7 +133,7 @@ internal object ForgeFreshIntBlockPosPlanner {
                 is MethodInvocationTree -> {
                     val m = trees.getElement(path) as? ExecutableElement
                     val select = n.methodSelect as? MemberSelectTree
-                    primitiveTrace(m) == "offset:(III)" && select != null &&
+                    coordinateResult(primitiveTrace(m)) && select != null &&
                         freshReceiver(TreePath(TreePath(path, select), select.expression))
                 }
                 else -> false
@@ -192,8 +203,17 @@ internal object ForgeFreshIntBlockPosPlanner {
                 if (select != null && freshReceiver(TreePath(TreePath(currentPath, select), select.expression))) {
                     val shape = primitiveTrace(trees.getElement(currentPath) as? ExecutableElement)
                     require(shape != null) { "Only exact native getter or integer offset calls are supported on these fresh coordinates" }
-                    require(shape != "offset:(III)" || feedsPrimitive(currentPath)) {
+                    require(!coordinateResult(shape) || feedsPrimitive(currentPath)) {
                         "An integer offset coordinate may only be consumed inside the verified native read/offset chain"
+                    }
+                    if (shape.startsWith("direction:")) {
+                        val values=node.arguments.map { trees.getTypeMirror(TreePath(currentPath,it)) }
+                        require(if(shape.startsWith("direction:offset:"))
+                            values.size==2 && (values[0].toString()==facing ||
+                                values[0].kind==javax.lang.model.type.TypeKind.NULL) && values[1].toString()=="int"
+                        else values.all { it.toString()=="int" }) {
+                            "Directional coordinates require exact EnumFacing (or null) and already-int arguments"
+                        }
                     }
                     trace.add(shape)
                 }
