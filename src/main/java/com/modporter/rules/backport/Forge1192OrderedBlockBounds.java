@@ -21,9 +21,11 @@ public final class Forge1192OrderedBlockBounds {
     private static final String POS="net.minecraft.core.BlockPos";
     private static final List<String> DU=List.of("double","double","double");
     private static final Set<String> FIELDS=Set.of("minX","minY","minZ","maxX","maxY","maxZ");
-    public record Plan(String target, int firstLine, List<Probe> original, List<Probe> legacy) {}
+    public record MathSite(int start, String text) {}
+    public record Plan(String target, int firstLine, List<Probe> original, List<Probe> legacy,
+                       List<MathSite> mathOriginal,List<MathSite> mathLegacy) {}
     private record Site(int stmt, int call, int select, int end, int line, List<FieldAccessExpr> fields,
-                        String prefix, String ctor, List<Integer> newReads) {}
+                        String prefix, String ctor, List<Integer> newReads, List<MathSite> math, List<MathSite> newMath) {}
     private Forge1192OrderedBlockBounds() {}
 
     private static CompilationUnit parse(String src) {
@@ -37,7 +39,7 @@ public final class Forge1192OrderedBlockBounds {
     private static boolean candidate(MethodCallExpr call) {
         if (!call.getNameAsString().equals("containing") || call.getArguments().size()!=3 ||
                 call.getScope().filter(Forge1192OrderedBlockBounds::nativeText).isEmpty()) return false;
-        return call.getArguments().stream().anyMatch(x->x.isFieldAccessExpr()&&FIELDS.contains(x.asFieldAccessExpr().getNameAsString()));
+        return call.getArguments().stream().flatMap(x -> x.findAll(FieldAccessExpr.class).stream()).anyMatch(x->FIELDS.contains(x.getNameAsString()));
     }
     public static void checkDecls(String source,boolean selected) {
         var p=parse(source);
@@ -53,9 +55,9 @@ public final class Forge1192OrderedBlockBounds {
         var sites=new ArrayList<Site>();
         int siteNo=0;
         for (var c:candidates) {
-            require(c.getTypeArguments().isEmpty()&&c.getArguments().stream().allMatch(Expression::isFieldAccessExpr),
-                "Only three direct AABB field reads are reviewed");
-            var f=c.getArguments().stream().map(Expression::asFieldAccessExpr).toList();
+            require(c.getTypeArguments().isEmpty(),"No explicit type arguments for a native AABB corner");
+            var operands=c.getArguments().stream().map(Forge1192OrderedBlockBounds::arithmetic).toList();
+            var f=operands.stream().map(Operand::field).toList();
             var names=f.stream().map(FieldAccessExpr::getNameAsString).toList();
             require(names.equals(List.of("minX","minY","minZ"))||names.equals(List.of("maxX","maxY","maxZ")),
                 "Only an ordered native AABB corner is reviewed");
@@ -83,18 +85,30 @@ public final class Forge1192OrderedBlockBounds {
             require(indent.matches("[ \t]*"),"Ordered bounds requires a standalone statement line");
             String argsText=source.substring(sel,stop);
             var re=new StringJoiner("\\s*,\\s*","\\s*[(]\\s*","\\s*[)]");
-            for(var v:f) re.add(java.util.regex.Pattern.quote(v.toString()));
+            for(var v:c.getArguments()) re.add(java.util.regex.Pattern.quote(v.toString()));
             require(source.substring(start,sel).equals(c.getScope().orElseThrow().toString()+".containing") &&
                 argsText.matches(re.toString()),"Opaque/commented source corner spelling");
             var pre=new StringBuilder(); var temps=new ArrayList<String>(); var newReads=new ArrayList<Integer>();
+            var math=new ArrayList<MathSite>(); var newMath=new ArrayList<MathSite>();
             for(int i=0;i<3;i++){
                 String v="modporterBoundsCoordinate"+siteNo+"_"+i;
                 require(!source.contains(v),"Generated local would overlap an existing source spelling");
-                temps.add(v);pre.append("double ").append(v).append(" = ");newReads.add(pre.length());
-                pre.append(f.get(i)).append(";\n").append(indent);
+                temps.add(v);pre.append("double ").append(v).append(" = ");
+                var arg=c.getArgument(i);
+                int inputStart=start(source,arg), inputEnd=end(source,arg), outputStart=pre.length();
+                String text=source.substring(inputStart,inputEnd);
+                require(text.equals(arg.toString()), "Opaque authored AABB arithmetic");
+                newReads.add(outputStart+start(source,f.get(i))-inputStart);
+                var ceil=operands.get(i).ceil();
+                if(ceil!=null) {
+                    int q=start(source,ceil), r=end(source,ceil);
+                    math.add(new MathSite(q,source.substring(q,r)));
+                    newMath.add(new MathSite(outputStart+q-inputStart,source.substring(q,r)));
+                }
+                pre.append(text).append(";\n").append(indent);
             }
             sites.add(new Site(stmt,start,sel,stop,c.getBegin().orElseThrow().line,f,pre.toString(),
-                "new "+POS+"("+String.join(", ",temps)+")", List.copyOf(newReads)));
+                "new "+POS+"("+String.join(", ",temps)+")", List.copyOf(newReads), List.copyOf(math), List.copyOf(newMath)));
             siteNo++;
         }
         sites.sort(Comparator.comparingInt(Site::stmt)); StringBuilder target=new StringBuilder();
@@ -102,10 +116,13 @@ public final class Forge1192OrderedBlockBounds {
         var old=new ArrayList<Probe>();
         var draftFields=new ArrayList<Integer>();
         var draftCtor=new ArrayList<Integer>();
+        var mathOld=new ArrayList<MathSite>(); var mathNew=new ArrayList<MathSite>();
         for(var s:sites){
             require(cur<=s.stmt && s.stmt<=s.call,"Overlapping ordered bounds statements");
             target.append(source,cur,s.stmt);
             for(int i=0;i<3;i++) draftFields.add(target.length()+s.newReads.get(i));
+            mathOld.addAll(s.math);
+            for(var m:s.newMath) mathNew.add(new MathSite(target.length()+m.start(), m.text()));
             target.append(s.prefix).append(source,s.stmt,s.call);
             draftCtor.add(target.length());target.append(s.ctor);
             cur=s.end;
@@ -118,7 +135,28 @@ public final class Forge1192OrderedBlockBounds {
             for(int j=0;j<3;j++) legacy.add(fieldProbe(file,hash,draftFields.get(i*3+j),sites.get(i).fields.get(j)));
             legacy.add(Probe.constructor(file,hash,draftCtor.get(i),sites.get(i).ctor,POS,DU));
         }
-        return new Plan(after, sites.get(0).line, List.copyOf(old), List.copyOf(legacy));
+        return new Plan(after, sites.get(0).line, List.copyOf(old), List.copyOf(legacy), List.copyOf(mathOld),List.copyOf(mathNew));
+    }
+    private record Operand(FieldAccessExpr field, MethodCallExpr ceil) {}
+    private static Operand arithmetic(Expression expr){
+        if(expr instanceof FieldAccessExpr field) return new Operand(field,null);
+        if(expr instanceof BinaryExpr b && literalOffset(b.getRight())
+                && Set.of(BinaryExpr.Operator.PLUS,BinaryExpr.Operator.MINUS).contains(b.getOperator())) {
+            if(b.getLeft() instanceof FieldAccessExpr field) return new Operand(field,null);
+            if(b.getLeft() instanceof MethodCallExpr c && c.getNameAsString().equals("ceil") &&
+               c.getTypeArguments().isEmpty() && c.getArguments().size()==1 &&
+               c.getScope().map(Node::toString).filter(x->Set.of("Math","java.lang.Math").contains(x)).isPresent() &&
+               c.getArgument(0) instanceof BinaryExpr inner &&
+               Set.of(BinaryExpr.Operator.PLUS,BinaryExpr.Operator.MINUS).contains(inner.getOperator()) &&
+               literalOffset(inner.getRight()) && inner.getLeft() instanceof FieldAccessExpr field) {
+                return new Operand(field,c);
+            }
+        }
+        throw new IllegalArgumentException("Only direct fields, literal offsets and proved java.base ceil are reviewed");
+    }
+    private static boolean literalOffset(Expression x){
+        return x.isIntegerLiteralExpr() && x.toString().matches("[0-9]{1,6}") &&
+            (x.toString().length()==1||x.toString().charAt(0)!='0');
     }
     private static boolean ownedLocal(Node expression, String name) {
         Node current=expression;

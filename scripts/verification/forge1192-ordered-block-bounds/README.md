@@ -9,6 +9,14 @@ reads directly into `new` would permit native class initialization before
 the reads, including before an original null field access. No helper call,
 runtime library, or additional field evaluation is introduced.
 
+A bounded extension also accepts an integer literal plus/minus offset on a
+native corner field and the form `Math.ceil(field +/− literal) +/− literal`.
+The exact arithmetic expression is copied byte for byte; it is not simplified.
+When ceil is present, an independent two-sided javac oracle additionally
+requires the exact invocation to resolve as static `java.lang.Math.ceil(D)D`
+in `java.base`, with the owner type as qualifier. Foreign Math, computed
+operands, numeric casts, and floating literal offsets are not admitted.
+
 Admission requires a single standalone Java declaration in a block, a
 preceding AABB local or direct method parameter, matching native binary
 field owners on both immutable compiler classpaths, the exact legacy
@@ -18,8 +26,8 @@ used as receiver instead of a local, mixed boxes, renamed/reordered axes,
 arbitrary computations, comments in the replaced call, and unresolved
 additional selected uses are not admitted. This does not normalize other
 coordinate APIs or unrelated overloads and does not claim whole authored
-files compile. The genuine Aerbunny lower/upper corner calls motivated the
-shape; the portable fixture contains no author content.
+files compile. The genuine Aerbunny raw lower/upper corners and the integer expansion and
+ceil in AetherBossMob motivated these two shapes; the portable fixture contains no author content.
 
 ## Replay
 
@@ -42,3 +50,9 @@ shape; the portable fixture contains no author content.
    ordinary output for strict independent javac, actual SRG remapping and a
    small publisher Minecraft JVM check of three corner pairs and the original
    first-field null failure. No Forge game process, client, or world is needed.
+
+For the separate arithmetic delta, run
+`verify-ordered-bounds-arithmetic.py JAVA MODPORTER_CP MODERN_TSV LEGACY_TSV FRESH_OUTPUT`.
+It invokes normal Port for simple and explicitly qualified Java Math and
+verifies refusal before output for an authored shadow Math, a dynamic call,
+a floating constant, and a reordered corner.
