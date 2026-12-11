@@ -27,6 +27,10 @@ internal object ForgeTypedStockSqrt {
     private val roots = mapOf("sqrt_float" to Symbol("sqrt", listOf(TypeKind.FLOAT)), "sqrt_double" to Symbol("sqrt", listOf(TypeKind.DOUBLE)))
     private val trigonometric = roots + mapOf("sin" to Symbol("sin", listOf(TypeKind.FLOAT)), "cos" to Symbol("cos", listOf(TypeKind.FLOAT)))
     private val intClamp = mapOf("clamp_int" to Symbol("clamp", List(3) { TypeKind.INT }, TypeKind.INT))
+    private val absoluteAndTrigonometry = trigonometric + mapOf(
+        "abs" to Symbol("abs", listOf(TypeKind.FLOAT)),
+        "abs_int" to Symbol("abs", listOf(TypeKind.INT), TypeKind.INT),
+    )
     private val clamped = roots + mapOf("clamp_float" to Symbol("clamp", List(3) { TypeKind.FLOAT }))
     private val rounded = mapOf(
         "floor_float" to Symbol("floor", listOf(TypeKind.FLOAT), TypeKind.INT),
@@ -65,6 +69,12 @@ internal object ForgeTypedStockSqrt {
         oldSdk: Path, targetSdk: Path, writing: Boolean
     ): List<ForgeTypedRegistryFieldPlanner.Prepared> =
         prepare(planner, sources, oldSdk, targetSdk, writing, intClamp, "int clamp")
+
+    fun prepareAbsoluteAndTrigonometry(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> =
+        prepare(planner, sources, oldSdk, targetSdk, writing, absoluteAndTrigonometry, "absolute value and trigonometry")
 
     fun prepareWithClamp(
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
@@ -191,6 +201,8 @@ internal object ForgeTypedStockSqrt {
                             "Native clamp requires three already exact float arguments; implicit conversion is held"
                         else if (original == "clamp_int") "Native integer clamp requires three already exact int arguments; implicit conversion is held"
                         else if (symbol.randomFirst) "Native random range requires a declared java.util.Random reference and two exact int bounds"
+                        else if (original == "abs" || original == "abs_int")
+                            "Native absolute value requires its exact original float or int argument; implicit conversion is held"
                         else "Native $operation requires an already exact float or double argument; implicit conversion is held")
                     val recvPath = TreePath(TreePath(currentPath, selector), selector.expression)
                     if (!isOwner(trees.getElement(recvPath), oldOwner))
