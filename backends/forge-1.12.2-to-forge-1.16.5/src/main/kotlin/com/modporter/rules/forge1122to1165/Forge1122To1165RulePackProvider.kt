@@ -121,9 +121,9 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
             }
         }
     }
-    override val optInPortStages = setOf("config-owner-bootstrap", "config-on-save", "config-post", "feature-producer", "config-server-command", "tile-tick-forwarding")
+    override val optInPortStages = setOf("config-owner-bootstrap", "config-on-save", "config-post", "feature-producer", "config-server-command", "tile-tick-forwarding", "tile-registry-source")
 
-    override fun acceptsHomogeneousSourceRoot(stageId: String) = stageId == "feature-producer" || stageId == "tile-tick-forwarding"
+    override fun acceptsHomogeneousSourceRoot(stageId: String) = stageId == "feature-producer" || stageId == "tile-tick-forwarding" || stageId == "tile-registry-source"
 
     override fun createOptInPortStage(context: MigrationContext, request: OptInPortStage): List<Pass> {
         require(context.route.id == "forge-1.12.2-to-forge-1.16.5" && context.allowExperimental &&
@@ -137,6 +137,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
             "feature-producer" -> Forge1165FeatureProducerStage(request.input,request.output)
             "config-server-command" -> Forge1165ConfigCommandStage(request.input,request.output)
             "tile-tick-forwarding" -> Forge1122TileTickForwardingStage(request.input,request.output)
+            "tile-registry-source" -> Forge1122TileRegistrySourceStage(request.input,request.output)
             else -> Forge1165ConfigOwnerBootstrapStage(request.input,request.output)
         })
     }
