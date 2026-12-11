@@ -15,6 +15,15 @@ internal object Forge189LegacyRuntimePin {
     const val rangedCoordinate = "$module:1.1.0"
     const val blockReadCoordinate = "$module:1.3.0"
     const val rayCoordinate = "$module:1.4.0"
+    const val nbtCoordinate = "$module:1.5.0"
+    private const val frozenV15 = "9e44e47e41ce75080589947a835d5bb38823751cbd6c5523d4072002f0d9d1a0"
+    private val nbtNative = mapOf(
+        "nativeNbtDualLoad" to "f89c21c04d027102c235789592bcbd1fc2105a3e9ba394f3eede759699b85a10",
+        "nativeNbtGeneratedNestedDualLoad" to "658a2f67e1e414100f946573059330bb0413d02f79286278c6545fdf58fe2d7b",
+        "nativeNbtWrongVersion" to "d0bc4ee49d27ca6e998849ad6558a8ad67577ce06803b4b7fd5f46e125ca36c6",
+        "nativeNbtWrongCapability" to "2cc390a690b784562ea4ea080cc2be04cba063f2c7adbbad1a0629ec04bb92fd",
+        "nativeOldNbtDispatchOrder" to "2bd7ecd51c9f9696a7a5f20cafb5f1b7cda7978d0465bd910707647da2f6f043"
+    )
     private const val rayTraceSha256 = "ff878778ff7195806d95593a3b6124e3356f43447219863e51f1c7577ea0aff0"
     private const val frozenV14 = "eef9de2da647f628f2428193382549dadb7378053a8611cc1b8313ba5ccf0785"
     private const val blockReadTrace = "986684c05f507d395e55200ea76db2f8f331a6ddebe323de5c73f8a1c938c81f"
@@ -46,7 +55,7 @@ internal object Forge189LegacyRuntimePin {
     private val classes = listOf("LegacyRuntimeAbi", "LegacyRuntimeMod", "LegacyWorldDifficulty")
 
     data class Profile(val version: String, val ranged: Boolean, val melee: Boolean = false, val blockRead: Boolean = false,
-                       val ray: Boolean = false) {
+                       val ray: Boolean = false, val nbt: Boolean = false) {
         val artifactName: String get() = "forge1122-legacy-runtime-$version.jar"
     }
     val difficultyOnly = Profile("1.0.0", false)
@@ -58,12 +67,15 @@ internal object Forge189LegacyRuntimePin {
 
     val difficultyRangedMeleeBlockReadAndRay = Profile("1.4.0", true, true, true, true)
 
+    val legacyNbt = Profile("1.5.0",false,nbt=true)
+
     fun profileFor(gav: String): Profile? = when (gav) {
         coordinate -> difficultyOnly
         rangedCoordinate -> difficultyAndRanged
         meleeCoordinate -> difficultyRangedAndMelee
         blockReadCoordinate -> difficultyRangedMeleeAndBlockRead
         rayCoordinate -> difficultyRangedMeleeBlockReadAndRay
+        nbtCoordinate -> legacyNbt
         else -> null
     }
 
@@ -75,6 +87,21 @@ internal object Forge189LegacyRuntimePin {
         }
         require(pin.entry.packagePrefixes == listOf(pkg.replace('/', '.'))) {
             "Forge legacy runtime pin has ambiguous source package ownership"
+        }
+        if (profile.nbt) {
+            require(pin.entry.sha256.equals(frozenV15, ignoreCase = true)) {
+                "Forge legacy NBT runtime artifact is not the audited SHA-256 pin"
+            }
+            JarFile(pin.artifact.toFile()).use { requireCanonicalArchive(it, profile) }
+            val receipt=Properties()
+            Files.newInputStream(pin.receipt).use(receipt::load)
+            require(receipt.getProperty("runtimeSha256")==frozenV15 &&
+                receipt.getProperty("nbtAbi")==ForgeTypedLegacyNbtRuntime.abi &&
+                receipt.getProperty("inheritedLegacyRuntimeV14Sha256")==frozenV14 &&
+                nbtNative.all { (key,digest) -> receipt.getProperty(key)==digest }) {
+                "Pinned NBT runtime lacks the exact native identity, virtual dispatch and refusal receipts"
+            }
+            return pin
         }
         // PortCandidateCatalog.find already verified that the actual JAR hashes to the
         // catalog value. The new profiles additionally bind that value to this audited
@@ -159,12 +186,13 @@ internal object Forge189LegacyRuntimePin {
 
     internal fun requireCanonicalArchive(jar: JarFile, profile: Profile) {
         require(profile == difficultyRangedAndMelee || profile == difficultyRangedMeleeAndBlockRead ||
-            profile == difficultyRangedMeleeBlockReadAndRay)
+            profile == difficultyRangedMeleeBlockReadAndRay || profile == legacyNbt)
         val gav = "$module:${profile.version}"
         val closure = classes + listOf("ai/LegacyRangedAttackMob", "ai/LegacyRangedAttackGoal",
             "LegacyMeleeRuntimeAbi", "ai/LegacyMeleeAttackGoal", "ai/LegacyMeleeSwing", "ai/LegacyMeleeSwing\$1") +
-            (if (profile.blockRead) listOf("LegacyWorldBlockState", "LegacyWorldBlockState\$1") else emptyList()) +
-            (if (profile.ray) listOf("LegacyWorldRayTrace", "LegacyWorldRayTrace\$1") else emptyList())
+            (if (profile.blockRead || profile.nbt) listOf("LegacyWorldBlockState", "LegacyWorldBlockState\$1") else emptyList()) +
+            (if (profile.ray || profile.nbt) listOf("LegacyWorldRayTrace", "LegacyWorldRayTrace\$1") else emptyList()) +
+            (if (profile.nbt) listOf("LegacyNbtPredicate") else emptyList())
         val classEntries = closure.map { "$pkg$it.class" }
         val expected = (classEntries + "META-INF/MANIFEST.MF").toSet()
         val observed = jar.entries().asSequence().map { it.name }.toList()

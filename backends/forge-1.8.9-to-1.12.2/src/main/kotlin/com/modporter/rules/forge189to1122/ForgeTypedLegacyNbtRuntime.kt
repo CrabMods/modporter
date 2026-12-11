@@ -1,0 +1,226 @@
+package com.modporter.rules.forge189to1122
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.dependencies.PinnedPortCandidate
+import com.sun.source.tree.*
+import com.sun.source.util.TreePath
+import com.sun.source.util.TreePathScanner
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption.READ
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.jar.JarFile
+import javax.lang.model.element.*
+import javax.lang.model.type.DeclaredType
+
+/** Use the old virtual NBT policy only behind an exact versioned shared runtime. */
+internal object ForgeTypedLegacyNbtRuntime {
+    const val profile = "forge1122-typed-shared-legacy-nbt-v1"
+    const val abi = "forge1122-legacy-nbt-predicate/1"
+    private const val oldPin="0f96b578156f7508806de0cc8c26ddd2b3dbd41d28d913ad5531177626629192"
+    private const val targetPin="99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
+    private const val stock="net.minecraft.nbt.NBTUtil"
+    private const val runtime="com.modporter.runtime.forge1122.legacy.LegacyNbtPredicate"
+    private const val base="net.minecraft.nbt.NBTBase"
+    internal data class Edit(val offset: Int,val change: Change)
+    internal data class Planned(val edits: Map<Path,List<Edit>>,val inputs: Inputs,val artifact: PinnedPortCandidate)
+
+    fun requirePhysicalTopology(project: Path): List<Path> {
+        val root=project.toAbsolutePath().normalize()
+        require(root==root.toRealPath() && Files.isDirectory(root.resolve("java"),NOFOLLOW_LINKS)) {
+            "Expected a physical flat author java source root"
+        }
+        val all=Files.walk(root).use { it.limit(513).toList() }
+        require(all.size<=512 && all.none(Files::isSymbolicLink)) { "Unbounded or symlinked authorship topology" }
+        val files=all.filter { Files.isRegularFile(it,NOFOLLOW_LINKS) }
+        val author=files.filter { it.fileName.toString().endsWith(".java") }
+        val disallowed=setOf(".kt",".kts",".scala",".groovy",".sbt",".clj",".class",".jar",".gradle")
+        require(author.size in 1..32 && author.all { it.startsWith(root.resolve("java")) } &&
+            files.none { p -> disallowed.any { p.fileName.toString().endsWith(it,ignoreCase=true) } } &&
+            all.none { Files.isDirectory(it,NOFOLLOW_LINKS) && it.fileName.toString() in setOf(".git",".gradle","build","target") }) {
+            "Unproven authored build topology, extra Java root or foreign JVM input"
+        }
+        require(author.all { Files.size(it)<=1_048_576L } && author.sumOf(Files::size)<=2_097_152L) { "Authored NBT source cohort exceeds bounded proof" }
+        return author.sorted()
+    }
+
+    class Inputs(private val manifest: Path) {
+        private val rows=readSelector()
+        val old=Path.of(rows[1])
+        val target=Path.of(rows[2])
+        private fun readSelector(): List<String> {
+            physical(manifest)
+            val bytes=Files.newInputStream(manifest,READ,NOFOLLOW_LINKS).use { it.readNBytes(16385) }
+            require(bytes.size<=16384) { "Too large legacy NBT route manifest" }
+            val rows=bytes.toString(Charsets.UTF_8).removeSuffix("\n").split('\n')
+            require(rows.size==3 && rows[0]==profile) { "Expected legacy NBT selector and two exact absolute compiler paths" }
+            return rows
+        }
+        fun verify() {
+            require(readSelector()==rows) { "Legacy NBT route selection changed" }
+            for((path,hash) in listOf(old to oldPin,target to targetPin)) {
+                physical(path)
+                val d=MessageDigest.getInstance("SHA-256")
+                Files.newInputStream(path,READ,NOFOLLOW_LINKS).use {
+                    val buf=ByteArray(65536)
+                    while(true){val n=it.read(buf);if(n<0)break;d.update(buf,0,n)}
+                }
+                require(HexFormat.of().formatHex(d.digest())==hash) { "Legacy NBT compiler SDK pin mismatch" }
+                JarFile(path.toFile(),false).use { require(it.manifest?.mainAttributes?.getValue("Class-Path")==null &&
+                    it.manifest?.mainAttributes?.getValue("Multi-Release")==null &&
+                    it.getJarEntry("net/minecraft/nbt/NBTUtil.class")!=null) { "Unqualified legacy NBT compiler authority" } }
+            }
+        }
+        private fun physical(path: Path) {
+            require(path.isAbsolute && path==path.normalize() && path==path.toRealPath() &&
+                Files.isRegularFile(path,NOFOLLOW_LINKS)) { "Legacy NBT compiler input is not a physical regular file" }
+        }
+    }
+
+    fun requireCopiedRuntime(file: Path, artifact: PinnedPortCandidate) {
+        require(Files.isRegularFile(file,NOFOLLOW_LINKS)) { "Shared NBT runtime copy is not a physical file" }
+        val digest=MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(file,READ,NOFOLLOW_LINKS).use {
+            val data=ByteArray(65536)
+            while(true) {
+                val n=it.read(data)
+                if(n<0)break
+                digest.update(data,0,n)
+            }
+        }
+        require(HexFormat.of().formatHex(digest.digest())==artifact.entry.sha256) { "Staged shared NBT runtime digest changed" }
+    }
+
+    private val planner=ForgeTypedRegistryFieldPlanner(TypedRegistryFieldSchema(stock,"",emptyList()))
+    fun plan(sources: Map<Path,String>, inputPath: Path, artifact: PinnedPortCandidate): Planned {
+        val inputs=Inputs(inputPath.toAbsolutePath().normalize())
+        inputs.verify()
+        val edits=planner.analyze(sources,listOf(inputs.old),"old") { graph ->
+            graph.associate { scope -> scope.file to oldEdits(scope,sources.getValue(scope.file)) }
+        }.filterValues { it.isNotEmpty() }
+        return Planned(edits,inputs,artifact)
+    }
+
+    private fun oldEdits(scope: ForgeTypedRegistryFieldPlanner.Scope,text: String): List<Edit> = with(scope) {
+        require("\\u" !in text) { "Unicode escape outside exact legacy NBT source scope" }
+        val edits=mutableListOf<Edit>()
+        fun bound(p: TreePath,q: String): Boolean {
+            val e=trees.getElement(p)
+            return e is TypeElement && e.qualifiedName.contentEquals(q) && trees.getPath(e)==null
+        }
+        fun pos(node: Tree)=trees.sourcePositions.getStartPosition(unit,node).toInt()
+        fun end(node: Tree)=trees.sourcePositions.getEndPosition(unit,node).toInt()
+        fun line(node: Tree)=unit.lineMap.getLineNumber(pos(node).toLong()).toInt()
+        fun reject(node: Tree,msg: String): Nothing=throw ForgeTypedRegistryFieldPlanner.HeldField(file,line(node),msg)
+        fun isLegacy(p: TreePath): Boolean {
+            val e=trees.getElement(p) as? ExecutableElement ?: return false
+            val owner=e.enclosingElement as? TypeElement ?: return false
+            return owner.qualifiedName.contentEquals(stock) && trees.getPath(owner)==null &&
+                e.simpleName.contentEquals("func_181123_a") && e.modifiers==setOf(Modifier.PUBLIC,Modifier.STATIC) &&
+                e.typeParameters.isEmpty() && !e.isVarArgs && e.returnType.toString()=="boolean" &&
+                e.parameters.map { it.asType().toString() }==listOf(base,base,"boolean")
+        }
+        object : TreePathScanner<Unit,Unit>() {
+            override fun visitImport(t: ImportTree,u: Unit?) {
+                if(t.isStatic && t.qualifiedIdentifier.toString() in setOf("$stock.*","$stock.func_181123_a"))
+                    reject(t,"Native NBT static import outside the explicitly qualified runtime call")
+                super.visitImport(t,u)
+            }
+            override fun visitMemberReference(t: MemberReferenceTree,u: Unit?) {
+                if(isLegacy(currentPath)) reject(t,"Open NBT comparator reference cannot be rebound to a versioned call")
+                super.visitMemberReference(t,u)
+            }
+            override fun visitMethodInvocation(t: MethodInvocationTree,u: Unit?) {
+                val p=currentPath
+                val sp=TreePath(p,t.methodSelect)
+                if(isLegacy(sp)) {
+                    val name=t.methodSelect as? MemberSelectTree ?: reject(t,"Missing explicit stock NBT qualifier")
+                    if(!bound(TreePath(sp,name.expression),stock) || t.typeArguments.isNotEmpty() || t.arguments.size!=3)
+                        reject(t,"Missing explicit stock NBT qualifier or exact legacy parameter list")
+                    val a=pos(name)
+                    val b=end(name)
+                    if(a<0 || b !in (a+1)..text.length || text.substring(a,b) !in setOf("NBTUtil.func_181123_a","$stock.func_181123_a"))
+                        reject(t,"No canonical original NBT selector before arguments")
+                    val arg=pos(t.arguments.first())
+                    if(arg !in (b+1)..text.length || !Regex("[ \\t]*\\([ \\t\\r\\n]*").matches(text.substring(b,arg)))
+                        reject(t,"No canonical original argument opening")
+                    val open=text.indexOf('(',b)
+                    val prior=text.substring(a,open+1)
+                    val replacement="$runtime.matches(\"$abi\", "
+                    edits+=Edit(a,Change(file,line(t),"Preserve old NBT matching and virtual list dispatch through the pinned shared runtime",
+                        prior,replacement,Confidence.HIGH,profile))
+                }
+                super.visitMethodInvocation(t,u)
+            }
+        }.scan(unit,null)
+        return edits
+    }
+
+    fun verifyStaged(plan: Planned, staged: Map<Path,String>) {
+        plan.inputs.verify()
+        plan.artifact.verify()
+        val expected=plan.edits.values.sumOf(List<Edit>::size)
+        var calls=0
+        var bootstrap=0
+        planner.analyze(staged,listOf(plan.inputs.target,plan.artifact.artifact),"target") { graph ->
+            graph.forEach { scope ->
+                object : TreePathScanner<Unit,Unit>() {
+                    override fun visitMethodInvocation(t: MethodInvocationTree,u: Unit?) {
+                        val e=scope.trees.getElement(currentPath) as? ExecutableElement
+                        val type=e?.enclosingElement as? TypeElement
+                        if(type?.qualifiedName?.contentEquals(runtime)==true && e.simpleName.contentEquals("matches")) {
+                            require(scope.trees.getPath(type)==null && e.modifiers==setOf(Modifier.PUBLIC,Modifier.STATIC) &&
+                                e.parameters.map { it.asType().toString() }==listOf("java.lang.String",base,base,"boolean") &&
+                                e.returnType.toString()=="boolean" &&
+                                (t.arguments.firstOrNull() as? LiteralTree)?.value==abi) {
+                                "Staged NBT runtime call is not the audited version capability and descriptor"
+                            }
+                            calls++
+                        } else if(type?.qualifiedName?.contentEquals(runtime)==true && e.simpleName.contentEquals("requirePredicate")) {
+                            require(scope.trees.getPath(type)==null && e.modifiers==setOf(Modifier.PUBLIC,Modifier.STATIC) &&
+                                e.parameters.map { it.asType().toString() }==listOf("java.lang.String") &&
+                                e.returnType.toString()=="java.lang.Object" &&
+                                (t.arguments.singleOrNull() as? LiteralTree)?.value==abi) {
+                                "Staged NBT bootstrap does not assert the exact audited capability"
+                            }
+                            val ancestors=generateSequence(currentPath.parentPath) { it.parentPath }
+                            val callbackPath=ancestors.firstOrNull { it.leaf is MethodTree }
+                                ?: error("Missing native legacy NBT event wrapper")
+                            val callback=scope.trees.getElement(callbackPath) as? ExecutableElement
+                                ?: error("Missing typed native legacy NBT event method")
+                            val host=callback.enclosingElement as? TypeElement
+                                ?: error("Missing typed native legacy NBT host shape")
+                            fun annotation(el: Element,name: String): AnnotationMirror? =
+                                el.annotationMirrors.singleOrNull { mirror ->
+                                    val symbol=mirror.annotationType.asElement() as? TypeElement
+                                    symbol?.qualifiedName?.contentEquals(name)==true &&
+                                        scope.trees.getPath(symbol)==null
+                                }
+                            val nativeMod=annotation(host,"net.minecraftforge.fml.common.Mod")
+                            val event=annotation(callback,"net.minecraftforge.fml.common.Mod.EventHandler")
+                            val eventType=(callback.parameters.singleOrNull()?.asType() as? DeclaredType)?.asElement()
+                            val method=callbackPath.leaf as MethodTree
+                            val first=method.body?.statements?.firstOrNull() as? TryTree
+                            val matchedDependency=nativeMod?.elementValues?.entries?.singleOrNull {
+                                it.key.simpleName.contentEquals("dependencies")
+                            }?.value?.value as? String
+                            require(event!=null && eventType is TypeElement &&
+                                eventType.qualifiedName.contentEquals("net.minecraftforge.fml.common.event.FMLPreInitializationEvent") &&
+                                scope.trees.getPath(eventType)==null && first!=null &&
+                                generateSequence(currentPath.parentPath) { it.parentPath }.any { it.leaf===first } &&
+                                matchedDependency?.split(';')?.count { it=="required-after:modporter_legacy_runtime_1122@[1.5.0]" }==1
+                            ) { "Legacy NBT bootstrap did not bind the exact native preInit event and pinned dependency" }
+                            bootstrap++
+                        }
+                        super.visitMethodInvocation(t,u)
+                    }
+                }.scan(scope.unit,null)
+            }
+        }
+        require(bootstrap==1) { "Expected a single exact native NBT capability bootstrap" }
+        require(calls==expected) { "Runtime source contains missing or unexpected NBT capability calls" }
+    }
+}

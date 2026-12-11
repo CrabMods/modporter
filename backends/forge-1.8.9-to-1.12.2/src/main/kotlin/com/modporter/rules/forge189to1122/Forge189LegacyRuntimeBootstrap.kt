@@ -81,7 +81,12 @@ internal object Forge189LegacyRuntimeBootstrap {
             "com.modporter.runtime.forge1122.legacy.LegacyWorldRayTrace.requireRay(\"${ForgeLegacyWorldRayClosurePass.abi}\"); " +
             "} catch (java.lang.LinkageError modporterRayLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy ray capability failed\", modporterRayLinkage); }"
-        val check = Edit(bodyStart + 1, "", "$newline$braceIndent\t$worldCheck$rangedCheck$meleeCheck$blockCheck$rayCheck$newline$braceIndent")
+        val nbtCheck = "$newline$braceIndent\ttry { " +
+            "com.modporter.runtime.forge1122.legacy.LegacyNbtPredicate.requirePredicate(\"${ForgeTypedLegacyNbtRuntime.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterNbtLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy NBT predicate capability failed\", modporterNbtLinkage); }"
+        val checks = if (profile.nbt) nbtCheck else "$worldCheck$rangedCheck$meleeCheck$blockCheck$rayCheck"
+        val check = Edit(bodyStart + 1, "", "$newline$braceIndent\t$checks$newline$braceIndent")
         return listOf(loader, check)
     }
 
