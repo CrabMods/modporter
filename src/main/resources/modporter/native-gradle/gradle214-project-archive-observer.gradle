@@ -8,6 +8,7 @@ final def events = new File(System.getenv('MODPORTER_NATIVE214_EVENTS')).canonic
 final def expectedRoot = new File(System.getenv('MODPORTER_NATIVE214_ROOT')).canonicalFile
 final def plan = new File(System.getenv('MODPORTER_NATIVE214_PLAN')).canonicalFile
 final def nonce = System.getenv('MODPORTER_NATIVE214_NONCE')
+def compilerFacts = System.getenv('MODPORTER_NATIVE214_COMPILER_FACTS') == 'yes'
 if (nonce == null || !(nonce ==~ /[0-9a-f]{32}/) || !events.isDirectory() || !gradle.startParameter.offline ||
     gradle.gradleVersion != '2.14' || System.getProperty('java.specification.version') != '1.8')
     throw new GradleException('Verified Gradle 2.14 / JDK 8 observation was not prepared')
@@ -66,7 +67,20 @@ def compilerFiles = { task, expected ->
         }
     }
     def files = task.classpath.files.collect { f -> [components[f.canonicalPath] ?: '-', f.canonicalPath] }
-    [ss.name, files]
+    def facts = []
+    if (compilerFacts) {
+        if (task.options.fork || task.options.bootClasspath != null ||
+            task.options.extensionDirs != null || task.options.compilerArgs != ['-proc:none'] ||
+            task.options.encoding != 'UTF-8')
+            throw new GradleException('Unproved compiler executable / implicit environment / processor options')
+        def sources = task.source.files.collect { f ->
+            if (f.path != f.canonicalPath) throw new GradleException('Nonphysical observed source')
+            f.canonicalPath
+        }.sort()
+        facts = ['compiler-facts',sources.size()] + sources +
+            [task.sourceCompatibility,task.targetCompatibility,task.options.encoding] + task.options.compilerArgs
+    }
+    [ss.name, files, facts]
 }
 gradle.taskGraph.beforeTask { task ->
     def p = producers[task.path]
@@ -74,7 +88,7 @@ gradle.taskGraph.beforeTask { task ->
     if (p != null) send(['producer-before',task.project.path,task.path,archiveFile(task,p)])
     if (c != null) {
         def co = compilerFiles(task,c)
-        send(['consumer-before',task.project.path,task.path,co[0],co[1].size()] + co[1].flatten())
+        send(['consumer-before',task.project.path,task.path,co[0],co[1].size()] + co[1].flatten() + co[2])
     }
 }
 gradle.taskGraph.afterTask { task, state ->
@@ -87,7 +101,7 @@ gradle.taskGraph.afterTask { task, state ->
         if (p != null) send(['producer-after',task.project.path,task.path,archiveFile(task,p),status])
         if (c != null) {
             def co = compilerFiles(task,c)
-            send(['consumer-after',task.project.path,task.path,co[0],status,co[1].size()] + co[1].flatten())
+            send(['consumer-after',task.project.path,task.path,co[0],status,co[1].size()] + co[1].flatten() + co[2])
         }
     }
 }
