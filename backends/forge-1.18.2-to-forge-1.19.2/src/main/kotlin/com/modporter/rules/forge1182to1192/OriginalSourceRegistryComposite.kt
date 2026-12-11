@@ -6,6 +6,7 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.ReportNote
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -13,10 +14,13 @@ import java.nio.file.Path
 /** Compose read-only historic proof plans against one untouched source state before substitution. */
 internal class OriginalSourceRegistryComposite(
     private val dictionary: (String) -> Pass?,
+    private val chat: ((Path, String) -> TypedChatSourceProfile.Plan)? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
     override val order = 0
+    private val chatRule = "forge-chat-typed-list-insertion"
+    override val registeredRuleIds: Set<String> = if (chat == null) emptySet() else setOf(chatRule)
     override fun finishProject(projectDir: Path) {}
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
@@ -36,6 +40,16 @@ internal class OriginalSourceRegistryComposite(
         if (a.errors.isNotEmpty()) return fail("Legacy dictionary source proof failed: ${a.errors.joinToString()}")
         val b = runCatching { registrate(root, exactGraph) }.getOrElse {
             return fail("Original Registrate source proof failed: ${it.message}")
+        }
+        val c = runCatching { chat?.invoke(root, exactGraph) }.getOrElse {
+            return fail("Original chat source proof failed: ${it.message}")
+        }
+        if (c != null && c.holds().isNotEmpty()) {
+            // A proved but unsupported chat match aborts the explicit transaction.
+            // Do not allow later lexical fallback to write the same refused source.
+            return PassResult(name, emptyList(), refusals = c.holds().map { held ->
+                RuleRefusal(chatRule, root.resolve(held.file()), held.line(), held.reason())
+            })
         }
         val changesByFile = sortedMapOf<Path, MutableList<Segment>>()
         val snapshot = sortedMapOf<Path, String>()
@@ -75,6 +89,18 @@ internal class OriginalSourceRegistryComposite(
                     e.start().toInt(), e.end().toInt(), e.before(), e.after(), "forge-registrate-class-key"
                 )
             }
+            if (c != null) for (e in c.edits()) {
+                val rel = Path.of(e.file())
+                require(!rel.isAbsolute && rel.normalize() == rel && rel.nameCount > 0 &&
+                    rel.none { it.toString() == ".." || it.toString() == "." })
+                val f = root.resolve(rel)
+                val text = bound(f)
+                require(e.sha() == TypedDictionaryProof.textSha(text) && e.start() >= 0 &&
+                    e.end() > e.start() && e.end() <= text.length && text.substring(e.start(), e.end()) == e.before())
+                changesByFile.getOrPut(f) { mutableListOf() } += Segment(
+                    e.start(), e.end(), e.before(), e.after(), chatRule
+                )
+            }
             val modifications = changesByFile.map { (p, pieces) ->
                 val pre = snapshot.getValue(p)
                 val post = StringBuilder(pre)
@@ -92,8 +118,14 @@ internal class OriginalSourceRegistryComposite(
             }
             val notes = a.notes + ReportNote("Original registry proof",
                 "Verified ${a.changes.size} dictionary spans and ${b.edits().size} Registrate spans across ${modifications.size} files.")
+            val allNotes = if (c == null) notes else notes + ReportNote("Original chat proof",
+                "Verified ${c.edits().size} native Component-list insertion spans against the same historical Java graph.")
+            val holds = a.skipped + b.unsupported()
+            val chatAccepted = c?.edits().orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
+            fun actualChatMatches(retained: Set<Path>) = chatAccepted.filterKeys { it in retained }
+                .values.flatMap { List(it) { chatRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = a.skipped + b.unsupported(), notes = notes)
+                PassResult(name, modifications, skipped = holds, notes = allNotes, acceptedMatches = actualChatMatches(chatAccepted.keys))
             } else {
                 require(exactGraph == OriginalRegistrySourceFingerprint.capture(root)) {
                     "The complete original Java graph changed before source commit"
@@ -103,7 +135,7 @@ internal class OriginalSourceRegistryComposite(
                 }, exactGraph)
                 val retained = result.installed().toSet()
                 PassResult(name, modifications.filter { root.relativize(it.file) in retained },
-                    errors = result.failures(), skipped = a.skipped + b.unsupported(), notes = notes)
+                    errors = result.failures(), skipped = holds, notes = allNotes, acceptedMatches = actualChatMatches(retained))
             }
         } catch (wrong: Exception) {
             fail("Cannot compose original Java compatibility plans: ${wrong.message}")

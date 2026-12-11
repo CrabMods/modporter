@@ -98,19 +98,32 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             if (dictionaryEnabled) ForgeDirectBiomeDictionary(immutableOriginalGraph = graph) else null
         }
         val registrate = System.getProperty("modporter.forge1182.registrateClassKeyEvidence")
-            ?: return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
-        // Explicit caller evidence only: old-manifest SHA, old manifest, target named SDK, target Registrate.
-        // Apply requires a secure descriptor-relative filesystem provider; dry-run does not write.
-        // No project files or automatic defaults can enable this typed pass.
-        val fields = registrate.split('\t')
-        if (fields.size != 4 || !fields[0].matches(Regex("[0-9a-f]{64}"))) {
-            return listOf(OriginalSourceRegistryComposite(dictionary) { _, _ ->
-                error("Invalid explicit Registrate source evidence")
-            })
+        val chat = System.getProperty("modporter.forge1182.chatListInsertEvidence")
+        if (registrate == null && chat == null)
+            return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
+        // Explicit operator uses old-manifest SHA, physical old-manifest path and exact target named SDK.
+        // Only this opt-in consumes chat proof; no inferred project setting or arbitrary directory scan.
+        val chatProof: ((Path, String) -> TypedChatSourceProfile.Plan)? = chat?.let { evidence ->
+            { oldRoot, graph ->
+                require(context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+                val f = evidence.split('\t')
+                require(f.size == 3 && f[0].matches(Regex("[0-9a-f]{64}"))) {
+                    "Invalid explicit typed chat source evidence"
+                }
+                TypedChatSourceProfile(Path.of(f[1]), f[0], Path.of(f[2])).inspect(oldRoot, graph)
+            }
         }
-        return listOf(OriginalSourceRegistryComposite(dictionary) { oldRoot, graph ->
-            TypedRegistrateClassKeyProof.inspect(oldRoot, Path.of(fields[1]), fields[0],
-                Path.of(fields[2]), Path.of(fields[3]), graph)
+        return listOf(OriginalSourceRegistryComposite(dictionary, chatProof) { oldRoot, graph ->
+            if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
+            else {
+                // Old-manifest SHA/path, target named SDK, target Registrate.
+                val fields = registrate.split('\t')
+                require(fields.size == 4 && fields[0].matches(Regex("[0-9a-f]{64}"))) {
+                    "Invalid explicit Registrate source evidence"
+                }
+                TypedRegistrateClassKeyProof.inspect(oldRoot, Path.of(fields[1]), fields[0],
+                    Path.of(fields[2]), Path.of(fields[3]), graph)
+            }
         })
     }
 }
