@@ -31,6 +31,20 @@ function Get-Artifact([string]$PathValue) {
     return [ordered]@{ path = $resolved; sha256 = Get-Sha256 $resolved; bytes = (Get-Item -LiteralPath $resolved).Length }
 }
 
+function Invoke-RecycleOwnedRuntime([string]$Lane, [string]$Scope, [string]$RecycleHelper) {
+    $target = Join-Path $Scope $Lane
+    if (-not (Test-Path -LiteralPath $target)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($RecycleHelper)) {
+        throw "Owned $Lane runtime exists ($target); pass -RecycleHelper with the reviewed recycle-only helper"
+    }
+    $audit = & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $Scope -LiteralPath $target -AuditOnly
+    if ($LASTEXITCODE -ne 0) { throw "Recycle audit refused the owned $Lane runtime: $audit" }
+    $audited = ($audit | Select-Object -Last 1) | ConvertFrom-Json
+    $result = & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $Scope -LiteralPath $target -ExpectedTreeSha256 $audited.TreeSha256
+    if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $target)) { throw "Recycling the owned $Lane runtime failed: $result" }
+    return (($result | Select-Object -Last 1) | ConvertFrom-Json)
+}
+
 function Add-PrivateCacheBindings([Collections.IDictionary]$Files) {
     if (!$env:MODPORTER_PRIVATE_FRAMEWORK_ROOT) { return }
     $root = (Resolve-Path -LiteralPath $env:MODPORTER_PRIVATE_FRAMEWORK_ROOT).Path

@@ -29,7 +29,8 @@ param(
     [string]$RuntimeGroup = '',
 
     [switch]$Offline,
-    [switch]$Fresh
+    [switch]$Fresh,
+    [string]$RecycleHelper = ''
 )
 
 Set-StrictMode -Version Latest
@@ -372,15 +373,26 @@ try {
     if (!$Fresh) {
         try {
             $config = @{}
-            foreach ($line in [IO.File]::ReadAllLines($configPath)) {
-                if ($line -match '^\s*([^#!][^=]*?)=(.*)$') { $config[$Matches[1].Trim()] = $Matches[2].Trim() }
+            $configSha256 = Get-Sha256 $configPath
+            foreach ($rawLine in [IO.File]::ReadAllLines($configPath)) {
+                $line = $rawLine.Trim()
+                if (!$line -or $line.StartsWith('#') -or $line.StartsWith('!')) { continue }
+                if ($line -cnotmatch '^([A-Za-z][A-Za-z0-9]*)\s*=([^\\]*)$' -or $config.ContainsKey($Matches[1])) {
+                    throw 'Receipt reuse requires an unambiguous portable validation config'
+                }
+                $config[$Matches[1]] = $Matches[2].Trim()
             }
             function Get-ValidationInputPath([string]$Value) {
-                if ([IO.Path]::IsPathRooted($Value)) { return $Value }
-                return Join-Path (Split-Path -Parent $configPath) $Value
+                $path = if ([IO.Path]::IsPathRooted($Value)) { $Value } else { Join-Path (Split-Path -Parent $configPath) $Value }
+                $path = [IO.Path]::GetFullPath($path)
+                if ([IO.Path]::GetRelativePath((Join-Path $projectRoot 'build/validation-runtime'), $path) -notmatch '^(?:\.\.(?:[\\/]|$)|[A-Za-z]:[\\/]|[\\/])') {
+                    throw 'A validation input is inside a generated runtime'
+                }
+                return $path
             }
             $archive = Get-ArtifactOrNull (Get-ValidationInputPath $config.targetJarPath)
-            if (!$archive -or $archive.sha256 -cne $config.targetJarSha256) { throw 'Runtime target artifact differs' }
+            if (!$archive -or [IO.Path]::GetExtension($archive.path) -ne '.jar' -or
+                $archive.sha256 -cne $config.targetJarSha256) { throw 'Runtime target artifact differs' }
             $pythonExe = (Get-Command $(if ($IsWindows) { 'python' } else { 'python3' }) -CommandType Application | Select-Object -First 1).Source
             $inventory = Join-Path $evidenceDirectory 'runtime-classpaths.json'
             $properties = @("--project-prop", "validationTargetConfig=$($configPath.Replace('\', '/'))",
@@ -397,10 +409,11 @@ try {
             $java = $classpath.runs[$launcher].java
             $verifier = Join-Path $PSScriptRoot '../../../../scripts/verify_neo2612_acceptance.py'
             $files = [ordered]@{
-                candidate = $archive.path; targetConfig = $configPath; java = $java
+                candidate = $archive.path; java = $java
                 javaModules = Join-Path (Split-Path -Parent (Split-Path -Parent $java)) 'lib/modules'
                 expectedContent = $baselineDocument.expectedContentManifest.path
                 verifier = $verifier; runtimePolicy = Join-Path $projectRoot 'config/known-log-conditions.json'
+                cacheCode = Join-Path $PSScriptRoot '../../../../scripts/strict_case_cache.py'
             }
             foreach ($item in @(@('acceptedGameTestLog', $AcceptedGameTestLog), @('acceptedClientLog', $AcceptedClientLog), @('portCatalog', $PortCatalog))) {
                 if ($item[1]) { $files[$item[0]] = $item[1] }
@@ -417,17 +430,30 @@ try {
                 $trees.pristineWorld = $world
             }
             if ($Lane -eq 'gametest' -and $config['gameTestDatapackRoot']) {
-                $trees.gameTestDatapack = Get-ValidationInputPath $config.gameTestDatapackRoot
+                $trees.gameTestDatapack = Join-Path (Get-ValidationInputPath $config.gameTestDatapackRoot) 'data'
             }
             $pins = [ordered]@{}
-            foreach ($dependency in [string]$config['runtimeDependencies'] -split ';') {
-                if ($dependency -cmatch '^file:(.+)#sha256=([a-f0-9]{64})$') { $pins[$Matches[2]] = $Matches[1] }
+            $dependencyOrder = @(foreach ($dependency in [string]$config['runtimeDependencies'] -split ';') {
+                $dependency = $dependency.Trim()
+                if (!$dependency) { continue }
+                if ($dependency -cmatch '^file:(.+)#sha256=([a-f0-9]{64})$') {
+                    $depHash = $Matches[2]
+                    $depPath = Get-ValidationInputPath $Matches[1]
+                    if ((Get-Sha256 $depPath) -cne $depHash) { throw 'Runtime dependency JAR differs from its pin' }
+                    $pins[$depHash] = $depPath
+                    "file:#sha256=$depHash"
+                } else { $dependency }
+            })
+            foreach ($property in @('targetJarPath', 'expectedContentManifestPath', 'pristineWorldPath', 'gameTestDatapackRoot', 'runtimeDependencies')) {
+                $config.Remove($property)
             }
             $scope = Join-Path $evidenceDirectory 'strict-cache-scope.json'
             Write-JsonImmutable $scope ([ordered]@{
                 case = $baselineDocument.targetModId; mode = 'native'; target = 'neoforge@26.1.2'; sourceModule = $SourceModule
                 files = $files; trees = $trees; runtimeClasspaths = $inventory; runtimeDependencies = $pins
+                configGuard = @{ path = $configPath; sha256 = $configSha256 }
                 profile = [ordered]@{
+                    settings = $config; dependencyOrder = $dependencyOrder
                     gate = $Lane; offline = [bool]$Offline; mode = $gameTestMode; namespace = $gameTestNamespace
                     os = [Runtime.InteropServices.RuntimeInformation]::OSDescription
                     host = [Net.Dns]::GetHostName(); javaOptions = [string]$env:JAVA_TOOL_OPTIONS
@@ -446,7 +472,7 @@ try {
             $run = Get-Content -Raw -LiteralPath $previous.run.path | ConvertFrom-Json
             Write-JsonImmutable (Join-Path $evidenceDirectory 'reused-native-lane.json') @{ reused = $true; receipt = $hit; run = $previous.run }
             [pscustomobject]@{
-                runId = $run.runId; lane = $Lane; reused = $true
+                runId = $run.runId; lane = $Lane; reused = $true; recycledRuntime = $null
                 evidenceDirectory = Split-Path -Parent $previous.run.path; runReceipt = $previous.run.path
                 harnessReceipt = $run.artifacts.harnessReceipt.path; stagingReceipt = $run.artifacts.stagingReceipt.path
                 originalSourceBaselineReceipt = $run.artifacts.originalSourceBaselineReceipt.path
@@ -459,6 +485,7 @@ try {
         }
     }
 
+$recycledRuntime = Invoke-RecycleOwnedRuntime $Lane $runtimeRoot $RecycleHelper
 $oldLane = $env:EXACT_JAR_VALIDATION_LANE
 $oldRuntimeGroup = $env:EXACT_JAR_VALIDATION_RUNTIME_GROUP
 $oldTargetConfig = $env:EXACT_JAR_VALIDATION_TARGET_CONFIG
@@ -675,6 +702,8 @@ if ($nativeCache) {
 [pscustomobject]@{
     runId = $runId
     lane = $Lane
+    reused = $false
+    recycledRuntime = $recycledRuntime
     evidenceDirectory = $evidenceDirectory
     harnessReceipt = $harnessReceipt
     stagingReceipt = $stagingReceipt

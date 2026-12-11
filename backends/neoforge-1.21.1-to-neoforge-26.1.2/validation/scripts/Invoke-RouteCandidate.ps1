@@ -208,22 +208,6 @@ function Get-GradleCommand([string]$Root, [string[]]$Arguments, [switch]$UseBuil
 
 . (Join-Path $PSScriptRoot 'RouteCandidateSupport.ps1')
 
-function Invoke-RecycleOwnedRuntime([string]$Lane) {
-    $scope = Join-Path $validationRoot 'build\validation-runtime'
-    if ($RuntimeGroup) { $scope = Join-Path $scope "groups\$RuntimeGroup" }
-    $target = Join-Path $scope $Lane
-    if (-not (Test-Path -LiteralPath $target)) { return $null }
-    if ([string]::IsNullOrWhiteSpace($RecycleHelper)) {
-        throw "Owned $Lane runtime exists ($target); pass -RecycleHelper with the reviewed recycle-only helper"
-    }
-    $audit = & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $scope -LiteralPath $target -AuditOnly
-    if ($LASTEXITCODE -ne 0) { throw "Recycle audit refused the owned $Lane runtime: $audit" }
-    $audited = ($audit | Select-Object -Last 1) | ConvertFrom-Json
-    $result = & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $scope -LiteralPath $target -ExpectedTreeSha256 $audited.TreeSha256
-    if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $target)) { throw "Recycling the owned $Lane runtime failed: $result" }
-    return (($result | Select-Object -Last 1) | ConvertFrom-Json)
-}
-
 # Control data run (modporter.datagen-control-run.v1, datagen_log_audit.py): when a WARN line of the candidate's data run
 # has no pinned evidence without it, a generated empty-mod project with the candidate run's NeoForge build, run type and
 # exactly its development-only dependency JARs runs the same data task hidden in its own owned runtime session. Its plan,
@@ -323,6 +307,7 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
             "expectedContentManifestSha256=$(Get-Sha256 $manifestPath)"
             if ($PristineWorldPath) { "pristineWorldPath=$(Get-PortablePath $PristineWorldPath)" }
             "runtimeDependencies=$(@($dependencies) -join ';')"
+            if ($IntegrationRuntimeMods) { "runtimeIntegrations=$(@($IntegrationRuntimeMods | Sort-Object -Unique) -join ';')" }
         )
         if (-not $LibraryGate -and $ArchiveRecordPath -and 'gametest' -in $Lanes) {
             $archiveRecord = Get-Content -Raw -LiteralPath $ArchiveRecordPath | ConvertFrom-Json
@@ -359,7 +344,6 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
     $laneEvidence = [ordered]@{}
     foreach ($lane in $Lanes) {
         $result = Invoke-Step "lane-$lane" {
-            $recycled = Invoke-RecycleOwnedRuntime $lane
             $saved = @{ JAVA_HOME = $env:JAVA_HOME; PATH = $env:PATH }
             $env:JAVA_HOME = $JavaHome
             $env:PATH = (Join-Path $JavaHome 'bin') + [IO.Path]::PathSeparator + $env:PATH
@@ -367,7 +351,7 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
             try {
                 $outcome = & (Join-Path $PSScriptRoot 'Invoke-Validation.ps1') -Lane $lane -TargetConfig $targetConfig -OriginalSourceRoot $OriginalSourceRoot -SourceModule $SourceModule `
                     -AcceptedGameTestLog $AcceptedGameTestLog -AcceptedGameTestSourceRoot $AcceptedGameTestSourceRoot -AcceptedClientLog $AcceptedClientLog `
-                    -InputRoot $InputRoot -PortCatalog $PortCatalog -RuntimeGroup $RuntimeGroup -Offline:$Offline -Fresh:($Fresh -or [bool]$strictReuse)
+                    -InputRoot $InputRoot -PortCatalog $PortCatalog -RuntimeGroup $RuntimeGroup -Offline:$Offline -Fresh:$Fresh -RecycleHelper $RecycleHelper
             } catch {
                 $attempt = @(Get-ChildItem -LiteralPath (Join-Path $validationRoot 'build\validation-evidence') -Directory -Filter "$lane-*" |
                     Where-Object { $_.CreationTimeUtc -ge $laneStarted.AddSeconds(-1) } | Sort-Object CreationTimeUtc | Select-Object -Last 1)
@@ -378,7 +362,8 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
             }
             $run = @($outcome | Where-Object { $_ -and $_.PSObject.Properties.Name -contains 'evidenceDirectory' }) | Select-Object -Last 1
             if ($null -eq $run) { throw "Lane $lane returned no evidence directory" }
-            [ordered]@{ evidenceDirectory = [string]$run.evidenceDirectory; runReceipt = Get-Artifact $run.runReceipt; recycledRuntime = $recycled }
+            [ordered]@{ evidenceDirectory = [string]$run.evidenceDirectory; runReceipt = Get-Artifact $run.runReceipt
+                recycledRuntime = $run.recycledRuntime; reused = $run.reused }
         }
         $laneEvidence[$lane] = [string]$result.evidenceDirectory
     }

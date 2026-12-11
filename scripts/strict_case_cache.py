@@ -73,6 +73,8 @@ def fingerprint(scope):
         raise ValueError("Unsupported strict profile")
     files = scope["files"]
     trees = scope["trees"]
+    if "configGuard" in scope:
+        check_artifact(scope["configGuard"])
     required_files = {"java", "javaModules", "verifier", "runtimePolicy"}
     required_files.add("producer" if mode == "full" else "candidate")
     required_trees = {"input", "originalSource", "validation"}

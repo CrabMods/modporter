@@ -72,6 +72,19 @@ class StrictCaseCacheTests(unittest.TestCase):
     def record(self):
         remember(self.scope, self.receipt, self.entry, fingerprint(self.scope))
 
+    def test_config_guard_rechecks_bytes_without_keying_on_per_run_paths(self):
+        config = self.root / "original.properties"
+        next_config = self.root / "next.properties"
+        config.write_text("targetJarPath=original/build/mod.jar\n", encoding="utf-8")
+        next_config.write_text("targetJarPath=next/build/mod.jar\n", encoding="utf-8")
+        self.scope["configGuard"] = artifact(config)
+        before = fingerprint(self.scope)
+        self.scope["configGuard"] = artifact(next_config)
+        self.assertEqual(fingerprint(self.scope), before)
+        next_config.write_text("targetJarPath=another.jar\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Sealed evidence changed"):
+            fingerprint(self.scope)
+
     def test_identical_scope_reuses_but_fixture_and_runtime_changes_invalidate(self):
         self.record()
         self.assertEqual(lookup(fingerprint(self.scope), self.entry), artifact(self.receipt))

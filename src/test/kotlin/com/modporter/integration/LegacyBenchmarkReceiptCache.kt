@@ -3,6 +3,8 @@ package com.modporter.integration
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.charset.StandardCharsets.UTF_8
@@ -40,6 +42,9 @@ internal class LegacyBenchmarkReceiptCache private constructor(
     private data class Receipt(
         val schema: String,
         val key: String,
+        val caseId: String,
+        val originalReports: String,
+        val originalOutput: String?,
         val evidence: Map<String, Artifact>,
         val verdict: Verdict
     )
@@ -51,7 +56,7 @@ internal class LegacyBenchmarkReceiptCache private constructor(
         if (!Files.isRegularFile(record, NOFOLLOW_LINKS)) return null
         require(scopeStillValid()) { "Runtime inputs changed while waiting for the cache" }
         val prior = Json.decodeFromString<Receipt>(Files.readString(record))
-        require(prior.schema == schema && prior.key == key)
+        require(prior.schema == schema && prior.key == key && prior.caseId == caseId)
         require(prior.evidence.keys.containsAll(requestedTasks))
         for (artifact in prior.evidence.values) require(hash(Path.of(artifact.path)) == artifact.sha256)
         require(pass(prior.verdict, requestedTasks))
@@ -59,10 +64,11 @@ internal class LegacyBenchmarkReceiptCache private constructor(
             val file = Path.of(prior.evidence.getValue(task).path)
             Files.copy(file, reports.resolve("$caseId-$task.log"))
         }
+        Files.copy(record, reports.resolve("$caseId-reused-runtime.json"))
         prior.verdict
     }.getOrNull()
 
-    fun remember(reports: Path, caseId: String, verdict: Verdict) {
+    fun remember(reports: Path, caseId: String, verdict: Verdict, retainedOutput: Path? = null) {
         require(pass(verdict, requestedTasks))
         require(scopeStillValid()) { "Runtime inputs changed during the benchmark" }
         val evidence = linkedMapOf<String, Artifact>()
@@ -80,9 +86,28 @@ internal class LegacyBenchmarkReceiptCache private constructor(
         addRecorded("capability", verdict.capability.receiptPath, verdict.capability.receiptSha256)
         addRecorded("capability-trace", verdict.capability.tracePath, verdict.capability.traceSha256)
         addRecorded("capability-wrapper", verdict.capability.wrapperReceiptPath, verdict.capability.wrapperReceiptSha256)
+        if (retainedOutput != null && "runGameTestServer" in requestedTasks) {
+            val fixture = reports.resolve("$caseId-gametest-world-fixture.json")
+            add("gameTestFixture", fixture)
+            val props = Json.parseToJsonElement(Files.readString(fixture)).jsonObject
+            val script = Path.of(props.getValue("initScript").jsonPrimitive.content)
+            add("gameTestInit", script)
+            add("gameTestWorld", reports.resolve("$caseId-gametest-universe/world/session.lock"))
+            val launcherRoot = retainedOutput.resolve("build/minecraft-mod-testing/nested-launchers")
+            if (Files.isDirectory(launcherRoot)) {
+                val launcher = Files.list(launcherRoot).use { files ->
+                    files.filter { Files.isRegularFile(it) && Files.readString(it).contains("'runGameTestServer'") }
+                        .toList().single()
+                }
+                add("gameTestLauncher", launcher)
+            }
+        }
         val temporary = Files.createTempFile(record.parent, "runtime-", ".tmp")
         try {
-            Files.writeString(temporary, Json.encodeToString(Receipt(schema, key, evidence, verdict)))
+            Files.writeString(temporary, Json.encodeToString(Receipt(
+                schema, key, caseId, reports.toAbsolutePath().toString(),
+                retainedOutput?.toAbsolutePath()?.toString(), evidence, verdict
+            )))
             Files.move(temporary, record, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
             Files.deleteIfExists(temporary)
@@ -98,7 +123,7 @@ internal class LegacyBenchmarkReceiptCache private constructor(
     }
 
     companion object {
-        private const val schema = "modporter.legacy-benchmark-runtime.v1"
+        private const val schema = "modporter.legacy-benchmark-runtime.v2"
         private val tasks = listOf("runServer", "runGameTestServer", "runClient", "runClientWorld")
 
         private fun pass(verdict: Verdict, requested: Set<String>): Boolean {

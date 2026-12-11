@@ -108,7 +108,12 @@ class RealModBenchmarkTest {
             "private" -> BenchmarkSourceManifests.privateCases(checkNotNull(privateManifest), repoRoot.toRealPath())
             else -> error("Unknown benchmark scope: $scope")
         }
-        val options = if (scope == "public-regression") environmentOptions else {
+        val options = if (scope == "public-regression") {
+            if (environmentOptions.runId == null && (environmentOptions.runServer || environmentOptions.runGameTestServer ||
+                    environmentOptions.runClient || environmentOptions.runClientWorld)) {
+                environmentOptions.copy(runId = "runtime-${java.util.UUID.randomUUID()}")
+            } else environmentOptions
+        } else {
             val configuredCases = System.getProperty("modporter.benchmark.cases")?.split(',')?.map { it.trim() }
             if (scope == "public-tracking" && configuredCases != null) {
                 require(configuredCases.all { it in trackingBranches }) {
@@ -2774,7 +2779,7 @@ class RealModBenchmarkTest {
             }
             if (structureIssues.isEmpty() && compile.status == CheckStatus.PASS &&
                 dataGeneration.check.passedOrNotRun && artifactPublish.passedOrNotRun &&
-                options.strict && options.handsOff && options.logClean && requestedRuns.isNotEmpty() &&
+                requestedRuns.isNotEmpty() &&
                 (!options.runClientWorld || (clientSmokeWorldFixture.path != null &&
                     clientSmokeWorldFixture.result.status == CheckStatus.PASS)) &&
                 System.getenv("MODPORTER_BENCHMARK_FRESH") != "true") {
@@ -2791,7 +2796,10 @@ class RealModBenchmarkTest {
                         pipelineResult = pipelineResult, compile = compile, dataGeneration = dataGeneration,
                         runServer = cached.server, runGameTestServer = cached.gameTest, runClient = cached.client,
                         runClientWorld = cached.clientWorld, strictReviewValidation = cached.review,
-                        nativeCapabilityValidation = cached.capability
+                        nativeCapabilityValidation = cached.capability,
+                        reusedRuntimeReceiptSha256 = LegacyBenchmarkReceiptCache.hash(
+                            reportsDir.resolve("${case.id}-reused-runtime.json")
+                        )
                     )
                 }
             }
@@ -2968,7 +2976,7 @@ class RealModBenchmarkTest {
                         reportsDir, case.id, LegacyBenchmarkReceiptCache.Verdict(
                             runServer, runGameTestServer, runClient, runClientWorld,
                             strictReviewValidation, nativeCapabilityValidation
-                        )
+                        ), outputDir.takeIf { options.keepWork }
                     )
                 } catch (failure: Exception) {
                     println("1.21.1 receipt was not cached for ${case.id}: ${failure.message}")
@@ -3041,7 +3049,8 @@ class RealModBenchmarkTest {
                 treeHash(it, if (it == world) emptySet() else scratch)
             }
             val keyParts = mutableListOf(
-                caseId, sourceLabel, modulePath, options.strictRuntime.toString(), options.handsOff.toString(),
+                caseId, sourceLabel, modulePath, options.scope, options.strictRuntime.toString(),
+                options.strict.toString(), options.handsOff.toString(), options.keepWork.toString(),
                 options.logClean.toString(), options.timeoutSeconds.toString(), options.progressGraceSeconds.toString(),
                 System.getProperty("os.name"), System.getProperty("os.arch"), System.getenv("COMPUTERNAME").orEmpty(),
                 treeHash(output, scratch)
@@ -7343,6 +7352,7 @@ class RealModBenchmarkTest {
             "manualInterventionRequired" to
                 (unresolvedReviewSignalCount() + (result?.totalSkipped ?: 0) + (result?.totalErrors ?: 0) > 0),
             "strictReviewValidation" to strictReviewValidation.toTelemetryMap(),
+            "reusedRuntimeReceiptSha256" to reusedRuntimeReceiptSha256,
             "nativeCapabilityValidation" to nativeCapabilityValidation.toTelemetryMap(),
             "allowedRuntimeIssueClasses" to allowedRuntimeIssueClasses(),
             "passes" to passRows,
@@ -7614,6 +7624,7 @@ class RealModBenchmarkTest {
         val runGameTestServer: CheckResult = CheckResult.notRun("not requested"),
         val runClient: CheckResult = CheckResult.notRun("not requested"),
         val runClientWorld: CheckResult = CheckResult.notRun("not requested"),
+        val reusedRuntimeReceiptSha256: String? = null,
         val strictReviewValidation: StrictReviewValidationSummary =
             StrictReviewValidationSummary(
                 rawMediumCount = 0,

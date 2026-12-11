@@ -197,6 +197,39 @@ def verify_gametest(row, reports_root, run_root, workspace):
                 launcher=launchers[0])
 
 
+def resolve_native_runtime_evidence(row, reports_root, run_root):
+    receipt_sha = row.get("reusedRuntimeReceiptSha256")
+    if receipt_sha is None:
+        return row, reports_root, run_root, []
+    case_id = row["id"]
+    receipt_path = reports_root / f"{case_id}-reused-runtime.json"
+    require(not receipt_path.is_symlink() and sha(receipt_path) == receipt_sha,
+            "Reused native receipt changed")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    require(receipt["schema"] == "modporter.legacy-benchmark-runtime.v2" and receipt["caseId"] == case_id
+            and re.fullmatch(r"[a-f0-9]{64}", receipt["key"]),
+            "Reused native receipt does not identify the selected case")
+    original_reports = Path(receipt["originalReports"]).resolve(strict=True)
+    original_run = original_reports.parent
+    original_output = Path(receipt["originalOutput"]).resolve(strict=True)
+    require(original_reports.name == "reports" and original_run.parent == run_root.parent
+            and original_run != run_root and original_output.is_relative_to(original_run / "tmp/work"),
+            "Reused native evidence is outside a prior benchmark run")
+    evidence = receipt["evidence"]
+    require({"gameTestFixture", "gameTestInit", "gameTestWorld", "gameTestLauncher"} <= evidence.keys(),
+            "Reused native receipt lacks GameTest isolation evidence")
+    for record in evidence.values():
+        path = Path(record["path"])
+        require(not path.is_symlink() and path.resolve().is_relative_to(original_run)
+                and sha(path) == record["sha256"], f"Reused evidence changed: {path}")
+    for task in ("runServer", "runGameTestServer", "runClient", "runClientWorld"):
+        log = original_reports / f"{case_id}-{task}.log"
+        require(Path(evidence[task]["path"]).resolve() == log
+                and sha(reports_root / log.name) == evidence[task]["sha256"],
+                f"Reused runtime log differs: {task}")
+    return {**row, "outputDir": str(original_output)}, original_reports, original_run, [file_record(receipt_path)]
+
+
 def verify_create_coordinator(review, reports_root):
     coordinator_path = Path(review["receiptPath"])
     coordinator = json.loads(coordinator_path.read_text(encoding="utf-8"))
@@ -679,12 +712,16 @@ def main():
         require(row["status"] == "PASS", f"Target failed: {row['id']}")
         require(row["required"] is True, f"Target is not required: {row['id']}")
         require(row["manualInterventionRequired"] is False, f"Manual intervention: {row['id']}")
-        native_capability_receipts.extend(verify_native_capability(row, reports_root))
+        native_row, native_reports, native_run, reused_receipts = resolve_native_runtime_evidence(
+            row, reports_root, run_root
+        )
+        native_receipts.extend(reused_receipts)
+        native_capability_receipts.extend(verify_native_capability(native_row, native_reports))
         for counter in ("errors", "skippedTransforms", "low", "unresolvedReviewSignalCount"):
             require(row[counter] == 0, f"Unresolved {counter}: {row['id']}")
         for check in ("compileJava", "runServer", "runGameTestServer", "runClient", "runClientWorld"):
             require(row["checks"][check]["status"] == "PASS", f"Missing actual gate: {row['id']} {check}")
-        gametest_evidence.append(verify_gametest(row, reports_root, run_root, workspace))
+        gametest_evidence.append(verify_gametest(native_row, native_reports, native_run, workspace))
         data_generation = verify_data_generation(
             row, args.run_id, reports_root, run_root
         )
@@ -697,17 +734,17 @@ def main():
             for path_key, hash_key in (("receiptPath", "receiptSha256"),
                                       ("wrapperReceiptPath", "wrapperReceiptSha256")):
                 path = Path(review[path_key])
-                require(path.resolve().is_relative_to(reports_root),
+                require(path.resolve().is_relative_to(native_reports),
                         f"Native receipt is outside selected run: {path}")
                 require(path.is_file(), f"Missing native receipt: {path}")
                 require(sha(path) == review[hash_key], f"Native receipt hash changed: {path}")
                 native_receipts.append(dict(path=str(path), sha256=sha(path)))
-            client_log = reports_root / f"{row['id']}-runClientWorld.log"
+            client_log = native_reports / f"{row['id']}-runClientWorld.log"
             require(sha(client_log) == review["runtimeLogSha256"], "Validated client-world log changed")
             native_receipts.append(file_record(client_log))
             if row["id"] == "create":
                 require(row["source"] == "env:MODPORTER_BENCHMARK_SOURCE_CREATE", "Create did not use the original input override")
-                native_receipts.extend(verify_create_coordinator(review, reports_root))
+                native_receipts.extend(verify_create_coordinator(review, native_reports))
     build_log = args.build_log.read_text(encoding="utf-8-sig")
     require("BUILD SUCCESSFUL" in build_log, "Missing successful Gradle terminal marker")
     require("BUILD FAILED" not in build_log, "Failed Gradle terminal marker remains")

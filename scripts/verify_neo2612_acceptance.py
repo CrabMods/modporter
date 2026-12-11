@@ -871,6 +871,17 @@ def verify_lane(directory, lane, jar_sha, mod_id):
             f"Runtime log audit predates the functional warning policy: {lane}")
     require(audit["passed"] is True and audit["findingCount"] == 0, f"Strict log failure: {lane}")
     dependencies = verify_pinned_dependencies(run, harness, lane)
+    jei = None
+    config = Path(run["targetConfig"]["path"]).read_text(encoding="utf-8-sig").splitlines()
+    integrations = next((row.split("=", 1)[1].split(";") for row in config if row.startswith("runtimeIntegrations=")), [])
+    if lane == "client" and "jei" in integrations:
+        require(any("jei" in dependency["modIds"] and dependency["observedInModList"] for dependency in dependencies),
+                "JEI feature evidence requires a verified, loaded JEI JAR")
+        jei = harness.get("jeiFeatureEvidence", {})
+        observed = jei.get("visibleTargetItemIds", [])
+        expected = read(directory / "expected-content-manifest.json")["expectedRegisteredItemIds"]
+        require(jei.get("passed") is True and observed and observed == sorted(set(observed))
+                and set(observed) <= set(expected), "JEI feature evidence does not prove visible target items")
     verify_records(harness)
     verify_records(audit)
     verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness)
@@ -981,9 +992,12 @@ def verify_lane(directory, lane, jar_sha, mod_id):
         note = allowed.get("note") or (allowed.get("evidence") or {}).get("note")
         if note:
             notes.setdefault(allowed["conditionId"], dict(conditionId=allowed["conditionId"], note=note, lines=[]))["lines"].append(allowed["line"])
-    return dict(passed=True, receipt=artifact(directory / "validation-run.json"), pinnedRuntimeDependencies=dependencies,
-                sourceSha256=snapshot["rootSha256"], processStartCount=1, worldLoadCount=1,
-                scenarioCount=len(scenarios), unknownLogFindingCount=0, logConditionNotes=list(notes.values()))
+    result = dict(passed=True, receipt=artifact(directory / "validation-run.json"), pinnedRuntimeDependencies=dependencies,
+                  sourceSha256=snapshot["rootSha256"], processStartCount=1, worldLoadCount=1,
+                  scenarioCount=len(scenarios), unknownLogFindingCount=0, logConditionNotes=list(notes.values()))
+    if jei is not None:
+        result["jeiIngredientVisibility"] = jei
+    return result
 
 
 ARCHIVE_SCHEMA = "modporter.route-archive.v1"

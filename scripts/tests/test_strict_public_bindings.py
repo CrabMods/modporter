@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -7,10 +8,43 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verify_strict_acceptance import frozen_code, sha, verify_native_capability
+from verify_strict_acceptance import frozen_code, resolve_native_runtime_evidence, sha, verify_native_capability
 
 
 class StrictPublicBindingsTest(unittest.TestCase):
+    def test_reused_native_run_keeps_original_provenance_and_rejects_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runs = Path(directory).resolve() / "runs"
+            prior, current = runs / "prior", runs / "current"
+            prior_reports, current_reports = prior / "reports", current / "reports"
+            prior_output = prior / "tmp/work/example"
+            for path in (prior_reports, current_reports, prior_output):
+                path.mkdir(parents=True)
+            receipt = {"schema": "modporter.legacy-benchmark-runtime.v2", "key": "1" * 64,
+                       "caseId": "example", "originalReports": str(prior_reports),
+                       "originalOutput": str(prior_output), "evidence": {}}
+            for role in ("gameTestFixture", "gameTestInit", "gameTestWorld", "gameTestLauncher"):
+                path = prior_output / role
+                path.write_text(role, encoding="utf-8")
+                receipt["evidence"][role] = {"path": str(path), "sha256": sha(path)}
+            for lane in ("runServer", "runGameTestServer", "runClient", "runClientWorld"):
+                name = f"example-{lane}.log"
+                log = prior_reports / name
+                log.write_bytes(lane.encode("ascii"))
+                (current_reports / name).write_bytes(log.read_bytes())
+                receipt["evidence"][lane] = {"path": str(log), "sha256": sha(log)}
+            copied = current_reports / "example-reused-runtime.json"
+            copied.write_text(json.dumps(receipt), encoding="utf-8")
+            row = {"id": "example", "reusedRuntimeReceiptSha256": sha(copied)}
+
+            resolved, reports, run, artifacts = resolve_native_runtime_evidence(row, current_reports, current)
+            self.assertEqual((Path(resolved["outputDir"]), reports, run), (prior_output, prior_reports, prior))
+            self.assertEqual(artifacts[0]["sha256"], sha(copied))
+
+            (prior_output / "gameTestLauncher").write_text("tampered", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "Reused evidence changed"):
+                resolve_native_runtime_evidence(row, current_reports, current)
+
     def make_workspace(self, directory):
         root = Path(directory) / "public-project"
         for relative in (

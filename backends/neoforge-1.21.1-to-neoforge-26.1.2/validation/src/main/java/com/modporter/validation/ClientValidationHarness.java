@@ -88,6 +88,7 @@ public final class ClientValidationHarness {
     private static ExactJarVerifier.Evidence targetEvidence;
     private static ExpectedContentManifest expectedContent;
     private static Map<String, Object> expectedContentManifestArtifact;
+    private static Map<String, Object> jeiFeatureEvidence;
     private static Phase phase = Phase.VERIFY_JAR;
     private static long clientTick;
     private static int titleTicks;
@@ -463,6 +464,9 @@ public final class ClientValidationHarness {
             extra.put("nativeStackEquality",
                 "count+ItemStack.isSameItemSameComponents");
             extra.put("serverPlayerStateRestored", true);
+            if (jeiFeatureEvidence != null) {
+                extra.put("jeiFeatureEvidence", jeiFeatureEvidence);
+            }
             extra.put("serverCleanupFenceTicks",
                 cleanupServerState.serverTick()
                     - cleanupFenceStartServerState.serverTick());
@@ -847,6 +851,9 @@ public final class ClientValidationHarness {
             throw new IllegalStateException(
                 "Registered item creative partition count mismatch");
         }
+        if (List.of(System.getProperty("exactJarValidation.runtimeIntegrations", "").split(";")).contains("jei")) {
+            verifyJeiIngredientVisibility(expectedIds);
+        }
         ExactJarValidationMod.LOGGER.info(
             "[ExactJarValidation] Creative partition for {}: displayedDefault={}, displayedCustom={}, searchOnly={}, untabbed={}, guiVerified={}",
             modId, displayedDefaultItemIds.size(),
@@ -881,6 +888,37 @@ public final class ClientValidationHarness {
             if (tagKey != null) {
                 searchTrees.creativeTagSearch(tagKey);
             }
+        }
+    }
+
+    private static void verifyJeiIngredientVisibility(Collection<Identifier> expectedIds) {
+        try {
+            // The installed JEI binary supplies this API. The base harness deliberately has no JEI classpath.
+            Class<?> internal = Class.forName("mezz.jei.common.Internal");
+            Class<?> runtimeApi = Class.forName("mezz.jei.api.runtime.IJeiRuntime");
+            Class<?> filterApi = Class.forName("mezz.jei.api.runtime.IIngredientFilter");
+            Object runtime = internal.getMethod("getJeiRuntime").invoke(null);
+            Object filter = runtimeApi.getMethod("getIngredientFilter").invoke(runtime);
+            Collection<?> displayed = (Collection<?>) filterApi.getMethod("getFilteredItemStacks").invoke(filter);
+            Set<Identifier> visible = new java.util.TreeSet<>();
+            Set<Identifier> expected = Set.copyOf(expectedIds);
+            for (Object ingredient : displayed) {
+                if (ingredient instanceof ItemStack stack && !stack.isEmpty()) {
+                    Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+                    if (expected.contains(id)) {
+                        visible.add(id);
+                    }
+                }
+            }
+            if (visible.isEmpty()) {
+                throw new IllegalStateException("JEI displayed no expected item in its native ingredient filter");
+            }
+            jeiFeatureEvidence = Map.of(
+                "passed", true,
+                "visibleTargetItemIds", visible.stream().map(Identifier::toString).toList()
+            );
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Cannot verify the installed JEI ingredient filter", failure);
         }
     }
 
