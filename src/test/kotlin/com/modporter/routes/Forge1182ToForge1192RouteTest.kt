@@ -317,7 +317,7 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
-    fun nativeLivingDamageCallbackReadsTheSameTypedEntity() {
+    fun unverifiedLivingDamageDispatchIsHeldWithoutAffectingAnUnrelatedAccessor() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
         val original = """
@@ -330,12 +330,23 @@ class Forge1182ToForge1192RouteTest {
         """.trimIndent()
         val path = java(workspace, "living-damage", original)
         val root = workspace.resolve("living-damage")
-        assertEquals(1, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        val dry = MigrationEngine.run(root, context, options, dryRun = true)
+        assertEquals(0, dry.totalChanges)
+        assertEquals(1, dry.totalSkipped)
         assertEquals(original, Files.readString(path))
-        assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
-        assertEquals(original.replace("LivingDamageEvent event) { return event.getEntityLiving();",
-            "LivingDamageEvent event) { return event.getEntity();"), Files.readString(path))
-        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        val apply = MigrationEngine.run(root, context, options)
+        assertEquals(0, apply.totalChanges)
+        assertEquals(dry.totalSkipped, apply.totalSkipped)
+        assertEquals(original, Files.readString(path))
+
+        val mixed = "import net.minecraftforge.event.entity.living.LivingDeathEvent;\n" + original +
+            "\nclass Others { Object stable(LivingDeathEvent event) { return event.getEntityLiving(); } }"
+        val other = java(workspace, "living-damage-mixed", mixed)
+        val mixedResult = MigrationEngine.run(workspace.resolve("living-damage-mixed"), context, options)
+        assertEquals(1, mixedResult.totalChanges)
+        assertEquals(1, mixedResult.totalSkipped)
+        assertEquals(mixed.replace("stable(LivingDeathEvent event) { return event.getEntityLiving();",
+            "stable(LivingDeathEvent event) { return event.getEntity();"), Files.readString(other))
         for ((i, negative) in listOf(
             original.replace("net.minecraftforge.event.entity.living.LivingDamageEvent", "custom.LivingDamageEvent"),
             original.replace("event.getEntityLiving()", "event.getEntityLiving(0)"),

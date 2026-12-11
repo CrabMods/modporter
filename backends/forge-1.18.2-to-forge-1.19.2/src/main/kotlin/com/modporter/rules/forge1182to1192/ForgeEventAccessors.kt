@@ -51,6 +51,7 @@ internal class ForgeEventAccessors private constructor(
 
     private data class Api(
         val source: String, val target: String, val parameterTypes: Set<String>, val accessors: Map<String, String>,
+        val withholdUnverifiedDispatch: Boolean = false,
     ) {
         val old get() = source.substringAfterLast('.')
         val next get() = target.substringAfterLast('.')
@@ -71,7 +72,7 @@ internal class ForgeEventAccessors private constructor(
         Api("net.minecraftforge.event.entity.living.LivingDeathEvent", "net.minecraftforge.event.entity.living.LivingDeathEvent",
             setOf("LivingDeathEvent"), mapOf("getEntityLiving" to "getEntity")),
         Api("net.minecraftforge.event.entity.living.LivingDamageEvent", "net.minecraftforge.event.entity.living.LivingDamageEvent",
-            setOf("LivingDamageEvent"), mapOf("getEntityLiving" to "getEntity")),
+            setOf("LivingDamageEvent"), mapOf("getEntityLiving" to "getEntity"), withholdUnverifiedDispatch = true),
     ).filter { (supported == null || it.source in supported) &&
         (!entityJoinOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.EntityJoinWorldEvent") &&
         (!livingDeathOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.living.LivingDeathEvent") }
@@ -187,6 +188,14 @@ internal class ForgeEventAccessors private constructor(
                             boundEdits += knownTypeUses.first()
                             if (api.old == api.next) boundChanges += Change(file, imp.begin.orElseThrow().line, "Use relocated native event",
                                 api.source, api.target, Confidence.MEDIUM, "forge-native-event-type")
+                        }
+                        // A declared Forge event parameter does not prove the runtime receiver is
+                        // the stock class. Replacing this virtual getter could bypass an external
+                        // subtype's original override. Keep only this API untouched and make the
+                        // missing proof visible without suppressing unrelated edits in the file.
+                        if (api.withholdUnverifiedDispatch && boundEdits.isNotEmpty()) {
+                            skipped += "${project.relativize(file)}: unverified ${api.old} receiver dispatch; legacy accessor left unchanged"
+                            continue
                         }
                         fileEdits.addAll(boundEdits)
                         changes.addAll(boundChanges)
