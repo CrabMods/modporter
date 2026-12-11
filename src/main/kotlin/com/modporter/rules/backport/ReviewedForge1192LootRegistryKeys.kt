@@ -26,28 +26,29 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
     private val before: String,
     private val projected: String,
     private val line: Int,
+    private val profile: Profile,
 ) : ReviewedRouteRuleScope {
-    override val name = "Reviewed native loot serializer registry key"
+    override val name = "Reviewed native ${profile.label}"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = true
-    override val registeredRuleIds = setOf(RULE_ID)
+    override val registeredRuleIds = setOf(profile.ruleId)
     private var applied = false
     private fun verifyInputs() {
         require(inventory(source)==nativeSource && inventory(staged)==nativeStaged) {
-            "Reviewed original or staged native loot serializer registry key scope Java graph changed"
+            "Reviewed original or staged native ${profile.label} scope Java graph changed"
         }
     }
     private fun accepted(p: Path): PassResult {
         val match = RuleExecution()
-        match.match(RULE_ID,p.resolve(file),line).accept()
+        match.match(profile.ruleId,p.resolve(file),line).accept()
         return match.recordIn(PassResult(name,listOf(Change(p.resolve(file),line,
-            "Resolve the same native loot serializer registry key",
-            before,projected,Confidence.HIGH,RULE_ID)),notes=listOf(
-            ReportNote("Native loot serializer registry key", "Preserves DeferredRegister overload, namespace expression and serializer suppliers. No lifecycle or codec conversion.")
+            "Resolve the same native ${profile.label}",
+            before,projected,Confidence.HIGH,profile.ruleId)),notes=listOf(
+            ReportNote("Native ${profile.label}", "Preserves DeferredRegister overload, namespace expression and suppliers. No lifecycle or codec conversion.")
         )))
     }
     override fun analyze(projectDir: Path): PassResult {
-        require(physical(projectDir)==source) { "Reviewed native loot serializer registry key scope analysis requires the original source" }
+        require(physical(projectDir)==source) { "Reviewed native ${profile.label} scope analysis requires the original source" }
         verifyInputs()
         return accepted(source)
     }
@@ -55,7 +56,7 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
         val dest=physical(projectDir)
         require(dest!=source&&dest!=staged&&!dest.startsWith(source)&&!dest.startsWith(staged)&&
           !source.startsWith(dest)&&!staged.startsWith(dest)&&inventory(dest)==nativeSource) {
-            "Reviewed native loot serializer registry key scope requires a fresh matching copied output workspace"
+            "Reviewed native ${profile.label} scope requires a fresh matching copied output workspace"
         }
         verifyInputs()
         val out=dest.resolve(file)
@@ -73,14 +74,28 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
             ReviewedForge1192DimensionKey.sha(it.value.toByteArray(UTF_8))
         }
         require(applied && inventory(physical(projectDir))==nativeStaged+targetEnv) {
-            "Later pipeline changes do not match the reviewed native loot serializer registry key scope workspace"
+            "Later pipeline changes do not match the reviewed native ${profile.label} scope workspace"
         }
         verifyInputs()
     }
 
+    private enum class Profile(
+        val header: String, val ruleId: String, val label: String,
+        val originalRolePin: String, val kind: Forge1192ReviewedLootRegistryKeys.Kind,
+    ) {
+        LOOT("profile\tPUBLISHER_1201_TO_FORGE_435_LOOT_REGISTRY_KEYS",
+            "forge1192-reviewed-loot-registry-keys", "loot serializer registry key",
+            "3621b4ebe6db5e5d46c50e2d96236a851e3e4ee6e1c08e5c21e19e1c43f086f8",
+            Forge1192ReviewedLootRegistryKeys.Kind.LOOT),
+        EVENT_ATTRIBUTE("profile\tPUBLISHER_1201_TO_FORGE_435_EVENT_ATTRIBUTE_REGISTRY_KEYS",
+            "forge1192-reviewed-event-attribute-registry-keys", "game event or attribute registry key",
+            "0b10ca2ff1d87c4a7f2c011ed733b8f7dbd8b9fd7ece78eb520f9a2989a7dc4c",
+            Forge1192ReviewedLootRegistryKeys.Kind.EVENT_ATTRIBUTE);
+        companion object {
+            fun identify(header: String?) = entries.singleOrNull { it.header==header }
+        }
+    }
     companion object {
-        private const val RULE_ID = "forge1192-reviewed-loot-registry-keys"
-        private const val HEADER = "profile\tPUBLISHER_1201_TO_FORGE_435_LOOT_REGISTRY_KEYS"
         private const val MODERN = "265e1c36a3dc75a7cac9afba568c07ae5417ce95607e0d7503476425c9434646"
         private const val MODERN_DFU = "6e38e9fc5404be7e45189aa14ca6058bc85df20d6760a212b6d48e666abf0fef"
         private const val LEGACY_DFU = "d1990b4801ee970f211dd507d0f7f299e86af36f6330da83cfba87a8ddf4076d"
@@ -98,12 +113,13 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
         }
 
         fun selects(p: Path, src: Path): Boolean = Files.newBufferedReader(bounded(p,physical(src),16384),UTF_8)
-            .use { it.readLine() == HEADER }
+            .use { Profile.identify(it.readLine()) != null }
 
         fun load(p: Path, src: Path): ReviewedForge1192LootRegistryKeys {
             val source = physical(src)
             val lines = Files.readAllLines(bounded(p,source,16384),UTF_8)
-            require(lines.size in 7..23 && lines.firstOrNull() == HEADER) { "Incomplete native loot serializer registry key proof manifest" }
+            require(lines.size in 7..23) { "Incomplete native registry key proof manifest" }
+            val profile = requireNotNull(Profile.identify(lines.firstOrNull())) { "Unreviewed native registry key role profile" }
             val verifiedSource = linkedMapOf<String,String>()
             val external = linkedMapOf<String,Path>()
             for (row in lines.drop(1)) {
@@ -113,7 +129,7 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
                         verifiedSource.putIfAbsent(parts[2],parts[1]) == null) { "Invalid or duplicate source snapshot" }
                     "staged", "modern-classpath", "target-classpath" -> require(parts.size == 2 &&
                         external.putIfAbsent(parts[0],Path.of(parts[1])) == null) { "Invalid or duplicate role manifest" }
-                    else -> throw IllegalArgumentException("Unreviewed native loot serializer registry key manifest record")
+                    else -> throw IllegalArgumentException("Unreviewed native ${profile.label} manifest record")
                 }
             }
             val staged = physical(requireNotNull(external["staged"]))
@@ -133,44 +149,44 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
                     require(!artifact.startsWith(staged)) { "Compiler dependency aliases the staged project" }
                     Artifact(artifact,f[0])
                 }
-                require(list.size in 1..256 && list[0].sha256()==digest) { "Wrong verified native loot serializer registry key SDK" }
+                require(list.size in 1..256 && list[0].sha256()==digest) { "Wrong verified native ${profile.label} SDK" }
                 return list
             }
             val modernCp = libs("modern-classpath", MODERN)
             val targetCp = libs("target-classpath", LEGACY)
             val selection=srcFiles.filter { (f, a)->!a.contentEquals(targetFiles.getValue(f)) }.entries.singleOrNull()
-            requireNotNull(selection) { "Expected one staged plain Java edit in the reviewed native loot serializer registry key scope graph" }
+            requireNotNull(selection) { "Expected one staged plain Java edit in the reviewed native ${profile.label} scope graph" }
             val file=selection.key
             require(file.startsWith("$ROOT/")&&file.endsWith(".java")) { "Loot serializer registry key proof cannot change the build envelope" }
             val before=selection.value.toString(UTF_8)
-            val plan=Forge1192ReviewedLootRegistryKeys.analyze(file,before).orElseThrow {
-                IllegalArgumentException("Expected an exact direct native loot serializer DeferredRegister key")
+            val plan=Forge1192ReviewedLootRegistryKeys.analyze(file,before,profile.kind).orElseThrow {
+                IllegalArgumentException("Expected an exact direct native ${profile.label} DeferredRegister site")
             }
             require(targetFiles.getValue(file).contentEquals(plan.forTargetCompilerOnly().toByteArray(UTF_8))) {
-                "Staged native loot serializer registry key scope bytes differ from the closed plan"
+                "Staged native ${profile.label} scope bytes differ from the closed plan"
             }
             fun prove(root: Path, cp: List<Artifact>, sites: List<Probe>, legacy: Boolean): VerifiedJavaNativeSpans.Result {
                 val dfu=if(legacy) LEGACY_DFU else MODERN_DFU
                 val sdk=cp[0].sha256()
-                val roles=if(legacy) sdk else "3621b4ebe6db5e5d46c50e2d96236a851e3e4ee6e1c08e5c21e19e1c43f086f8"
+                val roles=if(legacy) sdk else profile.originalRolePin
                 require(cp.count { it.sha256()==dfu }==1 && cp.count { it.sha256()==roles }==1) {
-                    "Missing exact native loot roles or DFU compiler authority"
+                    "Missing exact native ${profile.label} roles or DFU compiler authority"
                 }
                 return VerifiedJavaNativeSpans.prove(root,listOf(root.resolve(ROOT)),cp,
-                    Forge1192ReviewedLootRegistryKeys.owners(sdk,roles,!legacy),sites)
+                    Forge1192ReviewedLootRegistryKeys.owners(sdk,roles,!legacy,profile.kind),sites)
             }
             val a=prove(source,modernCp,plan.originalProbes(),false)
             val b=prove(staged,targetCp,plan.targetProbes(),true)
             require(Forge1192ReviewedLootRegistryKeys.certifies(plan,a,true) &&
                 Forge1192ReviewedLootRegistryKeys.certifies(plan,b,false)) {
-                "Unproved or cross-role native loot serializer registry key"
+                "Unproved or cross-role native ${profile.label}"
             }
             val stagedHashes=targetFiles.mapValues { ReviewedForge1192DimensionKey.sha(it.value) }
             require(inventory(source)==verifiedSource && inventory(staged)==stagedHashes) {
                 "Original or staged loot serializer registry key graph drifted during paired compile"
             }
             return ReviewedForge1192LootRegistryKeys(source,verifiedSource,staged,stagedHashes,file,before,plan.forTargetCompilerOnly(),
-                1+before.take(plan.originalProbes().first().begin()).count { it=='\n' })
+                1+before.take(plan.originalProbes().first().begin()).count { it=='\n' },profile)
         }
     }
 }
