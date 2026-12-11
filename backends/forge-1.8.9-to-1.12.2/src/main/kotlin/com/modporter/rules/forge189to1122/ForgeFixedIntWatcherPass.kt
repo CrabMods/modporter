@@ -1,0 +1,141 @@
+package com.modporter.rules.forge189to1122
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.core.pipeline.ReportNote
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.READ
+import java.nio.file.StandardOpenOption.TRUNCATE_EXISTING
+import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.PosixFileAttributeView
+import java.security.MessageDigest
+import java.util.HexFormat
+
+/** Opt-in only, with one atomic Java file in the supported source cohort. */
+internal class ForgeFixedIntWatcherPass(private val inputs: Path) : ProjectScopedPass {
+    override val name = "Forge closed fixed integer Watcher slot (opt-in)"
+    override val order = Int.MIN_VALUE
+    override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
+    override fun apply(projectDir: Path): PassResult = run(projectDir, true)
+    override fun finishProject(projectDir: Path) = Unit
+
+    private fun run(projectDir: Path, commit: Boolean): PassResult = try {
+        val manifest = inputs.toAbsolutePath().normalize()
+        val manifestBefore = read(manifest, 16384)
+        val rows = manifestBefore.removeSuffix("\n").split('\n')
+        require(rows.size == 3 && rows[0] == profile) {
+            "Expected selected Watcher profile followed by old and target named SDK paths"
+        }
+        val pins = rows.drop(1).map(Path::of)
+        checkPins(pins)
+        val sourceRoot = projectDir.toAbsolutePath().normalize()
+        val source = oneJava(sourceRoot)
+        val before = read(source, 1048576)
+        val plan = ForgeFixedIntWatcherPlanner.prepare(source, before, pins[0], pins[1])
+        val after = plan.after
+        require(after != before) { "Empty Watcher rewrite" }
+
+        fun revalidate() {
+            checkPins(pins)
+            require(read(manifest, 16384) == manifestBefore && oneJava(sourceRoot) == source &&
+                read(source, 1048576) == before) { "Watcher input or exact Java preimage changed" }
+        }
+        revalidate()
+        if (commit) {
+            val tmp = Files.createTempFile(source.parent, ".forge-watcher-", ".tmp")
+            try {
+                Files.writeString(tmp, after, UTF_8, NOFOLLOW_LINKS, WRITE, TRUNCATE_EXISTING)
+                Files.getFileAttributeView(source, PosixFileAttributeView::class.java, NOFOLLOW_LINKS)?.let {
+                    Files.setPosixFilePermissions(tmp, it.readAttributes().permissions())
+                }
+                revalidate()
+                Files.move(tmp, source, ATOMIC_MOVE, REPLACE_EXISTING)
+            } finally {
+                Files.deleteIfExists(tmp)
+            }
+        }
+        PassResult(name, listOf(Change(source, 1, "Preserve the original typed integer metadata slot " + plan.slot,
+            before, after, Confidence.HIGH, profile)), notes = listOf(
+            ReportNote("Watcher slot scope", "Staged exact output passed target javac attribution. A private owned Entity fixture retains its fixed slot and stock VARINT without touching the global allocator."),
+            ReportNote("Watcher slot scope", "No shared player watcher, rendering, GUI, remote networking or full strict acceptance is claimed.")
+        ))
+    } catch (failure: IllegalArgumentException) {
+        PassResult(name, emptyList(), errors = listOf(failure.message ?: "Closed Watcher proof not established"))
+    } catch (failure: IOException) {
+        PassResult(name, emptyList(), errors = listOf("Watcher physical input or source replacement unavailable: " + failure.javaClass.simpleName))
+    }
+
+    private fun oneJava(root: Path): Path {
+        require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) {
+            "Watcher profile requires a physical src/main/java root"
+        }
+        val files = mutableListOf<Path>()
+        Files.walk(root).use { paths ->
+            paths.forEach { path ->
+                require(!Files.isSymbolicLink(path)) { "Symbolic link or external source root in Watcher cohort" }
+                if (Files.isRegularFile(path, NOFOLLOW_LINKS)) {
+                    val n = path.fileName.toString().lowercase(java.util.Locale.ROOT)
+                    require(n != "pom.xml" && sourceTopologyHolds.none(n::endsWith)) {
+                        "Watcher profile supports one source-only Java root, not build scripts or additional JVM sources"
+                    }
+                    if (n.endsWith(".java")) files.add(path)
+                }
+            }
+        }
+        require(files.size == 1 && files.single().toRealPath() == files.single() &&
+            files.single().startsWith(root.resolve("src/main/java"))) {
+            "Watcher instance profile requires exactly one complete, physical Java source file"
+        }
+        return files.single()
+    }
+
+    private fun ensurePhysical(path: Path) {
+        require(path.isAbsolute && path.normalize() == path &&
+            Files.isRegularFile(path, NOFOLLOW_LINKS) && path.toRealPath() == path) {
+            "Watcher inputs must be canonical physical regular files"
+        }
+    }
+
+    private fun read(path: Path, limit: Int): String {
+        ensurePhysical(path)
+        val bytes = Files.newInputStream(path, READ, NOFOLLOW_LINKS).use { it.readNBytes(limit + 1) }
+        require(bytes.size <= limit) { "Watcher source or manifest exceeds its bounded single-file scope" }
+        return UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+    }
+
+    private fun checkPins(paths: List<Path>) {
+        val expected = listOf(oldPin, targetPin)
+        for ((i, path) in paths.withIndex()) {
+            ensurePhysical(path)
+            val digest = MessageDigest.getInstance("SHA-256")
+            Files.newInputStream(path, READ, NOFOLLOW_LINKS).use { input ->
+                val block = ByteArray(65536)
+                while (true) {
+                    val count = input.read(block)
+                    if (count < 0) break
+                    digest.update(block, 0, count)
+                }
+            }
+            require(HexFormat.of().formatHex(digest.digest()) == expected[i]) {
+                "Watcher " + listOf("old named SDK", "target named SDK")[i] + " pin mismatch"
+            }
+        }
+    }
+
+    companion object {
+        const val profile = "forge1122-fixed-int-watcher-v1"
+        private val sourceTopologyHolds=setOf(".kt",".kts",".groovy",".scala",".sbt",".gradle",".class",".jar",".clj")
+        private const val oldPin = "0f96b578156f7508806de0cc8c26ddd2b3dbd41d28d913ad5531177626629192"
+        private const val targetPin = "b6ded4c2aa2562b99b6221969486858ef7f92cac82ceabaa6076e43c6933f6ec"
+    }
+}
+

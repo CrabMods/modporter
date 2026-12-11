@@ -63,6 +63,11 @@ class PortCommand : CliktCommand(
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
+
+    private val routeRuleInputs by option("--route-rule-inputs",
+        help = "Explicit manifest for additional opt-in rules supported by the selected route")
+        .path(mustExist = true, canBeDir = false)
+
     private val dryRun by option("--dry-run", help = "Preview changes without modifying files")
         .flag(default = false)
 
@@ -94,6 +99,7 @@ class PortCommand : CliktCommand(
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
+        migrationUsage { MigrationEngine.requireRouteRuleInputs(context, routeRuleInputs) }
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
         val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")
@@ -121,7 +127,8 @@ class PortCommand : CliktCommand(
             offline = offline,
             resolveDeps = resolveDeps,
             addToolCredit = addToolCredit,
-            portCandidates = candidates
+            portCandidates = candidates,
+            routeRuleInputs = routeRuleInputs
         )
 
         echo("===========================================")
@@ -176,16 +183,22 @@ class AnalyzeCommand : CliktCommand(
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
+
+    private val routeRuleInputs by option("--route-rule-inputs",
+        help = "Explicit manifest for additional opt-in rules supported by the selected route")
+        .path(mustExist = true, canBeDir = false)
+
     private val report by option("--report", help = "Write report to file")
         .path()
 
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
+        migrationUsage { MigrationEngine.requireRouteRuleInputs(context, routeRuleInputs) }
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         echo("Analyzing mod at: $src (route: ${context.route.id})")
-        val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates), dryRun = true)
+        val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates, routeRuleInputs = routeRuleInputs), dryRun = true)
         echo(result.summary())
 
         val reportPath = report
@@ -283,3 +296,4 @@ private fun failOnBlockingMigrationResult(result: PipelineResult) {
             "${result.totalSkipped} skipped source shapes. See the summary/report for details."
     )
 }
+

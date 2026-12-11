@@ -3,16 +3,21 @@ package com.modporter.rules.forge189to1122
 import com.modporter.core.pipeline.Pass
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
-import com.modporter.rules.RulePackProvider
+import com.modporter.rules.ProfiledRulePackProvider
 
 /** Source-only experimental pilot. Never claims a target build or native acceptance. */
-internal class Forge189ToForge1122RulePackProvider : RulePackProvider {
+internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
     override val id = "forge189-forge1122"
+    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile)
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.allowExperimental) { "Forge 1.8.9 -> 1.12.2 source-only migration requires --experimental" }
         val sourceOnly = listOf(ForgeWorldGeneratorSignaturePass(), ForgeMathHelperSignaturePass(), ForgeBlocksStaticFieldPass(), ForgeEntityEventGetterPass(), ForgeEntityWorldFieldPass(), ForgeWorldSpawnEntityPass(), ForgeServerHandlerPlayerFieldPass(), ForgeEntityDistancePass(), ForgeDamageSourceAccessorPass(), ForgeWorldProviderDimensionPass(), ForgeItemsStaticFieldPass(), ForgeChatFormattingTextPass(), ForgeSharedAttributeFieldPass(), ForgeMaterialStaticFieldPass(), ForgeSharedAttributeNamePass(), ForgeVec3ScalarLocalPass(), ForgeNativeNavigatorClearPass(), ForgeDamageSourceSingletonFieldPass(), ForgeRenderItemMesherAliasPass(), ForgeBlockExpDropOverridePass(), ForgeCreativeBuildingTabPass(), ForgeModelBakeryVariantsOwnerPass(), ForgeBlockPosSpawnLocalPass(), ForgePlainPlayerChatPass(), ForgeLegacyTranslationFacadePass(), ForgeImmutableMeshVariantLocationsPass(), ForgeConstantNativeMesherRegistrationPass(), ForgeInventoryDisplayNameComponentsPass(), ForgeInventoryUsableCallbackPass(), ForgeNativeMinableClosurePass(), ForgeStepSoundPositionCallbackPass(), ForgeNativeRayOperandVectorsPass())
         val runtimePin = Forge189LegacyRuntimePin.resolve(options.portCandidates, context.target.coordinate)
+        if (options.validatedRouteRuleInputProfile == ForgeFixedIntWatcherPass.profile) {
+            require(runtimePin == null) { "The fixed Watcher profile is not qualified with another shared runtime profile" }
+            return listOf(ForgeFixedIntWatcherPass(requireNotNull(options.routeRuleInputs))) + sourceOnly
+        }
         if (runtimePin == null) return sourceOnly
         val ordered = if (Forge189LegacyRuntimePin.profileFor(runtimePin.entry.coordinate)?.ray == true) {
             // In the opted ray profile, prove the closed vector graph before the scalar-only
