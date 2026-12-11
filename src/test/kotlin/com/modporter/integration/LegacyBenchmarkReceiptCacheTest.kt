@@ -1,0 +1,60 @@
+package com.modporter.integration
+
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+class LegacyBenchmarkReceiptCacheTest {
+    @TempDir lateinit var temp: Path
+
+    @Test
+    fun `a verified runtime suite is reused until the original evidence or scope changes`() {
+        val prior = Files.createDirectory(temp.resolve("original"))
+        val passed = RealModBenchmarkTest.CheckResult(RealModBenchmarkTest.CheckStatus.PASS, "passed")
+        val verdict = LegacyBenchmarkReceiptCache.Verdict(
+            passed, passed, passed, passed,
+            StrictReviewValidationSummary(0, 0, 0, 0, 0, "NOT_EVALUATED"),
+            LegacyCapabilityNativeValidation.notEvaluated()
+        )
+        for (task in listOf("runServer", "runGameTestServer", "runClient", "runClientWorld")) {
+            Files.writeString(prior.resolve("case-$task.log"), task)
+        }
+        val key = LegacyBenchmarkReceiptCache.digest(listOf("identical inputs"))
+        val cache = temp.resolve("receipts")
+        LegacyBenchmarkReceiptCache.open(cache, key) { true }.use { it.remember(prior, "case", verdict) }
+        val next = Files.createDirectory(temp.resolve("next"))
+        LegacyBenchmarkReceiptCache.open(cache, key) { true }.use {
+            assertEquals(verdict, it.lookup(next, "case"))
+        }
+        assertEquals("runClientWorld", Files.readString(next.resolve("case-runClientWorld.log")))
+        LegacyBenchmarkReceiptCache.open(cache, key) { false }.use {
+            assertNull(it.lookup(next, "case"))
+            assertFailsWith<IllegalArgumentException> { it.remember(prior, "case", verdict) }
+        }
+        Files.writeString(prior.resolve("case-runClient.log"), "changed")
+        LegacyBenchmarkReceiptCache.open(cache, key) { true }.use { assertNull(it.lookup(next, "case")) }
+    }
+
+    @Test
+    fun `the frozen world is supplied again without launching its generator`() {
+        val key = LegacyBenchmarkReceiptCache.digest(listOf("server and generation settings"))
+        val cache = temp.resolve("worlds")
+        val world = Files.createDirectory(temp.resolve("generated"))
+        Files.writeString(world.resolve("level.dat"), "fixture")
+        val firstLog = temp.resolve("first.log")
+        val secondLog = temp.resolve("second.log")
+        val copy = { from: Path, to: Path -> Files.copy(from.resolve("level.dat"), to.resolve("level.dat")); Unit }
+        val first = assertNotNull(LegacyBenchmarkReceiptCache.worldFixture(cache, key, firstLog, {
+            Files.writeString(firstLog, "seeded and stopped")
+            world
+        }, copy))
+        val second = LegacyBenchmarkReceiptCache.worldFixture(cache, key, secondLog, { error("generator launched again") }, copy)
+        assertEquals(first, second)
+        assertEquals("seeded and stopped", Files.readString(secondLog))
+    }
+}

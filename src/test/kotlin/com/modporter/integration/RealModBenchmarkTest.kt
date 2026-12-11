@@ -154,7 +154,7 @@ class RealModBenchmarkTest {
                 case.id to prepareSource(case, repoRoot, sourceRoot, reportsDir, options)
             }
             val clientSmokeWorldFixture = if (options.runClientWorld) {
-                prepareClientSmokeWorldFixture(tempRoot, reportsDir, options)
+                prepareClientSmokeWorldFixture(repoRoot, tempRoot, reportsDir, options)
             } else {
                 ClientSmokeWorldFixture(null, CheckResult.notRun("MODPORTER_BENCHMARK_RUNCLIENTWORLD=false"))
             }
@@ -2621,6 +2621,7 @@ class RealModBenchmarkTest {
     ): BenchmarkOutcome {
         val inputProject = checkNotNull(prepared.path)
         val outputDir = workRoot.resolve(case.id)
+        var runtimeCache: LegacyBenchmarkReceiptCache? = null
         return try {
             resetDirectory(outputDir, workRoot)
             copyProjectFiltered(inputProject, outputDir)
@@ -2763,6 +2764,36 @@ class RealModBenchmarkTest {
             if (structureIssues.isEmpty() && options.compile && publishArtifacts &&
                 compile.status == CheckStatus.PASS && dataGeneration.check.passedOrNotRun) {
                 artifactPublish = publishBenchmarkArtifacts(case, outputDir, artifactRoot, reportsDir, options.timeoutSeconds)
+            }
+
+            val requestedRuns = buildSet {
+                if (options.runServer) add("runServer")
+                if (options.runGameTestServer) add("runGameTestServer")
+                if (options.runClient) add("runClient")
+                if (options.runClientWorld) add("runClientWorld")
+            }
+            if (structureIssues.isEmpty() && compile.status == CheckStatus.PASS &&
+                dataGeneration.check.passedOrNotRun && artifactPublish.passedOrNotRun &&
+                options.strict && options.handsOff && options.logClean && requestedRuns.isNotEmpty() &&
+                (!options.runClientWorld || (clientSmokeWorldFixture.path != null &&
+                    clientSmokeWorldFixture.result.status == CheckStatus.PASS)) &&
+                System.getenv("MODPORTER_BENCHMARK_FRESH") != "true") {
+                runtimeCache = openLegacyRuntimeCache(
+                    repoRoot, case.id, inputProject, prepared.sourceLabel, outputDir, modDir,
+                    clientSmokeWorldFixture.path, reportsDir, options, requestedRuns
+                )
+                val cached = runtimeCache?.lookup(reportsDir, case.id)
+                if (cached != null) {
+                    println("Reused sealed 1.21.1 runtime receipts for ${case.id}")
+                    return BenchmarkOutcome(
+                        case = case, source = prepared.sourceLabel, outputDir = outputDir.toString(),
+                        status = Status.PASS, note = "Reused sealed strict runtime receipts",
+                        pipelineResult = pipelineResult, compile = compile, dataGeneration = dataGeneration,
+                        runServer = cached.server, runGameTestServer = cached.gameTest, runClient = cached.client,
+                        runClientWorld = cached.clientWorld, strictReviewValidation = cached.review,
+                        nativeCapabilityValidation = cached.capability
+                    )
+                }
             }
 
             var runServer = CheckResult.notRun("MODPORTER_BENCHMARK_RUNSERVER=false")
@@ -2931,6 +2962,18 @@ class RealModBenchmarkTest {
             } else {
                 failedChecks.joinToString("; ")
             }
+            if (status == Status.PASS) {
+                try {
+                    runtimeCache?.remember(
+                        reportsDir, case.id, LegacyBenchmarkReceiptCache.Verdict(
+                            runServer, runGameTestServer, runClient, runClientWorld,
+                            strictReviewValidation, nativeCapabilityValidation
+                        )
+                    )
+                } catch (failure: Exception) {
+                    println("1.21.1 receipt was not cached for ${case.id}: ${failure.message}")
+                }
+            }
 
             BenchmarkOutcome(
                 case = case,
@@ -2949,7 +2992,112 @@ class RealModBenchmarkTest {
                 nativeCapabilityValidation = nativeCapabilityValidation
             )
         } finally {
+            runtimeCache?.close()
             terminateScopedJavaProcesses(outputDir)
+        }
+    }
+
+    private fun openLegacyRuntimeCache(
+        repo: Path,
+        caseId: String,
+        input: Path,
+        sourceLabel: String,
+        output: Path,
+        module: Path,
+        world: Path?,
+        reports: Path,
+        options: BenchmarkOptions,
+        requestedRuns: Set<String>
+    ): LegacyBenchmarkReceiptCache? {
+        return try {
+            val command = gradleCommand(output) ?: return null
+            val modulePath = ":" + output.relativize(module).joinToString(":")
+            val init = reports.resolve("$caseId-runtime-cache.init.gradle")
+            checkNotNull(javaClass.getResourceAsStream("/benchmark-process/runtime-cache.init.gradle")).use {
+                Files.copy(it, init)
+            }
+            val inventory = reports.resolve("$caseId-runtime-inventory.json")
+            val launchers = requestedRuns.map { if (it == "runClientWorld") "runClient" else it }.distinct().sorted()
+            val resolved = runProcess(
+                command + listOf(
+                    "modporterLegacyRuntimeInventory", "--no-daemon", "--console=plain", "--no-configuration-cache",
+                    "--init-script", init.toString(), "-PmodporterRuntimeInventoryModule=$modulePath",
+                    "-PmodporterRuntimeInventoryRuns=${launchers.joinToString(",")}",
+                    "-PmodporterRuntimeInventoryOutput=$inventory"
+                ) + benchmarkGradleOfflineArgs(),
+                output, reports.resolve("$caseId-runtime-inventory.log"), options.timeoutSeconds
+            )
+            if (resolved.status != CheckStatus.PASS) {
+                println("1.21.1 receipt reuse unavailable for $caseId: ${resolved.note}")
+                return null
+            }
+            val doc = Json.parseToJsonElement(inventory.readText()).jsonObject
+            val hash = LegacyBenchmarkReceiptCache.Companion::hash
+            val treeHash = LegacyBenchmarkReceiptCache.Companion::treeHash
+            val scratch = setOf(".git", ".gradle", ".modporter", "build", "__pycache__")
+            val classpathHashes = mutableMapOf<Path, String>()
+            val immutableRoots = (listOf(input, repo.resolve("src/test"), repo.resolve("src/main"),
+                repo.resolve("backends/forge-1.20.1-to-neoforge-1.21.1")) + listOfNotNull(world)).associateWith {
+                treeHash(it, if (it == world) emptySet() else scratch)
+            }
+            val keyParts = mutableListOf(
+                caseId, sourceLabel, modulePath, options.strictRuntime.toString(), options.handsOff.toString(),
+                options.logClean.toString(), options.timeoutSeconds.toString(), options.progressGraceSeconds.toString(),
+                System.getProperty("os.name"), System.getProperty("os.arch"), System.getenv("COMPUTERNAME").orEmpty(),
+                treeHash(output, scratch)
+            )
+            keyParts += immutableRoots.values
+            keyParts += requestedRuns.sorted()
+            for ((task, value) in doc.getValue("runs").jsonObject.toSortedMap()) {
+                keyParts += task
+                val run = value.jsonObject
+                val java = Path.of(run.getValue("java").jsonPrimitive.content)
+                val paths = listOf(java, java.parent.parent.resolve("lib/modules")) +
+                    run.getValue("files").jsonArray.map { Path.of(it.jsonPrimitive.content) }
+                for (path in paths) {
+                    keyParts += path.fileName.toString()
+                    keyParts += classpathHashes.getOrPut(path) {
+                        if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) treeHash(path, emptySet()) else hash(path)
+                    }
+                }
+            }
+            val assetRoot = Path.of(doc.getValue("assetRoot").jsonPrimitive.content)
+            val assetName = doc.getValue("assetIndex").jsonPrimitive.content
+            require(assetName.matches(Regex("[A-Za-z0-9._-]+")) && assetName !in setOf(".", ".."))
+            val index = assetRoot.resolve("indexes/$assetName.json")
+            keyParts += hash(index)
+            val objects = Json.parseToJsonElement(index.readText()).jsonObject.getValue("objects").jsonObject
+            for (objectId in objects.values.map { it.jsonObject.getValue("hash").jsonPrimitive.content }.toSortedSet()) {
+                require(objectId.matches(Regex("[a-f0-9]{40}")))
+                keyParts += hash(assetRoot.resolve("objects/${objectId.take(2)}/$objectId"))
+            }
+            for (name in listOf("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "GRADLE_OPTS")) {
+                keyParts += "$name=${System.getenv(name).orEmpty()}"
+            }
+            val privateFramework = System.getenv("MODPORTER_PRIVATE_FRAMEWORK_ROOT")?.takeIf { it.isNotBlank() }
+            if (privateFramework != null) {
+                val root = Path.of(privateFramework).toRealPath()
+                val install = root.resolve(".minecraft-mod-testing/install.json")
+                val managed = Json.parseToJsonElement(install.readText()).jsonObject.getValue("managed_files").jsonObject
+                require(managed.isNotEmpty())
+                keyParts += hash(install)
+                for ((relative, expected) in managed.toSortedMap()) {
+                    val file = root.resolve(relative).normalize()
+                    require(file.startsWith(root) && hash(file) == expected.jsonPrimitive.content)
+                    keyParts += "$relative=${expected.jsonPrimitive.content}"
+                }
+            }
+            val privateManifest = System.getProperty("modporter.benchmark.privateManifest")
+            val cacheRoot = privateManifest?.let { Path.of(it).toRealPath().parent.resolve("strict-case-cache") }
+                ?: repo.resolve("build/strict-case-cache/legacy")
+            val immutableFiles = classpathHashes.filterKeys { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
+            LegacyBenchmarkReceiptCache.open(cacheRoot, LegacyBenchmarkReceiptCache.digest(keyParts), requestedRuns) {
+                immutableFiles.all { (path, expected) -> hash(path) == expected } &&
+                    immutableRoots.all { (root, expected) -> treeHash(root, if (root == world) emptySet() else scratch) == expected }
+            }
+        } catch (failure: Exception) {
+            println("1.21.1 receipt reuse unavailable for $caseId: ${failure.message}")
+            null
         }
     }
 
@@ -4520,6 +4668,7 @@ class RealModBenchmarkTest {
     }
 
     private fun prepareClientSmokeWorldFixture(
+        repoRoot: Path,
         tempRoot: Path,
         reportsDir: Path,
         options: BenchmarkOptions
@@ -4545,12 +4694,7 @@ class RealModBenchmarkTest {
                 )
             )
 
-        val fixtureRoot = tempRoot.resolve("client-smoke-world")
-        val serverDir = fixtureRoot.resolve("server")
-        resetDirectory(serverDir, tempRoot)
-        serverDir.resolve("eula.txt").writeText("eula=true\n")
-        serverDir.resolve("server.properties").writeText(
-            """
+        val properties = """
             online-mode=false
             server-ip=127.0.0.1
             server-port=0
@@ -4563,26 +4707,52 @@ class RealModBenchmarkTest {
             simulation-distance=2
             spawn-protection=0
             """.trimIndent() + "\n"
-        )
-
-        val result = runRuntimeProcess(
-            listOf(java21Executable(), "-jar", serverJar.toString(), "--nogui"),
-            serverDir,
-            reportsDir.resolve("client-smoke-world-vanilla-server.log"),
-            options.timeoutSeconds,
-            RuntimeLogPolicy.standaloneServerStop(failOnWarnings = false)
-        )
-        if (result.status != CheckStatus.PASS) {
-            return ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, "Vanilla smoke world generation failed: ${result.note}"))
+        val log = reportsDir.resolve("client-smoke-world-vanilla-server.log")
+        val java = Path.of(java21Executable())
+        var failure = ""
+        var generatedWorld: Path? = null
+        fun generate(): Path? {
+            val fixtureRoot = tempRoot.resolve("client-smoke-world")
+            val serverDir = fixtureRoot.resolve("server")
+            resetDirectory(serverDir, tempRoot)
+            serverDir.resolve("eula.txt").writeText("eula=true\n")
+            serverDir.resolve("server.properties").writeText(properties)
+            val result = runRuntimeProcess(
+                listOf(java.toString(), "-jar", serverJar.toString(), "--nogui"),
+                serverDir, log, options.timeoutSeconds,
+                RuntimeLogPolicy.standaloneServerStop(failOnWarnings = false)
+            )
+            if (result.status != CheckStatus.PASS) {
+                failure = "Vanilla smoke world generation failed: ${result.note}"
+                return null
+            }
+            val world = serverDir.resolve(CLIENT_SMOKE_WORLD)
+            val issues = validateSmokeWorld(world)
+            if (issues.isNotEmpty()) {
+                failure = issues.joinToString("; ")
+                return null
+            }
+            generatedWorld = world
+            return world
         }
-
-        val world = serverDir.resolve(CLIENT_SMOKE_WORLD)
+        val world = if (System.getenv("MODPORTER_BENCHMARK_FRESH") == "true") generate() else {
+            try {
+                val key = LegacyBenchmarkReceiptCache.digest(listOf(
+                    "1.21.1-client-smoke-world-v1", properties,
+                    LegacyBenchmarkReceiptCache.hash(serverJar), LegacyBenchmarkReceiptCache.hash(java),
+                    LegacyBenchmarkReceiptCache.hash(java.parent.parent.resolve("lib/modules"))
+                ))
+                LegacyBenchmarkReceiptCache.worldFixture(repoRoot.resolve("build/strict-case-cache/legacy-worlds"),
+                    key, log, ::generate, ::copyDirectoryForRuntimeWorld)
+            } catch (error: Exception) {
+                println("Smoke world reuse unavailable: ${error.message}")
+                generatedWorld ?: if (!Files.exists(log)) generate() else null
+            }
+        }
+        if (world == null) return ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, failure))
         val issues = validateSmokeWorld(world)
-        return if (issues.isEmpty()) {
-            ClientSmokeWorldFixture(world, CheckResult(CheckStatus.PASS, "Generated vanilla client smoke world at $world"))
-        } else {
-            ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, issues.joinToString("; ")))
-        }
+        return if (issues.isEmpty()) ClientSmokeWorldFixture(world, CheckResult(CheckStatus.PASS, "Verified vanilla client smoke world at $world"))
+        else ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, issues.joinToString("; ")))
     }
 
     private fun stageClientSmokeWorld(projectDir: Path, fixtureWorld: Path): List<String> {
@@ -7467,6 +7637,7 @@ class RealModBenchmarkTest {
         }
     }
 
+    @kotlinx.serialization.Serializable
     data class CheckResult(
         val status: CheckStatus,
         val note: String
@@ -7736,6 +7907,7 @@ class RealModBenchmarkTest {
     )
 
     enum class Status { PASS, FAIL, SKIP }
+    @kotlinx.serialization.Serializable
     enum class CheckStatus { PASS, FAIL, NOT_RUN }
 
     companion object {
