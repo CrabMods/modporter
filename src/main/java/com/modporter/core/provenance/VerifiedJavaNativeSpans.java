@@ -73,6 +73,12 @@ public final class VerifiedJavaNativeSpans {
                 binaryOwner, method, true, true, erasedParameters, true);
         }
 
+        public static Probe qualifiedStaticField(String file, String hash, int begin, String expression,
+                                                 String binaryOwner, String field) {
+            return new Probe(file, hash, begin, begin+expression.length(), expression,
+                binaryOwner, field, false, true, List.of(), true);
+        }
+
         /** Certify the whole explicit new-expression, never an anonymous subclass. */
         public static Probe constructor(String file, String sourceHash, int begin, String expression,
                                         String binaryOwner, List<String> erasedParameters) {
@@ -275,12 +281,12 @@ public final class VerifiedJavaNativeSpans {
                         demand(task.getElements().getBinaryName(owner).contentEquals(expected.ownerBinaryName()) &&
                             e.getModifiers().contains(Modifier.STATIC) == expected.requireStatic(), "different scoped native owner " + expected);
                         if (expected.requireTypeQualifier()) {
-                            demand(node instanceof MemberSelectTree && expected.method() && expected.requireStatic(),
+                            demand(node instanceof MemberSelectTree && expected.requireStatic(),
                                 "qualified static proof needs an explicit type qualifier");
                             var select = (MemberSelectTree) node;
                             Element qualifier = trees.getElement(new com.sun.source.util.TreePath(getCurrentPath(), select.getExpression()));
                             demand(qualifier instanceof TypeElement t && t.equals(owner),
-                                "static method selected through a value instead of its native type");
+                                expected.method() ? "static method selected through a value instead of its native type" : "static field selected through a value instead of its native type");
                         }
                         var type = e.asType();
                         if (expected.memberName().equals("<init>")) {
