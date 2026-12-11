@@ -31,6 +31,8 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                     add(Forge1122NativeClosedVectorDistancePass())
                 if (System.getenv(Forge1122NativeYawCoordinatePass.TARGET_ENV) != null)
                     add(Forge1122NativeYawCoordinatePass())
+                if (System.getenv(Forge1122NativeBooleanStateHookPass.TARGET_ENV) != null)
+                    add(Forge1122NativeBooleanStateHookPass())
                 add(Forge1122NativeItemStackTagReadPass())
                 add(Forge1122NativeMathHelperRandomPass())
                 add(Forge1122ActionResultConstructorPass())
