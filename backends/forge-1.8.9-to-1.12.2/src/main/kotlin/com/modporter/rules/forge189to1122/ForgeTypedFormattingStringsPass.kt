@@ -37,9 +37,9 @@ internal class ForgeTypedFormattingStringsPass(inputs: Path) : ForgeTypedRegistr
         private val constants = setOf("BLACK","DARK_BLUE","DARK_GREEN","DARK_AQUA","DARK_RED","DARK_PURPLE","GOLD",
             "GRAY","DARK_GRAY","BLUE","GREEN","AQUA","RED","LIGHT_PURPLE","YELLOW","WHITE","OBFUSCATED",
             "BOLD","STRIKETHROUGH","UNDERLINE","ITALIC","RESET")
-        private data class Edit(val start:Int,val end:Int,val next:String)
-        private data class Use(val offset:Int,val line:Int,val role:String)
-        private data class Plan(val edits:List<Edit>,val uses:List<Use>)
+        internal data class Edit(val start:Int,val end:Int,val next:String)
+        internal data class Use(val offset:Int,val line:Int,val role:String)
+        internal data class Plan(val edits:List<Edit>,val uses:List<Use>)
 
         private fun prepare(
             planner:ForgeTypedRegistryFieldPlanner,sources:Map<Path,String>,old:Path,target:Path,writing:Boolean
@@ -73,7 +73,7 @@ internal class ForgeTypedFormattingStringsPass(inputs: Path) : ForgeTypedRegistr
             return plans.map { (file,plan)->ForgeTypedRegistryFieldPlanner.Prepared(file,staged.getValue(file),plan.uses.map(Use::line)) }
         }
 
-        private fun inspect(scope:ForgeTypedRegistryFieldPlanner.Scope,source:String,target:Boolean):Plan=with(scope){
+        internal fun inspect(scope:ForgeTypedRegistryFieldPlanner.Scope,source:String,target:Boolean):Plan=with(scope){
             val owner=if(target)newOwner else oldOwner
             val allowed=Collections.newSetFromMap(IdentityHashMap<Tree,Boolean>())
             val edits=mutableListOf<Edit>()

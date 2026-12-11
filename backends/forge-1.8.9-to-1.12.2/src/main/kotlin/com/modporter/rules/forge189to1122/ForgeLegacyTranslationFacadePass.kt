@@ -198,14 +198,15 @@ internal class ForgeLegacyTranslationFacadePass : Pass {
 }
 
 // Optional compiler proof for spellings the legacy facade pass cannot safely resolve by lexical scope.
-internal class ForgeTypedCommonTranslationLookupPass(inputs: Path, formatted: Boolean = false) :
-    ForgeTypedRegistryFieldPass(inputs, schema, if (formatted) formattedProfile else profile, targetAuthority,
-        explicitPlanner = { planner, sources, old, target, write -> Lookup.prepare(planner, sources, old, target, write, formatted) },
+internal class ForgeTypedCommonTranslationLookupPass(inputs: Path, formatted: Boolean = false, colorUnion: Boolean = false) :
+    ForgeTypedRegistryFieldPass(inputs, schema, if (colorUnion) colorUnionProfile else if (formatted) formattedProfile else profile, targetAuthority,
+        explicitPlanner = { planner, sources, old, target, write -> Lookup.prepare(planner, sources, old, target, write, formatted || colorUnion, colorUnion) },
         stagedOwner = ForgeLegacyTranslationFacadePass.target,
         explicitDescription = "Relocate only the verified common String translation lookup" to
             "Exact common facade bindings were verified on both sides. Resource and client locale lifecycle are separate.") {
     companion object {
         const val profile = "forge1122-typed-common-translation-lookup-v1"
+        const val colorUnionProfile = "forge1122-typed-common-translated-color-union-v1"
         const val formattedProfile = "forge1122-typed-common-expanded-translation-format-v1"
         private const val targetAuthority = "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
         private val schema = TypedRegistryFieldSchema(ForgeLegacyTranslationFacadePass.owner, "", emptyList())
@@ -219,44 +220,61 @@ internal class ForgeTypedCommonTranslationLookupPass(inputs: Path, formatted: Bo
         private data class Edit(val start: Int, val end: Int, val text: String)
         private data class Match(val start: Int, val line: Int, val edit: Edit, val method: String)
         private data class Plan(val matches: List<Match>, val imports: List<Edit>)
+        private data class Combined(val edits: List<Edit>, val uses: List<Triple<Int, Int, String>>)
 
         fun prepare(planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>, oldSdk: Path,
-                    targetSdk: Path, write: Boolean, formatted: Boolean): List<ForgeTypedRegistryFieldPlanner.Prepared> {
+                    targetSdk: Path, write: Boolean, formatted: Boolean, colorUnion: Boolean): List<ForgeTypedRegistryFieldPlanner.Prepared> {
             require(sources.values.none { "\\u" in it }) { "Escaped Java is outside the exact translation source profile" }
             val plans = try {
                 planner.analyze(sources, listOf(oldSdk), "old") { graph ->
-                    graph.associate { it.file to inspect(it, sources.getValue(it.file), false, formatted) }
+                    graph.associate { it.file to inspectCombined(it, sources.getValue(it.file), false, formatted, colorUnion) }
                 }
             } catch (failure: ForgeTypedRegistryFieldPlanner.AttributionFailure) {
                 try { planner.analyze(sources, listOf(targetSdk), "target") {} }
                 catch (_: ForgeTypedRegistryFieldPlanner.AttributionFailure) { throw failure }
                 return emptyList()
-            }.filterValues { it.matches.isNotEmpty() }
+            }.filterValues { it.uses.isNotEmpty() }
             if (plans.isEmpty()) return emptyList()
             require(!write || plans.size == 1) { "The exact translation lookup writes only one guarded Java unit" }
             val staged = sources.toMutableMap()
             val expected = plans.mapValues { (file, plan) ->
-                val edits = (plan.imports + plan.matches.map(Match::edit)).sortedBy(Edit::start)
+                val edits = plan.edits.sortedBy(Edit::start)
                 require(edits.zipWithNext().none { (a, b) -> a.end > b.start }) { "Overlapping translation spans" }
                 staged[file] = StringBuilder(sources.getValue(file)).apply {
                     edits.asReversed().forEach { replace(it.start, it.end, it.text) }
                 }.toString()
-                plan.matches.map { m ->
-                    (m.start + edits.filter { it.start < m.start }.sumOf { it.text.length - (it.end - it.start) }) to m.method
+                plan.uses.map { (offset, _, role) ->
+                    (offset + edits.filter { it.start < offset }.sumOf { it.text.length - (it.end - it.start) }) to role
                 }.sortedBy { it.first }
             }
             planner.analyze(staged, listOf(targetSdk), "target") { graph ->
                 graph.filter { it.file in expected }.forEach { scope ->
-                    val got = inspect(scope, staged.getValue(scope.file), true, formatted).matches.map { it.start to it.method }.sortedBy { it.first }
+                    val got = inspectCombined(scope, staged.getValue(scope.file), true, formatted, colorUnion).uses.map { it.first to it.third }.sortedBy { it.first }
                     require(got == expected.getValue(scope.file)) { "Staged call did not bind the native common translation lookup" }
                 }
             }
             return plans.map { (file, plan) ->
-                ForgeTypedRegistryFieldPlanner.Prepared(file, staged.getValue(file), plan.matches.map(Match::line))
+                ForgeTypedRegistryFieldPlanner.Prepared(file, staged.getValue(file), plan.uses.map { it.second })
             }
         }
 
-        private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String, staged: Boolean, formatted: Boolean): Plan = with(scope) {
+        private fun inspectCombined(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String,
+                                    staged: Boolean, formatted: Boolean, colorUnion: Boolean): Combined {
+            val lookup = inspect(scope, source, staged, formatted, colorUnion)
+            val color = if (colorUnion) ForgeTypedFormattingStringsPass.inspect(scope, source, staged) else null
+            if (colorUnion && (lookup.matches.isEmpty() || color?.uses.isNullOrEmpty())) {
+                if (lookup.matches.isNotEmpty() || !color?.uses.isNullOrEmpty())
+                    throw ForgeTypedRegistryFieldPlanner.HeldField(scope.file, 1,
+                        "The translated color union requires both stock bindings in the same Java unit")
+                return Combined(emptyList(), emptyList())
+            }
+            return Combined(lookup.imports + lookup.matches.map(Match::edit) +
+                color?.edits.orEmpty().map { Edit(it.start, it.end, it.next) },
+                lookup.matches.map { Triple(it.start, it.line, "translation:${it.method}") } +
+                    color?.uses.orEmpty().map { Triple(it.offset, it.line, "color:${it.role}") })
+        }
+
+        private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String, staged: Boolean, formatted: Boolean, colorUnion: Boolean): Plan = with(scope) {
             val owner = if (staged) target else old
             val matches = mutableListOf<Match>()
             val imports = mutableListOf<Edit>()
@@ -344,7 +362,7 @@ internal class ForgeTypedCommonTranslationLookupPass(inputs: Path, formatted: Bo
                     super.visitMemberSelect(node, unused)
                 }
             }.scan(unit, null)
-            if (!hasExtendedSpelling && !(formatted && matches.any { it.method == format })) return Plan(emptyList(), emptyList())
+            if (!colorUnion && !hasExtendedSpelling && !(formatted && matches.any { it.method == format })) return Plan(emptyList(), emptyList())
             for (imp in legacyImports) {
                 val name = imp.qualifiedIdentifier.toString()
                 if ((imp.isStatic && modes.none { name == "$old.$it" }) || start(imp) < 0 || end(imp) > source.length ||
