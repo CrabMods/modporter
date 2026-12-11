@@ -18,6 +18,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
                 add(Forge1122NativeItemStackTagReadPass())
                 add(Forge1122NativeMathHelperRandomPass())
+                add(Forge1122ActionResultConstructorPass())
                 add(Forge1122NativeFacingPass())
                 add(Forge1122NativeEventAnnotationPass())
             }
