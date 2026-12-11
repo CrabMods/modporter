@@ -25,8 +25,13 @@ internal class Forge1122NativeLegacyUtf8WirePass(
     private val targetNettySetting:String?=System.getenv(TARGET_NETTY_ENV),
     private val version:String=System.getenv("MODPORTER_FORGE1122_WIRE_RUNTIME_VERSION") ?: "1.0.0",
 ):ProjectScopedPass {
-    private val varInts=version=="1.1.0"
-    private val rule=if(varInts)"forge1122-1165.native-legacy-capped-bytebuf-wire" else RULE
+    private val varShorts=version=="1.2.0"
+    private val varInts=version=="1.1.0"||varShorts
+    private val rule=when {
+        varShorts -> "forge1122-1165.native-legacy-varshort-bytebuf-wire"
+        varInts -> "forge1122-1165.native-legacy-capped-bytebuf-wire"
+        else -> RULE
+    }
     override val name="Forge 1.12.2 closed legacy UTF-8 ByteBuf wire"
     override val order=105
     override val registeredRuleIds=if(targetSetting!=null)setOf(rule)else emptySet()
@@ -64,7 +69,7 @@ internal class Forge1122NativeLegacyUtf8WirePass(
                 val checked=runCatching {
                     require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(source)) {"Escaped legacy UTF-8 ByteBuf wire source is held"}
                     val p=pins.value.getOrThrow()
-                    val plan=NativeLegacyUtf8WireJavacPair.inspect(listOf(p.old,p.oldNetty),file.fileName.toString(),source,true,varInts)
+                    val plan=NativeLegacyUtf8WireJavacPair.inspect(listOf(p.old,p.oldNetty),file.fileName.toString(),source,true,varInts,varShorts)
                     val edits=plan.edits().sortedByDescending{it.start()}
                     require(edits.isNotEmpty())
                     var ceiling=source.length
@@ -75,7 +80,7 @@ internal class Forge1122NativeLegacyUtf8WirePass(
                         ceiling=e.start()
                     }
                     val after=staged.toString()
-                    val bound=NativeLegacyUtf8WireJavacPair.inspect(listOf(p.target,p.runtime,p.targetNetty),file.fileName.toString(),after,false,varInts)
+                    val bound=NativeLegacyUtf8WireJavacPair.inspect(listOf(p.target,p.runtime,p.targetNetty),file.fileName.toString(),after,false,varInts,varShorts)
                     require(plan.sites()==bound.sites() && plan.surrounding()==bound.surrounding()) {
                         "Target legacy UTF-8 ByteBuf wire operations or surrounding call bindings differ"
                     }
@@ -109,6 +114,7 @@ internal class Forge1122NativeLegacyUtf8WirePass(
         pin(p.runtime,when(version) {
             "1.0.0" -> RUNTIME_SHA
             "1.1.0" -> "a78a34164d9122dcb4539279060131a917ba75a3a2051e9482d666f7a424379f"
+            "1.2.0" -> "be805d08c89783837d82cac704a35107bdbd8bc424eab11ee1e46bb80f175546"
             else -> error("Unsupported external legacy wire runtime version")
         })
         pin(p.oldNetty,OLD_NETTY_SHA)
@@ -133,7 +139,8 @@ internal class Forge1122NativeLegacyUtf8WirePass(
 
     private fun candidate(raw:String)=NativeLegacyUtf8WireJavacPair.OLD in raw &&
         ("readUTF8String" in raw || "writeUTF8String" in raw ||
-        (version!="1.0.0" && ("readVarInt" in raw || "writeVarInt" in raw)))
+        (version!="1.0.0" && ("readVarInt" in raw || "writeVarInt" in raw)) ||
+        (varShorts && ("readVarShort" in raw || "writeVarShort" in raw)))
 
     companion object {
         const val RULE="forge1122-1165.native-legacy-utf8-wire"

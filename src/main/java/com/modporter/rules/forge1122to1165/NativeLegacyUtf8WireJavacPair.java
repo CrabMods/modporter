@@ -18,6 +18,9 @@ final class NativeLegacyUtf8WireJavacPair {
     record Edit(int start,int end,String expected,String replacement) {}
     record Proof(List<Edit> edits,List<String> sites,List<String> surrounding) {}
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean varInts)throws Exception{
+        return inspect(libs,filename,raw,legacy,varInts,false);
+    }
+    static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean varInts,boolean varShorts)throws Exception{
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)){
@@ -65,16 +68,19 @@ final class NativeLegacyUtf8WireJavacPair {
                     var p=getCurrentPath();var e=executable(p);String n=e.getSimpleName().toString();
                     if(owner.equals(e.getEnclosingElement())){
                         boolean var=n.equals("readVarInt")||n.equals("writeVarInt");
-                        check(!var||varInts);
-                        boolean read=n.equals(READ)||n.equals("readVarInt");
+                        boolean shortForm=n.equals("readVarShort")||n.equals("writeVarShort");
+                        check((!var||varInts)&&(!shortForm||varShorts));
+                        boolean read=n.equals(READ)||n.equals("readVarInt")||n.equals("readVarShort");
                         int arity=(read?1:2)+(var?1:0);
-                        check(read||n.equals(WRITE)||var);
+                        check(read||n.equals(WRITE)||var||shortForm);
                         check(t.getMethodSelect() instanceof MemberSelectTree&&t.getTypeArguments().isEmpty()&&
                             e.getModifiers().containsAll(Set.of(Modifier.PUBLIC,Modifier.STATIC))&&e.getParameters().size()==arity&&
                             t.getArguments().size()==arity&&e.getParameters().get(0).asType().toString().equals(BUFFER)&&
                             (var ? e.getParameters().get(1).asType().getKind()==TypeKind.INT &&
                             (read ? e.getReturnType().getKind()==TypeKind.INT :
                                 e.getReturnType().getKind()==TypeKind.VOID && e.getParameters().get(2).asType().getKind()==TypeKind.INT)
+                            : shortForm ? (read ? e.getReturnType().getKind()==TypeKind.INT :
+                                e.getReturnType().getKind()==TypeKind.VOID&&e.getParameters().get(1).asType().getKind()==TypeKind.INT)
                             : read?e.getReturnType().toString().equals("java.lang.String"):
                                 e.getReturnType().getKind()==TypeKind.VOID&&e.getParameters().get(1).asType().toString().equals("java.lang.String")));
                         var s=(MemberSelectTree)t.getMethodSelect();var qualifier=child(child(p,s),s.getExpression());
@@ -104,7 +110,7 @@ final class NativeLegacyUtf8WireJavacPair {
                 @Override public Void visitIdentifier(IdentifierTree t,Void v){reference(t);return super.visitIdentifier(t,v);}
                 @Override public Void visitMemberSelect(MemberSelectTree t,Void v){reference(t);return super.visitMemberSelect(t,v);}
                 @Override public Void visitLiteral(LiteralTree t,Void v){
-                    if(t.getValue() instanceof String s)check(!Set.of(OLD,"ByteBufUtils",READ,WRITE).contains(s)&&(!varInts||!Set.of("readVarInt","writeVarInt").contains(s)));
+                    if(t.getValue() instanceof String s)check(!Set.of(OLD,"ByteBufUtils",READ,WRITE).contains(s)&&(!varInts||!Set.of("readVarInt","writeVarInt").contains(s))&&(!varShorts||!Set.of("readVarShort","writeVarShort").contains(s)));
                     return super.visitLiteral(t,v);
                 }
             }.scan(unit,null);
