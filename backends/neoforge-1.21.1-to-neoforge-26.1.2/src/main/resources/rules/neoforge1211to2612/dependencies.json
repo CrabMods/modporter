@@ -8,6 +8,12 @@
       "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-common-api/maven-metadata.xml"
     },
     {
+      "module": "mezz.jei:jei-1.21.1-neoforge-api",
+      "coordinate": "mezz.jei:jei-26.1.2-neoforge-api:29.53.0.115",
+      "repository": "https://maven.blamejared.com",
+      "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-neoforge-api/maven-metadata.xml"
+    },
+    {
       "module": "mezz.jei:jei-1.21.1-neoforge",
       "coordinate": "mezz.jei:jei-26.1.2-neoforge:29.53.0.115",
       "repository": "https://maven.blamejared.com",
@@ -303,6 +309,20 @@
       "repository": "https://nexus.resourcefulbees.com/repository/maven-public/",
       "evidence": "https://api.modrinth.com/v2/version/mkTKa8LU",
       "note": "Maven JAR SHA-1 equals Modrinth mkTKa8LU: game versions 26.1, 26.1.1, 26.1.2, 26.2; loader neoforge."
+    },
+    {
+      "module": "maven.modrinth:geckolib",
+      "coordinate": "maven.modrinth:geckolib:1MNDO4Vd",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/1MNDO4Vd",
+      "note": "geckolib-neoforge-26.1.2-5.5.3.jar (663162 bytes, sha256 89ff84f7c76b468e609d09553d8e7e197bb2be902af204319d88ccf6b3a184c9); game versions 26.1.2, loader neoforge."
+    },
+    {
+      "module": "curse.maven:geckolib-388172",
+      "coordinate": "curse.maven:geckolib-388172:9770647",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/geckolib/files/9770647",
+      "note": "CurseForge file of the same build as Modrinth 1MNDO4Vd (geckolib-neoforge-26.1.2-5.5.3.jar, 663162 bytes); game versions NeoForge 26.1.2."
     }
   ],
   "stagedRuntime": [
