@@ -132,8 +132,12 @@ final class NativeMutableBlockPosJavacPair {
                             String n=method.getSimpleName().toString();
                             var result=method.getReturnType();
                             if(n.equals("setPos")){
-                                check(owner.equals(module)&&ints(method,3)&&result.toString().equals(legacy?OLD:NEW)&&
+                                boolean integral=ints(method,3);
+                                boolean floating=method.getParameters().size()==3&&method.getParameters().stream()
+                                    .allMatch(arg->arg.asType().getKind()==TypeKind.DOUBLE);
+                                check(owner.equals(module)&&(integral||floating)&&result.toString().equals(legacy?OLD:NEW)&&
                                     p.getParentPath().getLeaf() instanceof ExpressionStatementTree es&&es.getExpression()==t);
+                                n+=integral?"(III)":"(DDD)";
                             }else if(Set.of("getX","getY","getZ").contains(n)) {
                                 check(method.getParameters().isEmpty()&&result.getKind()==TypeKind.INT&&
                                     (owner.equals(module)||owner.equals(block)||owner.equals(vector)));
@@ -157,6 +161,6 @@ final class NativeMutableBlockPosJavacPair {
     private static TreePath child(TreePath p,Tree t){return new TreePath(p,t);}
     private static void check(boolean valid){if(!valid)throw reject();}
     private static IllegalArgumentException reject(){
-        return new IllegalArgumentException("mutable position is not a closed exact local with integer updates or native read/snapshot consumers");
+        return new IllegalArgumentException("mutable position is not a closed exact local with exact int/double updates or native read/snapshot consumers");
     }
 }

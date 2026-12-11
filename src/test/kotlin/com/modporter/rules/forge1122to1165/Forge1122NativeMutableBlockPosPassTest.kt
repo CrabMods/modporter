@@ -47,13 +47,13 @@ class Forge1122NativeMutableBlockPosPassTest {
         assertEquals(base.replace("MutableBlockPos","Mutable"),Files.readString(file))
     }
 
-    @Test fun `escapes mutation expressions float overload and nested captures are held`() {
+    @Test fun `escapes mutation expressions entity overload and nested captures are held`() {
         assumeTrue(source!=null&&target!=null&&guava!=null)
         val cases=listOf(
             base.replace("return result;","return p;"),
             base.replace("return result;","Object alias=p;return result;"),
             base.replace("return result;","java.util.function.IntSupplier read=()->p.getX();return result;"),
-            base.replace("p.setPos(x,y,z);","p.setPos(x+0.5,y,z);"),
+            base.replace("p.setPos(x,y,z);","p.setPos((net.minecraft.entity.Entity)null);"),
             base.replace("return result;","return p.setPos(1,2,3).toImmutable();"),
             base.replace("return result;","java.util.Collections.singleton(p);return result;"),
             base.replace("return result;","Class<?> c=MutableBlockPos.class;return result;")
@@ -67,6 +67,20 @@ class Forge1122NativeMutableBlockPosPassTest {
             assertTrue(result.errors.isEmpty(),result.toString())
             assertEquals(raw,Files.readString(file))
         }
+    }
+
+    @Test fun `double setter keeps exact call and closed receiver`() {
+        assumeTrue(source!=null&&target!=null&&guava!=null)
+        val double=base.replace("int x,int y,int z","double x,float y,long z")
+        val file=put(tmp,double)
+        val pass=Forge1122NativeMutableBlockPosPass(source,target,guava,null)
+        assertEquals(1,pass.apply(tmp).changes.size)
+        assertEquals(double.replace("MutableBlockPos","Mutable"),Files.readString(file))
+        val forbidden=double.replace("p.setPos(x,y,z);",
+            "java.util.Collections.singleton(p.setPos(x,y,z));")
+        Files.writeString(file,forbidden)
+        assertTrue(pass.apply(tmp).changes.isEmpty())
+        assertEquals(forbidden,Files.readString(file))
     }
 
     @Test fun `default and incorrect source pin do not write`() {
